@@ -6731,7 +6731,7 @@ impl TabSession {
                 }
             };
         }
-        let (vis_indices, _) = self.visible_stream_indices_and_keys(tab_kind, filters);
+        let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
         if vis_indices.is_empty() {
             return SessionTransition::default();
         }
@@ -6744,21 +6744,25 @@ impl TabSession {
         let len = vis_indices.len();
         let row = vis_pos / cols;
         let col = vis_pos % cols;
-        let last_row = (len - 1) / cols;
+        let last_row = len.saturating_sub(1) / cols;
 
         let target_vis_pos = match direction {
             CatalogGridDirection::Left => {
                 if col == 0 {
                     return SessionTransition::default();
                 }
-                vis_pos - 1
+                vis_pos.saturating_sub(1)
             }
             CatalogGridDirection::Right => {
-                let row_end = (row * cols + cols - 1).min(len - 1);
+                let row_end = row
+                    .saturating_mul(cols)
+                    .saturating_add(cols)
+                    .saturating_sub(1)
+                    .min(len.saturating_sub(1));
                 if vis_pos >= row_end {
                     return SessionTransition::default();
                 }
-                vis_pos + 1
+                vis_pos.saturating_add(1)
             }
             CatalogGridDirection::Down => {
                 if row >= last_row {
@@ -6767,7 +6771,7 @@ impl TabSession {
                         scry_core::StreamScrollTarget::SnapEnd,
                     );
                 }
-                (vis_pos + cols).min(len - 1)
+                vis_pos.saturating_add(cols).min(len.saturating_sub(1))
             }
             CatalogGridDirection::Up => {
                 if row == 0 {
@@ -6781,11 +6785,15 @@ impl TabSession {
         };
 
         let next_idx = vis_indices[target_vis_pos];
+        let target_item_key = vis_keys
+            .get(target_vis_pos)
+            .copied()
+            .unwrap_or(next_idx as u64);
         self.stream.focused_idx = next_idx;
         self.apply_scroll_target_transition(
             tab_kind,
             scry_core::StreamScrollTarget::FocusStep {
-                index: next_idx,
+                index: target_item_key as usize,
                 sub_key: None,
                 is_down: target_vis_pos >= vis_pos,
             },
@@ -10593,35 +10601,97 @@ mod tests {
         session.set_catalog_data(Some(threads));
         session.stream.focused_idx = 0;
 
-        // `l` moves right within row 0 and clamps at column 2
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+        // `l` moves right within row 0 and emits thread stream_item_key (200, 300), NOT 0-based index
+        let tr_r1 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
         assert_eq!(session.focused_idx(), 1);
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+        assert!(matches!(
+            tr_r1.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem {
+                item_key: 200,
+                mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: true },
+                ..
+            })
+        ));
+        let tr_r2 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
         assert_eq!(session.focused_idx(), 2);
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+        assert!(matches!(
+            tr_r2.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem { item_key: 300, .. })
+        ));
+        let tr_r3 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
         assert_eq!(session.focused_idx(), 2);
+        assert!(tr_r3.scroll.is_none());
 
-        // `j` moves down one row (2 -> 5), then onto ragged last row (5 -> 6), then clamps at 6
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+        // `j` moves down one row (2 -> 5, item_key=600), then onto ragged last row (5 -> 6, item_key=700), then SnapEnd
+        let tr_d1 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
         assert_eq!(session.focused_idx(), 5);
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+        assert!(matches!(
+            tr_d1.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem {
+                item_key: 600,
+                mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: true },
+                ..
+            })
+        ));
+        let tr_d2 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
         assert_eq!(session.focused_idx(), 6);
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+        assert!(matches!(
+            tr_d2.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem {
+                item_key: 700,
+                mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: true },
+                ..
+            })
+        ));
+        let tr_d3 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
         assert_eq!(session.focused_idx(), 6);
+        assert!(matches!(
+            tr_d3.scroll,
+            Some(scry_runtime::ScrollOp::SnapBottom)
+        ));
 
-        // `k` moves up one row (6 -> 3 -> 0) and clamps at row 0
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+        // `k` moves up one row (6 -> 3, item_key=400 -> 0, item_key=100) and SnapStart at row 0
+        let tr_u1 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
         assert_eq!(session.focused_idx(), 3);
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+        assert!(matches!(
+            tr_u1.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem {
+                item_key: 400,
+                mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: false },
+                ..
+            })
+        ));
+        let tr_u2 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
         assert_eq!(session.focused_idx(), 0);
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+        assert!(matches!(
+            tr_u2.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem {
+                item_key: 100,
+                mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: false },
+                ..
+            })
+        ));
+        let tr_u3 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
         assert_eq!(session.focused_idx(), 0);
+        assert!(matches!(
+            tr_u3.scroll,
+            Some(scry_runtime::ScrollOp::SnapTop)
+        ));
 
-        // `h` at col 0 stays at col 0; from col 1 moves left to col 0
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Left);
+        // `h` at col 0 stays at col 0; from col 1 (idx 4, key 500) moves left to col 0 (idx 3, key 400)
+        let tr_l0 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Left);
         assert_eq!(session.focused_idx(), 0);
+        assert!(tr_l0.scroll.is_none());
         session.stream.focused_idx = 4;
-        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Left);
+        let tr_l1 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Left);
         assert_eq!(session.focused_idx(), 3);
+        assert!(matches!(
+            tr_l1.scroll,
+            Some(scry_runtime::ScrollOp::AlignItem {
+                item_key: 400,
+                mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: false },
+                ..
+            })
+        ));
     }
 }
