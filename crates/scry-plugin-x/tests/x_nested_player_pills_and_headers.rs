@@ -507,8 +507,8 @@ printf '\000\000\000\030ftypmp42\000\000\000\000mp42isomMOCKVIDEO' > "$DEST"
         "Second J must focus nested card [200, 300]"
     );
 
-    // Press `C` on focused `[200, 300]` -> expands sub-reply 400 at depth 2 (`[200, 300, 400]`)!
-    press_iced_char(&mut shell, 'C', true);
+    // Press `c` on focused `[200, 300]` -> expands sub-reply 400 at depth 2 (`[200, 300, 400]`)!
+    press_iced_char(&mut shell, 'c', false);
     // Press `J` -> steps into depth-2 `[200, 300, 400]`
     press_iced_char(&mut shell, 'J', true);
     let path_200_300_400 = XNestedPath::from_slice(&[200, 300, 400]).expect("path3");
@@ -521,7 +521,35 @@ printf '\000\000\000\030ftypmp42\000\000\000\000mp42isomMOCKVIDEO' > "$DEST"
             path: path_200_300_400,
             media_tile: None,
         }),
-        "J after C must focus depth-2 nested sub-reply [200, 300, 400]"
+        "J after c must focus depth-2 nested sub-reply [200, 300, 400]"
+    );
+
+    // Press `C` (`Shift+c`) while depth-2 `[200, 300, 400]` is focused -> collapses root post 200's
+    // entire inline reply tree and clears sub_focus; re-expand root + depth-2 to continue test!
+    press_iced_char(&mut shell, 'C', true);
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.stream.sub_focus),
+        None,
+        "Shift+c while focused on nested [200, 300, 400] must collapse root 200 and clear sub_focus"
+    );
+    press_iced_char(&mut shell, 'C', true);
+    press_iced_char(&mut shell, 'J', true);
+    press_iced_char(&mut shell, 'J', true);
+    press_iced_char(&mut shell, 'c', false);
+    press_iced_char(&mut shell, 'J', true);
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.stream.sub_focus),
+        Some(XSubKey::NestedPost {
+            path: path_200_300_400,
+            media_tile: None,
+        }),
+        "Re-expanding root (C) and sub-reply (c) must restore depth-2 focus [200, 300, 400]"
     );
 
     // Press `q` while `[200, 300, 400]` is focused -> composer targets post 400 (@carol_sub), NOT root 200!

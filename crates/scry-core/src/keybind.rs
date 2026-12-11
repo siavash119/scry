@@ -2060,7 +2060,7 @@ pub const STREAM_ACTION_JUMP_BACK: &str = "stream_jump_back";
 pub const STREAM_ACTION_JUMP_FORWARD: &str = "stream_jump_forward";
 
 pub const STREAM_ACTION_TOGGLE_POST_NESTING: &str = "toggle_post_nesting";
-pub const STREAM_ACTION_TOGGLE_SUB_NESTING: &str = "toggle_sub_nesting";
+pub const STREAM_ACTION_TOGGLE_ROOT_NESTING: &str = "toggle_root_nesting";
 pub const STREAM_ACTION_NEXT_NESTED: &str = "navigate_next_nested";
 pub const STREAM_ACTION_PREV_NESTED: &str = "navigate_prev_nested";
 pub const STREAM_ACTION_CLOSE_NESTED: &str = "close_focused_nested_post";
@@ -2131,7 +2131,7 @@ pub enum SharedStreamAction {
 
     // 2. Inline Reply Nesting (8)
     TogglePostNesting,
-    ToggleSubNesting,
+    ToggleRootNesting,
     NextNested,
     PrevNested,
     CloseNested,
@@ -2201,7 +2201,7 @@ impl SharedStreamAction {
         Self::JumpBack,
         Self::JumpForward,
         Self::TogglePostNesting,
-        Self::ToggleSubNesting,
+        Self::ToggleRootNesting,
         Self::NextNested,
         Self::PrevNested,
         Self::CloseNested,
@@ -2263,7 +2263,7 @@ impl SharedStreamAction {
             STREAM_ACTION_JUMP_BACK => Some(Self::JumpBack),
             STREAM_ACTION_JUMP_FORWARD => Some(Self::JumpForward),
             STREAM_ACTION_TOGGLE_POST_NESTING => Some(Self::TogglePostNesting),
-            STREAM_ACTION_TOGGLE_SUB_NESTING => Some(Self::ToggleSubNesting),
+            STREAM_ACTION_TOGGLE_ROOT_NESTING => Some(Self::ToggleRootNesting),
             STREAM_ACTION_NEXT_NESTED => Some(Self::NextNested),
             STREAM_ACTION_PREV_NESTED => Some(Self::PrevNested),
             STREAM_ACTION_CLOSE_NESTED => Some(Self::CloseNested),
@@ -2327,7 +2327,7 @@ impl SharedStreamAction {
             Self::JumpBack => STREAM_ACTION_JUMP_BACK,
             Self::JumpForward => STREAM_ACTION_JUMP_FORWARD,
             Self::TogglePostNesting => STREAM_ACTION_TOGGLE_POST_NESTING,
-            Self::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
+            Self::ToggleRootNesting => STREAM_ACTION_TOGGLE_ROOT_NESTING,
             Self::NextNested => STREAM_ACTION_NEXT_NESTED,
             Self::PrevNested => STREAM_ACTION_PREV_NESTED,
             Self::CloseNested => STREAM_ACTION_CLOSE_NESTED,
@@ -2477,8 +2477,8 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             NEST,
         ),
         PluginKeybindSpec::tab(
-            STREAM_ACTION_TOGGLE_SUB_NESTING,
-            "Toggle Focused Sub-Replies",
+            STREAM_ACTION_TOGGLE_ROOT_NESTING,
+            "Toggle Root Inline Replies",
             ["C"],
             NEST,
         ),

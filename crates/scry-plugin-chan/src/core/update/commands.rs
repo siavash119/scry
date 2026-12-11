@@ -988,7 +988,11 @@ impl ChanCore {
                             );
                     } else {
                         return self.toggle_post_nesting_with_cross_quotes(
-                            tabs, topo, id, &tab_kind, false,
+                            tabs,
+                            topo,
+                            id,
+                            &tab_kind,
+                            crate::model::session::NestingTarget::FocusedOrRoot,
                         );
                     }
                 }
@@ -1011,7 +1015,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            ChanCommand::ToggleSubNesting => {
+            ChanCommand::ToggleRootNesting => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     if matches!(
@@ -1023,7 +1027,11 @@ impl ChanCore {
                             .toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters);
                     } else {
                         return self.toggle_post_nesting_with_cross_quotes(
-                            tabs, topo, id, &tab_kind, true,
+                            tabs,
+                            topo,
+                            id,
+                            &tab_kind,
+                            crate::model::session::NestingTarget::Root,
                         );
                     }
                 }
@@ -1755,7 +1763,7 @@ impl ChanCore {
         topo: ChanTopology<'_>,
         tab_id: scry_core::TabId,
         tab_kind: &TabKind,
-        sub_only: bool,
+        target: crate::model::session::NestingTarget,
     ) -> PluginTask<Message> {
         use crate::model::api::RequestPriority;
 
@@ -1763,7 +1771,7 @@ impl ChanCore {
         let focus_site = self.resolve_path_site_id(tabs, topo, tab_id, &[]);
         let cross_requests = tabs
             .entry_or_default(tab_id, is_priv)
-            .toggle_post_nesting_resolved(tab_kind, sub_only);
+            .toggle_post_nesting_resolved(tab_kind, target);
 
         let mut tasks = Vec::new();
         for (b, t_opt, pk) in cross_requests {

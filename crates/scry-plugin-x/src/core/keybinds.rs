@@ -752,29 +752,15 @@ impl XCore {
                     _ => PluginOutcome::none(),
                 }
             }
-            SharedStreamAction::TogglePostNesting => {
-                let root_sid = state.tab(tab_id).and_then(|t| {
-                    let items = self.projected_items_for_tab(t);
-                    match items.get(t.stream.focused_idx)? {
-                        XStreamItem::Post { post, .. } => Some(post.status_id),
-                        _ => None,
-                    }
-                });
-                if let Some(sid) = root_sid {
-                    return self.update(
-                        ctx,
-                        state,
-                        XMessage::ExpandAllRepliesInline {
-                            tab_id,
-                            parent_path: XNestedPath::root(sid),
-                        },
-                    );
-                }
-                PluginOutcome::none()
-            }
-            SharedStreamAction::ToggleSubNesting => {
+            SharedStreamAction::TogglePostNesting | SharedStreamAction::ToggleRootNesting => {
+                // `c` (`TogglePostNesting`): toggle inline replies on the currently focused post
+                // (nested reply if focused, otherwise root post).
+                // `C` (`ToggleRootNesting` / `Shift+c`): always toggle inline replies on the root post.
+                let toggle_root = action == SharedStreamAction::ToggleRootNesting;
                 let target_path = state.tab(tab_id).and_then(|t| {
-                    if let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus {
+                    if !toggle_root
+                        && let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus
+                    {
                         return Some(path);
                     }
                     let items = self.projected_items_for_tab(t);

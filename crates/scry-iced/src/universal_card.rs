@@ -211,7 +211,9 @@ pub fn universal_card_action_button<'a, Message: Clone + 'a>(
     btn.boxed()
 }
 
-/// Renders a compact root-card selection checkbox (`☐` / `✓`) inside a [`UniversalCard`] header.
+/// Renders a compact, borderless root-card selection checkbox (`☐` / `✓`) inside a
+/// [`UniversalCard`] header with a fixed-width centered glyph slot so toggling between `☐` and `✓`
+/// never shifts sibling header items horizontally.
 pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
     is_selected: bool,
     font_scale: f32,
@@ -221,13 +223,24 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
     let sel_fg = crate::theme::contrast_text_on_color(&p, p.accent);
+    let glyph_size = (11.0 * scale).round();
+    let pad = (2.0 * scale).round();
+    let glyph_slot_w = (glyph_size + 2.0).ceil();
     button(
-        text(if is_selected { "✓" } else { "☐" })
-            .size((11.0 * scale).round())
-            .wrapping(iced::widget::text::Wrapping::None)
-            .color(if is_selected { sel_fg } else { p.text_muted }),
+        container(
+            text(if is_selected { "✓" } else { "☐" })
+                .size(glyph_size)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(if is_selected {
+                    sel_fg
+                } else {
+                    p.text_secondary
+                }),
+        )
+        .width(Length::Fixed(glyph_slot_w))
+        .center_x(Length::Fixed(glyph_slot_w)),
     )
-    .padding([1.0, (4.0 * scale).round()])
+    .padding([pad, pad])
     .style(move |_theme, status| {
         let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
         iced::widget::button::Style {
@@ -236,16 +249,16 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
             } else if is_hovered {
                 Some(p.bg_card_hover.into())
             } else {
-                Some(p.bg_input.into())
+                None
             },
-            text_color: if is_selected { sel_fg } else { p.text_muted },
+            text_color: if is_selected {
+                sel_fg
+            } else {
+                p.text_secondary
+            },
             border: iced::Border {
-                color: if is_selected || is_hovered {
-                    p.accent
-                } else {
-                    p.border_subtle
-                },
-                width: 1.0,
+                color: iced::Color::TRANSPARENT,
+                width: 0.0,
                 radius: 3.0.into(),
             },
             ..Default::default()

@@ -929,34 +929,12 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         if !self.for_screenshot
             && let Some(select_msg) = self.on_toggle_select
         {
-            let is_sel = self.is_selected;
-            let sel_btn = button(
-                text(if is_sel { "✓" } else { "☐" })
-                    .size((11.0 * scale).round())
-                    .wrapping(Wrapping::None)
-                    .color(if is_sel {
-                        contrast_text_on_color(&p, p.accent)
-                    } else {
-                        p.text_muted
-                    }),
-            )
-            .padding([1.0, (4.0 * scale).round()])
-            .style(move |_t, _s| button::Style {
-                background: if is_sel {
-                    Some(p.accent.into())
-                } else {
-                    None
-                },
-                border: iced::Border {
-                    color: p.accent,
-                    width: if is_sel { 1.0 } else { 0.0 },
-                    radius: 3.0.into(),
-                },
-                ..Default::default()
-            })
-            .on_press(select_msg)
-            .boxed();
-            card = card.push_header_item(sel_btn);
+            card = card.push_header_item(scry_iced::universal_card_selection_checkbox(
+                self.is_selected,
+                scale,
+                select_msg,
+                &p,
+            ));
         }
 
         for item in self.leading_header_items {

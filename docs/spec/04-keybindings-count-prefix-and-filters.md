@@ -109,7 +109,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 11 | `stream_jump_back` | Jump Backward in Stream | Tab | `Ctrl+o` |
 | 12 | `stream_jump_forward` | Jump Forward in Stream | Tab | `Ctrl+i` |
 | 13 | `toggle_post_nesting` | Toggle Inline Replies | Tab | `c` |
-| 14 | `toggle_sub_nesting` | Toggle Focused Sub-Replies | Tab | `C` |
+| 14 | `toggle_root_nesting` | Toggle Root Inline Replies | Tab | `C` |
 | 15 | `navigate_next_nested` | Next Inline Nested Reply | Tab | `J`, `Shift+ArrowDown` |
 | 16 | `navigate_prev_nested` | Previous Inline Nested Reply | Tab | `K`, `Shift+ArrowUp` |
 | 17 | `close_focused_nested_post` | Close Focused Nested Reply | Tab | `d` |

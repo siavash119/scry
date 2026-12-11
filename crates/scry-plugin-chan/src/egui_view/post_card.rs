@@ -15,6 +15,7 @@ use scry_egui::{
     AppPalette, CardSlotRects, UniversalCard, UniversalCardResponse, compute_egui_card_width,
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
     note_inner_response_consumption, show_nested_card_rail, universal_card_colored_pill,
+    universal_card_select_checkbox_toggled,
 };
 use scry_runtime::MediaStore;
 use egui::{CornerRadius, CursorIcon, PointerButton, RichText, Stroke, Ui};
@@ -1460,7 +1461,7 @@ fn render_post_header_left(
 
     if !for_screenshot
         && show_select_checkbox
-        && render_post_select_checkbox_toggled(ui, is_selected, (11.0 * scale).round(), 3, &p)
+        && universal_card_select_checkbox_toggled(ui, is_selected, (11.0 * scale).round(), 3, &p)
     {
         out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
             post_key,
@@ -1713,108 +1714,6 @@ fn render_post_header_left(
     {
         ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
     }
-}
-
-fn checkbox_drag_paint_slot_id() -> egui::Id {
-    egui::Id::unique("chan_egui_checkbox_drag_paint_target")
-}
-
-/// Renders a post selection checkbox (`☐` / `✓`) with expanded touch/mouse hit padding, crisp
-/// outline visibility, immediate mouse-down toggling, and click-and-drag paint selection across
-/// multiple posts. Returns `true` if `is_selected` should be toggled on this frame.
-pub(crate) fn render_post_select_checkbox_toggled(
-    ui: &mut Ui,
-    is_selected: bool,
-    font_size: f32,
-    corner_radius: u8,
-    palette: &AppPalette,
-) -> bool {
-    let p = *palette;
-    let chk_fg = if is_selected {
-        p.text_primary
-    } else {
-        p.text_secondary
-    };
-    let font_id = egui::FontId::proportional(font_size.max(8.0));
-    let (galley, fixed_text_size) = ui.fonts_mut(|f| {
-        let g_box = f.layout_no_wrap("☐".to_string(), font_id.clone(), chk_fg);
-        let g_chk = f.layout_no_wrap("✓".to_string(), font_id, chk_fg);
-        let max_sz = g_box.size().max(g_chk.size());
-        let active = if is_selected { g_chk } else { g_box };
-        (active, max_sz)
-    });
-    let pad = egui::vec2(3.0, 1.0);
-    let desired_size = (fixed_text_size + pad * 2.0).ceil();
-    let (chk_rect, resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
-    let hit_rect = chk_rect.expand2(egui::vec2(3.0, 3.0));
-
-    let ctx = ui.ctx();
-    let drag_slot = checkbox_drag_paint_slot_id();
-    let (primary_pressed, primary_down, pointer_pos) = ctx.input(|i| {
-        (
-            i.pointer.button_pressed(PointerButton::Primary),
-            i.pointer.button_down(PointerButton::Primary),
-            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
-        )
-    });
-    if !primary_down {
-        ctx.data_mut(|d| d.remove_temp::<bool>(drag_slot));
-    }
-
-    let pointer_in_hit = resp.hovered()
-        || (ui.is_rect_visible(chk_rect) && pointer_pos.is_some_and(|pt| hit_rect.contains(pt)));
-    let mut toggled = false;
-
-    if pointer_in_hit {
-        ctx.set_cursor_icon(CursorIcon::PointingHand);
-        if primary_pressed {
-            let target_selected = !is_selected;
-            ctx.data_mut(|d| d.insert_temp(drag_slot, target_selected));
-            mark_card_pointer_consumed(ctx);
-            toggled = true;
-        } else if primary_down
-            && let Some(target_selected) = ctx.data(|d| d.get_temp::<bool>(drag_slot))
-        {
-            mark_card_pointer_consumed(ctx);
-            if is_selected != target_selected {
-                toggled = true;
-            }
-        } else if ctx.input(|i| {
-            i.pointer.button_released(PointerButton::Primary)
-                || i.pointer.button_pressed(PointerButton::Secondary)
-                || i.pointer.button_released(PointerButton::Secondary)
-        }) {
-            mark_card_pointer_consumed(ctx);
-        }
-    }
-    if resp.secondary_clicked() {
-        mark_card_pointer_consumed(ctx);
-    }
-
-    if ui.is_rect_visible(chk_rect) {
-        let fill = if is_selected {
-            p.accent
-        } else if pointer_in_hit {
-            p.bg_card_hover
-        } else {
-            p.bg_input
-        };
-        let stroke = if is_selected || pointer_in_hit {
-            Stroke::new(1.0, p.accent)
-        } else {
-            Stroke::new(1.0, p.border_subtle)
-        };
-        ui.painter().rect(
-            chk_rect,
-            CornerRadius::same(corner_radius),
-            fill,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
-        let text_pos = chk_rect.center() - galley.size() * 0.5;
-        ui.painter().galley(text_pos, galley, chk_fg);
-    }
-    toggled
 }
 
 pub(crate) fn render_scaled_status_pill(

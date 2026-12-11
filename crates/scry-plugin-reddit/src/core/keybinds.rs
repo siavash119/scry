@@ -722,61 +722,20 @@ impl RedditCore {
                 return PluginOutcome::none()
                     .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id });
             }
-            SharedStreamAction::TogglePostNesting => {
-                // `c`: on OP (0) toggle collapse of all top-level comments;
-                // on any comment (top-level or nested) toggle its top-level (`depth == 0`) ancestor.
+            SharedStreamAction::TogglePostNesting | SharedStreamAction::ToggleRootNesting => {
+                // `c` (`TogglePostNesting`): on OP (0) toggle collapse of all top-level comments;
+                // on any comment toggle that currently focused comment.
+                // `C` (`ToggleRootNesting` / `Shift+c`): on OP (0) toggle collapse of all top-level
+                // comments; on any comment always toggle its top-level (`depth == 0`) root comment.
+                let toggle_root = action == SharedStreamAction::ToggleRootNesting;
                 let action_target = state.tab(tab_id).and_then(|sess| {
                     sess.thread.as_ref()?;
                     let idx = sess.stream.focused_idx;
                     if idx == 0 {
                         Some(None)
-                    } else {
+                    } else if toggle_root {
                         sess.find_top_level_ancestor_comment_id(&self.settings, idx as u64)
                             .map(Some)
-                    }
-                });
-                match action_target {
-                    Some(None) => {
-                        if let Some(sess) = state.tab_mut(tab_id)
-                            && let Some(collapsed_all) = sess.toggle_all_top_level_comments()
-                        {
-                            sess.stream.focused_idx = 0;
-                            out.scroll_intents.push(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: 0,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: if collapsed_all {
-                                        ScrollAlignMode::CollapsedCard
-                                    } else {
-                                        ScrollAlignMode::ExpandedCard
-                                    },
-                                },
-                            });
-                        }
-                    }
-                    Some(Some(top_cid)) => {
-                        return self.update(
-                            ctx,
-                            state,
-                            RedditMessage::ToggleCollapseComment {
-                                tab_id,
-                                comment_id: top_cid,
-                            },
-                        );
-                    }
-                    None => {}
-                }
-            }
-            SharedStreamAction::ToggleSubNesting => {
-                // `C`: on OP (0) toggle all top-level comments; on a comment toggle that comment.
-                let action_target = state.tab(tab_id).and_then(|sess| {
-                    sess.thread.as_ref()?;
-                    let idx = sess.stream.focused_idx;
-                    if idx == 0 {
-                        Some(None)
                     } else {
                         let cards =
                             sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);

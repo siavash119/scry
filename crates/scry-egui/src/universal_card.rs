@@ -344,9 +344,10 @@ fn checkbox_drag_paint_slot_id() -> Id {
     Id::unique("scry_egui_checkbox_drag_paint_target")
 }
 
-/// Renders a root-card selection checkbox (`☐` / `✓`) with expanded touch/mouse hit padding,
-/// crisp outline visibility, immediate mouse-down toggling, and click-and-drag paint selection
-/// across multiple cards. Returns `true` if `is_selected` should be toggled on this frame.
+/// Renders a borderless root-card selection checkbox (`☐` / `✓`) with expanded touch/mouse hit
+/// padding, hover/selected background fill, immediate mouse-down toggling, and click-and-drag
+/// paint selection across multiple cards. Returns `true` if `is_selected` should be toggled on
+/// this frame.
 pub fn universal_card_select_checkbox_toggled(
     ui: &mut Ui,
     is_selected: bool,
@@ -368,7 +369,7 @@ pub fn universal_card_select_checkbox_toggled(
         let active = if is_selected { g_chk } else { g_box };
         (active, max_sz)
     });
-    let pad = egui::vec2(3.0, 1.0);
+    let pad = egui::vec2(2.0, 2.0);
     let desired_size = (fixed_text_size + pad * 2.0).ceil();
     let (chk_rect, resp) = ui.allocate_exact_size(desired_size, Sense::click());
     let hit_rect = chk_rect.expand2(egui::vec2(3.0, 3.0));
@@ -422,20 +423,15 @@ pub fn universal_card_select_checkbox_toggled(
         } else if pointer_in_hit {
             p.bg_card_hover
         } else {
-            p.bg_input
+            egui::Color32::TRANSPARENT
         };
-        let stroke = if is_selected || pointer_in_hit {
-            Stroke::new(1.0, p.accent)
-        } else {
-            Stroke::new(1.0, p.border_subtle)
-        };
-        ui.painter().rect(
-            chk_rect,
-            CornerRadius::same(corner_radius),
-            fill,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
+        if fill != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(
+                chk_rect,
+                CornerRadius::same(corner_radius),
+                fill,
+            );
+        }
         let text_pos = chk_rect.center() - galley.size() * 0.5;
         ui.painter().galley(text_pos, galley, chk_fg);
     }
