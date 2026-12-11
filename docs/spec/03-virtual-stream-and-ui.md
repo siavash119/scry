@@ -141,7 +141,7 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 
 ## 9. Theming & Typography
 
-- **Built-in Theme Presets (`ThemePreset`):** 8 built-in presets (`"dark"` default, `"light"`, `"yotsuba"`, `"yotsuba_b"`, `"tomorrow"`, `"photon"`, `"catppuccin_mocha"`, `"lights_out"`), plus `"custom"` (resolved from `custom_colors`). No view may hardcode colors.
+- **Built-in Theme Presets (`ThemePreset`):** 10 built-in presets (`"dark"` default, `"light"`, `"catppuccin_mocha"`, `"tokyo_night"`, `"arc_dark"`, `"lights_out"`, `"yotsuba_b"`, `"yotsuba"`, `"tomorrow"`, `"photon"`), plus `"custom"` (resolved from `custom_colors`). No view may hardcode colors.
 - **19 Color Tokens (`AppPalette` / `CustomColors`):**
 
 | Token Name | Dark (`"dark"`) | Light (`"light"`) | Semantic Usage |
