@@ -47,6 +47,7 @@ pub enum DomainNamedKey {
     PageDown,
     Home,
     End,
+    F1,
     F2,
     Other,
 }
@@ -131,6 +132,7 @@ pub enum DomainKeyCode {
     PageDown,
     Home,
     End,
+    F1,
     F2,
     Other,
 }
@@ -278,7 +280,7 @@ impl KeybindChord {
         let mut chars = key_trim.chars();
         if let Some(ch) = chars.next()
             && chars.next().is_none()
-            && (ch.is_ascii_uppercase() || matches!(ch, '}' | '{' | '<' | '>'))
+            && (ch.is_ascii_uppercase() || matches!(ch, '}' | '{' | '<' | '>' | '?'))
             && !shift
         {
             shift = true;
@@ -300,7 +302,7 @@ impl KeybindChord {
             "backspace" | "bs" => "backspace",
             "del" | "delete" => "delete",
             "tab" => "tab",
-            "slash" => "/",
+            "/" | "?" | "slash" => "/",
             "," | "<" | "comma" => ",",
             "." | ">" | "period" => ".",
             "minus" => "-",
@@ -451,6 +453,9 @@ impl KeybindChord {
             }
             if self.key == "." {
                 return ">".to_string();
+            }
+            if self.key == "/" {
+                return "?".to_string();
             }
             if self.key.len() == 1
                 && self.key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -1336,6 +1341,14 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
                     alt,
                 });
             }
+            if c == "?" {
+                candidates.push(KeybindChord {
+                    key: "/".to_string(),
+                    ctrl,
+                    shift: true,
+                    alt,
+                });
+            }
         }
         DomainKey::Named(DomainNamedKey::Escape) => {
             candidates.push(KeybindChord {
@@ -1449,6 +1462,14 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
                 alt,
             });
         }
+        DomainKey::Named(DomainNamedKey::F1) => {
+            candidates.push(KeybindChord {
+                key: "f1".to_string(),
+                ctrl,
+                shift,
+                alt,
+            });
+        }
         DomainKey::Named(DomainNamedKey::F2) => {
             candidates.push(KeybindChord {
                 key: "f2".to_string(),
@@ -1522,6 +1543,7 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
         DomainKeyCode::PageDown => Some("pagedown"),
         DomainKeyCode::Home => Some("home"),
         DomainKeyCode::End => Some("end"),
+        DomainKeyCode::F1 => Some("f1"),
         DomainKeyCode::F2 => Some("f2"),
         DomainKeyCode::Delete => Some("delete"),
         _ => None,
@@ -1695,6 +1717,7 @@ pub enum ShellCommand {
     OpenSettings,
     OpenArchive,
     OpenQuickSwitcher,
+    ToggleKeybindHelp,
     ToggleBookmark,
     NextUnreadTab,
     CloseOverlay,
@@ -1741,6 +1764,7 @@ impl ShellCommand {
         Self::OpenSettings,
         Self::OpenArchive,
         Self::OpenQuickSwitcher,
+        Self::ToggleKeybindHelp,
         Self::ToggleBookmark,
         Self::NextUnreadTab,
         Self::CloseOverlay,
@@ -1787,6 +1811,7 @@ impl ShellCommand {
             Self::OpenSettings => "open_settings",
             Self::OpenArchive => "open_archive",
             Self::OpenQuickSwitcher => "open_quick_switcher",
+            Self::ToggleKeybindHelp => "toggle_keybind_help",
             Self::ToggleBookmark => "toggle_bookmark",
             Self::NextUnreadTab => "next_unread_tab",
             Self::CloseOverlay => "close_overlay",
@@ -1834,6 +1859,7 @@ impl ShellCommand {
             Self::OpenSettings => "Open Settings",
             Self::OpenArchive => "Open Archive Explorer",
             Self::OpenQuickSwitcher => "Open Quick Switcher",
+            Self::ToggleKeybindHelp => "Toggle Keybind Cheat Sheet",
             Self::ToggleBookmark => "Bookmark / Unbookmark Active Tab",
             Self::NextUnreadTab => "Jump to Next Unread / Highlighted Tab",
             Self::CloseOverlay => "Close Overlay / Cancel",
@@ -1883,6 +1909,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::OpenSettings
         | ShellCommand::OpenArchive
         | ShellCommand::OpenQuickSwitcher
+        | ShellCommand::ToggleKeybindHelp
         | ShellCommand::ToggleBookmark
         | ShellCommand::NextUnreadTab
         | ShellCommand::CloseOverlay => "Search & Appearance",
@@ -2031,6 +2058,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "open_quick_switcher".to_string(),
         vec!["Ctrl+Shift+k".to_string()],
+    );
+    m.insert(
+        "toggle_keybind_help".to_string(),
+        vec!["F1".to_string(), "?".to_string()],
     );
     m.insert(
         "toggle_bookmark".to_string(),
@@ -2866,6 +2897,7 @@ impl KeybindAction for ShellCommand {
             "open_settings" => Some(Self::OpenSettings),
             "open_archive" => Some(Self::OpenArchive),
             "open_quick_switcher" => Some(Self::OpenQuickSwitcher),
+            "toggle_keybind_help" => Some(Self::ToggleKeybindHelp),
             "toggle_bookmark" => Some(Self::ToggleBookmark),
             "next_unread_tab" => Some(Self::NextUnreadTab),
             "close_overlay" => Some(Self::CloseOverlay),
@@ -2882,6 +2914,14 @@ impl KeybindAction for ShellCommand {
     }
 
     fn is_blocked_while_input_focused(&self, candidate: &KeybindChord) -> bool {
+        if matches!(self, Self::ToggleKeybindHelp)
+            && !candidate.ctrl
+            && !candidate.alt
+            && !candidate.shift
+            && candidate.key == "f1"
+        {
+            return false;
+        }
         if is_editing_chord_blocked_in_input(candidate) {
             return true;
         }
@@ -3264,5 +3304,41 @@ mod tests {
             command: false,
         });
         assert!(gt_code_only.contains(&gt));
+    }
+
+    #[test]
+    fn f1_and_question_mark_toggle_keybind_help_and_input_focus_rules() {
+        let qm = KeybindChord::parse("?").expect("? parses");
+        assert_eq!(qm.key, "/");
+        assert!(qm.shift);
+        assert_eq!(qm.format_display(), "?");
+
+        let f1 = KeybindChord::parse("F1").expect("F1 parses");
+        assert_eq!(f1.key, "f1");
+        assert_eq!(f1.format_display(), "F1");
+
+        let compiled = CompiledKeybinds::<ShellCommand>::default();
+        let mut seq_state = KeySequenceState::default();
+        let f1_input = KeyPressInput::named(DomainNamedKey::F1, DomainKeyCode::F1);
+        let qm_input = KeyPressInput::char("?", DomainKeyCode::Slash).with_shift();
+
+        // Both F1 and ? trigger ToggleKeybindHelp when no input is focused
+        assert_eq!(
+            compiled.match_input(&f1_input, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::ToggleKeybindHelp)
+        );
+        assert_eq!(
+            compiled.match_input(&qm_input, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::ToggleKeybindHelp)
+        );
+        // When an input IS focused, F1 still works while ? is blocked so users can type '?'
+        assert_eq!(
+            compiled.match_input(&f1_input, true, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::ToggleKeybindHelp)
+        );
+        assert_eq!(
+            compiled.match_input(&qm_input, true, &mut seq_state),
+            SequenceMatchOutcome::None
+        );
     }
 }

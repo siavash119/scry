@@ -210,6 +210,7 @@ pub struct BrowserShell {
     pub(crate) pending_focus_archive_search: bool,
     pub(crate) pending_focus_unified_feed_filter: Option<TabId>,
     pub(crate) pending_focus_quick_switcher: Option<RuntimeWindowId>,
+    pub(crate) pending_focus_keybind_help: Option<RuntimeWindowId>,
     pub(crate) pending_focus_cycle: Option<FocusCycleIntent>,
     pub(crate) pending_plugin_focus: Vec<(String, FocusTarget)>,
     pub(crate) pending_purged_private_keys: HashSet<MediaKey>,
@@ -270,6 +271,86 @@ impl BrowserShell {
                 Ok(())
             }
             Ok(RuntimeCliOutcome::SubcommandExecuted) => Ok(()),
+            Ok(RuntimeCliOutcome::KeybindsExportPng {
+                profile,
+                output_path,
+                width,
+                plugin_filter,
+                show_all_plugins,
+                theme_override,
+            }) => {
+                use crate::theme::CustomColorsExt as _;
+                let settings = scry_runtime::SettingsController::load(*profile);
+                let summaries = router.as_ref().settings_summaries(
+                    settings.shell_settings(),
+                    settings.profile().is_standalone,
+                );
+                let sources: Vec<scry_runtime::KeybindCheatSheetPluginSource> = summaries
+                    .into_iter()
+                    .map(|s| scry_runtime::KeybindCheatSheetPluginSource {
+                        plugin_id: s.plugin_id,
+                        plugin_label: s.short_name,
+                        enabled: s.enabled || settings.profile().is_standalone,
+                        keybind_specs: s.keybind_specs,
+                    })
+                    .collect();
+                let (groups, _, _) = scry_runtime::build_keybind_cheat_sheet_groups(
+                    settings.shell_settings(),
+                    &sources,
+                    plugin_filter.as_deref(),
+                    show_all_plugins,
+                    "",
+                );
+                let palette = if let Some(ref raw_theme) = theme_override {
+                    let norm = raw_theme.replace('-', "_");
+                    let preset = scry_core::ThemePreset::ALL
+                        .iter()
+                        .copied()
+                        .find(|t| {
+                            t.id().eq_ignore_ascii_case(&norm)
+                                || t.label().eq_ignore_ascii_case(raw_theme)
+                        })
+                        .unwrap_or(scry_core::ThemePreset::Dark);
+                    scry_core::resolve_theme_colors(preset.id(), None).to_palette()
+                } else {
+                    let sh = settings.shell_settings();
+                    scry_core::resolve_theme_colors(&sh.theme, sh.custom_colors.as_ref())
+                        .to_palette()
+                };
+                let subtitle = match (&plugin_filter, show_all_plugins) {
+                    (Some(pid), false) => format!("Shell + Stream + {pid} — Effective Keybindings"),
+                    _ => "All Plugins — Effective Keybindings".to_string(),
+                };
+                match crate::keybind_help::render_keybind_cheat_sheet_png(
+                    "scry — Keyboard Shortcuts",
+                    &subtitle,
+                    &groups,
+                    width,
+                    palette,
+                )
+                .and_then(|rendered| {
+                    scry_runtime::verified_io::write_atomic_0600(
+                        &output_path,
+                        &rendered.png_bytes,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok((rendered.width, rendered.height))
+                }) {
+                    Ok((w, h)) => {
+                        println!(
+                            "Saved keybind cheat sheet PNG to {} ({}x{})",
+                            output_path.display(),
+                            w,
+                            h
+                        );
+                        Ok(())
+                    }
+                    Err(err) => {
+                        eprintln!("Error: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             Ok(RuntimeCliOutcome::GuiLaunch {
                 profile,
                 request: ext_req,
@@ -478,6 +559,7 @@ impl BrowserShell {
             pending_focus_archive_search: false,
             pending_focus_unified_feed_filter: None,
             pending_focus_quick_switcher: None,
+            pending_focus_keybind_help: None,
             pending_focus_cycle: None,
             pending_plugin_focus: Vec::new(),
             pending_purged_private_keys: HashSet::new(),

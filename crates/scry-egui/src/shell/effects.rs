@@ -227,6 +227,9 @@ impl BrowserShell {
                 ShellFocusRequest::QuickSwitcherInput(wid) => {
                     self.pending_focus_quick_switcher = Some(wid);
                 }
+                ShellFocusRequest::KeybindHelpInput(wid) => {
+                    self.pending_focus_keybind_help = Some(wid);
+                }
                 ShellFocusRequest::SidebarUrlInput(_)
                 | ShellFocusRequest::BottomSearchInput(_)
                 | ShellFocusRequest::TabRenameInput(_) => {}
@@ -242,6 +245,54 @@ impl BrowserShell {
                 forget_private_media_keys(ctx, &all_evicted);
             }
             self.pending_purged_private_keys.extend(all_evicted);
+        }
+
+        if let Some(rwid) = fx.export_keybind_cheat_sheet_png {
+            let groups = self.core.keybind_help().groups.clone();
+            let subtitle = match (
+                &self.core.keybind_help().active_plugin_label,
+                self.core.keybind_help().show_all_plugins,
+            ) {
+                (_, true) => "All Plugins — Live Effective Keybindings".to_string(),
+                (Some(lbl), false) => {
+                    format!("Shell + Stream + {lbl} — Live Effective Keybindings")
+                }
+                (None, false) => "Shell + Stream — Live Effective Keybindings".to_string(),
+            };
+            let out_path = self
+                .core
+                .settings()
+                .profile()
+                .data_dir
+                .join("screenshots")
+                .join("scry-keybinds.png");
+            let palette = self.global_palette();
+            let tx = self.async_tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                let res = crate::keybind_help::render_keybind_cheat_sheet_png(
+                    "scry — Keyboard Shortcuts",
+                    &subtitle,
+                    &groups,
+                    1480,
+                    palette,
+                )
+                .and_then(|rendered| {
+                    scry_runtime::verified_io::write_atomic_0600(&out_path, &rendered.png_bytes)
+                        .map_err(|e| e.to_string())?;
+                    Ok(out_path)
+                });
+                let _ = tx.send(AsyncShellEvent::ShellAction(Box::new(
+                    ShellAction::KeybindHelp {
+                        window_id: Some(rwid),
+                        action: scry_runtime::KeybindCheatSheetAction::ExportPngCompleted(res),
+                    },
+                )));
+                if let Ok(guard) = repaint.lock() {
+                    guard.request_all();
+                }
+            });
+            self.task_aborts.push(handle.abort_handle());
         }
 
         if fx.clear_private_clipboard {

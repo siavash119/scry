@@ -205,6 +205,7 @@ pub fn key_press_input_from_iced(
             Named::PageDown => DomainNamedKey::PageDown,
             Named::Home => DomainNamedKey::Home,
             Named::End => DomainNamedKey::End,
+            Named::F1 => DomainNamedKey::F1,
             Named::F2 => DomainNamedKey::F2,
             _ => DomainNamedKey::Other,
         }),
@@ -281,6 +282,7 @@ pub fn key_press_input_from_iced(
         Code::PageDown => DomainKeyCode::PageDown,
         Code::Home => DomainKeyCode::Home,
         Code::End => DomainKeyCode::End,
+        Code::F1 => DomainKeyCode::F1,
         Code::F2 => DomainKeyCode::F2,
         _ => DomainKeyCode::Other,
     };

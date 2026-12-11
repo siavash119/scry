@@ -41,6 +41,7 @@ use crate::workspace::{RuntimeWindowId, ShellWorkspace};
 mod archive_explorer;
 mod commands;
 mod dockable_panels;
+mod keybind_help;
 mod media_lightbox;
 mod outcomes;
 mod quick_switcher;
@@ -52,6 +53,11 @@ mod workspace;
 pub use archive_explorer::{
     ArchiveExplorerAction, ArchiveExplorerState, ArchivePluginEntry, PendingArchiveDelete,
     archive_entry_display_title, format_archive_entry_metadata, format_archive_entry_scope,
+};
+pub use keybind_help::{
+    KeybindCheatSheetAction, KeybindCheatSheetEntry, KeybindCheatSheetGroup,
+    KeybindCheatSheetPluginSource, KeybindCheatSheetSectionKind, KeybindCheatSheetState,
+    balance_keybind_groups_into_columns, build_keybind_cheat_sheet_groups,
 };
 pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
 pub use media_lightbox::{
@@ -175,6 +181,7 @@ pub enum ShellFocusRequest {
     SidebarUrlInput(RuntimeWindowId),
     BottomSearchInput(RuntimeWindowId),
     QuickSwitcherInput(RuntimeWindowId),
+    KeybindHelpInput(RuntimeWindowId),
     SettingsSearchInput {
         is_window: bool,
     },
@@ -271,6 +278,7 @@ pub struct HostEffects {
     pub launched_external_urls: Vec<String>,
     pub session_saved: bool,
     pub key_consumed: bool,
+    pub export_keybind_cheat_sheet_png: Option<RuntimeWindowId>,
 }
 
 impl HostEffects {
@@ -325,6 +333,9 @@ impl HostEffects {
         if other.key_consumed {
             self.key_consumed = true;
         }
+        if other.export_keybind_cheat_sheet_png.is_some() {
+            self.export_keybind_cheat_sheet_png = other.export_keybind_cheat_sheet_png;
+        }
     }
 }
 
@@ -337,13 +348,16 @@ pub enum ActiveModal {
     None,
     QuickSwitcher(RuntimeWindowId),
     MediaLightbox(RuntimeWindowId),
+    KeybindHelp(RuntimeWindowId),
 }
 
 impl ActiveModal {
     pub fn window_id(self) -> Option<RuntimeWindowId> {
         match self {
             Self::None => None,
-            Self::QuickSwitcher(wid) | Self::MediaLightbox(wid) => Some(wid),
+            Self::QuickSwitcher(wid)
+            | Self::MediaLightbox(wid)
+            | Self::KeybindHelp(wid) => Some(wid),
         }
     }
 
@@ -564,6 +578,10 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         action: QuickSwitcherAction,
     },
+    KeybindHelp {
+        window_id: Option<RuntimeWindowId>,
+        action: KeybindCheatSheetAction,
+    },
     QuickSwitcherArchivesLoaded {
         request_gen: u64,
         entries: Vec<crate::agent_bridge::AgentArchiveEntry>,
@@ -769,6 +787,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     bookmarks: scry_core::BookmarkStore,
     visit_history: scry_core::VisitHistoryStore,
     quick_switcher: QuickSwitcherState,
+    keybind_help: KeybindCheatSheetState,
     media_lightbox: MediaLightboxState,
     active_modal: ActiveModal,
     next_saved_media_export_id: u64,
@@ -905,6 +924,7 @@ where
             bookmarks,
             visit_history,
             quick_switcher: QuickSwitcherState::default(),
+            keybind_help: KeybindCheatSheetState::default(),
             media_lightbox: MediaLightboxState::default(),
             active_modal: ActiveModal::None,
             next_saved_media_export_id: 0,
@@ -1035,6 +1055,7 @@ where
             ActiveModal::None => HostEffects::none(),
             ActiveModal::QuickSwitcher(_) => self.close_quick_switcher_internal(),
             ActiveModal::MediaLightbox(_) => self.close_media_lightbox_internal(),
+            ActiveModal::KeybindHelp(_) => self.close_keybind_help_internal(),
         }
     }
 
@@ -1571,6 +1592,9 @@ where
             }
             ShellAction::QuickSwitcher { window_id, action } => {
                 self.handle_quick_switcher_action(window_id, action)
+            }
+            ShellAction::KeybindHelp { window_id, action } => {
+                self.handle_keybind_help_action(window_id, action)
             }
             ShellAction::QuickSwitcherArchivesLoaded {
                 request_gen,

@@ -42,6 +42,16 @@ pub enum GalleryLayoutMode {
     Fixed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogNavigationMode {
+    /// Default sequential catalog navigation (`j` next thread, `k` previous thread).
+    #[default]
+    Linear,
+    /// 2D Vim grid navigation (`h` left, `j` down one row, `k` up one row, `l` right).
+    VimGrid,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AppSettingsWire", into = "AppSettingsWire")]
 pub struct AppSettings {
@@ -61,6 +71,7 @@ pub struct AppSettings {
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
     pub gallery_layout_mode: GalleryLayoutMode,
+    pub catalog_navigation_mode: CatalogNavigationMode,
     pub post_filters: HashMap<String, String>,
     pub default_post_name: String,
     pub deletion_password: String,
@@ -113,6 +124,8 @@ struct AppSettingsWire {
     post_card_max_width: f32,
     #[serde(default)]
     gallery_layout_mode: GalleryLayoutMode,
+    #[serde(default)]
+    catalog_navigation_mode: CatalogNavigationMode,
     #[serde(default)]
     post_filters: HashMap<String, String>,
     #[serde(default)]
@@ -171,6 +184,7 @@ impl From<AppSettings> for AppSettingsWire {
             post_card_width_mode: s.post_card_width_mode,
             post_card_max_width: s.post_card_max_width,
             gallery_layout_mode: s.gallery_layout_mode,
+            catalog_navigation_mode: s.catalog_navigation_mode,
             post_filters: s.post_filters,
             default_post_name: s.default_post_name,
             deletion_password: s.deletion_password,
@@ -295,6 +309,7 @@ impl From<AppSettingsWire> for AppSettings {
             post_card_width_mode: w.post_card_width_mode,
             post_card_max_width: w.post_card_max_width,
             gallery_layout_mode: w.gallery_layout_mode,
+            catalog_navigation_mode: w.catalog_navigation_mode,
             post_filters: w.post_filters,
             default_post_name: w.default_post_name,
             deletion_password: w.deletion_password,
@@ -422,6 +437,7 @@ impl Default for AppSettings {
             post_card_width_mode: PostCardWidthMode::Tight,
             post_card_max_width: DEFAULT_POST_CARD_MAX_WIDTH,
             gallery_layout_mode: GalleryLayoutMode::Tight,
+            catalog_navigation_mode: CatalogNavigationMode::Linear,
             post_filters: HashMap::new(),
             default_post_name: String::new(),
             deletion_password: generate_default_password(),
@@ -1965,6 +1981,10 @@ impl ChanSettingsState {
                 settings.gallery_layout_mode = mode;
                 SettingsApplyOutcome::none()
             }
+            SettingsMessage::CatalogNavigationModeSelected(mode) => {
+                settings.catalog_navigation_mode = mode;
+                SettingsApplyOutcome::none()
+            }
             SettingsMessage::FilterCategorySelected(category) => {
                 self.active_filter_category = category;
                 self.filter_draft_error = None;
@@ -2629,6 +2649,7 @@ pub enum SettingsMessage {
     ResetNumeric(SettingsNumericField),
     PostCardWidthModeSelected(PostCardWidthMode),
     GalleryLayoutModeSelected(GalleryLayoutMode),
+    CatalogNavigationModeSelected(CatalogNavigationMode),
     FilterCategorySelected(String),
     FilterDraftActionSelected(crate::model::filter::FilterAction),
     FilterDraftPatternChanged(String),
@@ -3455,6 +3476,35 @@ fn build_general_section_spec(
                 reset: Some(SettingsButtonSpec::reset_chip_if(
                     settings.gallery_layout_mode != GalleryLayoutMode::Tight,
                     SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
+                )),
+            },
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Catalog Grid Navigation".to_string()),
+                description: Some(
+                    "Linear steps sequentially through catalog threads; Vim Grid navigates in 2D across rows and columns.".to_string(),
+                ),
+                options: vec![
+                    SettingsChoiceOption::new(
+                        "catalog_nav_linear",
+                        "Linear",
+                        settings.catalog_navigation_mode == CatalogNavigationMode::Linear,
+                        SettingsMessage::CatalogNavigationModeSelected(
+                            CatalogNavigationMode::Linear,
+                        ),
+                    ),
+                    SettingsChoiceOption::new(
+                        "catalog_nav_vim_grid",
+                        "Vim Grid",
+                        settings.catalog_navigation_mode == CatalogNavigationMode::VimGrid,
+                        SettingsMessage::CatalogNavigationModeSelected(
+                            CatalogNavigationMode::VimGrid,
+                        ),
+                    ),
+                ],
+                trailing_badges: Vec::new(),
+                reset: Some(SettingsButtonSpec::reset_chip_if(
+                    settings.catalog_navigation_mode != CatalogNavigationMode::Linear,
+                    SettingsMessage::CatalogNavigationModeSelected(CatalogNavigationMode::Linear),
                 )),
             },
             numeric_stepper_control(

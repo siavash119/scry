@@ -96,6 +96,10 @@ _Avoid_: BrowsingLog, UrlCache
 A keyboard-driven fuzzy search overlay for jumping across open tabs in all windows, `Bookmark`s, `VisitHistory`, `ThreadArchive`s, and shell commands without altering the direct address bar.
 _Avoid_: CommandModal, OmniDropdown, FuzzyBar
 
+**KeybindCheatSheet**:
+A live, read-only, searchable multi-column keyboard shortcut reference overlay (`F1` / `?`) reflecting effective user-customized bindings for the active window/plugin context (with an all-plugins toggle, Settings jump, and offscreen PNG export).
+_Avoid_: ShortcutPopup, HelpDialog, KeyMapModal
+
 ### Routing & Plugins
 
 **ViewRouter**:

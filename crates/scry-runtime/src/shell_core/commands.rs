@@ -34,6 +34,9 @@ where
             ShellCommand::OpenQuickSwitcher => {
                 return self.open_quick_switcher_internal(current_window);
             }
+            ShellCommand::ToggleKeybindHelp => {
+                return self.toggle_keybind_help_internal(current_window);
+            }
             ShellCommand::ToggleBookmark => {
                 return self.toggle_bookmark_active_tab_internal(current_window);
             }
@@ -900,6 +903,26 @@ where
                 }
                 // Always return Some(fx) for the modal's owning window so typed text reaches the
                 // focused QuickSwitcher TextEdit without leaking to plugins.
+                Some(fx)
+            }
+            ActiveModal::KeybindHelp(kwid) if eff_wid == Some(kwid) => {
+                let mut fx = HostEffects::none();
+                let is_escape = matches!(&input.key, DomainKey::Named(DomainNamedKey::Escape));
+                let is_rebound_toggle = !is_escape && {
+                    let mut scratch_seq = scry_core::KeySequenceState::default();
+                    matches!(
+                        self.settings
+                            .compiled_keybinds()
+                            .match_input(input, true, &mut scratch_seq),
+                        scry_core::SequenceMatchOutcome::Matched(ShellCommand::ToggleKeybindHelp)
+                    )
+                };
+                if is_escape || is_rebound_toggle {
+                    fx.merge(self.close_keybind_help_internal());
+                    fx.key_consumed = true;
+                }
+                // Always return Some(fx) for the modal's owning window so typed filter text
+                // reaches the focused search input without leaking to plugins.
                 Some(fx)
             }
             // Key pressed in a different window: do not hijack non-modal windows.

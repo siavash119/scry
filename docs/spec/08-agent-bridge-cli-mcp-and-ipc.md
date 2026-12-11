@@ -13,6 +13,7 @@ Every `AgentBridge` CLI subcommand executes headlessly (no GUI required) and sup
 | `save-media <URL>` | `[--out-dir <DIR>] [--json]` | Download/copy media from the target URL or post into `<saved_media_dir>` or `--out-dir`. |
 | `tabs` | `[--json]` | Query the running GUI instance over local IPC for the live tab list and active tab. |
 | `open <URL...>` | `[--container <TITLE>] [--background] [--json]` | Forward URL(s) to the running GUI instance over local IPC (optionally grouped under a container tab). |
+| `keybinds` | `[--png [PATH]] [-o <PATH>] [--all] [--plugin <ID>] [--width <PX>] [--theme <PRESET>]` | Print effective keybindings as text, or render a multi-column `KeybindCheatSheet` PNG offscreen. |
 | `mcp` | *(none)* | Launch the stdio MCP JSON-RPC 2.0 server (Section 2). |
 
 ---

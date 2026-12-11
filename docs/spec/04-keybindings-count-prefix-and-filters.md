@@ -12,7 +12,7 @@ A keybind sequence is a whitespace-separated list of chords (typically 1 chord, 
 When a key press arrives, the runtime resolves it strictly in this order (first match wins):
 
 1. **Stage 1 — Active Modal / Overlay Interception:**
-   - If `QuickSwitcher`, `MediaLightbox`, or a Keybind Capture Row is open, it consumes keys first (`Escape` always dismisses).
+   - If `QuickSwitcher`, `KeybindCheatSheet`, `MediaLightbox`, or a Keybind Capture Row is open, it consumes keys first (`Escape` always dismisses; `KeybindCheatSheet` also closes on its bound `toggle_keybind_help` chord when allowed while input-focused, such as `F1`).
 2. **Stage 2 — Active `DockablePanel` Scope (`PanelKeybind` / `AnyPanel`):**
    - If a dockable panel is open and focused (or the binding is marked `allow_while_input_focused = true`), check panel-scoped bindings (e.g., `submit_composer` `Ctrl+Enter`/`Ctrl+s`, `paste_composer_clipboard` `Alt+v`, `attach_composer_file` `Alt+a`, `toggle_scratchpad` `Alt+n`).
 3. **Stage 3 — `CountPrefix` Digit Accumulation (when no text input is focused):**
@@ -41,7 +41,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 3. All 42 `ShellCommand` Actions
+## 3. All 43 `ShellCommand` Actions
 
 | # | Action ID | Label | Category | Default Sequences |
 |---|---|---|---|---|
@@ -84,9 +84,10 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 | 37 | `open_settings` | Open Settings | Search & Appearance | `Ctrl+,` |
 | 38 | `open_archive` | Open Archive Explorer | Search & Appearance | `Ctrl+Shift+a` |
 | 39 | `open_quick_switcher` | Open Quick Switcher | Search & Appearance | `Ctrl+Shift+k` |
-| 40 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
-| 41 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
-| 42 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
+| 40 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
+| 41 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
+| 42 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
+| 43 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
 
 ---
 

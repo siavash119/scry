@@ -611,6 +611,18 @@ impl BrowserShell {
             );
         }
 
+        if self.core.keybind_help().is_open && self.core.keybind_help().window_id == runtime_wid {
+            layers.push(
+                crate::keybind_help::view_keybind_help(
+                    window_id,
+                    self.core.keybind_help(),
+                    content_palette,
+                )
+                .map(move |a| ShellMessage::KeybindHelp(window_id, a))
+                .boxed(),
+            );
+        }
+
         if let Some(wid) = runtime_wid
             && self.core.media_lightbox().is_open
             && self.core.media_lightbox().window_id == Some(wid)
