@@ -1,8 +1,15 @@
 /.scratch
 /target
 /release
+/dist
 /pictures
 /progress_reports
+/.cargo/config.toml
+/.vscode/
+.DS_Store
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

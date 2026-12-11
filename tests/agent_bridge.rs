@@ -204,7 +204,7 @@ fn test_mcp_stdio_end_to_end_notes_archive_search_and_read() {
         r#"{
             "slug": "gpu-research",
             "title": "GPU Research Notes",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["Benchmarking wgpu mipmaps", "Sway floating dialog notes"],
             "updated_unix": 1775000000,
             "cross_links": []
@@ -269,7 +269,7 @@ fn test_cross_plugin_agent_bridge_fanout_and_cli_subcommand_dispatch() {
         r#"{
             "slug": "fanout-test",
             "title": "Cross-Plugin Fanout",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["Unified agent query smoke test"],
             "updated_unix": 1775000100,
             "cross_links": []

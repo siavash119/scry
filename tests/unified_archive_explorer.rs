@@ -35,7 +35,7 @@ async fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_st
         r#"{
             "slug": "alpha-guide",
             "title": "Alpha Wayland Guide",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["Sway floating dialog configuration"],
             "updated_unix": 1775000200,
             "cross_links": []
@@ -47,7 +47,7 @@ async fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_st
         r#"{
             "slug": "beta-bench",
             "title": "Beta Benchmark",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["wgpu mipmap numbers"],
             "updated_unix": 1775000100,
             "cross_links": []
@@ -251,7 +251,7 @@ async fn test_archive_explorer_body_search_toggle_off_thread_hits_and_activate()
         r#"{
             "slug": "signal-note",
             "title": "Signal Telemetry Overview",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": [
                 "Introductory overview paragraph.",
                 "Contains distinctive zirconium-quasar-9182 phrase in body."
@@ -266,7 +266,7 @@ async fn test_archive_explorer_body_search_toggle_off_thread_hits_and_activate()
         r#"{
             "slug": "decoy-note",
             "title": "Decoy Hardware Notes",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["Unrelated thermal readings."],
             "updated_unix": 1775000200,
             "cross_links": []
@@ -382,7 +382,7 @@ async fn test_archive_explorer_markdown_and_json_export_via_shell_core() {
         r#"{
             "slug": "export-target",
             "title": "Exportable Research Note",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": [
                 "First paragraph about zero-copy buffers.",
                 "Second paragraph with benchmark conclusions."
@@ -538,7 +538,7 @@ fn test_cli_scry_export_markdown_and_json() {
         r#"{
             "slug": "cli-export-note",
             "title": "CLI Export Verification",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["Headless export body paragraph."],
             "updated_unix": 1775000500,
             "cross_links": []
@@ -603,7 +603,7 @@ async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
         r#"{
             "slug": "zebra-old",
             "title": "Zebra Old",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["p1", "p2", "p3"],
             "updated_unix": 1775000100,
             "cross_links": []
@@ -615,7 +615,7 @@ async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
         r#"{
             "slug": "alpha-new",
             "title": "Alpha New",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["p1"],
             "updated_unix": 1775000300,
             "cross_links": []

@@ -127,7 +127,6 @@ fn workspace_zero_legacy_names_across_all_paths_and_files() {
         "tests",
         "docs",
         "scripts",
-        ".vscode",
         "AGENTS.md",
         "CODING_STANDARDS.md",
         "GLOSSARY-MAP.md",
@@ -135,7 +134,6 @@ fn workspace_zero_legacy_names_across_all_paths_and_files() {
         "README.md",
         "LICENSE",
         ".gitignore",
-        ".geminiignore",
     ];
     for entry in required_entries {
         assert!(

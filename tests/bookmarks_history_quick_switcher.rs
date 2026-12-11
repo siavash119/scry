@@ -26,7 +26,7 @@ async fn test_bookmarks_visit_history_private_exclusion_and_quick_switcher_workf
         r#"{
             "slug": "sway-guide",
             "title": "Sway Floating Rules",
-            "author": "arya",
+            "author": "alice",
             "paragraphs": ["Configure floating dialogs"],
             "updated_unix": 1775000500,
             "cross_links": []
