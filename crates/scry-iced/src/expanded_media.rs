@@ -434,7 +434,11 @@ pub(crate) fn build_expanded_media<'a, Message: Clone + 'a>(
             let hovered = matches!(status, iced::widget::button::Status::Hovered);
             iced::widget::button::Style {
                 background: Some(if hovered { pal.accent } else { pal.bg_surface }.into()),
-                text_color: pal.text_primary,
+                text_color: if hovered {
+                    crate::theme::contrast_text_on_color(&pal, pal.accent)
+                } else {
+                    pal.text_primary
+                },
                 border: iced::Border {
                     color: if hovered { pal.accent } else { pal.border_color },
                     width: 1.0,

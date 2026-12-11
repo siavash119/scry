@@ -164,7 +164,7 @@ fn card_badge<'a, Message: 'a>(
             .size(font_size)
             .wrapping(iced::widget::text::Wrapping::None)
             .color(if is_accent {
-                pal.text_primary
+                scry_iced::theme::contrast_text_on_color(&pal, pal.accent)
             } else {
                 pal.text_muted
             }),

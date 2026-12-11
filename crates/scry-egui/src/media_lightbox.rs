@@ -382,7 +382,10 @@ fn show_video_stage(
                                     RichText::new("▶ VIDEO")
                                         .size(11.5)
                                         .strong()
-                                        .color(palette.text_primary),
+                                        .color(crate::theme::contrast_text_on_color(
+                                            palette,
+                                            palette.accent,
+                                        )),
                                 );
                             });
 
@@ -425,7 +428,10 @@ fn show_video_stage(
                             RichText::new("Open in Media Player")
                                 .size(13.0)
                                 .strong()
-                                .color(palette.text_primary),
+                                .color(crate::theme::contrast_text_on_color(
+                                    palette,
+                                    palette.accent,
+                                )),
                         )
                         .fill(palette.accent)
                         .corner_radius(CornerRadius::same(6));

@@ -220,11 +220,12 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
+    let sel_fg = crate::theme::contrast_text_on_color(&p, p.accent);
     button(
         text(if is_selected { "✓" } else { "☐" })
             .size((11.0 * scale).round())
             .wrapping(iced::widget::text::Wrapping::None)
-            .color(if is_selected { p.text_primary } else { p.text_muted }),
+            .color(if is_selected { sel_fg } else { p.text_muted }),
     )
     .padding([1.0, (4.0 * scale).round()])
     .style(move |_theme, status| {
@@ -237,7 +238,7 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
             } else {
                 Some(p.bg_input.into())
             },
-            text_color: if is_selected { p.text_primary } else { p.text_muted },
+            text_color: if is_selected { sel_fg } else { p.text_muted },
             border: iced::Border {
                 color: if is_selected || is_hovered {
                     p.accent

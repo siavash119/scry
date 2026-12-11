@@ -220,11 +220,12 @@ impl PostStreamView {
                 }
 
                 if is_dead {
+                    let dead_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
                     let dead_badge = container(
                         text("404")
                             .size(11)
                             .wrapping(Wrapping::None)
-                            .color(p.text_primary),
+                            .color(dead_fg),
                     )
                     .padding([3, 7])
                     .style(move |_theme| iced::widget::container::Style {
@@ -269,11 +270,12 @@ impl PostStreamView {
                     } else {
                         p.accent_green
                     };
+                    let badge_fg = scry_iced::theme::contrast_text_on_color(&p, badge_bg);
                     let unread_badge = button(
                         text(badge_label)
                             .size(12)
                             .wrapping(Wrapping::None)
-                            .color(p.text_primary),
+                            .color(badge_fg),
                     )
                     .padding([4, 8])
                     .style(move |_theme, _status| iced::widget::button::Style {
@@ -282,7 +284,7 @@ impl PostStreamView {
                             radius: 4.0.into(),
                             ..Default::default()
                         },
-                        text_color: p.text_primary,
+                        text_color: badge_fg,
                         ..Default::default()
                     })
                     .on_press(post_stream_event(PostStreamMessage::JumpToNewPosts));

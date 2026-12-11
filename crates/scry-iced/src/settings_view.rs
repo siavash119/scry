@@ -668,7 +668,12 @@ fn section_nav_btn<'a, M: Clone + 'static>(
     p: AppPalette,
     on_press: M,
 ) -> Element<'a, M> {
-    button(text(label.into()).size(font_size).color(p.text_primary))
+    let fg = if is_active {
+        crate::theme::contrast_text_on_color(&p, p.accent)
+    } else {
+        p.text_primary
+    };
+    button(text(label.into()).size(font_size).color(fg))
         .width(Length::Fill)
         .padding([7, 10])
         .style(move |_theme, status| iced::widget::button::Style {
@@ -687,7 +692,7 @@ fn section_nav_btn<'a, M: Clone + 'static>(
                 width: 1.0,
                 radius: 5.0.into(),
             },
-            text_color: p.text_primary,
+            text_color: fg,
             ..Default::default()
         })
         .on_press(on_press)

@@ -636,7 +636,11 @@ impl CardMedia {
                         .corner_radius(CornerRadius::same(3))
                         .inner_margin(Margin::symmetric(6, 2))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(lbl).size(11.0).color(p.text_primary));
+                            ui.label(
+                                RichText::new(lbl)
+                                    .size(11.0)
+                                    .color(crate::theme::contrast_text_on_color(&p, p.accent)),
+                            );
                         });
                 });
                 out.rect = outer.response.rect;

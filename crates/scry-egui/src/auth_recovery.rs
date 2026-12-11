@@ -169,7 +169,7 @@ impl<'a> AuthRecoveryBanner<'a> {
                                     let selected = active_src == &opt.source;
                                     let chip = egui::Button::new(
                                         RichText::new(&opt.label).size(s_chip).color(if selected {
-                                            p.text_primary
+                                            crate::theme::contrast_text_on_color(&p, p.accent)
                                         } else {
                                             p.text_secondary
                                         }),
@@ -208,9 +208,13 @@ impl<'a> AuthRecoveryBanner<'a> {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                             let make_btn = |label: &str, primary: bool| {
-                                egui::Button::new(
-                                    RichText::new(label).size(s_btn).color(p.text_primary),
-                                )
+                                egui::Button::new(RichText::new(label).size(s_btn).color(
+                                    if primary {
+                                        crate::theme::contrast_text_on_color(&p, p.accent)
+                                    } else {
+                                        p.text_primary
+                                    },
+                                ))
                                 .fill(if primary { p.accent } else { p.bg_input })
                                 .stroke(Stroke::new(
                                     1.0,

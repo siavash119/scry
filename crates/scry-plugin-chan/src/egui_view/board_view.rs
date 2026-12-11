@@ -612,7 +612,9 @@ pub fn ui_board_view(
                             let (bf, bh) = post_badge_metrics(scale);
                             ui.spacing_mut().button_padding = egui::vec2(bh * 0.5, 1.0);
                             let btn = egui::Button::new(
-                                RichText::new("(You)").size(bf).color(p.text_primary),
+                                RichText::new("(You)")
+                                    .size(bf)
+                                    .color(contrast_text_on_color(&p, p.accent_green)),
                             )
                             .small()
                             .fill(p.accent_green)
@@ -640,7 +642,7 @@ pub fn ui_board_view(
                                 "📌 Sticky",
                                 scale,
                                 p.accent_green,
-                                p.text_primary,
+                                contrast_text_on_color(&p, p.accent_green),
                             );
                         }
 
@@ -1172,7 +1174,13 @@ fn render_board_preview_reply(
                     }
                 }
                 if is_you {
-                    render_scaled_status_pill(ui, "(You)", scale, p.accent_green, p.text_primary);
+                    render_scaled_status_pill(
+                        ui,
+                        "(You)",
+                        scale,
+                        p.accent_green,
+                        contrast_text_on_color(&p, p.accent_green),
+                    );
                 } else if quotes_you {
                     render_scaled_status_pill(
                         ui,

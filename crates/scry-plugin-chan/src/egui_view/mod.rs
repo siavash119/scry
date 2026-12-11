@@ -609,7 +609,7 @@ pub(crate) fn ui_toolbar_toggle_button(
     let p = *palette;
     let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
     let (fill, fg, border) = if active {
-        (p.accent, p.text_primary, p.accent)
+        (p.accent, scry_egui::contrast_text_on_color(&p, p.accent), p.accent)
     } else {
         (p.bg_input, p.text_secondary, p.border_color)
     };

@@ -186,7 +186,7 @@ pub fn ui_post_stream(
                             4,
                             p.danger,
                             Stroke::NONE,
-                            p.text_primary,
+                            scry_egui::contrast_text_on_color(&p, p.danger),
                         );
                     }
                     if let Some(domain) = session
@@ -229,8 +229,9 @@ pub fn ui_post_stream(
                         } else {
                             p.accent_green
                         };
+                        let badge_fg = scry_egui::contrast_text_on_color(&p, badge_bg);
                         let btn = egui::Button::new(
-                            RichText::new(badge_lbl).size(12.0).color(p.text_primary),
+                            RichText::new(badge_lbl).size(12.0).color(badge_fg),
                         )
                         .fill(badge_bg)
                         .stroke(Stroke::NONE)

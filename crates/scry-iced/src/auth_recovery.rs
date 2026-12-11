@@ -251,7 +251,7 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                     iced::widget::button::Style {
                         background: Some(bg.into()),
                         text_color: if selected {
-                            p.text_primary
+                            crate::theme::contrast_text_on_color(&p, p.accent)
                         } else {
                             p.text_secondary
                         },
@@ -328,7 +328,11 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                     };
                     iced::widget::button::Style {
                         background: Some(bg.into()),
-                        text_color: p.text_primary,
+                        text_color: if primary {
+                            crate::theme::contrast_text_on_color(&p, p.accent)
+                        } else {
+                            p.text_primary
+                        },
                         border: iced::Border {
                             color: if primary || hovered {
                                 p.accent
