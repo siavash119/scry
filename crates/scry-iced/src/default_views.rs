@@ -1504,7 +1504,8 @@ pub fn view_container_overview_from_rows<'a>(
                     SidebarBadgeKind::Highlight => p.accent_orange,
                     SidebarBadgeKind::Unread => p.accent,
                 };
-                let pill = container(text(badge.label.clone()).size(11).color(p.text_primary))
+                let fg = crate::theme::contrast_text_on_color(&p, bg);
+                let pill = container(text(badge.label.clone()).size(11).color(fg))
                     .padding([3, 7])
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(bg.into()),

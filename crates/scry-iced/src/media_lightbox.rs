@@ -371,21 +371,23 @@ fn build_video_viewport<'a>(
         );
     }
 
+    let open_fg = crate::theme::contrast_text_on_color(&p, p.accent);
     let open_btn = button(
         text("Open in Media Player")
             .size(13)
             .wrapping(Wrapping::None)
-            .color(p.text_primary),
+            .color(open_fg),
     )
     .padding([8, 16])
     .on_press(on_action(MediaLightboxAction::OpenExternalVideo))
     .style(move |_theme, status| {
         let is_hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if is_hovered { p.accent_hover } else { p.accent };
         button::Style {
-            background: Some(if is_hovered { p.accent_hover } else { p.accent }.into()),
-            text_color: p.text_primary,
+            background: Some(bg.into()),
+            text_color: crate::theme::contrast_text_on_color(&p, bg),
             border: Border {
-                color: if is_hovered { p.accent_hover } else { p.accent },
+                color: bg,
                 width: 1.0,
                 radius: 6.0.into(),
             },

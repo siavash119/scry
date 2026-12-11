@@ -792,13 +792,23 @@ fn render_archive_record_card(
                     .color(p.text_muted),
             );
             if record.is_sticky {
-                render_status_pill(ui, "📌 Sticky", p.accent_green, p.text_primary);
+                render_status_pill(
+                    ui,
+                    "📌 Sticky",
+                    p.accent_green,
+                    scry_egui::contrast_text_on_color(&p, p.accent_green),
+                );
             }
             if record.is_closed {
                 render_status_pill(ui, "🔒 Closed", p.bg_input, p.text_secondary);
             }
             if record.is_dead {
-                render_status_pill(ui, "💀 Dead", p.danger, p.text_primary);
+                render_status_pill(
+                    ui,
+                    "💀 Dead",
+                    p.danger,
+                    scry_egui::contrast_text_on_color(&p, p.danger),
+                );
             }
             if record.is_fully_archived {
                 render_status_pill(ui, "💾 Full Media", p.bg_input, p.accent_green);

@@ -41,7 +41,7 @@ pub fn ui_archive_toolbar_controls(
         p.bg_card
     };
     let archive_fg = if state.is_archived {
-        p.text_primary
+        crate::theme::contrast_text_on_color(p, p.accent)
     } else {
         p.text_secondary
     };

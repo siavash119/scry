@@ -54,7 +54,7 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
                 .into(),
             ),
             text_color: if is_archived {
-                p.text_primary
+                crate::theme::contrast_text_on_color(&p, p.accent)
             } else {
                 p.text_secondary
             },

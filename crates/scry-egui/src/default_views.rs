@@ -44,7 +44,7 @@ pub fn ui_toolbar_refresh_button(
         (
             palette.accent_hover,
             Stroke::new(1.0, palette.accent),
-            palette.text_primary,
+            crate::theme::contrast_text_on_color(palette, palette.accent_hover),
         )
     } else {
         (

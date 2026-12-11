@@ -989,7 +989,7 @@ pub(crate) fn render_quick_reply_panel(
                     let btn = egui::Button::new(
                         RichText::new(&spec.submit_button_label)
                             .size(12.0)
-                            .color(p.text_primary),
+                            .color(scry_egui::contrast_text_on_color(&p, p.accent)),
                     )
                     .fill(p.accent)
                     .stroke(Stroke::new(1.0, p.accent_hover))
@@ -1916,7 +1916,7 @@ fn render_auth_and_captcha_section(
                                             egui::Align2::CENTER_CENTER,
                                             format!("{}", item_idx + 1),
                                             egui::FontId::proportional(10.0),
-                                            p.text_primary,
+                                            scry_egui::contrast_text_on_color(p, badge_bg),
                                         );
                                     }
                                 });
@@ -2242,7 +2242,9 @@ pub(crate) fn render_delete_confirmation_bar(
                         "🗑 Delete Post"
                     };
                     let del_btn = egui::Button::new(
-                        RichText::new(confirm_lbl).size(11.0).color(p.text_primary),
+                        RichText::new(confirm_lbl)
+                            .size(11.0)
+                            .color(scry_egui::contrast_text_on_color(&p, p.danger)),
                     )
                     .fill(p.danger)
                     .stroke(Stroke::new(1.0, p.danger_hover))

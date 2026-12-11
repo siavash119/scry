@@ -283,7 +283,7 @@ impl CatalogView {
                 container(
                     text("MATCH")
                         .size(9)
-                        .color(p.bg_base)
+                        .color(scry_iced::theme::contrast_text_on_highlight(&p))
                         .wrapping(Wrapping::None),
                 )
                 .padding([1, 4])

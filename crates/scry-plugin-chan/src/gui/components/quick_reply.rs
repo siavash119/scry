@@ -1464,24 +1464,27 @@ impl QuickReplyPanel {
                                 let is_sel = selected_item == Some(item_idx);
                                 let is_kbd_focused = draft.captcha_focused
                                     && item_idx == draft.focused_captcha_item_idx;
+                                let key_bg = if is_sel {
+                                    p.accent
+                                } else if is_kbd_focused {
+                                    p.match_highlight
+                                } else {
+                                    p.bg_card
+                                };
+                                let key_fg = if is_sel || is_kbd_focused {
+                                    scry_iced::theme::contrast_text_on_color(&p, key_bg)
+                                } else {
+                                    p.text_primary
+                                };
                                 let key_badge = container(
                                     text(format!("{}", item_idx + 1))
                                         .size(10)
-                                        .color(p.text_primary)
+                                        .color(key_fg)
                                         .wrapping(Wrapping::None),
                                 )
                                 .padding([1, 4])
                                 .style(move |_t| container::Style {
-                                    background: Some(
-                                        (if is_sel {
-                                            p.accent
-                                        } else if is_kbd_focused {
-                                            p.match_highlight
-                                        } else {
-                                            p.bg_card
-                                        })
-                                        .into(),
-                                    ),
+                                    background: Some(key_bg.into()),
                                     border: Border {
                                         color: p.border_color,
                                         width: 1.0,
@@ -1763,16 +1766,18 @@ impl QuickReplyPanel {
                 .style(move |_t, _s| toolbar_disabled_button_style(&p))
                 .boxed()
         } else {
+            let submit_fg = scry_iced::theme::contrast_text_on_color(&p, p.accent);
             button(
                 text(submit_label)
                     .size(12)
-                    .color(p.text_primary)
+                    .color(submit_fg)
                     .wrapping(Wrapping::None),
             )
             .padding([6, 14])
             .style(move |_t, status| {
                 let mut st = toolbar_button_style(&p, status);
                 st.background = Some(p.accent.into());
+                st.text_color = submit_fg;
                 st.border.color = p.accent_hover;
                 st
             })
@@ -1834,16 +1839,18 @@ impl QuickReplyPanel {
             .width(Length::Fixed(130.0))
             .style(move |_t, status| text_input_style(&p, status));
 
+        let del_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
         let del_post_btn = button(
             text("🗑 Delete Post")
                 .size(11)
-                .color(p.text_primary)
+                .color(del_fg)
                 .wrapping(Wrapping::None),
         )
         .padding([3, 8])
         .style(move |_t, status| {
             let mut st = toolbar_button_style(&p, status);
             st.background = Some(p.danger.into());
+            st.text_color = del_fg;
             st.border.color = p.danger_hover;
             st
         })

@@ -2399,7 +2399,8 @@ impl<Message> CardMedia<Message> {
                 } else {
                     badge_label.clone()
                 };
-                let tag = container(text(lbl).size(11).color(p.text_primary))
+                let fg = crate::theme::contrast_text_on_color(&p, p.accent);
+                let tag = container(text(lbl).size(11).color(fg))
                     .padding([2, 6])
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(p.accent.into()),

@@ -356,7 +356,7 @@ pub fn universal_card_select_checkbox_toggled(
 ) -> bool {
     let p = *palette;
     let chk_fg = if is_selected {
-        p.text_primary
+        crate::theme::contrast_text_on_color(&p, p.accent)
     } else {
         p.text_secondary
     };

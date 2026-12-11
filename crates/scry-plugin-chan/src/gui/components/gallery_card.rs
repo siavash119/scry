@@ -165,7 +165,11 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             button(
                 text(if is_sel { "✓" } else { "☐" })
                     .size(10)
-                    .color(if is_sel { p.text_primary } else { p.text_muted }),
+                    .color(if is_sel {
+                        scry_iced::theme::contrast_text_on_color(&p, p.accent)
+                    } else {
+                        p.text_muted
+                    }),
             )
             .padding([0, 3])
             .style(move |_t, _s| button::Style {

@@ -876,7 +876,7 @@ fn render_projected_nested_replies(
                                             let btn = egui::Button::new(
                                                 RichText::new("✕")
                                                     .size(badge_font)
-                                                    .color(p.text_primary),
+                                                    .color(contrast_text_on_color(&p, p.danger)),
                                             )
                                             .small()
                                             .fill(p.danger)
@@ -985,7 +985,9 @@ fn render_projected_nested_replies(
                                 ui.spacing_mut().button_padding =
                                     egui::vec2(badge_h_pad * 0.5, 1.0);
                                 let btn = egui::Button::new(
-                                    RichText::new("✕").size(badge_font).color(p.text_primary),
+                                    RichText::new("✕")
+                                        .size(badge_font)
+                                        .color(contrast_text_on_color(&p, p.danger)),
                                 )
                                 .small()
                                 .fill(p.danger)
@@ -1221,7 +1223,9 @@ fn render_projected_nested_replies(
                                 ui.spacing_mut().button_padding =
                                     egui::vec2(badge_h_pad * 0.5, 1.0);
                                 let btn = egui::Button::new(
-                                    RichText::new("✕").size(badge_font).color(p.text_primary),
+                                    RichText::new("✕")
+                                        .size(badge_font)
+                                        .color(contrast_text_on_color(&p, p.danger)),
                                 )
                                 .small()
                                 .fill(p.danger)
@@ -1590,7 +1594,7 @@ fn render_post_header_left(
             let btn = egui::Button::new(
                 RichText::new(badge.label.as_ref())
                     .size(badge_font)
-                    .color(p.text_primary),
+                    .color(contrast_text_on_color(&p, p.accent_green)),
             )
             .small()
             .fill(p.accent_green)
@@ -1606,13 +1610,17 @@ fn render_post_header_left(
             }
         } else {
             let (fill, fg) = match badge.kind {
-                PostBadgeKind::You | PostBadgeKind::Sticky => (p.accent_green, p.text_primary),
+                PostBadgeKind::You | PostBadgeKind::Sticky => {
+                    (p.accent_green, contrast_text_on_color(&p, p.accent_green))
+                }
                 PostBadgeKind::QuotesYou => {
                     (p.accent_orange, contrast_text_on_color(&p, p.accent_orange))
                 }
-                PostBadgeKind::Op | PostBadgeKind::SourceThread => (p.accent, p.text_primary),
+                PostBadgeKind::Op | PostBadgeKind::SourceThread => {
+                    (p.accent, contrast_text_on_color(&p, p.accent))
+                }
                 PostBadgeKind::Archive => (p.bg_card_alt, p.accent),
-                PostBadgeKind::Deleted => (p.danger, p.text_primary),
+                PostBadgeKind::Deleted => (p.danger, contrast_text_on_color(&p, p.danger)),
             };
             render_scaled_status_pill(ui, &badge.label, scale, fill, fg);
         }

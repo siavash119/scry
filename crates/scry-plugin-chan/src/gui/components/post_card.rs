@@ -934,7 +934,11 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                 text(if is_sel { "✓" } else { "☐" })
                     .size((11.0 * scale).round())
                     .wrapping(Wrapping::None)
-                    .color(if is_sel { p.text_primary } else { p.text_muted }),
+                    .color(if is_sel {
+                        contrast_text_on_color(&p, p.accent)
+                    } else {
+                        p.text_muted
+                    }),
             )
             .padding([1.0, (4.0 * scale).round()])
             .style(move |_t, _s| button::Style {
@@ -1009,21 +1013,37 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         ) {
             let side_pad = badge.horizontal_padding * 0.5;
             let (fg, bg, border_col, border_w) = match badge.kind {
-                PostBadgeKind::You => (p.text_primary, p.accent_green, iced::Color::TRANSPARENT, 0.0),
+                PostBadgeKind::You => (
+                    contrast_text_on_color(&p, p.accent_green),
+                    p.accent_green,
+                    iced::Color::TRANSPARENT,
+                    0.0,
+                ),
                 PostBadgeKind::QuotesYou => (
                     contrast_text_on_color(&p, p.accent_orange),
                     p.accent_orange,
                     iced::Color::TRANSPARENT,
                     0.0,
                 ),
-                PostBadgeKind::Op | PostBadgeKind::SourceThread => {
-                    (p.text_primary, p.accent, iced::Color::TRANSPARENT, 0.0)
-                }
-                PostBadgeKind::Sticky => {
-                    (p.text_primary, p.accent_green, iced::Color::TRANSPARENT, 0.0)
-                }
+                PostBadgeKind::Op | PostBadgeKind::SourceThread => (
+                    contrast_text_on_color(&p, p.accent),
+                    p.accent,
+                    iced::Color::TRANSPARENT,
+                    0.0,
+                ),
+                PostBadgeKind::Sticky => (
+                    contrast_text_on_color(&p, p.accent_green),
+                    p.accent_green,
+                    iced::Color::TRANSPARENT,
+                    0.0,
+                ),
                 PostBadgeKind::Archive => (p.accent, p.bg_card_hover, p.accent, 1.0),
-                PostBadgeKind::Deleted => (p.text_primary, p.danger, iced::Color::TRANSPARENT, 0.0),
+                PostBadgeKind::Deleted => (
+                    contrast_text_on_color(&p, p.danger),
+                    p.danger,
+                    iced::Color::TRANSPARENT,
+                    0.0,
+                ),
             };
             let pill = container(
                 text(badge.label.into_owned())

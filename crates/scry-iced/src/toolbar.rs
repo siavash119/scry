@@ -108,15 +108,12 @@ pub fn toolbar_toggle_button_style(
     let p = *palette;
     let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
     if is_active {
+        let bg = if is_hovered { p.accent_hover } else { p.accent };
         iced::widget::button::Style {
-            background: if is_hovered {
-                Some(p.accent_hover.into())
-            } else {
-                Some(p.accent.into())
-            },
-            text_color: p.text_primary,
+            background: Some(bg.into()),
+            text_color: crate::theme::contrast_text_on_color(&p, bg),
             border: iced::Border {
-                color: if is_hovered { p.accent_hover } else { p.accent },
+                color: bg,
                 width: 1.0,
                 radius: 4.0.into(),
             },

@@ -118,7 +118,7 @@ fn render_projected_nested_nodes<'a>(
                         .padding([1.0, badge_h_pad * 0.5])
                         .style(move |_theme, _status| iced::widget::button::Style {
                             background: Some(p.danger.into()),
-                            text_color: p.text_primary,
+                            text_color: scry_iced::theme::contrast_text_on_color(&p, p.danger),
                             border: iced::Border {
                                 radius: 3.0.into(),
                                 ..Default::default()
@@ -208,7 +208,7 @@ fn render_projected_nested_nodes<'a>(
                         .padding([1.0, badge_h_pad * 0.5])
                         .style(move |_theme, _status| iced::widget::button::Style {
                             background: Some(p.danger.into()),
-                            text_color: p.text_primary,
+                            text_color: scry_iced::theme::contrast_text_on_color(&p, p.danger),
                             border: iced::Border {
                                 radius: 3.0.into(),
                                 ..Default::default()
@@ -471,7 +471,7 @@ fn render_projected_nested_nodes<'a>(
                         .padding([1.0, badge_h_pad * 0.5])
                         .style(move |_theme, _status| iced::widget::button::Style {
                             background: Some(p.danger.into()),
-                            text_color: p.text_primary,
+                            text_color: scry_iced::theme::contrast_text_on_color(&p, p.danger),
                             border: iced::Border {
                                 radius: 3.0.into(),
                                 ..Default::default()

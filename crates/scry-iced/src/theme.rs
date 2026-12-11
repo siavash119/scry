@@ -282,7 +282,7 @@ pub fn checkbox_style(
     match status {
         Status::Active { is_checked } => iced::widget::checkbox::Style {
             background: (if is_checked { p.accent } else { p.bg_input }).into(),
-            icon_color: p.text_primary,
+            icon_color: contrast_text_on_color(&p, p.accent),
             border: iced::Border {
                 color: if is_checked { p.accent } else { p.border_color },
                 width: 1.0,
@@ -292,7 +292,7 @@ pub fn checkbox_style(
         },
         Status::Hovered { is_checked } => iced::widget::checkbox::Style {
             background: (if is_checked { p.accent_hover } else { p.bg_card_hover }).into(),
-            icon_color: p.text_primary,
+            icon_color: contrast_text_on_color(&p, p.accent_hover),
             border: iced::Border {
                 color: if is_checked { p.accent_hover } else { p.accent },
                 width: 1.0,

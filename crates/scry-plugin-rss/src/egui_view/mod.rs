@@ -201,7 +201,12 @@ fn render_egui_rss_entry_card(
         let (pill_label, fill, stroke_col, fg) = if is_read {
             ("Read", p.bg_input, p.border_subtle, p.text_muted)
         } else {
-            ("Unread", p.accent, p.accent, p.text_primary)
+            (
+                "Unread",
+                p.accent,
+                p.accent,
+                scry_egui::contrast_text_on_color(p, p.accent),
+            )
         };
         ui.allocate_ui_with_layout(
             egui::vec2((58.0 * font_scale).round(), (18.0 * font_scale).round()),

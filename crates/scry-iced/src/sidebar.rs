@@ -510,7 +510,7 @@ impl Sidebar {
             .padding([4, 8])
             .style(move |_theme, _status| iced::widget::button::Style {
                 background: Some(p.accent.into()),
-                text_color: p.text_primary,
+                text_color: crate::theme::contrast_text_on_color(&p, p.accent),
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -559,7 +559,11 @@ impl Sidebar {
                         } else {
                             Some(p.bg_card.into())
                         },
-                        text_color: p.text_primary,
+                        text_color: if is_active {
+                            crate::theme::contrast_text_on_color(&p, p.accent)
+                        } else {
+                            p.text_primary
+                        },
                         border: iced::Border {
                             color: if is_active { p.accent } else { p.border_color },
                             width: 1.0,
@@ -592,7 +596,11 @@ impl Sidebar {
                         } else {
                             Some(p.bg_card.into())
                         },
-                        text_color: p.text_primary,
+                        text_color: if is_history_open {
+                            crate::theme::contrast_text_on_color(&p, p.accent)
+                        } else {
+                            p.text_primary
+                        },
                         border: iced::Border {
                             color: if is_history_open {
                                 p.accent
@@ -732,7 +740,8 @@ impl Sidebar {
                         SidebarBadgeKind::Highlight => (10, p.accent_orange),
                         SidebarBadgeKind::Unread => (10, p.accent),
                     };
-                    container(text(badge.label.clone()).size(font_sz).color(p.text_primary))
+                    let badge_fg = crate::theme::contrast_text_on_color(&p, badge_bg);
+                    container(text(badge.label.clone()).size(font_sz).color(badge_fg))
                         .padding([1, 5])
                         .style(move |_theme| iced::widget::container::Style {
                             background: Some(badge_bg.into()),
