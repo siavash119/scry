@@ -18,8 +18,7 @@ use crate::theme::{AppPalette, contrast_text_on_color, text_input_style};
 use crate::toolbar::{toolbar_button_style, toolbar_toggle_button_style};
 
 const KEYBIND_HELP_INPUT_ID_PREFIX: &str = "keybind_help_input";
-const MODAL_MAX_WIDTH: f32 = 960.0;
-const MODAL_MAX_HEIGHT: f32 = 680.0;
+const MODAL_MAX_WIDTH: f32 = 1120.0;
 
 /// Returns the deterministic widget [`Id`] for the `KeybindCheatSheet` filter input
 /// associated with `window_id`.
@@ -296,15 +295,15 @@ pub fn view_keybind_help<'a>(
     } else {
         scrollable(build_multi_column_grid(&state.groups, 2, p))
             .width(Length::Fill)
-            .height(Length::Shrink)
+            .height(Length::Fill)
             .boxed()
     };
 
     content_col = content_col.push(body);
 
-    let modal_card = container(content_col)
+    let modal_card = container(content_col.height(Length::Fill))
         .width(Length::Fill.max(MODAL_MAX_WIDTH))
-        .height(Length::Shrink.max(MODAL_MAX_HEIGHT))
+        .height(Length::Fill)
         .padding(14)
         .style(move |_theme| container::Style {
             background: Some(p.bg_base.into()),
@@ -339,7 +338,7 @@ pub fn view_keybind_help<'a>(
         .align_x(Horizontal::Center)
         .align_y(Vertical::Top)
         .padding(Padding {
-            top: 32.0,
+            top: 24.0,
             right: 20.0,
             bottom: 24.0,
             left: 20.0,

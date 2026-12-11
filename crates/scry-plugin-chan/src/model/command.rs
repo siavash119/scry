@@ -93,6 +93,7 @@ pub enum ChanCommand {
     ArchiveRescan,
     ArchiveToggleFullMedia,
     CycleCatalogSort,
+    ToggleCatalogNavigationMode,
     CopyPostText,
     CopyPostMedia,
     CopyPostUrl,
@@ -151,6 +152,7 @@ impl ChanCommand {
             commands: &[
                 ChanCommand::ToggleCatalog,
                 ChanCommand::CycleCatalogSort,
+                ChanCommand::ToggleCatalogNavigationMode,
                 ChanCommand::ToggleGallery,
                 ChanCommand::ToggleVideoPlayback,
                 ChanCommand::ToggleVideoMute,
@@ -236,6 +238,7 @@ impl ChanCommand {
             ChanCommand::ArchiveRescan,
             ChanCommand::ArchiveToggleFullMedia,
             ChanCommand::CycleCatalogSort,
+            ChanCommand::ToggleCatalogNavigationMode,
             ChanCommand::CopyPostText,
             ChanCommand::CopyPostMedia,
             ChanCommand::CopyPostUrl,
@@ -431,6 +434,7 @@ impl ChanCommand {
             ChanCommand::ArchiveRescan => "archive_rescan",
             ChanCommand::ArchiveToggleFullMedia => "archive_toggle_full_media",
             ChanCommand::CycleCatalogSort => "cycle_catalog_sort",
+            ChanCommand::ToggleCatalogNavigationMode => "toggle_catalog_navigation_mode",
             ChanCommand::CopyPostText => STREAM_ACTION_COPY_TEXT,
             ChanCommand::CopyPostMedia => STREAM_ACTION_COPY_MEDIA,
             ChanCommand::CopyPostUrl => STREAM_ACTION_COPY_URL,
@@ -524,6 +528,7 @@ impl ChanCommand {
             ChanCommand::ArchiveRescan => "Archive: Rescan Local Archive",
             ChanCommand::ArchiveToggleFullMedia => "Archive: Toggle Full Media Filter",
             ChanCommand::CycleCatalogSort => "Cycle Catalog Sort Mode",
+            ChanCommand::ToggleCatalogNavigationMode => "Toggle Catalog Grid Navigation",
             ChanCommand::CopyPostText => "Copy Focused Post Text",
             ChanCommand::CopyPostMedia => "Copy Post Media (Original)",
             ChanCommand::CopyPostUrl => "Copy Focused Post URL",
@@ -637,6 +642,7 @@ impl ChanCommand {
             "archive_rescan" => Some(ChanCommand::ArchiveRescan),
             "archive_toggle_full_media" => Some(ChanCommand::ArchiveToggleFullMedia),
             "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
+            "toggle_catalog_navigation_mode" => Some(ChanCommand::ToggleCatalogNavigationMode),
             STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
             STREAM_ACTION_COPY_MEDIA => Some(ChanCommand::CopyPostMedia),
             STREAM_ACTION_COPY_URL => Some(ChanCommand::CopyPostUrl),
@@ -757,6 +763,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["F".to_string()],
     );
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
+    m.insert(
+        "toggle_catalog_navigation_mode".to_string(),
+        vec!["Alt+Shift+g".to_string()],
+    );
     m.insert("toggle_quick_reply".to_string(), vec!["Q".to_string()]);
     m.insert(
         "toggle_post_preview".to_string(),

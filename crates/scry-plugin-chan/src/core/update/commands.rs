@@ -1210,6 +1210,15 @@ impl ChanCore {
                     return self.scroll_active_view_command(tabs, topo, out, stream_cmd);
                 }
             }
+            ChanCommand::ToggleCatalogNavigationMode => {
+                use crate::model::settings::CatalogNavigationMode;
+                self.settings.catalog_navigation_mode = match self.settings.catalog_navigation_mode
+                {
+                    CatalogNavigationMode::Linear => CatalogNavigationMode::VimGrid,
+                    CatalogNavigationMode::VimGrid => CatalogNavigationMode::Linear,
+                };
+                out.save_settings = true;
+            }
             ChanCommand::CycleCatalogSort => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
