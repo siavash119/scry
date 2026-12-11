@@ -1018,6 +1018,11 @@ impl Post {
     }
 
     /// Returns the decoded poster name with all HTML entities resolved.
+    /// Returns the trimmed non-empty board-assigned `PosterId`, if present.
+    pub fn normalized_poster_id(&self) -> Option<&str> {
+        self.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
     pub fn clean_name(&self) -> String {
         decode_html_entities(&self.name)
     }
@@ -1656,6 +1661,84 @@ impl ThreadIndexCache {
             .get(&post_no)
             .cloned()
             .unwrap_or_default()
+    }
+}
+
+/// Returns `true` when `poster_id` is a special staff/system 4chan ID rather than a hashed user ID.
+pub fn is_special_poster_id(poster_id: &str) -> bool {
+    matches!(
+        poster_id.trim(),
+        "Heaven" | "Mod" | "Admin" | "Manager" | "Developer" | "Founder"
+    )
+}
+
+/// Computes a deterministic RGB badge background color for a board-assigned `PosterId`.
+///
+/// - Special staff/system IDs (`Heaven`, `Mod`, `Admin`, `Developer`, `Manager`, `Founder`) use
+///   distinct staff colors.
+/// - 6-character hex IDs (8chan.moe / LynxChan) decode directly to `#rrggbb` matching LynxChan's
+///   native web styling.
+/// - Other IDs (such as 4chan's 8-character base64 IDs) use 4chan's classic DJB-style hash.
+pub fn poster_id_badge_rgb(poster_id: &str) -> [u8; 3] {
+    let trimmed = poster_id.trim();
+    match trimmed {
+        "Heaven" => return [138, 108, 198],
+        "Mod" => return [128, 0, 128],
+        "Admin" | "Founder" => return [204, 17, 5],
+        "Developer" => return [0, 64, 210],
+        "Manager" => return [214, 0, 118],
+        _ => {}
+    }
+    if trimmed.len() == 6
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&trimmed[0..2], 16),
+            u8::from_str_radix(&trimmed[2..4], 16),
+            u8::from_str_radix(&trimmed[4..6], 16),
+        )
+    {
+        return [r, g, b];
+    }
+    let mut hash: u32 = 0;
+    for b in trimmed.bytes() {
+        hash = (hash << 5).wrapping_sub(hash).wrapping_add(b as u32);
+    }
+    [
+        ((hash >> 16) & 0xff) as u8,
+        ((hash >> 8) & 0xff) as u8,
+        (hash & 0xff) as u8,
+    ]
+}
+
+/// Formats a normalized capcode label (`## Mod`, `## Admin`, etc.) for post headers.
+pub fn format_capcode_label(capcode: &str) -> String {
+    let trimmed = capcode.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "mod" => "## Mod".to_string(),
+        "admin" | "admin_highlight" => "## Admin".to_string(),
+        "developer" => "## Developer".to_string(),
+        "manager" => "## Manager".to_string(),
+        "founder" => "## Founder".to_string(),
+        "verified" => "## Verified".to_string(),
+        _ => {
+            if trimmed.starts_with("##") {
+                trimmed.to_string()
+            } else {
+                format!("## {trimmed}")
+            }
+        }
+    }
+}
+
+/// Returns a semantic RGB foreground color for a post capcode (`Mod`, `Admin`, `Developer`, etc.).
+pub fn capcode_badge_rgb(capcode: &str) -> [u8; 3] {
+    match capcode.trim().to_ascii_lowercase().as_str() {
+        "mod" => [168, 85, 247],
+        "admin" | "admin_highlight" | "founder" => [239, 68, 68],
+        "developer" => [59, 130, 246],
+        "manager" => [236, 72, 153],
+        "verified" => [34, 197, 94],
+        _ => [245, 158, 11],
     }
 }
 

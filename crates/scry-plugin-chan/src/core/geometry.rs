@@ -612,6 +612,29 @@ pub fn build_post_header_specs<'a>(
         });
     }
 
+    if let Some(cap) = params
+        .post
+        .capcode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        header.push(HeaderItemSpec {
+            label: Cow::Owned(crate::model::api::post::format_capcode_label(cap)),
+            font_size: s_body,
+            horizontal_padding: 0.0,
+        });
+    }
+
+    if let Some(pid) = params.post.normalized_poster_id() {
+        let (badge_font, badge_h_pad) = post_badge_metrics(scale);
+        header.push(HeaderItemSpec {
+            label: Cow::Owned(format!("ID: {pid} (99)")),
+            font_size: badge_font,
+            horizontal_padding: badge_h_pad,
+        });
+    }
+
     if let Some(ts) = format_chan_post_timestamp(params.post, params.timestamp_display_mode) {
         header.push(HeaderItemSpec {
             label: Cow::Owned(ts),

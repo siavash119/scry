@@ -341,6 +341,7 @@ impl ChanCore {
             let had_overlay = state.archive_board_picker_open()
                 || state.in_page_search_highlight()
                 || state.screenshot_status().is_some()
+                || state.active_poster_id().is_some()
                 || !state.selected_posts().is_empty()
                 || !state.stream().expanded_media.is_empty()
                 || !state.stream().expanded_bodies.is_empty()

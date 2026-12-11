@@ -1539,6 +1539,49 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
+            ChanCommand::TogglePosterIdHighlight => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    if let Some(pid) = state.focused_poster_id(&tab_kind, &self.compiled_filters) {
+                        state.toggle_poster_id_highlight(&pid);
+                        state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                    } else if state.clear_poster_id() {
+                        state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                    }
+                }
+            }
+            ChanCommand::TogglePosterIdFilter => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    let focused_pid = state.focused_poster_id(&tab_kind, &self.compiled_filters);
+                    state.toggle_poster_id_filter_only(focused_pid.as_deref());
+                    state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                }
+            }
+            ChanCommand::NavigateNextPosterId => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let tr = tabs.entry_or_default(id, is_priv).jump_to_poster_id(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        true,
+                    );
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                }
+            }
+            ChanCommand::NavigatePrevPosterId => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let tr = tabs.entry_or_default(id, is_priv).jump_to_poster_id(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        false,
+                    );
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                }
+            }
             ChanCommand::JumpToNewPosts => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let node_unread = Self::tab_unread_count(topo, id);

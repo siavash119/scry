@@ -592,6 +592,9 @@ pub struct PostCard<'p, 'a, Message> {
     on_number_click: Option<Message>,
     on_number_right_click: Option<Message>,
     on_toggle_you: Option<Message>,
+    poster_id_count: Option<usize>,
+    is_active_poster_id: bool,
+    on_poster_id_click: Option<Message>,
     on_delete_request: Option<Message>,
     delete_bar: Option<Element<'a, Message>>,
 }
@@ -644,6 +647,9 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             on_number_click: None,
             on_number_right_click: None,
             on_toggle_you: None,
+            poster_id_count: None,
+            is_active_poster_id: false,
+            on_poster_id_click: None,
             on_delete_request: None,
             delete_bar: None,
         }
@@ -840,6 +846,18 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
     pub fn on_toggle_you(mut self, msg: Message) -> Self {
         self.on_toggle_you = Some(msg);
+        self
+    }
+
+    pub fn poster_id_badge(
+        mut self,
+        count: Option<usize>,
+        is_active: bool,
+        on_click: Option<Message>,
+    ) -> Self {
+        self.poster_id_count = count;
+        self.is_active_poster_id = is_active;
+        self.on_poster_id_click = on_click;
         self
     }
 
@@ -1064,6 +1082,75 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     .color(p.accent_green)
                     .boxed(),
             );
+        }
+
+        if let Some(cap) = self
+            .post
+            .capcode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let [r, g, b] = crate::model::api::post::capcode_badge_rgb(cap);
+            let cap_color = iced::Color::from_rgb8(r, g, b);
+            card = card.push_header_item(
+                text(crate::model::api::post::format_capcode_label(cap))
+                    .size(s_body)
+                    .wrapping(Wrapping::None)
+                    .color(cap_color)
+                    .boxed(),
+            );
+        }
+
+        if let Some(count) = self.poster_id_count
+            && let Some(pid) = self.post.normalized_poster_id()
+        {
+            let [r, g, b] = crate::model::api::post::poster_id_badge_rgb(pid);
+            let fill = iced::Color::from_rgb8(r, g, b);
+            let fg = contrast_text_on_color(&p, fill);
+            let is_active = self.is_active_poster_id;
+            let is_special = crate::model::api::post::is_special_poster_id(pid);
+            let (badge_font, badge_h_pad) = crate::core::geometry::post_badge_metrics(scale);
+            let pill = container(
+                text(format!("ID: {pid} ({count})"))
+                    .size(badge_font)
+                    .wrapping(Wrapping::None)
+                    .color(fg),
+            )
+            .padding([1.0, badge_h_pad * 0.5])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(fill.into()),
+                border: iced::Border {
+                    color: if is_active {
+                        p.match_highlight
+                    } else if is_special {
+                        fg
+                    } else {
+                        iced::Color::TRANSPARENT
+                    },
+                    width: if is_active {
+                        1.5
+                    } else if is_special {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            });
+            if !self.for_screenshot
+                && let Some(click_msg) = self.on_poster_id_click
+            {
+                card = card.push_header_item(
+                    iced::widget::mouse_area(pill)
+                        .on_press(click_msg)
+                        .interaction(iced::mouse::Interaction::Pointer)
+                        .boxed(),
+                );
+            } else {
+                card = card.push_header_item(pill.boxed());
+            }
         }
 
         if let Some(now) = crate::core::geometry::format_chan_post_timestamp(
