@@ -1141,20 +1141,36 @@ fn test_large_thread_virtualization_and_performance() {
 }
 
 #[test]
-fn test_pol_545472844_render_speed() {
-    let thread_path = std::path::Path::new("/home/arya/.scry-chan/archives/pol/545472844/thread.json");
-    if !thread_path.exists() {
-        return;
-    }
-    let raw = std::fs::read_to_string(thread_path).unwrap();
-    let thread = scry_plugin_chan::model::api::parse_thread(&raw).unwrap();
-    eprintln!("Loaded {} posts from /pol/ 545472844", thread.posts.len());
+fn test_large_pol_thread_render_speed() {
+    use scry_plugin_chan::model::api::{Post, Thread};
+    let posts: Vec<Post> = (0..400u64)
+        .map(|i| Post {
+            no: 545_472_844 + i,
+            resto: if i == 0 { 0 } else { 545_472_844 },
+            time: 1_700_000_000 + i,
+            name: "Anonymous".to_string(),
+            id: Some(format!("ID{:06x}", i % 37)),
+            unique_ips: (i == 0).then_some(37),
+            com: Some(if i == 0 {
+                "Synthetic large /pol/ thread OP".to_string()
+            } else {
+                format!("&gt;&gt;{} Synthetic reply body #{}", 545_472_844 + (i - 1), i)
+            }),
+            ..Default::default()
+        })
+        .collect();
+    let thread = Thread::new(posts);
 
     let mut app = create_test_app();
     let t = app.add_tab(
         None,
         "/pol/ - 545472844".to_string(),
-        TabKind::thread("pol".to_string(), 545472844, "Sticky".to_string(), "4chan".to_string()),
+        TabKind::thread(
+            "pol".to_string(),
+            545_472_844,
+            "Synthetic".to_string(),
+            "4chan".to_string(),
+        ),
     );
     let _ = app.select_tab(t);
     let _ = app.send_thread_loaded(t, Ok(thread));
@@ -1162,7 +1178,10 @@ fn test_pol_545472844_render_speed() {
     let t0 = std::time::Instant::now();
     let _ = app.view();
     let duration = t0.elapsed();
-    eprintln!("Render time for full thread: {:?}", duration);
+    assert!(
+        duration < std::time::Duration::from_secs(5),
+        "Render time for 400-post thread exceeded budget: {duration:?}"
+    );
 }
 
 #[test]
