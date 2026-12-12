@@ -364,9 +364,10 @@ pub fn ui_toolbar_refresh_button(
 ) -> egui::Response {
     let is_active = wave.is_active();
     let label = wave.refresh_button_label();
+    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let resp = if is_active {
         let fg = contrast_text_on_color(palette, palette.accent);
-        let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+        let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
             .min_size(Vec2::new(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, 22.0))
             .wrap_mode(egui::TextWrapMode::Extend)
             .fill(palette.accent)
@@ -390,7 +391,7 @@ pub fn ui_toolbar_refresh_button(
             w.active.bg_stroke = Stroke::new(1.0, palette.accent);
             w.active.fg_stroke.color = palette.text_primary;
         }
-        let btn = egui::Button::new(RichText::new(label).size(12.0))
+        let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
             .min_size(Vec2::new(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, 22.0))
             .wrap_mode(egui::TextWrapMode::Extend)
             .corner_radius(CornerRadius::same(4));

@@ -49,6 +49,7 @@ pub fn ui_archive_toolbar_controls(
 
     let full_state = state.full_media_button_state(has_missing_media);
     let is_complete = matches!(full_state, FullMediaButtonState::Complete);
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     let full_resp = if full_state.is_enabled() {
         let prev_widgets = ui.visuals().widgets.clone();
         {
@@ -66,19 +67,29 @@ pub fn ui_archive_toolbar_controls(
             w.active.bg_stroke = Stroke::new(1.0, p.accent);
             w.active.fg_stroke.color = p.text_primary;
         }
-        let full_btn = egui::Button::new(RichText::new(full_state.label()).size(12.0))
+        let full_btn = egui::Button::new(RichText::new(full_state.label()).size(ctrl_pt))
             .min_size(egui::vec2(ARCHIVE_FULL_BUTTON_WIDTH, 0.0))
+            .wrap_mode(egui::TextWrapMode::Extend)
             .corner_radius(CornerRadius::same(4));
         let r = ui.add(full_btn);
         ui.visuals_mut().widgets = prev_widgets;
         r
     } else {
         let full_fg = if is_complete { p.accent } else { p.text_muted };
-        let full_stroke = Stroke::new(1.0, if is_complete { p.accent } else { p.border_color });
+        let full_fill = if is_complete { p.bg_card } else { p.bg_input };
+        let full_stroke = Stroke::new(
+            1.0,
+            if is_complete {
+                p.accent
+            } else {
+                p.border_subtle
+            },
+        );
         let full_btn =
-            egui::Button::new(RichText::new(full_state.label()).size(12.0).color(full_fg))
+            egui::Button::new(RichText::new(full_state.label()).size(ctrl_pt).color(full_fg))
                 .min_size(egui::vec2(ARCHIVE_FULL_BUTTON_WIDTH, 0.0))
-                .fill(p.bg_card)
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .fill(full_fill)
                 .stroke(full_stroke)
                 .corner_radius(CornerRadius::same(4));
         ui.add_enabled(false, full_btn)
