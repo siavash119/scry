@@ -5,8 +5,8 @@ use scry_core::TabId;
 use scry_runtime::{LogicalPanelUiAction, RuntimeWindowId, ShellAction};
 
 use crate::dockable_panel::{
-    DockablePanelId, DockablePanelState, DockablePanelUiAction, render_panel_chrome_bar,
-    show_docked_panel_window,
+    DockablePanelId, DockablePanelState, DockablePanelUiAction, panel_viewport_id,
+    render_panel_chrome_bar, show_docked_panel_window,
 };
 use crate::plugin::EguiPanelMeta;
 use crate::theme::{AppPalette, CustomColorsExt, palette_to_visuals};
@@ -23,12 +23,7 @@ impl BrowserShell {
             return None;
         }
         self.core.dockable_panels().iter().find_map(|(id, st)| {
-            if st.is_open && st.is_detached {
-                let did = DockablePanelId::from_logical(id);
-                (did.viewport_id() == vp_id).then_some(did)
-            } else {
-                None
-            }
+            (st.is_open && st.is_detached && panel_viewport_id(id) == vp_id).then(|| id.clone())
         })
     }
 
@@ -52,16 +47,9 @@ impl BrowserShell {
         {
             let _ = self.dispatch_shell(ShellAction::FocusWindow(wid));
         }
-        let logical_action = match action {
-            DockablePanelUiAction::TogglePin => LogicalPanelUiAction::TogglePin,
-            DockablePanelUiAction::ToggleCollapse => LogicalPanelUiAction::ToggleCollapse,
-            DockablePanelUiAction::ToggleAlwaysOnTop => LogicalPanelUiAction::ToggleAlwaysOnTop,
-            DockablePanelUiAction::ToggleDetach => LogicalPanelUiAction::ToggleDetach,
-            DockablePanelUiAction::Close => LogicalPanelUiAction::Close,
-        };
         let _ = self.dispatch_shell(ShellAction::PanelUi {
-            panel_id: panel_id.to_logical(),
-            action: logical_action,
+            panel_id: panel_id.clone(),
+            action,
         });
     }
 
@@ -113,12 +101,11 @@ impl BrowserShell {
                         self.core.settings(),
                         is_standalone,
                     )
-                    .then(|| (DockablePanelId::from_logical(id), target_tab))
+                    .then(|| (id.clone(), target_tab))
             })
             .collect();
 
         for (panel_id, target_tab) in visible_ids {
-            let logical_id = panel_id.to_logical();
             let meta = self
                 .views
                 .panel_meta(
@@ -131,15 +118,10 @@ impl BrowserShell {
                 )
                 .unwrap_or_else(|| EguiPanelMeta::new(panel_id.panel_key.clone()));
 
-            let Some(mut state_copy) = self
-                .core
-                .dockable_panels()
-                .get(&logical_id)
-                .map(DockablePanelState::from_logical)
-            else {
+            let Some(mut state_copy) = self.core.dockable_panels().get(&panel_id).cloned() else {
                 continue;
             };
-            let prev_pos = state_copy.position;
+            let prev_pos = state_copy.docked_pos;
             let prev_w = state_copy.width;
             let prev_h = state_copy.height;
 
@@ -172,21 +154,21 @@ impl BrowserShell {
                 )
             };
 
-            if let Some(slot) = self.core.dockable_panels_mut().get_mut(&logical_id) {
+            if let Some(slot) = self.core.dockable_panels_mut().get_mut(&panel_id) {
                 slot.min_width = state_copy.min_width;
                 slot.min_height = state_copy.min_height;
             }
-            if state_copy.position != prev_pos
-                && let Some(pos) = state_copy.position
+            if state_copy.docked_pos != prev_pos
+                && let Some((x, y)) = state_copy.docked_pos
             {
                 let _ = self.dispatch_shell(ShellAction::PanelUi {
-                    panel_id: logical_id.clone(),
-                    action: LogicalPanelUiAction::SetDockedPosition { x: pos.x, y: pos.y },
+                    panel_id: panel_id.clone(),
+                    action: LogicalPanelUiAction::SetDockedPosition { x, y },
                 });
             }
             if (state_copy.width - prev_w).abs() > 0.5 || (state_copy.height - prev_h).abs() > 0.5 {
                 let _ = self.dispatch_shell(ShellAction::PanelUi {
-                    panel_id: logical_id,
+                    panel_id: panel_id.clone(),
                     action: LogicalPanelUiAction::Resize {
                         width: state_copy.width,
                         height: state_copy.height,
@@ -235,12 +217,11 @@ impl BrowserShell {
                         self.core.settings(),
                         is_standalone,
                     )
-                    .then(|| (DockablePanelId::from_logical(id), target_tab))
+                    .then(|| (id.clone(), target_tab))
             })
             .collect();
 
         for (panel_id, target_tab) in detached_ids {
-            let logical_id = panel_id.to_logical();
             let meta = self
                 .views
                 .panel_meta(
@@ -255,19 +236,14 @@ impl BrowserShell {
 
             let min_w = meta.min_width.max(160.0);
             let min_h = meta.min_height.max(80.0);
-            if let Some(slot) = self.core.dockable_panels_mut().get_mut(&logical_id) {
+            if let Some(slot) = self.core.dockable_panels_mut().get_mut(&panel_id) {
                 slot.min_width = min_w;
                 slot.min_height = min_h;
             }
-            let Some(st) = self
-                .core
-                .dockable_panels()
-                .get(&logical_id)
-                .map(DockablePanelState::from_logical)
-            else {
+            let Some(st) = self.core.dockable_panels().get(&panel_id).cloned() else {
                 continue;
             };
-            let vp_id = panel_id.viewport_id();
+            let vp_id = panel_viewport_id(&panel_id);
             active_viewports.insert(vp_id);
             let is_initial = self.initialized_viewports.insert(vp_id);
 
@@ -300,8 +276,8 @@ impl BrowserShell {
                 .with_min_inner_size([min_w, min_h]);
             if is_initial {
                 builder = builder.with_inner_size([st.effective_width(), st.effective_height()]);
-                if let Some(pos) = st.detached_position {
-                    builder = builder.with_position([pos.x, pos.y]);
+                if let Some((x, y)) = st.detached_pos {
+                    builder = builder.with_position([x, y]);
                 }
                 if has_pending_x11 {
                     builder = builder.with_visible(false);
@@ -365,11 +341,10 @@ impl BrowserShell {
         p: &AppPalette,
     ) {
         let vp_ctx = vp_ui.ctx().clone();
-        let logical_id = panel_id.to_logical();
         let is_still_detached = self
             .core
             .dockable_panels()
-            .get(&logical_id)
+            .get(panel_id)
             .is_some_and(|s| s.is_open && s.is_detached);
         if !is_still_detached {
             self.initialized_viewports.remove(&vp_id);
@@ -442,7 +417,7 @@ impl BrowserShell {
             && ((st.width - nw).abs() > 0.5 || (st.height - nh).abs() > 0.5)
         {
             let _ = self.dispatch_shell(ShellAction::PanelUi {
-                panel_id: logical_id.clone(),
+                panel_id: panel_id.clone(),
                 action: LogicalPanelUiAction::Resize {
                     width: nw,
                     height: nh,
@@ -451,11 +426,11 @@ impl BrowserShell {
         }
         if let Some(npos) = synced_pos {
             let pos_diff = st
-                .detached_position
-                .is_none_or(|prev| (prev.x - npos.x).abs() > 0.5 || (prev.y - npos.y).abs() > 0.5);
+                .detached_pos
+                .is_none_or(|(px, py)| (px - npos.x).abs() > 0.5 || (py - npos.y).abs() > 0.5);
             if pos_diff {
                 let _ = self.dispatch_shell(ShellAction::PanelUi {
-                    panel_id: logical_id.clone(),
+                    panel_id: panel_id.clone(),
                     action: LogicalPanelUiAction::SetDetachedPosition {
                         x: npos.x,
                         y: npos.y,
@@ -483,7 +458,7 @@ impl BrowserShell {
         let still_detached_after = self
             .core
             .dockable_panels()
-            .get(&logical_id)
+            .get(panel_id)
             .is_some_and(|s| s.is_open && s.is_detached);
         if !still_detached_after {
             self.initialized_viewports.remove(&vp_id);

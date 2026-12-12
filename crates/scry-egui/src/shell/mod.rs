@@ -619,7 +619,7 @@ impl BrowserShell {
         if can_detach {
             for (panel_id, st) in self.core.dockable_panels() {
                 if st.is_open && st.is_detached {
-                    let vp = DockablePanelId::from_logical(panel_id).viewport_id();
+                    let vp = crate::dockable_panel::panel_viewport_id(panel_id);
                     if !is_occ(vp) && !visible.contains(&vp) {
                         visible.push(vp);
                     }

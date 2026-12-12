@@ -265,7 +265,7 @@ impl BrowserShell {
                         }
                         ViewportTarget::DetachedPanel(panel_id) => {
                             self.dispatch_shell(ShellAction::DetachedPanelKeyPressed {
-                                panel_id: panel_id.to_logical(),
+                                panel_id,
                                 input: kp,
                                 is_input_focused,
                             })

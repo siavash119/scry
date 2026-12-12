@@ -1,211 +1,36 @@
 //! `DockablePanel` identifiers, state, docked `egui::Window` chrome, and detached `AuxiliaryWindow`
 //! viewport hosting for `scry-egui`.
 
-use std::collections::HashSet;
-
-use scry_core::TabId;
 use egui::{
     Align, CornerRadius, Frame, Id, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Stroke, Vec2,
+};
+pub use scry_runtime::{
+    LogicalPanelId as DockablePanelId, LogicalPanelState as DockablePanelState,
+    LogicalPanelUiAction as DockablePanelUiAction,
 };
 
 use crate::plugin::EguiPanelMeta;
 use crate::theme::{AppPalette, palette_to_visuals};
 
-/// Stable compound identifier (`plugin_id` + `panel_key` + optional `tab_id`) for a
-/// `BrowserShell` dockable panel.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct DockablePanelId {
-    pub plugin_id: String,
-    pub panel_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tab_id: Option<TabId>,
+/// Stable `egui::Id` for a docked `DockablePanel` window inside `runtime_win_raw`.
+pub fn panel_egui_window_id(panel_id: &DockablePanelId, runtime_win_raw: u64) -> Id {
+    Id::unique((
+        "scry_docked_panel",
+        runtime_win_raw,
+        &panel_id.plugin_id,
+        &panel_id.panel_key,
+        panel_id.tab_id,
+    ))
 }
 
-impl DockablePanelId {
-    pub fn new(plugin_id: impl Into<String>, panel_key: impl Into<String>) -> Self {
-        Self {
-            plugin_id: plugin_id.into(),
-            panel_key: panel_key.into(),
-            tab_id: None,
-        }
-    }
-
-    pub fn for_tab(
-        plugin_id: impl Into<String>,
-        panel_key: impl Into<String>,
-        tab_id: TabId,
-    ) -> Self {
-        Self {
-            plugin_id: plugin_id.into(),
-            panel_key: panel_key.into(),
-            tab_id: Some(tab_id),
-        }
-    }
-
-    pub fn is_tab_scoped(&self) -> bool {
-        self.tab_id.is_some()
-    }
-
-    pub fn prefs_key(&self) -> String {
-        format!("{}:{}", self.plugin_id, self.panel_key)
-    }
-
-    pub fn egui_window_id(&self, runtime_win_raw: u64) -> Id {
-        Id::unique((
-            "scry_docked_panel",
-            runtime_win_raw,
-            &self.plugin_id,
-            &self.panel_key,
-            self.tab_id,
-        ))
-    }
-
-    pub fn viewport_id(&self) -> egui::ViewportId {
-        egui::ViewportId::from_hash_of((
-            "scry_aux_panel",
-            &self.plugin_id,
-            &self.panel_key,
-            self.tab_id,
-        ))
-    }
-
-    pub fn to_logical(&self) -> scry_runtime::LogicalPanelId {
-        scry_runtime::LogicalPanelId {
-            plugin_id: self.plugin_id.clone(),
-            panel_key: self.panel_key.clone(),
-            tab_id: self.tab_id,
-        }
-    }
-
-    pub fn from_logical(id: &scry_runtime::LogicalPanelId) -> Self {
-        Self {
-            plugin_id: id.plugin_id.clone(),
-            panel_key: id.panel_key.clone(),
-            tab_id: id.tab_id,
-        }
-    }
-}
-
-/// User chrome action emitted by docked or detached `DockablePanel` header controls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DockablePanelUiAction {
-    TogglePin,
-    ToggleCollapse,
-    ToggleAlwaysOnTop,
-    ToggleDetach,
-    Close,
-}
-
-/// Docking, pinning, collapse, and geometry state for a [`DockablePanelId`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct DockablePanelState {
-    pub is_open: bool,
-    pub is_detached: bool,
-    pub always_on_top: bool,
-    pub is_collapsed: bool,
-    pub opened_in_private: bool,
-    pub pinned_tab_id: Option<TabId>,
-    pub position: Option<Pos2>,
-    pub detached_position: Option<Pos2>,
-    pub width: f32,
-    pub height: f32,
-    pub min_width: f32,
-    pub min_height: f32,
-}
-
-impl Default for DockablePanelState {
-    fn default() -> Self {
-        Self::new(420.0, 380.0, 300.0, 180.0)
-    }
-}
-
-impl DockablePanelState {
-    pub fn from_logical(st: &scry_runtime::LogicalPanelState) -> Self {
-        Self {
-            is_open: st.is_open,
-            is_detached: st.is_detached,
-            always_on_top: st.always_on_top,
-            is_collapsed: st.is_collapsed,
-            opened_in_private: st.opened_in_private,
-            pinned_tab_id: st.pinned_tab_id,
-            position: st.docked_pos.map(|(x, y)| Pos2::new(x, y)),
-            detached_position: st.detached_pos.map(|(x, y)| Pos2::new(x, y)),
-            width: st.width,
-            height: st.height,
-            min_width: st.min_width,
-            min_height: st.min_height,
-        }
-    }
-
-    pub fn new(width: f32, height: f32, min_width: f32, min_height: f32) -> Self {
-        let min_w = min_width.max(160.0);
-        let min_h = min_height.max(80.0);
-        Self {
-            is_open: false,
-            is_detached: false,
-            always_on_top: false,
-            is_collapsed: false,
-            opened_in_private: false,
-            pinned_tab_id: None,
-            position: None,
-            detached_position: None,
-            width: width.max(min_w),
-            height: height.max(min_h),
-            min_width: min_w,
-            min_height: min_h,
-        }
-    }
-
-    pub fn effective_width(&self) -> f32 {
-        self.width.max(self.min_width).max(160.0)
-    }
-
-    pub fn effective_height(&self) -> f32 {
-        self.height.max(self.min_height).max(80.0)
-    }
-
-    pub fn resolved_docked_pos(&self, constrain_rect: Rect) -> Pos2 {
-        let w = self.effective_width();
-        let h = self.effective_height();
-        let default_pos = Pos2::new(
-            constrain_rect.max.x - w - 20.0,
-            constrain_rect.max.y - h - 20.0,
-        );
-        let raw = self.position.unwrap_or(default_pos);
-        let min_x = constrain_rect.min.x + 8.0;
-        let min_y = constrain_rect.min.y + 8.0;
-        let max_x = (constrain_rect.max.x - w - 8.0).max(min_x);
-        let max_y = (constrain_rect.max.y - 42.0 - 8.0).max(min_y);
-        Pos2::new(raw.x.clamp(min_x, max_x), raw.y.clamp(min_y, max_y))
-    }
-
-    pub fn toggle_pin(&mut self, active_tab: Option<TabId>) {
-        if self.pinned_tab_id.is_some() {
-            self.pinned_tab_id = None;
-        } else {
-            self.pinned_tab_id = active_tab;
-        }
-    }
-
-    pub fn clear_if_pinned_to_missing(&mut self, live_tabs: &HashSet<TabId>) -> bool {
-        if let Some(pinned) = self.pinned_tab_id
-            && !live_tabs.contains(&pinned)
-        {
-            self.pinned_tab_id = None;
-            return true;
-        }
-        false
-    }
-
-    pub fn clear_if_pinned_to_private(&mut self, private_tabs: &HashSet<TabId>) -> bool {
-        if let Some(pinned) = self.pinned_tab_id
-            && private_tabs.contains(&pinned)
-        {
-            self.pinned_tab_id = None;
-            return true;
-        }
-        false
-    }
+/// Stable `egui::ViewportId` for a detached `DockablePanel` auxiliary OS window.
+pub fn panel_viewport_id(panel_id: &DockablePanelId) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of((
+        "scry_aux_panel",
+        &panel_id.plugin_id,
+        &panel_id.panel_key,
+        panel_id.tab_id,
+    ))
 }
 
 /// Renders the single-row Iced-style header control bar inside a docked or detached `DockablePanel`.
@@ -372,8 +197,15 @@ pub fn show_docked_panel_window(
     }
     state.min_width = meta.min_width.max(160.0);
     state.min_height = meta.min_height.max(80.0);
-    let init_pos = state.resolved_docked_pos(constrain_rect);
-    let win_id = panel_id.egui_window_id(runtime_win_raw);
+    let (init_x, init_y) = state.resolved_docked_pos(
+        constrain_rect.min.x,
+        constrain_rect.min.y,
+        constrain_rect.max.x,
+        constrain_rect.max.y,
+        42.0,
+    );
+    let init_pos = Pos2::new(init_x, init_y);
+    let win_id = panel_egui_window_id(panel_id, runtime_win_raw);
 
     let p = *palette;
     let mut style = (*ctx.global_style()).clone();
@@ -391,7 +223,9 @@ pub fn show_docked_panel_window(
         .unwrap_or(state.min_height)
         .max(state.min_height)
         .min(max_win_h);
-    let current_pos = state.position.unwrap_or(init_pos);
+    let current_pos = state
+        .docked_pos
+        .map_or(init_pos, |(x, y)| Pos2::new(x, y));
     let mut win = egui::Window::new(meta.title.clone())
         .id(win_id)
         .title_bar(false)
@@ -464,7 +298,7 @@ pub fn show_docked_panel_window(
         let max_y = (constrain_rect.max.y - rect.height()).max(constrain_rect.min.y);
         next_pos.x = next_pos.x.clamp(constrain_rect.min.x, max_x);
         next_pos.y = next_pos.y.clamp(constrain_rect.min.y, max_y);
-        state.position = Some(next_pos);
+        state.docked_pos = Some((next_pos.x, next_pos.y));
         if header_drag_delta != Vec2::ZERO {
             ctx.request_repaint();
         }

@@ -19,6 +19,18 @@ pub struct LogicalPanelId {
 }
 
 impl LogicalPanelId {
+    pub fn new(plugin_id: impl Into<String>, panel_key: impl Into<String>) -> Self {
+        Self::workspace(plugin_id, panel_key)
+    }
+
+    pub fn for_tab(
+        plugin_id: impl Into<String>,
+        panel_key: impl Into<String>,
+        tab_id: TabId,
+    ) -> Self {
+        Self::tab(plugin_id, panel_key, tab_id)
+    }
+
     pub fn workspace(plugin_id: impl Into<String>, panel_key: impl Into<String>) -> Self {
         Self {
             plugin_id: plugin_id.into(),
@@ -45,6 +57,14 @@ impl LogicalPanelId {
 
     pub fn prefs_key(&self) -> String {
         format!("{}:{}", self.plugin_id, self.panel_key)
+    }
+
+    pub fn from_prefs_key(raw: &str) -> Option<Self> {
+        let (plugin_id, panel_key) = raw.split_once(':')?;
+        if plugin_id.is_empty() || panel_key.is_empty() {
+            return None;
+        }
+        Some(Self::workspace(plugin_id, panel_key))
     }
 }
 
@@ -98,12 +118,67 @@ impl Default for LogicalPanelState {
 }
 
 impl LogicalPanelState {
+    pub fn new(width: f32, height: f32, min_width: f32, min_height: f32) -> Self {
+        let min_w = min_width.max(160.0);
+        let min_h = min_height.max(80.0);
+        Self {
+            width: width.max(min_w),
+            height: height.max(min_h),
+            min_width: min_w,
+            min_height: min_h,
+            ..Self::default()
+        }
+    }
+
     pub fn effective_width(&self) -> f32 {
         self.width.max(self.min_width).max(160.0)
     }
 
     pub fn effective_height(&self) -> f32 {
         self.height.max(self.min_height).max(80.0)
+    }
+
+    /// Pure 2D clamping helper for a docked floating panel's top-left `(x, y)` inside
+    /// `[min_x..max_x, min_y..max_y]`, defaulting to bottom-right with `20px` padding when
+    /// `docked_pos` is `None`.
+    pub fn clamp_docked_pos(
+        docked_pos: Option<(f32, f32)>,
+        width: f32,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        clamp_height: f32,
+    ) -> (f32, f32) {
+        let h = clamp_height.max(0.0);
+        let default_pos = (max_x - width - 20.0, max_y - h - 20.0);
+        let (raw_x, raw_y) = docked_pos.unwrap_or(default_pos);
+        let lo_x = min_x + 8.0;
+        let lo_y = min_y + 8.0;
+        let hi_x = (max_x - width - 8.0).max(lo_x);
+        let hi_y = (max_y - h - 8.0).max(lo_y);
+        (raw_x.clamp(lo_x, hi_x), raw_y.clamp(lo_y, hi_y))
+    }
+
+    /// Resolves and clamps the docked panel top-left `(x, y)` inside `[min_x..max_x, min_y..max_y]`,
+    /// defaulting to the bottom-right corner with `20px` padding when `docked_pos` is unset.
+    pub fn resolved_docked_pos(
+        &self,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        clamp_height: f32,
+    ) -> (f32, f32) {
+        Self::clamp_docked_pos(
+            self.docked_pos,
+            self.effective_width(),
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            clamp_height,
+        )
     }
 
     pub fn toggle_pin(&mut self, active_tab: Option<TabId>) {

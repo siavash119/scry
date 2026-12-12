@@ -1614,7 +1614,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
         },
     );
     let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, g_tid);
-    let panel_vp = panel_id.viewport_id();
+    let panel_vp = scry_egui::panel_viewport_id(&panel_id);
     assert!(
         shell
             .plugin_header_context(CHAN_PLUGIN_ID)
@@ -2222,7 +2222,7 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
     assert_eq!(meta.min_height, QUICK_REPLY_MIN_HEIGHT);
 
     let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_id);
-    let panel_vp = panel_id.viewport_id();
+    let panel_vp = scry_egui::panel_viewport_id(&panel_id);
 
     // Populate both `status_info` ("✓ Post #7699 submitted!") and an Email Verification `status_error`
     shell.send_plugin_message::<ChanPlugin>(

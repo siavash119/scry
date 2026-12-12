@@ -20,77 +20,9 @@ pub const DOCKABLE_COLLAPSED_HEIGHT: f32 = 42.0;
 /// Distance past the host window's outer edge at which dragging a docked panel triggers auto-detach.
 pub const DOCKABLE_AUTO_DETACH_MARGIN: f32 = 40.0;
 
-/// Stable compound identifier (`plugin_id` + `panel_key` + optional `tab_id`) for a
-/// [`BrowserShell`](crate::BrowserShell) dockable panel.
-///
-/// - **Workspace-scoped (`tab_id: None`):** singleton per `(plugin_id, panel_key)` across the shell.
-/// - **Tab-scoped (`tab_id: Some(TabId)`):** independent panel / detached OS window per tab,
-///   sharing persisted geometry defaults under `"{plugin_id}:{panel_key}"` in `shell.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct DockablePanelId {
-    pub plugin_id: String,
-    pub panel_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tab_id: Option<TabId>,
-}
-
-impl DockablePanelId {
-    pub fn new(plugin_id: impl Into<String>, panel_key: impl Into<String>) -> Self {
-        Self {
-            plugin_id: plugin_id.into(),
-            panel_key: panel_key.into(),
-            tab_id: None,
-        }
-    }
-
-    pub fn for_tab(
-        plugin_id: impl Into<String>,
-        panel_key: impl Into<String>,
-        tab_id: TabId,
-    ) -> Self {
-        Self {
-            plugin_id: plugin_id.into(),
-            panel_key: panel_key.into(),
-            tab_id: Some(tab_id),
-        }
-    }
-
-    pub fn is_tab_scoped(&self) -> bool {
-        self.tab_id.is_some()
-    }
-
-    pub fn prefs_key(&self) -> String {
-        format!("{}:{}", self.plugin_id, self.panel_key)
-    }
-
-    pub fn from_prefs_key(raw: &str) -> Option<Self> {
-        let (plugin_id, panel_key) = raw.split_once(':')?;
-        if plugin_id.is_empty() || panel_key.is_empty() {
-            return None;
-        }
-        Some(Self {
-            plugin_id: plugin_id.to_string(),
-            panel_key: panel_key.to_string(),
-            tab_id: None,
-        })
-    }
-
-    pub fn to_logical(&self) -> scry_runtime::LogicalPanelId {
-        scry_runtime::LogicalPanelId {
-            plugin_id: self.plugin_id.clone(),
-            panel_key: self.panel_key.clone(),
-            tab_id: self.tab_id,
-        }
-    }
-
-    pub fn from_logical(id: &scry_runtime::LogicalPanelId) -> Self {
-        Self {
-            plugin_id: id.plugin_id.clone(),
-            panel_key: id.panel_key.clone(),
-            tab_id: id.tab_id,
-        }
-    }
-}
+/// Re-export of [`scry_runtime::LogicalPanelId`] so `scry-iced` uses the canonical
+/// runtime panel identifier directly without mirroring or conversion.
+pub use scry_runtime::LogicalPanelId as DockablePanelId;
 
 /// Result of feeding a cursor-move event into [`DockablePanelState::on_cursor_moved`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,7 +78,7 @@ pub struct DockablePanelState {
 
 impl Default for DockablePanelState {
     fn default() -> Self {
-        Self::new(410.0, 460.0, 300.0, 200.0)
+        Self::new(420.0, 380.0, 300.0, 180.0)
     }
 }
 
@@ -248,14 +180,16 @@ impl DockablePanelState {
     /// is `None`, and clamps `x` to `[8.0, (win_w - w - 8.0).max(8.0)]` and `y` to
     /// `[8.0, (win_h - actual_h - 8.0).max(8.0)]` so dynamic inner expansion never overflows off-screen.
     pub fn resolved_position(&self, win_w: f32, win_h: f32, actual_h: f32) -> Point {
-        let w = self.effective_width();
-        let h = actual_h.max(0.0);
-        let raw = self
-            .position
-            .unwrap_or_else(|| Point::new(win_w - w - 20.0, win_h - h - 20.0));
-        let max_x = (win_w - w - 8.0).max(8.0);
-        let max_y = (win_h - h - 8.0).max(8.0);
-        Point::new(raw.x.clamp(8.0, max_x), raw.y.clamp(8.0, max_y))
+        let (x, y) = scry_runtime::LogicalPanelState::clamp_docked_pos(
+            self.position.map(|p| (p.x, p.y)),
+            self.effective_width(),
+            0.0,
+            0.0,
+            win_w,
+            win_h,
+            actual_h,
+        );
+        Point::new(x, y)
     }
 
     pub fn start_drag(&mut self, win_w: f32, win_h: f32) {

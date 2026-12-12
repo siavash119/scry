@@ -1971,7 +1971,7 @@ impl BrowserShell {
                         st.detached_position = Some(pos);
                     }
                     let _ = self.core.dispatch(ShellAction::PanelUi {
-                        panel_id: panel_id.to_logical(),
+                        panel_id,
                         action: LogicalPanelUiAction::SetDetachedPosition { x: pos.x, y: pos.y },
                     });
                 }
@@ -2012,7 +2012,7 @@ impl BrowserShell {
                         (width, height)
                     };
                     return self.dispatch_core(ShellAction::PanelUi {
-                        panel_id: panel_id.to_logical(),
+                        panel_id,
                         action: LogicalPanelUiAction::Resize {
                             width: clamped_w,
                             height: clamped_h,
@@ -2065,7 +2065,7 @@ impl BrowserShell {
                     .map(|(id, _)| id.clone())
                 {
                     return self.dispatch_core(ShellAction::PanelUi {
-                        panel_id: panel_id.to_logical(),
+                        panel_id,
                         action: LogicalPanelUiAction::Close,
                     });
                 }
@@ -2087,7 +2087,7 @@ impl BrowserShell {
                         st.detached_window_id = None;
                     }
                     return self.dispatch_core(ShellAction::PanelUi {
-                        panel_id: panel_id.to_logical(),
+                        panel_id,
                         action: LogicalPanelUiAction::Close,
                     });
                 }
@@ -2937,9 +2937,9 @@ impl BrowserShell {
         if let Some(wid) = window_id
             && let Some((panel_id, _)) = self.find_detached_panel_by_window(wid)
         {
-            let logical_id = panel_id.to_logical();
+            let panel_id = panel_id.clone();
             return self.dispatch_core(ShellAction::DetachedPanelKeyPressed {
-                panel_id: logical_id,
+                panel_id,
                 input,
                 is_input_focused,
             });
@@ -3073,9 +3073,9 @@ impl BrowserShell {
             if let Some(cur_wid) = current_window
                 && let Some((det_panel_id, _)) = self.find_detached_panel_by_window(cur_wid)
             {
-                let logical_id = det_panel_id.to_logical();
+                let panel_id = det_panel_id.clone();
                 return self.dispatch_core(ShellAction::PanelUi {
-                    panel_id: logical_id,
+                    panel_id,
                     action: LogicalPanelUiAction::Close,
                 });
             }

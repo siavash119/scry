@@ -62,7 +62,10 @@ pub use scry_runtime::{
 pub use archive_explorer::show_archive_explorer;
 pub use archive_toolbar::{ArchiveToolbarAction, ui_archive_toolbar_controls};
 pub use auth_recovery::{AuthRecoveryBanner, AuthRecoveryBannerResponse};
-pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};
+pub use dockable_panel::{
+    DockablePanelId, DockablePanelState, DockablePanelUiAction, panel_egui_window_id,
+    panel_viewport_id,
+};
 pub use fonts::{
     FontPreset, FontRegion, FontStyle, add_system_fonts_auto, build_crisp_font_definitions,
     crisp_font_tweak, install_scry_fonts, set_system_fonts_auto,
@@ -2680,7 +2683,7 @@ mod tests {
         // 4. Detached AuxiliaryWindow DockablePanel: initial size only on spawn + OS move/resize persisted to shell.json
         shell.send_plugin_message::<ResizePanelProbeCore>("probe", true);
         let panel_id = DockablePanelId::new("probe", "inspector");
-        let panel_vp_id = panel_id.viewport_id();
+        let panel_vp_id = panel_viewport_id(&panel_id);
 
         // Frame 1 spawns the detached viewport
         shell.run_headless_frame(
@@ -5918,7 +5921,6 @@ mod tests {
         let mut shell = BrowserShell::new(profile, router);
 
         let panel_id = DockablePanelId::new("demo", "quick_reply");
-        let logical_id = panel_id.to_logical();
         let st = scry_runtime::LogicalPanelState {
             is_open: true,
             is_detached: true,
@@ -5927,15 +5929,14 @@ mod tests {
         shell
             .shell_core_mut()
             .dockable_panels_mut()
-            .insert(logical_id.clone(), st);
-        let st_snapshot = DockablePanelState::from_logical(
-            shell
-                .shell_core()
-                .dockable_panels()
-                .get(&logical_id)
-                .expect("panel state"),
-        );
-        let vp_id = panel_id.viewport_id();
+            .insert(panel_id.clone(), st);
+        let st_snapshot = shell
+            .shell_core()
+            .dockable_panels()
+            .get(&panel_id)
+            .cloned()
+            .expect("panel state");
+        let vp_id = panel_viewport_id(&panel_id);
         let meta = EguiPanelMeta::new("New Thread — /g/");
         let palette = crate::theme::DARK_PALETTE;
 
