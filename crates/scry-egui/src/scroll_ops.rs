@@ -409,52 +409,131 @@ impl NonVirtualScrollPlan {
     }
 }
 
-/// Translates a non-virtual [`ScrollOp`] into either an immediate `ScrollArea::vertical_scroll_offset`
-/// (`override_y`) or an animated `ui.scroll_with_delta` (`smooth_delta_y`), returning
-/// `Some((item_key, sub_path))` when `op` is [`ScrollOp::AlignItem`].
-pub fn apply_non_virtual_scroll_op(
-    op: &ScrollOp,
-    current_scroll_y: f32,
-    smooth_keyboard_scrolling: bool,
-    override_y: &mut Option<f32>,
-    smooth_delta_y: &mut Option<f32>,
-) -> Option<(u64, Option<Vec<u64>>)> {
-    match op {
-        ScrollOp::SnapTop => {
-            if smooth_keyboard_scrolling {
-                if current_scroll_y > 0.5 {
-                    *smooth_delta_y = Some(-current_scroll_y);
-                }
-            } else if current_scroll_y > 0.5 {
-                *override_y = Some(0.0);
-            }
-            None
+/// Stateful scroll-surface coordinator for non-virtual and 2D [`scry_core::UniformGridLayout`]
+/// `egui::ScrollArea` views (`Catalog`, `Gallery`, `Board` index, `Notes`, and `RSS` articles).
+///
+/// Encapsulates `max_scroll_y` caching, [`crate::virtual_stream::MiddleClickAutoScroll`],
+/// [`NonVirtualScrollPlan`] op draining, [`scry_core::FocusScrollAlignment`], deferred settle
+/// repaints, and scroll-offset clamping behind a single surface.
+#[derive(Debug, Default)]
+pub struct EguiScrollSurface {
+    pub scroll_y: f32,
+    pub autoscroll: crate::virtual_stream::MiddleClickAutoScroll,
+    pub pending_ops: Vec<ScrollOp>,
+}
+
+/// Completed frame metrics returned by [`EguiScrollSurface::show`] and
+/// [`EguiScrollSurface::show_viewport`].
+pub struct EguiScrollSurfaceOutput<R> {
+    pub inner: R,
+    pub scroll_y: f32,
+    pub prev_scroll_y: f32,
+    pub viewport_rect: Rect,
+    pub content_height: f32,
+    pub max_scroll_y: f32,
+    pub has_programmatic_target: bool,
+    pub deferred_scroll_issued: bool,
+    pub autoscroll_active: bool,
+}
+
+impl EguiScrollSurface {
+    pub fn push_op(&mut self, op: ScrollOp) {
+        self.autoscroll.cancel();
+        self.pending_ops.push(op);
+    }
+
+    pub fn clear_pending_ops(&mut self) {
+        self.pending_ops.clear();
+    }
+
+    pub fn cancel_autoscroll(&mut self) {
+        self.autoscroll.cancel();
+    }
+
+    /// Renders a scrollable viewport-aware surface (such as a 2D `VirtualGrid`), handling
+    /// pre-pass autoscroll, `NonVirtualScrollPlan` op draining, `ScrollArea` clamping, settle
+    /// repaints, and post-pass autoscroll overlay automatically.
+    pub fn show_viewport<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        id_salt: impl egui::AsIdSalt,
+        smooth_keyboard_scrolling: bool,
+        focus_alignment: scry_core::FocusScrollAlignment,
+        palette: &crate::theme::AppPalette,
+        add_contents: impl FnOnce(&mut egui::Ui, Rect, &mut NonVirtualScrollPlan) -> R,
+    ) -> EguiScrollSurfaceOutput<R> {
+        let scroll_id = ui.make_persistent_id(&id_salt);
+        let known_max_y = load_known_max_scroll_y(ui.ctx(), scroll_id);
+        let prev_scroll_y = self.scroll_y;
+        let auto_override_y = self.autoscroll.pre_scroll_step(ui.ctx(), self.scroll_y);
+
+        let mut plan = NonVirtualScrollPlan::new(self.scroll_y, known_max_y, auto_override_y);
+        plan.focus_scroll_alignment = focus_alignment;
+        for op in self.pending_ops.drain(..) {
+            plan.apply_op(&op, smooth_keyboard_scrolling);
         }
-        ScrollOp::SnapBottom => {
-            // Never emit an unbounded sentinel into `override_y` or `smooth_delta_y`; callers
-            // should prefer `NonVirtualScrollPlan` so `SnapBottom` clamps to `max_scroll_y`.
-            None
+
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt(id_salt)
+            .animated(smooth_keyboard_scrolling)
+            .auto_shrink([false, false]);
+        if let Some(y) = plan.override_y {
+            sa = sa.vertical_scroll_offset(y);
         }
-        ScrollOp::ScrollToY(y) => {
-            let ty = y.max(0.0);
-            if smooth_keyboard_scrolling {
-                *smooth_delta_y = Some(ty - current_scroll_y);
-            } else {
-                *override_y = Some(ty);
-            }
-            None
+
+        let mut deferred_scroll_issued = false;
+        let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
+            plan.begin_content(ui);
+            let inner = add_contents(ui, rel_viewport, &mut plan);
+            deferred_scroll_issued = plan.end_content(ui, smooth_keyboard_scrolling);
+            inner
+        });
+
+        if deferred_scroll_issued {
+            ui.ctx().request_repaint();
         }
-        ScrollOp::ScrollBy(dy) => {
-            if smooth_keyboard_scrolling {
-                *smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + *dy);
-            } else {
-                *override_y = Some((current_scroll_y + *dy).max(0.0));
-            }
-            None
+
+        let viewport_rect = sa_out.inner_rect;
+        let content_height = sa_out.content_size.y.max(viewport_rect.height());
+        let max_scroll_y =
+            store_known_max_scroll_y(ui.ctx(), sa_out.id, sa_out.content_size.y, viewport_rect.height());
+        let scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+        self.scroll_y = scroll_y;
+        self.autoscroll.set_max_scroll_y(max_scroll_y);
+        self.autoscroll.post_scroll_area(ui, viewport_rect, palette);
+
+        EguiScrollSurfaceOutput {
+            inner: sa_out.inner,
+            scroll_y,
+            prev_scroll_y,
+            viewport_rect,
+            content_height,
+            max_scroll_y,
+            has_programmatic_target: plan.has_programmatic_target,
+            deferred_scroll_issued,
+            autoscroll_active: auto_override_y.is_some(),
         }
-        ScrollOp::AlignItem {
-            item_key, sub_path, ..
-        } => Some((*item_key, sub_path.clone())),
+    }
+
+    /// Convenience wrapper over [`Self::show_viewport`] for non-virtual scrollable surfaces that
+    /// do not need the relative viewport rect.
+    pub fn show<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        id_salt: impl egui::AsIdSalt,
+        smooth_keyboard_scrolling: bool,
+        focus_alignment: scry_core::FocusScrollAlignment,
+        palette: &crate::theme::AppPalette,
+        add_contents: impl FnOnce(&mut egui::Ui, &mut NonVirtualScrollPlan) -> R,
+    ) -> EguiScrollSurfaceOutput<R> {
+        self.show_viewport(
+            ui,
+            id_salt,
+            smooth_keyboard_scrolling,
+            focus_alignment,
+            palette,
+            |ui, _rel_vp, plan| add_contents(ui, plan),
+        )
     }
 }
 

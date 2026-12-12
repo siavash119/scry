@@ -14,7 +14,7 @@ use scry_egui::{
 };
 use scry_runtime::{MediaStore, ScrollOp};
 use egui::{
-    Align, CornerRadius, CursorIcon, Frame, Id, Image, Margin, RichText, ScrollArea, Sense,
+    Align, CornerRadius, CursorIcon, Frame, Id, Image, Margin, RichText, Sense,
     Stroke, Ui, Vec2,
 };
 
@@ -799,48 +799,28 @@ fn render_gallery_mode_body(
         tab_cache.gallery_suppress_next_clamp = false;
     }
 
-    let scroll_id_salt = ("chan_egui_gallery_scroll", tab_id, variant.is_container());
-    let scroll_id = ui.make_persistent_id(scroll_id_salt);
-    let known_max_y = scry_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
-    let auto_override_y = tab_cache
-        .gallery_autoscroll
-        .pre_scroll_step(ui.ctx(), tab_cache.gallery_scroll_y);
-    if auto_override_y.is_some() {
-        tab_cache.gallery_suppress_next_clamp = false;
-    }
-    let mut scroll_plan = scry_egui::NonVirtualScrollPlan::new(
-        tab_cache.gallery_scroll_y,
-        known_max_y,
-        auto_override_y,
-    );
-    scroll_plan.focus_scroll_alignment = scroll_prefs.focus_alignment;
-    for op in std::mem::take(&mut tab_cache.pending_gallery_ops) {
-        if matches!(
+    if tab_cache.gallery_scroll.pending_ops.iter().any(|op| {
+        matches!(
             op,
             ScrollOp::SnapTop | ScrollOp::SnapBottom | ScrollOp::AlignItem { .. }
-        ) {
-            tab_cache.gallery_suppress_next_clamp = true;
-        }
-        scroll_plan.apply_op(&op, smooth_keyboard_scrolling);
-    }
-
-    let mut sa = ScrollArea::vertical()
-        .id_salt(scroll_id_salt)
-        .animated(smooth_keyboard_scrolling)
-        .auto_shrink([false, false]);
-    if let Some(y) = scroll_plan.override_y {
-        sa = sa.vertical_scroll_offset(y);
+        )
+    }) {
+        tab_cache.gallery_suppress_next_clamp = true;
     }
 
     let mut rendered_gallery_cards: Vec<(usize, egui::Rect)> = Vec::new();
     let mut rendered_avail_w: Option<f32> = None;
     let mut content_origin_y = 0.0_f32;
-    let mut deferred_scroll_issued = false;
     let stream_opt = session.post_stream_with_board(variant.default_board());
     let pad_i8 = GRID_VIEWPORT_PADDING.round() as i8;
-    let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
+    let surf = tab_cache.gallery_scroll.show_viewport(
+        ui,
+        ("chan_egui_gallery_scroll", tab_id, variant.is_container()),
+        smooth_keyboard_scrolling,
+        scroll_prefs.focus_alignment,
+        &p,
+        |ui, rel_viewport, scroll_plan| {
         content_origin_y = ui.min_rect().min.y;
-        scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(pad_i8)).show(ui, |ui| {
             let Some(ref stream) = stream_opt else {
                 ui.label(
@@ -890,7 +870,7 @@ fn render_gallery_mode_body(
                 avail_w,
                 &grid_layout,
                 12,
-                &mut scroll_plan,
+                scroll_plan,
                 |flat_idx| gallery_tiles[flat_idx].tile_key,
                 |flat_idx| {
                     exact_egui_gallery_tile_height(
@@ -922,21 +902,16 @@ fn render_gallery_mode_body(
                 rendered_gallery_cards.push((gallery_tiles[flat_idx].item.index, rect));
             }
         });
-        deferred_scroll_issued = scroll_plan.end_content(ui, smooth_keyboard_scrolling);
-    });
-
-    let actual_vp = sa_out.inner_rect;
-    let max_y = scry_egui::store_known_max_scroll_y(
-        ui.ctx(),
-        sa_out.id,
-        sa_out.content_size.y,
-        actual_vp.height(),
+        },
     );
-    tab_cache.gallery_autoscroll.set_max_scroll_y(max_y);
-    let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
-    let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
-    let prev_gallery_y = tab_cache.gallery_scroll_y;
-    tab_cache.gallery_scroll_y = actual_scroll_y;
+
+    if surf.autoscroll_active {
+        tab_cache.gallery_suppress_next_clamp = false;
+    }
+    let actual_vp = surf.viewport_rect;
+    let actual_scroll_y = surf.scroll_y;
+    let actual_content_h = surf.content_height;
+    let prev_gallery_y = surf.prev_scroll_y;
     let grid_inner_changed = match (session.grid_inner_width(), rendered_avail_w) {
         (Some(prev), Some(cur)) => (prev - cur).abs() >= 1.0,
         (None, Some(_)) => true,
@@ -944,14 +919,12 @@ fn render_gallery_mode_body(
     };
     let _ = vp_h;
 
-    if deferred_scroll_issued {
-        // Request one settle frame after scroll_with_delta_animation adjusts ScrollArea offset
-        ui.ctx().request_repaint();
-    } else if grid_inner_changed
-        || (prev_gallery_y - actual_scroll_y).abs() >= 1.0
-        || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
-        || (session.viewport_width() - actual_vp.width()).abs() >= 1.0
-        || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
+    if !surf.deferred_scroll_issued
+        && (grid_inner_changed
+            || (prev_gallery_y - actual_scroll_y).abs() >= 1.0
+            || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
+            || (session.viewport_width() - actual_vp.width()).abs() >= 1.0
+            || (session.viewport_height() - actual_vp.height()).abs() >= 1.0)
     {
         let suppress_focus_clamp = std::mem::take(&mut tab_cache.gallery_suppress_next_clamp);
         let laid_out_scroll_y = (actual_vp.min.y - content_origin_y).max(0.0);
@@ -983,10 +956,6 @@ fn render_gallery_mode_body(
             },
         )));
     }
-
-    tab_cache
-        .gallery_autoscroll
-        .post_scroll_area(ui, actual_vp, &p);
 }
 
 #[allow(clippy::too_many_arguments)]

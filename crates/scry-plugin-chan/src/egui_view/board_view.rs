@@ -12,7 +12,7 @@ use scry_egui::{
     reset_card_interaction_flags,
 };
 use scry_runtime::{MediaStore, ScrollOp};
-use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui};
+use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, Stroke, Ui};
 
 use crate::core::geometry::{
     PostCardSpecParams, build_post_universal_card_spec, format_post_all_file_infos,
@@ -133,56 +133,32 @@ pub fn ui_board_view(
     let vp_rect_pre = ui.available_rect_before_wrap();
     let vp_h = vp_rect_pre.height().max(200.0);
 
-    let scroll_id_salt = ("chan_egui_board_scroll", tab_id, page);
-    let scroll_id = ui.make_persistent_id(scroll_id_salt);
-    let known_max_y = scry_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
-    let auto_override_y = tab_cache
-        .board_autoscroll
-        .pre_scroll_step(ui.ctx(), tab_cache.board_scroll_y);
     let now_time = ui.input(|i| i.time);
-    let physical_wheel_scrolled = ui.input(|i| {
-        i.events.iter().any(|ev| {
-            matches!(
-                ev,
-                egui::Event::MouseWheel { delta, .. } if (delta.x.abs() + delta.y.abs()) > 0.0
-            )
-        })
-    });
+    let physical_wheel_scrolled = scry_egui::has_physical_wheel_event(ui.ctx());
     if physical_wheel_scrolled
         || ui.input(|i| i.pointer.any_down())
-        || auto_override_y.is_some()
         || !ctx.smooth_keyboard_scrolling
     {
         tab_cache.board_animating_until = 0.0;
     }
-    let mut scroll_plan = scry_egui::NonVirtualScrollPlan::new(
-        tab_cache.board_scroll_y,
-        known_max_y,
-        auto_override_y,
-    );
-    scroll_plan.focus_scroll_alignment = ctx.scroll.focus_alignment;
-    for op in std::mem::take(&mut tab_cache.pending_board_ops) {
-        let is_anim_op = matches!(
-            op,
-            ScrollOp::SnapTop | ScrollOp::SnapBottom | ScrollOp::AlignItem { .. }
-        );
-        scroll_plan.apply_op(&op, ctx.smooth_keyboard_scrolling);
-        if is_anim_op && ctx.smooth_keyboard_scrolling {
-            tab_cache.board_animating_until = now_time + 0.32;
-        }
+    if ctx.smooth_keyboard_scrolling
+        && tab_cache.board_scroll.pending_ops.iter().any(|op| {
+            matches!(
+                op,
+                ScrollOp::SnapTop | ScrollOp::SnapBottom | ScrollOp::AlignItem { .. }
+            )
+        })
+    {
+        tab_cache.board_animating_until = now_time + 0.32;
     }
 
-    let mut sa = ScrollArea::vertical()
-        .id_salt(scroll_id_salt)
-        .animated(ctx.smooth_keyboard_scrolling)
-        .auto_shrink([false, false]);
-    if let Some(y) = scroll_plan.override_y {
-        sa = sa.vertical_scroll_offset(y);
-    }
-
-    let mut deferred_scroll_issued = false;
-    let sa_out = sa.show(ui, |ui| {
-        scroll_plan.begin_content(ui);
+    let surf = tab_cache.board_scroll.show(
+        ui,
+        ("chan_egui_board_scroll", tab_id, page),
+        ctx.smooth_keyboard_scrolling,
+        ctx.scroll.focus_alignment,
+        &p,
+        |ui, scroll_plan| {
         Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
 
@@ -950,24 +926,15 @@ pub fn ui_board_view(
                 }
             }
         });
-        deferred_scroll_issued = scroll_plan.end_content(ui, ctx.smooth_keyboard_scrolling);
-    });
-
-    if deferred_scroll_issued {
-        ui.ctx().request_repaint();
+        },
+    );
+    if surf.autoscroll_active {
+        tab_cache.board_animating_until = 0.0;
     }
 
-    let actual_vp = sa_out.inner_rect;
-    let max_y = scry_egui::store_known_max_scroll_y(
-        ui.ctx(),
-        sa_out.id,
-        sa_out.content_size.y,
-        actual_vp.height(),
-    );
-    tab_cache.board_autoscroll.set_max_scroll_y(max_y);
-    let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
-    let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
-    tab_cache.board_scroll_y = actual_scroll_y;
+    let actual_vp = surf.viewport_rect;
+    let actual_scroll_y = surf.scroll_y;
+    let actual_content_h = surf.content_height;
 
     let is_animating_board = now_time < tab_cache.board_animating_until;
     if !is_animating_board
@@ -982,14 +949,10 @@ pub fn ui_board_view(
             viewport_height: actual_vp.height(),
             grid_inner_width: None,
             content_height: actual_content_h,
-            suppress_focus_clamp: scroll_plan.has_programmatic_target,
+            suppress_focus_clamp: surf.has_programmatic_target,
             clamped_focused_idx: None,
         })));
     }
-
-    tab_cache
-        .board_autoscroll
-        .post_scroll_area(ui, actual_vp, &p);
 }
 
 #[allow(clippy::too_many_arguments)]

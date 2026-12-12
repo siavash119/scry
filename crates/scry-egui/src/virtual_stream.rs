@@ -53,7 +53,7 @@ fn was_any_key_pressed_this_frame(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(any_key_pressed_flag_id()).unwrap_or(false))
 }
 
-fn has_physical_wheel_event(ctx: &egui::Context) -> bool {
+pub fn has_physical_wheel_event(ctx: &egui::Context) -> bool {
     ctx.input(|i| {
         i.events.iter().any(|ev| {
             matches!(

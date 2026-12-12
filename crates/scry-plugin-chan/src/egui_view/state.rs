@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use scry_core::StreamPostLayoutCheck;
 use scry_egui::{
-    CachedRichText, EguiVirtualStreamState, MiddleClickAutoScroll, RichTextCache, RichTextCacheKey,
+    CachedRichText, EguiScrollSurface, EguiVirtualStreamState, RichTextCache, RichTextCacheKey,
 };
 use scry_runtime::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind};
 
@@ -49,18 +49,12 @@ pub struct ChanEguiTabCache {
     pub is_private: bool,
     pub post_stream: EguiVirtualStreamState<NestedReplyPath>,
     pub archive_stream: EguiVirtualStreamState<()>,
-    pub board_autoscroll: MiddleClickAutoScroll,
-    pub pending_board_ops: Vec<ScrollOp>,
-    pub board_scroll_y: f32,
+    pub board_scroll: EguiScrollSurface,
     pub board_animating_until: f64,
-    pub catalog_autoscroll: MiddleClickAutoScroll,
-    pub pending_catalog_ops: Vec<ScrollOp>,
-    pub catalog_scroll_y: f32,
+    pub catalog_scroll: EguiScrollSurface,
     pub catalog_measured_heights: HashMap<u64, f32>,
     pub catalog_geom_key: u64,
-    pub gallery_autoscroll: MiddleClickAutoScroll,
-    pub pending_gallery_ops: Vec<ScrollOp>,
-    pub gallery_scroll_y: f32,
+    pub gallery_scroll: EguiScrollSurface,
     pub gallery_suppress_next_clamp: bool,
     pub rich_comments: RichCommentCache,
     pub synced_revisions: SessionRevisions,
@@ -109,9 +103,9 @@ impl ChanEguiTabCache {
     pub fn cancel_all_autoscrolls(&mut self) {
         self.post_stream.autoscroll.cancel();
         self.archive_stream.autoscroll.cancel();
-        self.board_autoscroll.cancel();
-        self.catalog_autoscroll.cancel();
-        self.gallery_autoscroll.cancel();
+        self.board_scroll.cancel_autoscroll();
+        self.catalog_scroll.cancel_autoscroll();
+        self.gallery_scroll.cancel_autoscroll();
     }
 
     pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -120,19 +114,16 @@ impl ChanEguiTabCache {
             | StreamScrollerKind::Container
             | StreamScrollerKind::Primary => {
                 self.post_stream.queue_scroll_intent(intent);
-                self.gallery_autoscroll.cancel();
-                self.pending_gallery_ops.push(intent.op.clone());
+                self.gallery_scroll.push_op(intent.op.clone());
             }
             StreamScrollerKind::Archive => {
                 self.archive_stream.queue_scroll_intent(intent);
             }
             StreamScrollerKind::Board => {
-                self.board_autoscroll.cancel();
-                self.pending_board_ops.push(intent.op.clone());
+                self.board_scroll.push_op(intent.op.clone());
             }
             StreamScrollerKind::Catalog => {
-                self.catalog_autoscroll.cancel();
-                self.pending_catalog_ops.push(intent.op.clone());
+                self.catalog_scroll.push_op(intent.op.clone());
             }
             StreamScrollerKind::Custom(_) => {
                 self.post_stream.queue_scroll_intent(intent);
@@ -219,13 +210,12 @@ impl ChanEguiTabCache {
                     crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Board {
                         ..
                     }) => {
-                        self.pending_board_ops.push(op);
+                        self.board_scroll.push_op(op);
                     }
                     _ => {
                         self.post_stream.queue_scroll_op(op.clone());
-                        self.gallery_autoscroll.cancel();
                         self.gallery_suppress_next_clamp = true;
-                        self.pending_gallery_ops.push(op);
+                        self.gallery_scroll.push_op(op);
                     }
                 }
             }
@@ -286,7 +276,7 @@ impl ChanEguiTabCache {
                     crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Board {
                         ..
                     }) => {
-                        self.pending_board_ops.push(op);
+                        self.board_scroll.push_op(op);
                     }
                     crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Archive {
                         ..
