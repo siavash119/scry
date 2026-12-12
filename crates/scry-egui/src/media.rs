@@ -9,7 +9,7 @@ use scry_core::{
     CardMediaSpec, ImageScalingMode, MediaExpansionMode, MediaKey, TabId, clamp_stream_item_key,
 };
 use scry_runtime::{MediaStore, SharedPrivateBytes};
-use egui::{Align, CornerRadius, Frame, Id, Image, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Color32, CornerRadius, Id, Image, Rect, Sense, Stroke, Ui, Vec2};
 
 pub use scry_core::{
     HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MIN_SIDE_BY_SIDE_TEXT_WIDTH,
@@ -496,7 +496,7 @@ impl CardMedia {
                 orig_w,
                 orig_h,
                 max_box: self.max_thumbnail_box,
-                extra_height: 24.0,
+                extra_height: 0.0,
             }
         } else if self.is_static_full_ready(store) && self.expansion_mode.is_full_resolution() {
             let (ow, oh) = resolved_nat.unwrap_or((125, 125));
@@ -599,51 +599,63 @@ impl CardMedia {
 
         match &self.kind {
             CardMediaKind::Video { badge_label } => {
-                let outer = ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let thumb_resp = if let Some(ref tk) = self.thumbnail_key
-                        && store.is_media_available(tk.clone())
-                    {
-                        let uri = media_key_to_uri(tk);
-                        render_exact_media_image(
-                            ui,
-                            media_hit_id,
-                            &uri,
-                            Vec2::new(thumb_px_w, thumb_px_h),
-                            CornerRadius::same(4),
-                            tex_opts,
-                            &p,
-                        )
-                    } else {
-                        render_media_placeholder(
-                            ui,
-                            media_hit_id,
-                            thumb_px_w,
-                            thumb_px_h,
-                            "▶ Video",
-                            &p,
-                        )
-                    };
-                    handle_media_click_response(ui.ctx(), &thumb_resp, false, false, &mut out);
+                let thumb_resp = if let Some(ref tk) = self.thumbnail_key
+                    && store.is_media_available(tk.clone())
+                {
+                    let uri = media_key_to_uri(tk);
+                    render_exact_media_image(
+                        ui,
+                        media_hit_id,
+                        &uri,
+                        Vec2::new(thumb_px_w, thumb_px_h),
+                        CornerRadius::same(4),
+                        tex_opts,
+                        &p,
+                    )
+                } else {
+                    render_media_placeholder(
+                        ui,
+                        media_hit_id,
+                        thumb_px_w,
+                        thumb_px_h,
+                        "▶ Video",
+                        &p,
+                    )
+                };
+                handle_media_click_response(ui.ctx(), &thumb_resp, false, false, &mut out);
 
-                    let lbl = if badge_label.is_empty() {
-                        "▶ VIDEO"
-                    } else {
-                        badge_label.as_str()
-                    };
-                    Frame::NONE
-                        .fill(p.accent)
-                        .corner_radius(CornerRadius::same(3))
-                        .inner_margin(Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(lbl)
-                                    .size(11.0)
-                                    .color(crate::theme::contrast_text_on_color(&p, p.accent)),
-                            );
-                        });
+                let lbl = if badge_label.is_empty() {
+                    "▶ VIDEO"
+                } else {
+                    badge_label.as_str()
+                };
+                let tile_rect = thumb_resp.rect;
+                let galley = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        lbl.to_string(),
+                        egui::FontId::proportional(10.0),
+                        p.text_primary,
+                    )
                 });
-                out.rect = outer.response.rect;
+                let pad = Vec2::new(6.0, 2.5);
+                let pill_sz = (galley.size() + pad * 2.0).ceil();
+                let pill_min = egui::Pos2::new(
+                    tile_rect.min.x + 6.0,
+                    (tile_rect.max.y - pill_sz.y - 6.0).max(tile_rect.min.y + 2.0),
+                );
+                let pill_rect = Rect::from_min_size(pill_min, pill_sz);
+                let [r, g, b, _] = p.bg_surface.to_srgba_unmultiplied();
+                let pill_bg = Color32::from_rgba_unmultiplied(r, g, b, 224);
+                let painter = ui.painter().with_clip_rect(tile_rect);
+                painter.rect(
+                    pill_rect,
+                    CornerRadius::same(4),
+                    pill_bg,
+                    Stroke::new(1.0, p.accent),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(pill_rect.min + pad, galley, p.text_primary);
+                out.rect = tile_rect;
             }
             CardMediaKind::AnimatedGif | CardMediaKind::StaticImage if is_expanded => {
                 let expanded_kind = if matches!(self.kind, CardMediaKind::AnimatedGif) {

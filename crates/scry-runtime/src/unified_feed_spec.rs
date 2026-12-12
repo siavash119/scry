@@ -341,7 +341,7 @@ pub fn project_unified_feed_card_spec<'a>(
                         orig_w,
                         orig_h,
                         max_box: UNIFIED_FEED_THUMB_MAX_BOX,
-                        extra_height: 24.0,
+                        extra_height: 0.0,
                     }
                 } else if is_attachment_static_full_ready(att, media_store)
                     && exp.is_full_resolution()

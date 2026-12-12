@@ -400,7 +400,7 @@ pub fn post_media_spec_from_metadata(
             orig_w: post.w,
             orig_h: post.h,
             max_box: max_thumb_box,
-            extra_height: 24.0,
+            extra_height: 0.0,
         }
     } else if expansion_mode.is_full_resolution() && !is_gif {
         let (ow, oh) = resolve_orig();
@@ -456,7 +456,7 @@ pub fn attachment_media_spec_from_metadata(
             orig_w: att.w,
             orig_h: att.h,
             max_box: max_thumb_box,
-            extra_height: 24.0,
+            extra_height: 0.0,
         }
     } else if expansion_mode.is_full_resolution() && !is_gif {
         let (ow, oh) = resolve_orig();
