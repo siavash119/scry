@@ -32,7 +32,7 @@ fn show_keycap_pill(ui: &mut Ui, chord: &str, customized: bool, p: &AppPalette) 
         p.text_primary
     };
     Frame::NONE
-        .fill(p.bg_base)
+        .fill(p.bg_input)
         .stroke(Stroke::new(1.0, border_col))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(6, 2))
@@ -60,7 +60,7 @@ fn show_entry_row(ui: &mut Ui, entry: &KeybindCheatSheetEntry, p: &AppPalette) {
                 );
                 if let Some(scope) = entry.scope_badge.as_deref() {
                     Frame::NONE
-                        .fill(p.bg_card_hover)
+                        .fill(p.bg_input)
                         .stroke(Stroke::new(1.0, p.border_color))
                         .corner_radius(CornerRadius::same(3))
                         .inner_margin(Margin::symmetric(5, 1))
@@ -150,7 +150,7 @@ pub fn show_keybind_help(
     let modal_width = (viewport_rect.width() - 40.0).clamp(320.0, MODAL_MAX_WIDTH);
     let max_body_height = (viewport_rect.height() - 150.0).max(240.0);
     let card_frame = Frame::NONE
-        .fill(palette.bg_base)
+        .fill(palette.bg_surface)
         .stroke(Stroke::new(1.5, palette.accent))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(14));

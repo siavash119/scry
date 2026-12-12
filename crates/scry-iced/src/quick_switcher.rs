@@ -62,7 +62,7 @@ pub fn view_quick_switcher<'a>(
     .height(Length::Shrink.max(MODAL_MAX_HEIGHT))
     .padding(14)
     .style(move |_theme| container::Style {
-        background: Some(p.bg_card.into()),
+        background: Some(p.bg_surface.into()),
         border: Border {
             color: p.accent,
             width: 1.5,

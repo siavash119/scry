@@ -52,7 +52,7 @@ fn build_keycap_pill<'a, M: 'a>(chord: &str, customized: bool, p: AppPalette) ->
     )
     .padding([2, 6])
     .style(move |_theme| container::Style {
-        background: Some(p.bg_base.into()),
+        background: Some(p.bg_input.into()),
         border: Border {
             color: border_col,
             width: 1.0,
@@ -86,7 +86,7 @@ fn build_entry_row<'a, M: 'a>(entry: &KeybindCheatSheetEntry, p: AppPalette) -> 
             )
             .padding([1, 5])
             .style(move |_theme| container::Style {
-                background: Some(p.bg_card_hover.into()),
+                background: Some(p.bg_input.into()),
                 border: Border {
                     color: p.border_color,
                     width: 1.0,
@@ -306,7 +306,7 @@ pub fn view_keybind_help<'a>(
         .height(Length::Fill)
         .padding(14)
         .style(move |_theme| container::Style {
-            background: Some(p.bg_base.into()),
+            background: Some(p.bg_surface.into()),
             border: Border {
                 color: p.accent,
                 width: 1.5,
