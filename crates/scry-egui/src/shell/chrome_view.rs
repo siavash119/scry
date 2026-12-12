@@ -223,9 +223,15 @@ impl BrowserShell {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
             let _ = self.dispatch_shell(ShellAction::CloseWindow(sec_wid));
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
         }
         if !self.core.workspace().contains_window(sec_wid) {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
         }
         if let Some(rect) = vp_info.inner_rect.or_else(|| {
@@ -238,6 +244,13 @@ impl BrowserShell {
             self.sync_browser_window_size(sec_wid, rect.width(), rect.height());
         }
         self.ui_browser_window(vp_ui, sec_wid);
+        if !self.core.workspace().contains_window(sec_wid) {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
         let cur_title = self.window_title(sec_wid);
         if self.last_window_titles.get(&sec_wid).map(String::as_str) != Some(cur_title.as_str()) {
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Title(cur_title.clone()));
@@ -715,6 +728,13 @@ impl BrowserShell {
         global_p: &AppPalette,
     ) {
         let vp_ctx = vp_ui.ctx().clone();
+        if !self.core.settings().is_window_open() {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
         if let Some((before, inst, cls)) = self.pending_x11_wm_snapshots.remove(&vp_id) {
             self.x11_wm_class
                 .apply_to_new_child_viewport(&before, &inst, &cls);
@@ -759,6 +779,12 @@ impl BrowserShell {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
             let _ = self.dispatch_shell(ShellAction::CloseSettingsWindow);
+        }
+        if !self.core.settings().is_window_open() {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 }

@@ -959,7 +959,7 @@ impl QuickReplyPanel {
         let file_value_ref: &'a str = if multi_files {
             &draft.pending_file_path_input
         } else if draft.clipboard_image_png.is_some() {
-            "📋 Clipboard PNG attached"
+            "Clipboard PNG attached"
         } else if let Some(path) = &draft.file_path {
             path.to_str().unwrap_or("")
         } else {
@@ -988,7 +988,7 @@ impl QuickReplyPanel {
                 row![
                     file_input,
                     toolbar_button(
-                        "➕ Add",
+                        "Add",
                         palette,
                         qr(QuickReplyMessage::AddAttachmentPath(
                             spec.file_input_display.clone(),
@@ -1004,22 +1004,22 @@ impl QuickReplyPanel {
 
         let browse_btn: Element<'a, ChanIcedEvent> =
             if multi_files && !spec.can_add_more_attachments {
-                button(text("📁 Browse").size(11).wrapping(Wrapping::None))
+                button(text("Browse").size(11).wrapping(Wrapping::None))
                     .padding([4, 10])
                     .style(move |_t, _s| toolbar_disabled_button_style(&p))
                     .boxed()
             } else {
-                toolbar_button("📁 Browse", palette, qr(QuickReplyMessage::BrowseFile))
+                toolbar_button("Browse", palette, qr(QuickReplyMessage::BrowseFile))
             };
         let paste_img_btn: Element<'a, ChanIcedEvent> =
             if multi_files && !spec.can_add_more_attachments {
-                button(text("📋 Paste Img").size(11).wrapping(Wrapping::None))
+                button(text("Paste Img").size(11).wrapping(Wrapping::None))
                     .padding([4, 10])
                     .style(move |_t, _s| toolbar_disabled_button_style(&p))
                     .boxed()
             } else {
                 toolbar_button(
-                    "📋 Paste Img",
+                    "Paste Img",
                     palette,
                     qr(QuickReplyMessage::PasteClipboardImage),
                 )
@@ -1269,14 +1269,14 @@ impl QuickReplyPanel {
                 } else if spec.error_banner.is_none() {
                     let recovery_row = row![
                         toolbar_button(
-                            "📥 Import Cookies",
+                            "Import Cookies",
                             palette,
                             qr(QuickReplyMessage::BypassImportFromBrowser {
                                 domain: domain.clone(),
                             }),
                         ),
                         toolbar_button(
-                            "📋 Paste Cookies",
+                            "Paste Cookies",
                             palette,
                             qr(QuickReplyMessage::BypassPasteFromClipboard {
                                 domain: domain.clone(),
@@ -1812,7 +1812,7 @@ impl QuickReplyPanel {
         .boxed();
 
         let keep_open_badge = toolbar_toggle_button(
-            "📌 Keep Open",
+            "Keep Open",
             draft.keep_open,
             palette,
             qr(QuickReplyMessage::ToggleKeepOpen),
@@ -1841,7 +1841,7 @@ impl QuickReplyPanel {
 
         let del_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
         let del_post_btn = button(
-            text("🗑 Delete Post")
+            text("Delete Post")
                 .size(11)
                 .color(del_fg)
                 .wrapping(Wrapping::None),
@@ -1873,7 +1873,7 @@ impl QuickReplyPanel {
 
         if confirm.has_file {
             let del_img_btn = toolbar_button(
-                "🖼 File Only",
+                "File Only",
                 palette,
                 qr(QuickReplyMessage::ConfirmDelete { image_only: true }),
             );

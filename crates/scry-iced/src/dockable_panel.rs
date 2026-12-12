@@ -821,7 +821,11 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
         .padding([2, 4]),
     )
     .on_press(on_action(DockablePanelAction::StartDrag))
-    .interaction(iced::mouse::Interaction::Grab)
+    .interaction(if effective_state.is_dragging() {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Grab
+    })
     .boxed();
 
     let mut controls_row = row![].spacing(4).align_y(Alignment::Center);
@@ -833,7 +837,7 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
         let is_pinned = effective_state.pinned_tab_id.is_some();
         controls_row = controls_row.push(
             container(toolbar_toggle_button(
-                if is_pinned { "📌 Pinned" } else { "📌 Pin" },
+                if is_pinned { "● Pinned" } else { "○ Pin" },
                 is_pinned,
                 &p,
                 on_action(DockablePanelAction::TogglePin),
@@ -976,7 +980,7 @@ pub fn view_detached_panel<'a, M: Clone + 'a>(
         let is_pinned = state.pinned_tab_id.is_some();
         controls_row = controls_row.push(
             container(toolbar_toggle_button(
-                if is_pinned { "📌 Pinned" } else { "📌 Pin" },
+                if is_pinned { "● Pinned" } else { "○ Pin" },
                 is_pinned,
                 &p,
                 on_action(DockablePanelAction::TogglePin),

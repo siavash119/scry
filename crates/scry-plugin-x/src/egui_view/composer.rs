@@ -186,12 +186,12 @@ pub fn ui_composer_panel(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if ui.button("📎 Attach Media").clicked() {
+        if ui.button("Attach Media").clicked() {
             emit(XMessage::RequestDraftFilePicker {
                 is_private: is_priv,
             });
         }
-        if ui.button("📋 Paste Media").clicked() {
+        if ui.button("Paste Media").clicked() {
             emit(XMessage::PasteDraftFromClipboard {
                 is_private: is_priv,
             });
@@ -202,9 +202,9 @@ pub fn ui_composer_panel(
     // 5. Attachment strip + editable alt-text
     for (idx, att) in draft.attachments.iter().enumerate() {
         let kind_badge = match att.kind {
-            XMediaKind::Image => "🖼 IMG",
-            XMediaKind::Gif => "🎞 GIF",
-            XMediaKind::Video => "🎬 VID",
+            XMediaKind::Image => "IMG",
+            XMediaKind::Gif => "GIF",
+            XMediaKind::Video => "VID",
         };
         Frame::NONE
             .fill(p.bg_card)

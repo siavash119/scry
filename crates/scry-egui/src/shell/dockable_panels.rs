@@ -351,7 +351,7 @@ impl BrowserShell {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_detached_panel_viewport_contents(
+    pub(crate) fn render_detached_panel_viewport_contents(
         &mut self,
         vp_ui: &mut egui::Ui,
         vp_class: egui::ViewportClass,
@@ -365,6 +365,19 @@ impl BrowserShell {
         p: &AppPalette,
     ) {
         let vp_ctx = vp_ui.ctx().clone();
+        let logical_id = panel_id.to_logical();
+        let is_still_detached = self
+            .core
+            .dockable_panels()
+            .get(&logical_id)
+            .is_some_and(|s| s.is_open && s.is_detached);
+        if !is_still_detached {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
         if let Some((before, inst, cls)) = self.pending_x11_wm_snapshots.remove(&vp_id) {
             self.x11_wm_class
                 .apply_to_new_child_viewport(&before, &inst, &cls);
@@ -424,7 +437,6 @@ impl BrowserShell {
                     });
             });
 
-        let logical_id = panel_id.to_logical();
         if let Some((nw, nh)) = synced_size
             && ((st.width - nw).abs() > 0.5 || (st.height - nh).abs() > 0.5)
         {
@@ -442,7 +454,7 @@ impl BrowserShell {
                 .is_none_or(|prev| (prev.x - npos.x).abs() > 0.5 || (prev.y - npos.y).abs() > 0.5);
             if pos_diff {
                 let _ = self.dispatch_shell(ShellAction::PanelUi {
-                    panel_id: logical_id,
+                    panel_id: logical_id.clone(),
                     action: LogicalPanelUiAction::SetDetachedPosition {
                         x: npos.x,
                         y: npos.y,
@@ -462,6 +474,21 @@ impl BrowserShell {
         let owner_wid = target_tab.and_then(|tid| self.core.workspace().window_containing_tab(tid));
         for act in actions {
             self.handle_dockable_panel_ui_action(owner_wid, panel_id, act);
+        }
+
+        // If this detached panel was closed, re-docked, or auto-closed on submit during this
+        // frame while the root viewport is in the background, explicitly close this deferred OS
+        // viewport and wake the ROOT viewport so no empty zombie window lingers on screen.
+        let still_detached_after = self
+            .core
+            .dockable_panels()
+            .get(&logical_id)
+            .is_some_and(|s| s.is_open && s.is_detached);
+        if !still_detached_after {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 

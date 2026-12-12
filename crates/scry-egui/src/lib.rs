@@ -5904,4 +5904,123 @@ mod tests {
             BrowserShell::run_standalone;
         let _ = run_ptr;
     }
+
+    #[test]
+    fn test_closing_detached_deferred_panel_emits_viewport_close_and_root_repaint_without_zombie_frame() {
+        let sandbox = TestSandbox::new("egui_detached_deferred_close_zombie");
+        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.root());
+        let mut router = ViewRouter::new();
+        router.register_plugin(ViewPlugin::new(
+            DemoCore::default(),
+            PlaceholderPluginView::<DemoCore>::new(),
+        ));
+        let mut shell = BrowserShell::new(profile, router);
+
+        let panel_id = DockablePanelId::new("demo", "quick_reply");
+        let logical_id = panel_id.to_logical();
+        let st = scry_runtime::LogicalPanelState {
+            is_open: true,
+            is_detached: true,
+            ..Default::default()
+        };
+        shell
+            .shell_core_mut()
+            .dockable_panels_mut()
+            .insert(logical_id.clone(), st);
+        let st_snapshot = DockablePanelState::from_logical(
+            shell
+                .shell_core()
+                .dockable_panels()
+                .get(&logical_id)
+                .expect("panel state"),
+        );
+        let vp_id = panel_id.viewport_id();
+        let meta = EguiPanelMeta::new("New Thread — /g/");
+        let palette = crate::theme::DARK_PALETTE;
+
+        // Simulate a deferred child viewport frame where close is requested (e.g. clicking OS ✕ or
+        // chrome ✕ while the main scry window is in the background and not repainting).
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput {
+            viewport_id: vp_id,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 360.0),
+            )),
+            ..Default::default()
+        };
+        let mut vp_info = egui::ViewportInfo::default();
+        vp_info.events.push(egui::ViewportEvent::Close);
+        raw.viewports.insert(vp_id, vp_info);
+
+        let mut out1 = ctx.run_ui(raw, |ui| {
+            shell.render_detached_panel_viewport_contents(
+                ui,
+                egui::ViewportClass::Deferred,
+                &panel_id,
+                vp_id,
+                None,
+                &st_snapshot,
+                &meta,
+                320.0,
+                240.0,
+                &palette,
+            );
+        });
+        out1.textures_delta.clear();
+
+        assert!(
+            !shell.is_panel_open("demo", "quick_reply"),
+            "Panel must be marked closed in ShellCore"
+        );
+        let vp1_cmds = out1
+            .viewport_output
+            .get(&vp_id)
+            .map(|vo| vo.commands.clone())
+            .unwrap_or_default();
+        assert!(
+            vp1_cmds.contains(&egui::ViewportCommand::Close),
+            "Closing a detached Deferred panel must emit ViewportCommand::Close on its viewport immediately so it does not linger as an empty window when the main window is in the background; got commands: {vp1_cmds:?}"
+        );
+        assert!(
+            out1.viewport_output.contains_key(&egui::ViewportId::ROOT),
+            "Closing a detached Deferred panel must also request a ROOT viewport repaint so eframe drops the deferred viewport"
+        );
+
+        // If the stale deferred callback fires one more time before OS teardown, it must still emit
+        // ViewportCommand::Close and NOT render an empty zombie chrome bar ("Dock" / "Top").
+        let mut raw2 = egui::RawInput {
+            viewport_id: vp_id,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 360.0),
+            )),
+            ..Default::default()
+        };
+        raw2.viewports.insert(vp_id, egui::ViewportInfo::default());
+        let mut out2 = ctx.run_ui(raw2, |ui| {
+            shell.render_detached_panel_viewport_contents(
+                ui,
+                egui::ViewportClass::Deferred,
+                &panel_id,
+                vp_id,
+                None,
+                &st_snapshot,
+                &meta,
+                320.0,
+                240.0,
+                &palette,
+            );
+        });
+        out2.textures_delta.clear();
+        let vp2_cmds = out2
+            .viewport_output
+            .get(&vp_id)
+            .map(|vo| vo.commands.clone())
+            .unwrap_or_default();
+        assert!(
+            vp2_cmds.contains(&egui::ViewportCommand::Close),
+            "Stale deferred frame after panel close must emit ViewportCommand::Close"
+        );
+    }
 }

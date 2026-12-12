@@ -219,12 +219,12 @@ pub fn view_composer_panel<'a>(
 
     let media_bar = row![
         toolbar_button(
-            "📎 Attach Media",
+            "Attach Media",
             &p,
             ViewEvent::Core(XMessage::RequestDraftFilePicker { is_private: is_priv }),
         ),
         toolbar_button(
-            "📋 Paste Media",
+            "Paste Media",
             &p,
             ViewEvent::Core(XMessage::PasteDraftFromClipboard { is_private: is_priv }),
         ),
@@ -239,9 +239,9 @@ pub fn view_composer_panel<'a>(
     // Attachment strip with per-media alt-text
     for (idx, att) in draft.attachments.iter().enumerate() {
         let kind_badge = match att.kind {
-            XMediaKind::Image => "🖼 IMG",
-            XMediaKind::Gif => "🎞 GIF",
-            XMediaKind::Video => "🎬 VID",
+            XMediaKind::Image => "IMG",
+            XMediaKind::Gif => "GIF",
+            XMediaKind::Video => "VID",
         };
         let hdr = row![
             text(format!(

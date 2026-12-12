@@ -252,7 +252,7 @@ pub(crate) fn render_quick_reply_panel(
                         |ui| {
                             ui.set_max_width(inner_w);
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            if ui_toolbar_toggle_button(ui, "📌 Keep Open", draft.keep_open, &p)
+                            if ui_toolbar_toggle_button(ui, "Keep Open", draft.keep_open, &p)
                                 .clicked()
                             {
                                 emit_qr(out_messages, tid, QuickReplyMessage::ToggleKeepOpen);
@@ -341,7 +341,7 @@ pub(crate) fn render_quick_reply_panel(
                             }
                         });
                     ui.horizontal_wrapped(|ui| {
-                        if ui_toolbar_toggle_button(ui, "📌 Keep Open", draft.keep_open, &p)
+                        if ui_toolbar_toggle_button(ui, "Keep Open", draft.keep_open, &p)
                             .clicked()
                         {
                             emit_qr(out_messages, tid, QuickReplyMessage::ToggleKeepOpen);
@@ -763,7 +763,7 @@ pub(crate) fn render_quick_reply_panel(
                 let enter_in_file = file_resp.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if multi_files && !file_val.trim().is_empty() {
-                    let clicked_add = ui_toolbar_button(ui, "➕ Add", &p).clicked();
+                    let clicked_add = ui_toolbar_button(ui, "Add", &p).clicked();
                     if clicked_add || enter_in_file {
                         emit_qr(
                             out_messages,
@@ -844,13 +844,13 @@ pub(crate) fn render_quick_reply_panel(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 if multi_files && !spec.can_add_more_attachments {
-                    ui_toolbar_disabled_button(ui, "📁 Browse", &p);
-                    ui_toolbar_disabled_button(ui, "📋 Paste Img", &p);
+                    ui_toolbar_disabled_button(ui, "Browse", &p);
+                    ui_toolbar_disabled_button(ui, "Paste Img", &p);
                 } else {
-                    if ui_toolbar_button(ui, "📁 Browse", &p).clicked() {
+                    if ui_toolbar_button(ui, "Browse", &p).clicked() {
                         emit_qr(out_messages, tid, QuickReplyMessage::BrowseFile);
                     }
-                    if ui_toolbar_button(ui, "📋 Paste Img", &p).clicked() {
+                    if ui_toolbar_button(ui, "Paste Img", &p).clicked() {
                         emit_qr(out_messages, tid, QuickReplyMessage::PasteClipboardImage);
                     }
                 }
@@ -1637,7 +1637,7 @@ fn render_auth_and_captcha_section(
                     } else if spec.error_banner.is_none() {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            if ui_toolbar_button(ui, "📥 Import Cookies", p).clicked() {
+                            if ui_toolbar_button(ui, "Import Cookies", p).clicked() {
                                 emit_qr(
                                     out_messages,
                                     tid,
@@ -1646,7 +1646,7 @@ fn render_auth_and_captcha_section(
                                     },
                                 );
                             }
-                            if ui_toolbar_button(ui, "📋 Paste Cookies", p).clicked() {
+                            if ui_toolbar_button(ui, "Paste Cookies", p).clicked() {
                                 emit_qr(
                                     out_messages,
                                     tid,
@@ -2239,7 +2239,7 @@ pub(crate) fn render_delete_confirmation_bar(
                     let confirm_lbl = if confirm.has_file && image_only_checked {
                         "🗑 Delete File"
                     } else {
-                        "🗑 Delete Post"
+                        "Delete Post"
                     };
                     let del_btn = egui::Button::new(
                         RichText::new(confirm_lbl)
@@ -2256,7 +2256,7 @@ pub(crate) fn render_delete_confirmation_bar(
                         }));
                     }
 
-                    if confirm.has_file && ui_toolbar_button(ui, "🖼 File Only", &p).clicked() {
+                    if confirm.has_file && ui_toolbar_button(ui, "File Only", &p).clicked() {
                         mark_card_pointer_consumed(ui.ctx());
                         out_messages.push(Message::QuickReply(QuickReplyMessage::ConfirmDelete {
                             image_only: true,

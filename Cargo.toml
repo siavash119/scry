@@ -33,7 +33,7 @@ scry-plugin-chan = { path = "crates/scry-plugin-chan", default-features = false 
 scry-plugin-x = { path = "crates/scry-plugin-x", default-features = false }
 scry-plugin-reddit = { path = "crates/scry-plugin-reddit", default-features = false }
 scry-plugin-rss = { path = "crates/scry-plugin-rss", default-features = false }
-iced = { git = "https://github.com/iced-rs/iced", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
+iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 egui = { version = "0.38.0", default-features = false, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
 egui_extras = { version = "0.38.0", default-features = false, features = ["file", "image", "gif", "webp"] }
