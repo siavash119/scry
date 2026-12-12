@@ -7,8 +7,11 @@ use egui::{
     Align, Align2, Button, Color32, CornerRadius, Direction, Frame, Id, Image, Label, Layout,
     Margin, Order, RichText, ScrollArea, Sense, Stroke, Vec2, vec2,
 };
-use scry_core::{CardMediaTileKind, MediaKey};
-use scry_runtime::{MediaLightboxAction, MediaLightboxState, MediaLightboxZoom, MediaStore};
+use scry_core::CardMediaTileKind;
+use scry_runtime::{
+    LightboxStatusTone, MediaLightboxAction, MediaLightboxItem, MediaLightboxState,
+    MediaLightboxZoom, MediaStore,
+};
 
 use crate::media::{media_key_to_uri, trilinear_mipmap_texture_options};
 use crate::theme::AppPalette;
@@ -20,12 +23,11 @@ const CONTAINER_INNER_MARGIN: i8 = 10;
 const TOP_BAR_HEIGHT: f32 = 30.0;
 const VIDEO_CARD_MAX_WIDTH: f32 = 440.0;
 
-fn status_pill_color(message: &str, palette: &AppPalette) -> Color32 {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("fail") || lower.contains("error") || lower.contains("unable") {
-        palette.danger
-    } else {
-        palette.accent_green
+fn status_pill_color(tone: LightboxStatusTone, palette: &AppPalette) -> Color32 {
+    match tone {
+        LightboxStatusTone::Error => palette.danger,
+        LightboxStatusTone::Info => palette.accent,
+        LightboxStatusTone::Success => palette.accent_green,
     }
 }
 
@@ -198,12 +200,8 @@ pub fn show_media_lightbox(
                             action = Some(MediaLightboxAction::Prev);
                         }
 
-                        if let Some(status) = state
-                            .status_message
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            let fg = status_pill_color(status, palette);
+                        if let Some(status) = state.status.as_ref().filter(|s| !s.text.trim().is_empty()) {
+                            let fg = status_pill_color(status.tone, palette);
                             let [r, g, b, _] = fg.to_srgba_unmultiplied();
                             let bg = Color32::from_rgba_unmultiplied(r, g, b, 34);
                             Frame::NONE
@@ -213,8 +211,10 @@ pub fn show_media_lightbox(
                                 .inner_margin(Margin::symmetric(6, 2))
                                 .show(bar_ui, |pill_ui| {
                                     pill_ui.add(
-                                        Label::new(RichText::new(status).size(11.5).color(fg))
-                                            .truncate(),
+                                        Label::new(
+                                            RichText::new(&status.text).size(11.5).color(fg),
+                                        )
+                                        .truncate(),
                                     );
                                 });
                         }
@@ -223,9 +223,7 @@ pub fn show_media_lightbox(
                         bar_ui.with_layout(Layout::left_to_right(Align::Center), |left_ui| {
                             left_ui.spacing_mut().item_spacing.x = 8.0;
 
-                            if !state.is_empty() {
-                                let display_idx = state.index.saturating_add(1).min(state.len());
-                                let counter = format!("{display_idx} / {}", state.len());
+                            if let Some(counter) = state.counter_label() {
                                 Frame::NONE
                                     .fill(palette.bg_card)
                                     .stroke(Stroke::new(1.0, palette.border_subtle))
@@ -242,11 +240,7 @@ pub fn show_media_lightbox(
                             }
 
                             if let Some(item) = current_item {
-                                let heading = if !item.title.trim().is_empty() {
-                                    item.title.as_str()
-                                } else {
-                                    item.suggested_filename.as_str()
-                                };
+                                let heading = item.display_title();
                                 if !heading.is_empty() {
                                     left_ui.add(
                                         Label::new(
@@ -351,13 +345,7 @@ fn show_video_stage(
 ) -> bool {
     let mut open_clicked = false;
     let card_w = (stage_size.x - 32.0).clamp(220.0, VIDEO_CARD_MAX_WIDTH);
-    let title_text = if !item.title.trim().is_empty() {
-        item.title.as_str()
-    } else if !item.suggested_filename.trim().is_empty() {
-        item.suggested_filename.as_str()
-    } else {
-        "Video attachment"
-    };
+    let title_text = item.video_display_title();
 
     ui.allocate_ui_with_layout(
         stage_size,
@@ -446,35 +434,15 @@ fn show_video_stage(
     open_clicked
 }
 
-fn is_lightbox_key_ready(key: &MediaKey, media: &MediaStore) -> bool {
-    match key {
-        MediaKey::Disk(p) => p.is_file(),
-        MediaKey::Ephemeral(_) => media.has_private_bytes(key),
-    }
-}
-
-fn resolve_display_key<'a>(
-    item: &'a scry_runtime::MediaLightboxItem,
-    media: &MediaStore,
-) -> Option<&'a MediaKey> {
-    if is_lightbox_key_ready(&item.media_key, media) {
-        Some(&item.media_key)
-    } else {
-        item.fallback_thumbnail
-            .as_ref()
-            .filter(|k| is_lightbox_key_ready(k, media))
-    }
-}
-
 fn show_image_stage(
     ui: &mut egui::Ui,
     stage_size: Vec2,
     state: &MediaLightboxState,
-    item: &scry_runtime::MediaLightboxItem,
+    item: &MediaLightboxItem,
     media: &MediaStore,
     palette: &AppPalette,
 ) {
-    let Some(display_key) = resolve_display_key(item, media) else {
+    let Some(display_key) = item.resolve_display_key(media) else {
         ui.allocate_ui_with_layout(
             stage_size,
             Layout::centered_and_justified(Direction::LeftToRight),
@@ -489,36 +457,22 @@ fn show_image_stage(
         return;
     };
 
-    let is_streamed_gif =
-        item.kind == CardMediaTileKind::Gif && is_lightbox_key_ready(&item.media_key, media);
+    let is_streamed_gif = item.kind == CardMediaTileKind::Gif
+        && MediaLightboxItem::is_key_ready(&item.media_key, media);
     let fallback_uri = item
         .fallback_thumbnail
         .as_ref()
-        .filter(|k| is_lightbox_key_ready(k, media))
+        .filter(|k| MediaLightboxItem::is_key_ready(k, media))
         .map(media_key_to_uri);
 
     if is_streamed_gif {
-        let (nat_w, nat_h) = media
-            .resolve_full_dimensions(item.media_key.clone())
-            .or(item.natural_dims)
-            .unwrap_or((
-                stage_size.x.round().max(1.0) as u32,
-                stage_size.y.round().max(1.0) as u32,
-            ));
-        let nat_w_f = (nat_w.max(1)) as f32;
-        let nat_h_f = (nat_h.max(1)) as f32;
-        let target_size = match state.zoom {
-            MediaLightboxZoom::Fit => {
-                let scale = (stage_size.x / nat_w_f)
-                    .min(stage_size.y / nat_h_f)
-                    .clamp(0.05, 1.0);
-                vec2((nat_w_f * scale).max(1.0), (nat_h_f * scale).max(1.0))
-            }
-            MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
-                let scale = state.zoom.scale_factor().unwrap_or(1.0);
-                vec2((nat_w_f * scale).max(1.0), (nat_h_f * scale).max(1.0))
-            }
-        };
+        let dims = item.resolve_natural_dims(media).unwrap_or((
+            stage_size.x.round().max(1.0) as u32,
+            stage_size.y.round().max(1.0) as u32,
+        ));
+        let (target_w, target_h) =
+            state.zoom.display_size(dims, (stage_size.x, stage_size.y), false);
+        let target_size = vec2(target_w, target_h);
         let render_gif = |target_ui: &mut egui::Ui| {
             let _ = crate::media::render_streamed_gif_media(
                 target_ui,
@@ -573,23 +527,13 @@ fn show_image_stage(
             );
         }
         MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
-            let scale = state.zoom.scale_factor().unwrap_or(1.0);
-            let (nat_w, nat_h) = media
-                .resolve_full_dimensions(item.media_key.clone())
-                .or(item.natural_dims)
-                .or_else(|| {
-                    item.fallback_thumbnail
-                        .as_ref()
-                        .and_then(|k| media.resolve_full_dimensions(k.clone()))
-                })
-                .unwrap_or((
-                    stage_size.x.round().max(1.0) as u32,
-                    stage_size.y.round().max(1.0) as u32,
-                ));
-            let target_size = vec2(
-                ((nat_w.max(1) as f32) * scale).max(1.0),
-                ((nat_h.max(1) as f32) * scale).max(1.0),
-            );
+            let dims = item.resolve_natural_dims(media).unwrap_or((
+                stage_size.x.round().max(1.0) as u32,
+                stage_size.y.round().max(1.0) as u32,
+            ));
+            let (target_w, target_h) =
+                state.zoom.display_size(dims, (stage_size.x, stage_size.y), false);
+            let target_size = vec2(target_w, target_h);
 
             ScrollArea::both()
                 .id_salt(("scry_media_lightbox_scroll", state.index))
@@ -611,6 +555,7 @@ fn show_image_stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scry_core::MediaKey;
     use crate::media::install_scry_image_loaders;
     use crate::theme::DARK_PALETTE;
     use image::{ImageFormat, Rgba, RgbaImage};
@@ -686,7 +631,7 @@ mod tests {
             index: 0,
             zoom: MediaLightboxZoom::Fit,
             is_private: true,
-            status_message: Some("Saved to Downloads".to_string()),
+            status: Some(scry_runtime::LightboxStatus::success("Saved to Downloads")),
             ..Default::default()
         };
         let mut fit_action = None;
@@ -712,7 +657,7 @@ mod tests {
                 index: 1,
                 zoom,
                 is_private: false,
-                status_message: None,
+                status: None,
                 ..Default::default()
             };
             let mut zoom_action = None;
@@ -739,7 +684,7 @@ mod tests {
             index: 2,
             zoom: MediaLightboxZoom::Fit,
             is_private: false,
-            status_message: None,
+            status: None,
             ..Default::default()
         };
         let mut video_action = None;

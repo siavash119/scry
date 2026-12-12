@@ -97,6 +97,161 @@ impl MediaLightboxZoom {
             Self::Custom(pct) => format!("{pct}%"),
         }
     }
+
+    /// Computes `(width, height)` in logical pixels for displaying an image with `natural_dims`
+    /// inside `stage_size` under the current zoom mode.
+    pub fn display_size(
+        self,
+        natural_dims: (u32, u32),
+        stage_size: (f32, f32),
+        allow_fit_upscale: bool,
+    ) -> (f32, f32) {
+        let nat_w = natural_dims.0.max(1) as f32;
+        let nat_h = natural_dims.1.max(1) as f32;
+        match self.scale_factor() {
+            Some(scale) => ((nat_w * scale).max(1.0), (nat_h * scale).max(1.0)),
+            None => {
+                let avail_w = stage_size.0.max(1.0);
+                let avail_h = stage_size.1.max(1.0);
+                let mut scale = (avail_w / nat_w).min(avail_h / nat_h);
+                if !allow_fit_upscale {
+                    scale = scale.clamp(0.05, 1.0);
+                }
+                ((nat_w * scale).max(1.0), (nat_h * scale).max(1.0))
+            }
+        }
+    }
+}
+
+/// Toolkit-agnostic rectangle for lightbox fit-to-viewport bounds calculation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightboxRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl LightboxRect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height
+    }
+}
+
+/// Computes the centered, aspect-fitted image rectangle inside `viewport` after subtracting
+/// symmetric `(pad_x, pad_y)` padding.
+pub fn fit_contained_rect(
+    viewport: LightboxRect,
+    pad_x: f32,
+    pad_y: f32,
+    natural_dims: (u32, u32),
+) -> LightboxRect {
+    let avail_w = (viewport.width - 2.0 * pad_x).max(1.0);
+    let avail_h = (viewport.height - 2.0 * pad_y).max(1.0);
+    let (draw_w, draw_h) = MediaLightboxZoom::Fit.display_size(natural_dims, (avail_w, avail_h), true);
+    let x = viewport.x + pad_x + (avail_w - draw_w) * 0.5;
+    let y = viewport.y + pad_y + (avail_h - draw_h) * 0.5;
+    LightboxRect::new(x, y, draw_w, draw_h)
+}
+
+/// Semantic tone of a `MediaLightbox` status notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightboxStatusTone {
+    Info,
+    Success,
+    Error,
+}
+
+/// Typed status notification displayed in the `MediaLightbox` bar across `scry-iced` and `scry-egui`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LightboxStatus {
+    pub tone: LightboxStatusTone,
+    pub text: String,
+}
+
+impl LightboxStatus {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            tone: LightboxStatusTone::Info,
+            text: text.into(),
+        }
+    }
+
+    pub fn success(text: impl Into<String>) -> Self {
+        Self {
+            tone: LightboxStatusTone::Success,
+            text: text.into(),
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            tone: LightboxStatusTone::Error,
+            text: text.into(),
+        }
+    }
+}
+
+impl MediaLightboxItem {
+    /// Non-empty display title for the top bar, falling back to `suggested_filename`.
+    pub fn display_title(&self) -> &str {
+        if !self.title.trim().is_empty() {
+            self.title.as_str()
+        } else {
+            self.suggested_filename.as_str()
+        }
+    }
+
+    /// Display title for video stage cards, falling back to `"Video attachment"`.
+    pub fn video_display_title(&self) -> &str {
+        if !self.title.trim().is_empty() {
+            self.title.as_str()
+        } else if !self.suggested_filename.trim().is_empty() {
+            self.suggested_filename.as_str()
+        } else {
+            "Video attachment"
+        }
+    }
+
+    /// Returns whether `key` is already locally readable on disk or in `media`'s private RAM store.
+    pub fn is_key_ready(key: &MediaKey, media: &crate::MediaStore) -> bool {
+        match key {
+            MediaKey::Disk(p) => p.is_file(),
+            MediaKey::Ephemeral(_) => media.has_private_bytes(key),
+        }
+    }
+
+    /// Resolves the highest-fidelity locally ready key (primary `media_key`, else `fallback_thumbnail`).
+    pub fn resolve_display_key<'a>(&'a self, media: &crate::MediaStore) -> Option<&'a MediaKey> {
+        if Self::is_key_ready(&self.media_key, media) {
+            Some(&self.media_key)
+        } else {
+            self.fallback_thumbnail
+                .as_ref()
+                .filter(|k| Self::is_key_ready(k, media))
+        }
+    }
+
+    /// Resolves natural pixel dimensions from `media` (primary key), `natural_dims`, or fallback thumbnail.
+    pub fn resolve_natural_dims(&self, media: &crate::MediaStore) -> Option<(u32, u32)> {
+        media
+            .resolve_full_dimensions(self.media_key.clone())
+            .or(self.natural_dims)
+            .or_else(|| {
+                self.fallback_thumbnail
+                    .as_ref()
+                    .and_then(|k| media.resolve_full_dimensions(k.clone()))
+            })
+    }
 }
 
 /// User actions for the shared [`MediaLightboxState`] overlay across `scry-iced` and `scry-egui`.
@@ -124,7 +279,7 @@ pub struct MediaLightboxState {
     pub index: usize,
     pub zoom: MediaLightboxZoom,
     pub is_private: bool,
-    pub status_message: Option<String>,
+    pub status: Option<LightboxStatus>,
     pub is_loading_original: bool,
     pub load_gen: u64,
     pub save_gen: u64,
@@ -141,6 +296,21 @@ impl MediaLightboxState {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    pub fn status_text(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .map(|s| s.text.as_str())
+            .filter(|t| !t.trim().is_empty())
+    }
+
+    pub fn counter_label(&self) -> Option<String> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let display_idx = self.index.saturating_add(1).min(self.items.len());
+        Some(format!("{display_idx} / {}", self.items.len()))
     }
 }
 
@@ -206,7 +376,7 @@ where
         self.media_lightbox.index = initial_index;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
         self.media_lightbox.is_private = req.is_private;
-        self.media_lightbox.status_message = None;
+        self.media_lightbox.status = None;
         self.media_lightbox.is_loading_original = false;
         fx.merge(self.ensure_current_lightbox_original_loaded());
         fx
@@ -223,7 +393,7 @@ where
         self.media_lightbox.index = 0;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
         self.media_lightbox.is_private = false;
-        self.media_lightbox.status_message = None;
+        self.media_lightbox.status = None;
         self.media_lightbox.is_loading_original = false;
         self.media_lightbox.load_gen = self.media_lightbox.load_gen.wrapping_add(1);
         self.media_lightbox.save_gen = self.media_lightbox.save_gen.wrapping_add(1);
@@ -246,7 +416,7 @@ where
                 if len > 1 {
                     self.media_lightbox.index = (self.media_lightbox.index + 1) % len;
                     self.media_lightbox.zoom = MediaLightboxZoom::Fit;
-                    self.media_lightbox.status_message = None;
+                    self.media_lightbox.status = None;
                     return self.ensure_current_lightbox_original_loaded();
                 }
                 HostEffects::none()
@@ -256,7 +426,7 @@ where
                 if len > 1 {
                     self.media_lightbox.index = (self.media_lightbox.index + len - 1) % len;
                     self.media_lightbox.zoom = MediaLightboxZoom::Fit;
-                    self.media_lightbox.status_message = None;
+                    self.media_lightbox.status = None;
                     return self.ensure_current_lightbox_original_loaded();
                 }
                 HostEffects::none()
@@ -265,7 +435,7 @@ where
                 if idx < self.media_lightbox.items.len() {
                     self.media_lightbox.index = idx;
                     self.media_lightbox.zoom = MediaLightboxZoom::Fit;
-                    self.media_lightbox.status_message = None;
+                    self.media_lightbox.status = None;
                     return self.ensure_current_lightbox_original_loaded();
                 }
                 HostEffects::none()
@@ -333,11 +503,11 @@ where
             MediaLightboxAction::OpenExternalVideo => {
                 if let Some(item) = self.media_lightbox.current_item().cloned() {
                     if self.open_lightbox_video_external(&item) {
-                        self.media_lightbox.status_message =
-                            Some("Opened in external media player".to_string());
+                        self.media_lightbox.status =
+                            Some(LightboxStatus::success("Opened in external media player"));
                     } else {
-                        self.media_lightbox.status_message =
-                            Some("No playable video source available".to_string());
+                        self.media_lightbox.status =
+                            Some(LightboxStatus::error("No playable video source available"));
                     }
                 }
                 HostEffects::none()
@@ -371,7 +541,7 @@ where
         self.media_lightbox.load_gen = self.media_lightbox.load_gen.wrapping_add(1);
         let request_gen = self.media_lightbox.load_gen;
         self.media_lightbox.is_loading_original = true;
-        self.media_lightbox.status_message = Some("Loading original…".to_string());
+        self.media_lightbox.status = Some(LightboxStatus::info("Loading original…"));
         let target_key = item.media_key.clone();
         let is_private = self.media_lightbox.is_private;
 
@@ -437,12 +607,13 @@ where
                     item.media_key = key;
                     item.original_fetcher = None;
                 }
-                if self.media_lightbox.status_message.as_deref() == Some("Loading original…") {
-                    self.media_lightbox.status_message = None;
+                if self.media_lightbox.status_text() == Some("Loading original…") {
+                    self.media_lightbox.status = None;
                 }
             }
             Err(err) => {
-                self.media_lightbox.status_message = Some(format!("Original load failed: {err}"));
+                self.media_lightbox.status =
+                    Some(LightboxStatus::error(format!("Original load failed: {err}")));
             }
         }
         HostEffects::none()
@@ -492,5 +663,73 @@ where
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_contained_rect_centers_aspect_ratio_inside_padded_viewport() {
+        let vp = LightboxRect::new(0.0, 0.0, 1048.0, 632.0);
+        // Subtracting 24px X and 16px Y leaves 1000x600.
+        // A 2000x600 wide image fits to 1000x300 centered vertically (y = 16 + 150 = 166).
+        let fitted = fit_contained_rect(vp, 24.0, 16.0, (2000, 600));
+        assert!((fitted.x - 24.0).abs() < 0.01);
+        assert!((fitted.y - 166.0).abs() < 0.01);
+        assert!((fitted.width - 1000.0).abs() < 0.01);
+        assert!((fitted.height - 300.0).abs() < 0.01);
+        assert!(fitted.contains(500.0, 300.0));
+        assert!(!fitted.contains(500.0, 20.0));
+    }
+
+    #[test]
+    fn zoom_display_size_respects_upscale_clamp_and_custom_scale() {
+        let (w, h) = MediaLightboxZoom::Fit.display_size((200, 100), (1000.0, 800.0), false);
+        assert_eq!((w, h), (200.0, 100.0));
+        let (w_up, h_up) = MediaLightboxZoom::Fit.display_size((200, 100), (1000.0, 800.0), true);
+        assert_eq!((w_up, h_up), (1000.0, 500.0));
+        let (w_zoom, h_zoom) =
+            MediaLightboxZoom::Custom(150).display_size((200, 100), (1000.0, 800.0), false);
+        assert_eq!((w_zoom, h_zoom), (300.0, 150.0));
+    }
+
+    #[test]
+    fn lightbox_status_and_presentation_helpers() {
+        let mut state = MediaLightboxState::default();
+        assert_eq!(state.counter_label(), None);
+        assert_eq!(state.status_text(), None);
+
+        state.status = Some(LightboxStatus::error("Save failed: disk full"));
+        assert_eq!(state.status_text(), Some("Save failed: disk full"));
+        assert_eq!(state.status.as_ref().map(|s| s.tone), Some(LightboxStatusTone::Error));
+
+        let item = MediaLightboxItem {
+            media_key: MediaKey::Ephemeral("ephem://primary".into()),
+            fallback_thumbnail: Some(MediaKey::Ephemeral("ephem://thumb".into())),
+            kind: CardMediaTileKind::Video,
+            title: "   ".to_string(),
+            subtitle: String::new(),
+            suggested_filename: "clip.mp4".to_string(),
+            external_url: None,
+            natural_dims: Some((640, 360)),
+            original_fetcher: None,
+        };
+        assert_eq!(item.display_title(), "clip.mp4");
+        assert_eq!(item.video_display_title(), "clip.mp4");
+
+        let media = crate::MediaStore::new();
+        assert!(item.resolve_display_key(&media).is_none());
+        media.store_private_bytes(
+            item.fallback_thumbnail.as_ref().unwrap(),
+            vec![1, 2, 3],
+        );
+        assert_eq!(
+            item.resolve_display_key(&media),
+            item.fallback_thumbnail.as_ref()
+        );
+        media.store_private_bytes(&item.media_key, vec![4, 5, 6]);
+        assert_eq!(item.resolve_display_key(&media), Some(&item.media_key));
     }
 }

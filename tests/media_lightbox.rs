@@ -221,8 +221,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
     let _ = core.settle().await;
     assert!(
         core.media_lightbox()
-            .status_message
-            .as_deref()
+            .status_text()
             .is_some_and(|s| s.starts_with("Saved to ")),
         "Alt+Shift+s must complete Save As in sandbox mode"
     );
