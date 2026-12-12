@@ -2,11 +2,11 @@
 //! executor, symmetrical viewport focus clamping, and reusable middle-click velocity auto-scroll.
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::ops::Range;
 
 use scry_core::{
-    CardWidthMode, ScrollViewportMetrics, StreamScrollTarget, VirtualStream, clamp_stream_item_key,
+    ScrollViewportMetrics, StreamScrollTarget, VirtualStream, clamp_stream_item_key,
 };
 use scry_runtime::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot};
 use egui::{
@@ -25,28 +25,7 @@ use crate::universal_card::{
     reset_card_interaction_flags, set_active_hscroll_step, was_middle_press_consumed,
 };
 
-/// Computes a `u64` geometry cache key incorporating viewport width, optional viewport height,
-/// font scale, [`CardWidthMode`], max card width, and caller-provided state hash.
-pub fn compute_egui_stream_geometry_key(
-    viewport_width: f32,
-    viewport_height: f32,
-    font_scale: f32,
-    width_mode: CardWidthMode,
-    max_card_width: f32,
-    state_hash: u64,
-    include_viewport_height: bool,
-) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (viewport_width.max(1.0).round() as u32).hash(&mut hasher);
-    if include_viewport_height {
-        (viewport_height.max(1.0).round() as u32).hash(&mut hasher);
-    }
-    ((font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32).hash(&mut hasher);
-    width_mode.hash(&mut hasher);
-    (max_card_width.max(0.0).round() as u32).hash(&mut hasher);
-    state_hash.hash(&mut hasher);
-    hasher.finish()
-}
+pub use scry_core::compute_stream_geometry_key as compute_egui_stream_geometry_key;
 
 /// Screen-space slot rectangles recorded for a mounted card (root or nested reply sub-path).
 #[derive(Debug, Clone, Copy)]
@@ -85,8 +64,8 @@ fn has_physical_wheel_event(ctx: &egui::Context) -> bool {
     })
 }
 
-const AUTOSCROLL_DRAG_THRESHOLD: f32 = 6.0;
-const AUTOSCROLL_HOLD_DURATION_SECS: f64 = 0.22;
+const AUTOSCROLL_DRAG_THRESHOLD: f32 = scry_core::AUTOSCROLL_HOLD_DRAG_PX;
+const AUTOSCROLL_HOLD_DURATION_SECS: f64 = scry_core::AUTOSCROLL_HOLD_DURATION_SECS;
 const AUTOSCROLL_DEADZONE: f32 = 12.0;
 
 /// Reusable middle-click velocity auto-scroll controller for `egui::ScrollArea::vertical()` streams.

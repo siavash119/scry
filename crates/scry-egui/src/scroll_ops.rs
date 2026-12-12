@@ -1,10 +1,17 @@
 //! Domain-neutral viewport scroll-clamping geometry shared across `scry-egui` stream surfaces.
 
-use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
 use egui::{Context, Id, Rect};
+pub use scry_core::{DEFAULT_SCROLL_INSET, ScrollAlignmentMode};
+use scry_core::{
+    VerticalSpan, compute_expanded_media_vertical_scroll_delta, compute_vertical_scroll_delta,
+    is_span_substantially_visible, resolve_clamped_focus_by_spans,
+};
+use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
 
-/// Default vertical viewport padding inset (`12.0`px) used when clamping cards into view.
-pub const DEFAULT_SCROLL_INSET: f32 = 12.0;
+#[inline]
+fn rect_to_span(r: Rect) -> VerticalSpan {
+    VerticalSpan::new(r.min.y, r.max.y)
+}
 
 /// Resolved screen-space bounds of a target card and its enclosing scrollable viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,28 +28,6 @@ pub struct ExpandedMediaPlacement {
     pub post_screen_bounds: Option<Rect>,
     pub viewport_screen_bounds: Rect,
     pub content_height: Option<f32>,
-}
-
-/// Alignment rule applied when resolving a widget's screen bounds against the active scrollable viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScrollAlignmentMode {
-    FocusStep { is_down: bool },
-    AlignEdge { align_top: bool },
-    ExpandedMedia,
-    ExpandedCard,
-    CollapsedCard,
-}
-
-impl From<ScrollAlignMode> for ScrollAlignmentMode {
-    fn from(value: ScrollAlignMode) -> Self {
-        match value {
-            ScrollAlignMode::FocusStep { is_down } => Self::FocusStep { is_down },
-            ScrollAlignMode::AlignEdge { align_top } => Self::AlignEdge { align_top },
-            ScrollAlignMode::ExpandedCard => Self::ExpandedCard,
-            ScrollAlignMode::CollapsedCard => Self::CollapsedCard,
-            ScrollAlignMode::ExpandedMedia { .. } => Self::ExpandedMedia,
-        }
-    }
 }
 
 /// Computes the vertical scroll adjustment needed to satisfy `mode` inside the scrollable
@@ -68,97 +53,13 @@ pub fn compute_placement_scroll_delta_with_options(
     inset: f32,
     focus_alignment: scry_core::FocusScrollAlignment,
 ) -> Option<f32> {
-    let eff_inset = inset.max(0.0);
-    let card_top = placement.card_screen_bounds.min.y;
-    let card_bottom = placement.card_screen_bounds.max.y;
-    let card_height = placement.card_screen_bounds.height();
-    let win_top = placement.viewport_screen_bounds.min.y + eff_inset;
-    let win_bottom = placement.viewport_screen_bounds.max.y - eff_inset;
-    let win_height = (win_bottom - win_top).max(0.0);
-
-    match mode {
-        ScrollAlignmentMode::FocusStep { is_down } => match focus_alignment {
-            scry_core::FocusScrollAlignment::AlwaysTop => {
-                let d = card_top - win_top;
-                (d.abs() > 1.0).then_some(d)
-            }
-            scry_core::FocusScrollAlignment::TopWhenScrolling => {
-                if card_height > win_height || card_top < win_top || card_bottom > win_bottom {
-                    let d = card_top - win_top;
-                    (d.abs() > 1.0).then_some(d)
-                } else {
-                    None
-                }
-            }
-            scry_core::FocusScrollAlignment::NearestEdge => {
-                if is_down {
-                    if card_height > win_height {
-                        let d = card_top - win_top;
-                        (d.abs() > 1.0).then_some(d)
-                    } else if card_bottom > win_bottom {
-                        Some(card_bottom - win_bottom)
-                    } else if card_top < win_top {
-                        Some(card_top - win_top)
-                    } else {
-                        None
-                    }
-                } else if card_height > win_height {
-                    let d = card_bottom - win_bottom;
-                    (d.abs() > 1.0).then_some(d)
-                } else if card_top < win_top {
-                    Some(card_top - win_top)
-                } else if card_bottom > win_bottom {
-                    Some(card_bottom - win_bottom)
-                } else {
-                    None
-                }
-            }
-        },
-        ScrollAlignmentMode::AlignEdge { align_top } => {
-            let d = if align_top {
-                card_top - win_top
-            } else {
-                card_bottom - win_bottom
-            };
-            (d.abs() > 0.5).then_some(d)
-        }
-        ScrollAlignmentMode::ExpandedMedia => {
-            let d = if card_height >= win_height || card_top < win_top {
-                card_top - win_top
-            } else if card_bottom > win_bottom {
-                card_bottom - win_bottom
-            } else {
-                0.0
-            };
-            (d.abs() > 1.0).then_some(d)
-        }
-        ScrollAlignmentMode::ExpandedCard => {
-            let d = if card_bottom > win_bottom {
-                if card_height <= win_height {
-                    card_bottom - win_bottom
-                } else {
-                    card_top - win_top
-                }
-            } else {
-                0.0
-            };
-            (d.abs() > 1.0).then_some(d)
-        }
-        ScrollAlignmentMode::CollapsedCard => {
-            let d = if card_top < win_top {
-                card_top - win_top
-            } else if card_bottom > win_bottom {
-                if card_height <= win_height {
-                    card_bottom - win_bottom
-                } else {
-                    card_top - win_top
-                }
-            } else {
-                0.0
-            };
-            (d.abs() > 1.0).then_some(d)
-        }
-    }
+    compute_vertical_scroll_delta(
+        rect_to_span(placement.card_screen_bounds),
+        rect_to_span(placement.viewport_screen_bounds),
+        mode,
+        inset,
+        focus_alignment,
+    )
 }
 
 /// Computes the vertical scroll adjustment needed to satisfy `mode` inside the scrollable
@@ -178,40 +79,14 @@ pub fn compute_expanded_media_scroll_delta_with_inset(
     is_selected_post: bool,
     inset: f32,
 ) -> Option<f32> {
-    let eff_inset = inset.max(0.0);
-    let media_top = placement.media_screen_bounds.min.y;
-    let media_bottom = placement.media_screen_bounds.max.y;
-    let media_height = placement.media_screen_bounds.height();
-    let win_top = placement.viewport_screen_bounds.min.y + eff_inset;
-    let win_bottom = placement.viewport_screen_bounds.max.y - eff_inset;
-    let win_height = (win_bottom - win_top).max(0.0);
-
-    if !is_expanded {
-        let top = placement
-            .post_screen_bounds
-            .map_or(media_top, |post_bounds| post_bounds.min.y.min(media_top));
-        let d = if top < win_top { top - win_top } else { 0.0 };
-        return (d.abs() > 1.0).then_some(d);
-    }
-
-    let d = if media_height >= win_height || media_top < win_top {
-        media_top - win_top
-    } else if is_selected_post
-        && let Some(post_bounds) = placement.post_screen_bounds
-        && post_bounds.max.y > win_bottom
-        && {
-            let post_delta = post_bounds.max.y - win_bottom;
-            (media_top - post_delta) >= win_top - 0.5
-                && (media_bottom - post_delta) <= win_bottom + 0.5
-        }
-    {
-        post_bounds.max.y - win_bottom
-    } else if media_bottom > win_bottom {
-        media_bottom - win_bottom
-    } else {
-        0.0
-    };
-    (d.abs() > 1.0).then_some(d)
+    compute_expanded_media_vertical_scroll_delta(
+        rect_to_span(placement.media_screen_bounds),
+        placement.post_screen_bounds.map(rect_to_span),
+        rect_to_span(placement.viewport_screen_bounds),
+        is_expanded,
+        is_selected_post,
+        inset,
+    )
 }
 
 /// Computes the vertical scroll adjustment after inline media expansion or collapse using
@@ -232,12 +107,7 @@ pub fn compute_expanded_media_scroll_delta(
 /// Returns `true` when `rect` overlaps `viewport_rect` vertically by at least half of
 /// `min(rect.height(), viewport_rect.height() * 0.5)`.
 pub fn is_rect_substantially_visible_in_viewport(rect: Rect, viewport_rect: Rect) -> bool {
-    let vp_top = viewport_rect.min.y;
-    let vp_bottom = viewport_rect.max.y;
-    let vp_h = (vp_bottom - vp_top).max(1.0);
-    let h = rect.height().max(1.0);
-    let ov = (rect.max.y.min(vp_bottom) - rect.min.y.max(vp_top)).max(0.0);
-    ov >= h.min(vp_h * 0.5) * 0.5
+    is_span_substantially_visible(rect_to_span(rect), rect_to_span(viewport_rect))
 }
 
 /// Resolves the clamped focused index across rendered `(index, rect)` pairs, preserving
@@ -248,27 +118,11 @@ pub fn resolve_clamped_focus_by_rects(
     viewport_rect: Rect,
     items: &[(usize, Rect)],
 ) -> Option<usize> {
-    if items.is_empty() {
-        return None;
-    }
-    if let Some(cur) = current_focused_idx
-        && let Some(&(_, cur_rect)) = items.iter().find(|&&(idx, _)| idx == cur)
-        && is_rect_substantially_visible_in_viewport(cur_rect, viewport_rect)
-    {
-        return Some(cur);
-    }
-
-    let vp_center_y = 0.5 * (viewport_rect.min.y + viewport_rect.max.y);
-    let mut best: Option<(usize, f32)> = None;
-    for &(idx, rect) in items {
-        if is_rect_substantially_visible_in_viewport(rect, viewport_rect) {
-            let dy = (rect.center().y - vp_center_y).abs();
-            if best.is_none_or(|(_, prev_dy)| dy < prev_dy) {
-                best = Some((idx, dy));
-            }
-        }
-    }
-    best.map(|(idx, _)| idx)
+    let spans: Vec<(usize, VerticalSpan)> = items
+        .iter()
+        .map(|&(idx, r)| (idx, rect_to_span(r)))
+        .collect();
+    resolve_clamped_focus_by_spans(current_focused_idx, rect_to_span(viewport_rect), &spans)
 }
 
 /// Loads the last measured `max_scroll_y = (content_height - viewport_height).max(0.0)` for a

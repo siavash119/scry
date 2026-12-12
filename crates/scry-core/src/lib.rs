@@ -14,6 +14,7 @@ pub mod profile;
 pub mod refresh;
 pub mod rich_text;
 pub mod screenshot;
+pub mod scroll_geometry;
 pub mod tab;
 pub mod tab_store;
 pub mod tab_view_cache;
@@ -66,6 +67,12 @@ pub use screenshot::{
     ScreenshotCaptureScope, ScreenshotFilenameConfig, ScreenshotFilenameContext,
     ScreenshotStorageMode, format_utc_strftime, normalize_screenshot_render_width,
     sanitize_filename_slug, sanitize_png_filename,
+};
+pub use scroll_geometry::{
+    AUTOSCROLL_HOLD_DRAG_PX, AUTOSCROLL_HOLD_DURATION_MS, AUTOSCROLL_HOLD_DURATION_SECS,
+    DEFAULT_SCROLL_INSET, ScrollAlignmentMode, VerticalSpan,
+    compute_expanded_media_vertical_scroll_delta, compute_stream_geometry_key,
+    compute_vertical_scroll_delta, is_span_substantially_visible, resolve_clamped_focus_by_spans,
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,
