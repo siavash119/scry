@@ -1105,7 +1105,7 @@ impl RedditCore {
                         )
                     }
 
-                    let mut load_more_target: Option<RedditLinkTarget> = None;
+                    let mut deferred_link_target: Option<RedditLinkTarget> = None;
                     if let Some(sess) = state.tab_mut(tab_id) {
                         let is_threaded = sess.thread.is_some()
                             && !sess.stream.is_selected_only()
@@ -1175,36 +1175,20 @@ impl RedditCore {
                             let is_flat_mode = sess.thread.is_some()
                                 && sess.effective_thread_view_mode(&self.settings)
                                     == RedditThreadViewMode::Flat;
-                            if is_flat_mode
+                            let expanded_for_child = if is_flat_mode
                                 && !sess.stream.is_selected_only()
                                 && let Some(card_key) = cards.get(cur_idx).map(|(k, _)| k.as_str())
                                 && let Some(path) =
                                     RedditTabSession::parse_flat_comment_path(card_key)
                                 && !sess.flat_expanded_replies.contains(&path)
-                                && sess.toggle_flat_replies_at_path(path, &self.settings)
                             {
-                                let next_cards = sess.project_cards(
-                                    &self.settings,
-                                    TimestampDisplayMode::SystemTime,
-                                );
-                                let next_keys: Vec<u64> = next_cards
-                                    .iter()
-                                    .map(|(k, _)| reddit_card_stream_key(k))
-                                    .collect();
-                                let (snap, _) = build_reddit_flat_tree_snapshot(
-                                    sess,
-                                    &self.settings,
-                                    next_keys.len(),
-                                );
-                                res = sess.stream.execute_flat_nested_command(
-                                    NestedStreamCommand::NestChild,
-                                    &next_keys,
-                                    &snap,
-                                    80.0,
-                                );
-                            } else if let Some(cid) = nav_comment_id
-                                && sess.collapsed_comments.remove(&cid)
-                            {
+                                sess.toggle_flat_replies_at_path(path, &self.settings)
+                            } else if let Some(cid) = nav_comment_id {
+                                sess.collapsed_comments.remove(&cid)
+                            } else {
+                                false
+                            };
+                            if expanded_for_child {
                                 let next_cards = sess.project_cards(
                                     &self.settings,
                                     TimestampDisplayMode::SystemTime,
@@ -1225,7 +1209,7 @@ impl RedditCore {
                                     80.0,
                                 );
                             } else {
-                                load_more_target = cards.get(cur_idx).and_then(|(_, spec)| {
+                                deferred_link_target = cards.get(cur_idx).and_then(|(_, spec)| {
                                     spec.footer_pills.iter().find_map(|p| {
                                         matches!(p.action, Some(RedditLinkTarget::LoadMore { .. }))
                                             .then(|| p.action.clone())
@@ -1239,6 +1223,7 @@ impl RedditCore {
                         // via the existing `JumpToComment` path (which records jump-list history).
                         if nested_cmd == NestedStreamCommand::NestParent
                             && !res.handled
+                            && !sess.stream.is_selected_only()
                             && sess.thread.is_some()
                             && sess.effective_thread_view_mode(&self.settings)
                                 == RedditThreadViewMode::Flat
@@ -1256,7 +1241,8 @@ impl RedditCore {
                                 .strip_prefix("t1_")
                                 .unwrap_or("")
                                 .to_string();
-                            load_more_target = Some(RedditLinkTarget::JumpToComment(parent_cid));
+                            deferred_link_target =
+                                Some(RedditLinkTarget::JumpToComment(parent_cid));
                         }
 
                         if let Some(intent) = nested_stream_outcome_to_scroll_intent(
@@ -1269,7 +1255,7 @@ impl RedditCore {
                             out.scroll_intents.push(intent);
                         }
                     }
-                    if let Some(target) = load_more_target {
+                    if let Some(target) = deferred_link_target {
                         return self.update(
                             ctx,
                             state,

@@ -325,7 +325,12 @@ pub async fn archive_thread_and_all_media(
             )
             .await
         {
-            let _ = store.write_thumb_bytes(owner_sid, &att.media_id, ext, &tbytes, true, now);
+            let store_cl = store.clone();
+            let mid = att.media_id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                store_cl.write_thumb_bytes(owner_sid, &mid, ext, &tbytes, true, now)
+            })
+            .await;
         }
 
         match att.kind {
@@ -337,15 +342,13 @@ pub async fn archive_thread_and_all_media(
                 )
                 .await
                 {
+                    let store_cl = store.clone();
+                    let mid = att.media_id.clone();
                     let suffix = format!("orig.{ext}");
-                    let _ = store.write_orig_bytes(
-                        owner_sid,
-                        &att.media_id,
-                        &suffix,
-                        &obytes,
-                        true,
-                        now,
-                    );
+                    let _ = tokio::task::spawn_blocking(move || {
+                        store_cl.write_orig_bytes(owner_sid, &mid, &suffix, &obytes, true, now)
+                    })
+                    .await;
                 }
             }
             XMediaKind::Video | XMediaKind::Gif => {
@@ -354,14 +357,12 @@ pub async fn archive_thread_and_all_media(
                         fetch_verified_mp4_bytes(client, mp4_url, RequestPriority::Interactive)
                             .await
                 {
-                    let _ = store.write_orig_bytes(
-                        owner_sid,
-                        &att.media_id,
-                        &suffix,
-                        &vbytes,
-                        true,
-                        now,
-                    );
+                    let store_cl = store.clone();
+                    let mid = att.media_id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        store_cl.write_orig_bytes(owner_sid, &mid, &suffix, &vbytes, true, now)
+                    })
+                    .await;
                 }
             }
         }
