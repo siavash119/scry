@@ -116,14 +116,22 @@ fn render_projected_nested_nodes<'a>(
                             target: QuoteTarget::Local(quoted_no),
                         }))
                         .padding([1.0, badge_h_pad * 0.5])
-                        .style(move |_theme, _status| iced::widget::button::Style {
-                            background: Some(p.danger.into()),
-                            text_color: scry_iced::theme::contrast_text_on_color(&p, p.danger),
-                            border: iced::Border {
-                                radius: 3.0.into(),
+                        .style(move |_theme, status| {
+                            let hovered = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            let bg = if hovered { p.danger_hover } else { p.danger };
+                            iced::widget::button::Style {
+                                background: Some(bg.into()),
+                                text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
+                            }
                         });
                     hdr_row = hdr_row
                         .push(Space::new().width(Length::Fill).boxed())
@@ -206,14 +214,22 @@ fn render_projected_nested_nodes<'a>(
                             target: QuoteTarget::Local(quoted_no),
                         }))
                         .padding([1.0, badge_h_pad * 0.5])
-                        .style(move |_theme, _status| iced::widget::button::Style {
-                            background: Some(p.danger.into()),
-                            text_color: scry_iced::theme::contrast_text_on_color(&p, p.danger),
-                            border: iced::Border {
-                                radius: 3.0.into(),
+                        .style(move |_theme, status| {
+                            let hovered = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            let bg = if hovered { p.danger_hover } else { p.danger };
+                            iced::widget::button::Style {
+                                background: Some(bg.into()),
+                                text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
+                            }
                         });
                     hdr_row = hdr_row
                         .push(Space::new().width(Length::Fill).boxed())
@@ -469,14 +485,22 @@ fn render_projected_nested_nodes<'a>(
                             target: QuoteTarget::Local(quoted_no),
                         }))
                         .padding([1.0, badge_h_pad * 0.5])
-                        .style(move |_theme, _status| iced::widget::button::Style {
-                            background: Some(p.danger.into()),
-                            text_color: scry_iced::theme::contrast_text_on_color(&p, p.danger),
-                            border: iced::Border {
-                                radius: 3.0.into(),
+                        .style(move |_theme, status| {
+                            let hovered = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            let bg = if hovered { p.danger_hover } else { p.danger };
+                            iced::widget::button::Style {
+                                background: Some(bg.into()),
+                                text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
+                            }
                         });
                     let num_right_msg = if info.is_cross {
                         post_stream_event(PostStreamMessage::OpenThread {

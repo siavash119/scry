@@ -944,7 +944,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         let num_color = self.number_color_override.unwrap_or(if is_focused {
             p.accent
         } else {
-            p.text_primary
+            p.text_muted
         });
         let post_num_text = text(format!("{}{}", self.number_prefix, self.post.display_no()))
             .size(s_body)
@@ -1010,8 +1010,8 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     0.0,
                 ),
                 PostBadgeKind::Sticky => (
-                    contrast_text_on_color(&p, p.accent_green),
-                    p.accent_green,
+                    contrast_text_on_color(&p, p.accent_orange),
+                    p.accent_orange,
                     iced::Color::TRANSPARENT,
                     0.0,
                 ),

@@ -617,8 +617,8 @@ pub fn ui_board_view(
                                 ui,
                                 "📌 Sticky",
                                 scale,
-                                p.accent_green,
-                                contrast_text_on_color(&p, p.accent_green),
+                                p.accent_orange,
+                                contrast_text_on_color(&p, p.accent_orange),
                             );
                         }
 
