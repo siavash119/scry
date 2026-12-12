@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
-use scry_core::{CardMediaTileKind, CardPadding, CardWidthMode, TabId, TimestampDisplayMode};
+use scry_core::{CardMediaTileKind, CardWidthMode, TabId, TimestampDisplayMode};
 use scry_iced::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, CustomColorsExt,
     IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
@@ -17,7 +17,7 @@ use scry_iced::{
     mount_virtual_stream_slice, render_element_to_rendered_screenshot, should_emit_stream_scroll,
     toolbar_button, toolbar_button_style, toolbar_toggle_button, wrap_screenshot_card_column,
 };
-use scry_runtime::{ScrollIntent, format_post_timestamp};
+use scry_runtime::ScrollIntent;
 
 use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::{RssEntry, RssRoute};
@@ -89,68 +89,10 @@ impl IntoRegisteredPlugin for RssCore {
     }
 }
 
-const RSS_CARD_PADDING: CardPadding = CardPadding {
-    top: 10.0,
-    right: 12.0,
-    bottom: 10.0,
-    left: 12.0,
+use crate::core::card_spec::{
+    RSS_CARD_PADDING, build_rss_entry_card_model, estimate_entry_height_px, rss_card_outer_width,
+    rss_scaled_pt as scaled_pt,
 };
-
-fn scaled_pt(base: f32, font_scale: f32) -> f32 {
-    (base * font_scale).round().max(8.0)
-}
-
-fn rss_card_outer_width(mode: CardWidthMode, max_card_width: f32, stream_avail_w: f32) -> f32 {
-    let avail = stream_avail_w.max(240.0);
-    match mode {
-        CardWidthMode::Expand => avail,
-        CardWidthMode::Fixed | CardWidthMode::Tight => {
-            if max_card_width > 0.0 {
-                avail.min(max_card_width.max(280.0))
-            } else {
-                avail
-            }
-        }
-    }
-}
-
-fn estimate_entry_height_px(entry: &RssEntry, outer_w: f32, font_scale: f32) -> f32 {
-    let inner_w = (outer_w - RSS_CARD_PADDING.left - RSS_CARD_PADDING.right).max(180.0);
-    let chars_per_line = (inner_w / (7.5 * font_scale)).max(24.0);
-    let title_lines = ((entry.title.chars().count() as f32) / chars_per_line)
-        .ceil()
-        .clamp(1.0, 4.0);
-    let snippet = entry_snippet(entry, 320);
-    let body_lines = if snippet.is_empty() {
-        0.0
-    } else {
-        ((snippet.chars().count() as f32) / chars_per_line)
-            .ceil()
-            .clamp(1.0, 6.0)
-    };
-    let media_h = if entry.media_url.is_some() { 180.0 } else { 0.0 };
-    (68.0 + title_lines * 20.0 * font_scale + body_lines * 18.0 * font_scale + media_h).max(88.0)
-}
-
-fn entry_snippet(entry: &RssEntry, max_chars: usize) -> String {
-    let raw = if !entry.summary.trim().is_empty() {
-        entry.summary.trim()
-    } else {
-        entry.content_text.trim()
-    };
-    if raw.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    for (idx, ch) in raw.chars().enumerate() {
-        if idx >= max_chars {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
-}
 
 fn card_badge<'a, Message: 'a>(
     label: impl Into<String>,
@@ -221,17 +163,18 @@ fn render_rss_entry_card<'a>(
 ) -> Element<'a, ViewEvent<RssMessage, RssIcedViewMsg>> {
     let pal = *p;
     let font_scale = scry_core::post_font_scale(ctx.post_font_size);
-    let badge_pt = scaled_pt(11.0, font_scale);
-    let header_pt = scaled_pt(12.0, font_scale);
-    let title_pt = scaled_pt(if full_article { 17.0 } else { 14.0 }, font_scale);
-    let body_pt = scaled_pt(13.0, font_scale);
+    let model = build_rss_entry_card_model(entry, font_scale, ctx.timestamp_display_mode, full_article);
+    let badge_pt = model.badge_pt;
+    let header_pt = model.header_pt;
+    let title_pt = model.title_pt;
+    let body_pt = model.body_pt;
 
-    let title_color = if entry.is_read && !full_article {
+    let title_color = if model.is_dimmed {
         pal.text_muted
     } else {
         pal.text_primary
     };
-    let body_color = if entry.is_read && !full_article {
+    let body_color = if model.is_dimmed {
         pal.text_muted
     } else {
         pal.text_secondary
@@ -276,18 +219,16 @@ fn render_rss_entry_card<'a>(
     // Header row: Read/Unread pill (fixed width so Read <-> Unread never shifts author/timestamp)
     card = card.push_header_item(
         container(card_badge(
-            if entry.is_read { "Read" } else { "Unread" },
+            model.read_badge_label,
             badge_pt,
-            !entry.is_read,
+            model.is_unread_accent,
             &pal,
         ))
-        .width(Length::Fixed((58.0 * font_scale).round()))
+        .width(Length::Fixed(model.read_badge_width))
         .align_x(iced::alignment::Horizontal::Center)
         .boxed(),
     );
-    if let Some(ref author) = entry.author
-        && !author.trim().is_empty()
-    {
+    if let Some(ref author) = model.author {
         card = card.push_header_item(
             text(author.clone())
                 .size(header_pt)
@@ -295,22 +236,15 @@ fn render_rss_entry_card<'a>(
                 .boxed(),
         );
     }
-    if let Some(ts) = entry.published_ts
-        && ts > 0
-    {
-        let formatted = format_post_timestamp(ts, ctx.timestamp_display_mode, None);
-        card = card.push_header_item(text(formatted).size(header_pt).color(pal.text_muted).boxed());
+    if let Some(ref formatted) = model.timestamp_label {
+        card = card.push_header_item(text(formatted.clone()).size(header_pt).color(pal.text_muted).boxed());
     }
 
     // Body: title + summary/full content
     let mut body_col: iced::widget::Column<Element<'a, ViewEvent<RssMessage, RssIcedViewMsg>>> =
         column![text(entry.title.clone()).size(title_pt).color(title_color).boxed()].spacing(6);
 
-    let body_text = if full_article {
-        entry.body_text().to_string()
-    } else {
-        entry_snippet(entry, 320)
-    };
+    let body_text = model.body_text;
     if !body_text.trim().is_empty() {
         body_col = body_col.push(text(body_text).size(body_pt).color(body_color).boxed());
     }

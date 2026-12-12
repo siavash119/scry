@@ -2,6 +2,7 @@
 //! implementation for `scry-plugin-rss`.
 
 pub mod agent_bridge;
+pub mod card_spec;
 mod keybinds;
 pub mod settings_spec;
 
