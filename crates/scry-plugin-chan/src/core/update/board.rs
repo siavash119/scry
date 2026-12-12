@@ -38,15 +38,29 @@ impl ChanCore {
             BoardMessage::OpenCatalog(board_code) => {
                 self.update_inner(tabs, media, topo, out, Message::OpenCatalog { board_code })
             }
-            BoardMessage::OpenArchive(board_code) => self.update_inner(
-                tabs,
-                media,
-                topo,
-                out,
-                Message::OpenArchive {
-                    board_code: Some(board_code),
-                },
-            ),
+            BoardMessage::OpenArchive(board_code) => {
+                let site_slug = Self::active_tab_kind(topo)
+                    .and_then(|(_, kind)| match kind {
+                        TabKind::View(r) => r.effective_site_id(),
+                        _ => None,
+                    })
+                    .map(|s| s.as_str().to_string())
+                    .unwrap_or_else(|| {
+                        self.settings.site_registry.default_site.as_str().to_string()
+                    });
+                let clean_board = crate::model::ChanRepository::clean_board(&board_code);
+                let url = if clean_board.is_empty() {
+                    format!("scry://archive/chan?site={site_slug}")
+                } else {
+                    format!("scry://archive/chan?site={site_slug}&container={clean_board}")
+                };
+                out.cross_url_actions.push(scry_runtime::CrossUrlRequest {
+                    source_tab: topo.active_tab,
+                    url,
+                    mode: scry_runtime::CrossUrlMode::OpenChild,
+                });
+                PluginTask::none()
+            }
             BoardMessage::FilterChanged(q) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);

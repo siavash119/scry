@@ -27,12 +27,11 @@ use iced::{Element, Subscription, Task};
 
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{
-    ArchiveMessage as CoreArchiveMessage, BoardMessage as CoreBoardMessage, CHAN_PLUGIN_ID,
+    BoardMessage as CoreBoardMessage, CHAN_PLUGIN_ID,
     ChanCore, ChanOutcome, ChanTopology, Message, PostStreamMessage as CorePostStreamMessage,
     QUICK_REPLY_PANEL_KEY, QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession,
 };
 use crate::gui::app::state::{ChanViewCaches, CommentInteractionOutcome};
-use crate::gui::components::archive_view::{ARCHIVE_SCROLLABLE_ID, archive_thread_card_id};
 use crate::gui::components::board_view::{BOARD_SCROLLABLE_ID, board_op_card_id, thread_card_id};
 use crate::gui::components::catalog_view::{CATALOG_SCROLLABLE_ID, catalog_thread_card_id};
 use crate::gui::components::container_merged_view::{
@@ -50,7 +49,7 @@ use crate::gui::components::thread_view::{
 };
 use crate::gui::screenshot::ScreenshotRenderJob;
 use crate::model::api::post::QuoteTarget;
-use crate::model::session::{PendingFrameRequest, is_archive_record_visible_with_options};
+use crate::model::session::PendingFrameRequest;
 use crate::model::tab::{ChanRoute, TabKind};
 
 impl From<iced::widget::scrollable::Viewport> for StreamViewport {
@@ -123,7 +122,6 @@ pub enum ChanViewMessage {
     PostStreamScrolled(iced::widget::scrollable::Viewport),
     BoardScrolled(iced::widget::scrollable::Viewport),
     CatalogScrolled(iced::widget::scrollable::Viewport),
-    ArchiveScrolled(iced::widget::scrollable::Viewport),
     PostStreamCommentAction {
         path: Vec<u64>,
         post_no: u64,
@@ -149,16 +147,6 @@ pub enum ChanViewMessage {
         post_no: u64,
         event: scry_iced::SelectableBodyEvent,
     },
-    ArchiveCommentAction {
-        path: Vec<u64>,
-        thread_no: u64,
-        action: iced::widget::text_editor::Action,
-    },
-    ArchiveCommentBodyEvent {
-        path: Vec<u64>,
-        thread_no: u64,
-        event: scry_iced::SelectableBodyEvent,
-    },
     QuickReplyCommentEditorAction {
         tab_id: Option<TabId>,
         action: iced::widget::text_editor::Action,
@@ -175,11 +163,6 @@ pub fn post_stream_event(msg: CorePostStreamMessage) -> ChanIcedEvent {
 #[inline]
 pub fn board_event(msg: CoreBoardMessage) -> ChanIcedEvent {
     ViewEvent::Core(Message::Board(msg))
-}
-
-#[inline]
-pub fn archive_event(msg: CoreArchiveMessage) -> ChanIcedEvent {
-    ViewEvent::Core(Message::Archive(msg))
 }
 
 #[inline]
@@ -232,20 +215,18 @@ impl ChanIcedView {
             TabKind::View(ChanRoute::Board { .. }) => Some(Id::new(BOARD_SCROLLABLE_ID)),
             TabKind::View(ChanRoute::Catalog { .. }) => Some(Id::new(CATALOG_SCROLLABLE_ID)),
             TabKind::Container => Some(Id::new(CONTAINER_SCROLLABLE_ID)),
-            TabKind::View(ChanRoute::Archive { .. }) => Some(Id::new(ARCHIVE_SCROLLABLE_ID)),
             _ => None,
         }
     }
 
     pub fn scroller_id_for_scroller_kind(scroller: &StreamScrollerKind) -> Id {
         match scroller {
-            StreamScrollerKind::Thread | StreamScrollerKind::Primary => {
-                Id::new(THREAD_SCROLLABLE_ID)
-            }
+            StreamScrollerKind::Thread
+            | StreamScrollerKind::Primary
+            | StreamScrollerKind::Archive => Id::new(THREAD_SCROLLABLE_ID),
             StreamScrollerKind::Board => Id::new(BOARD_SCROLLABLE_ID),
             StreamScrollerKind::Catalog => Id::new(CATALOG_SCROLLABLE_ID),
             StreamScrollerKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
-            StreamScrollerKind::Archive => Id::new(ARCHIVE_SCROLLABLE_ID),
             StreamScrollerKind::Custom(id) => Id::from(id.clone()),
         }
     }
@@ -278,7 +259,6 @@ impl ChanIcedView {
                 thread_card_id(item_no)
             }),
             TabKind::View(ChanRoute::Catalog { .. }) => Some(catalog_thread_card_id(item_no)),
-            TabKind::View(ChanRoute::Archive { .. }) => Some(archive_thread_card_id(item_no)),
             _ => None,
         }
     }
@@ -313,7 +293,6 @@ impl ChanIcedView {
             }),
             TabKind::View(ChanRoute::Board { .. }) => Some(board_op_card_id(item_no)),
             TabKind::View(ChanRoute::Catalog { .. }) => Some(catalog_thread_card_id(item_no)),
-            TabKind::View(ChanRoute::Archive { .. }) => Some(archive_thread_card_id(item_no)),
             _ => None,
         }
     }
@@ -362,10 +341,6 @@ impl ChanIcedView {
                     site: String::new(),
                 }),
                 StreamScrollerKind::Container => TabKind::Container,
-                StreamScrollerKind::Archive => TabKind::View(ChanRoute::Archive {
-                    board_code: None,
-                    site: None,
-                }),
                 _ => TabKind::View(ChanRoute::Thread {
                     board_code: String::new(),
                     thread_no: 0,
@@ -1407,134 +1382,6 @@ impl PluginView<ChanCore> for ChanIcedView {
                 }
                 (None, Task::none())
             }
-            ChanViewMessage::ArchiveScrolled(viewport) => {
-                if let Some(id) = topo.active_tab {
-                    let active_kind = ChanCore::tab_kind(topo, id);
-                    let font_scale = self.last_post_font_scale();
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let realign_op = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        let vcache = self.view_caches.entry_mut(id, is_private);
-                        let new_y = viewport.absolute_offset().y;
-                        let new_content_h = if viewport.content.height > 0.0 {
-                            viewport.content.height
-                        } else {
-                            vcache
-                                .measured_layout_cache
-                                .read()
-                                .ok()
-                                .map(|g| g.total_content_height)
-                                .filter(|&h| h > 0.0)
-                                .unwrap_or(s.content_height())
-                        };
-                        if s.stream().pending_scroll_realign.is_none()
-                            && s.stream().is_within_scroll_deadband(
-                                new_y,
-                                viewport.bounds.width,
-                                viewport.bounds.height,
-                                new_content_h,
-                            )
-                        {
-                            return (None, Task::none());
-                        }
-                        let info = s.record_scrolled_viewport(
-                            new_y,
-                            viewport.bounds.y,
-                            viewport.bounds.width,
-                            viewport.bounds.height,
-                            new_content_h,
-                            false,
-                        );
-                        let inserted = vcache.ensure_comment_contents_for_scroll(s);
-                        let realign = active_kind.as_ref().and_then(|kind| {
-                            s.resolve_scroll_realign_after_hydration(
-                                kind,
-                                inserted && !info.suppress_clamp,
-                            )
-                        });
-                        if !info.suppress_clamp
-                            && !info.y_unchanged
-                            && realign.is_none()
-                            && s.stream().pending_scroll_realign.is_none()
-                        {
-                            let clamped_orig_idx = if let Some(records) = s.archive_threads() {
-                                let q = s.search_filter().trim().to_string();
-                                let full_only = s.archive_full_media_only();
-                                let filtered: Vec<(usize, _)> = records
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, r)| {
-                                        is_archive_record_visible_with_options(r, &q, full_only)
-                                    })
-                                    .map(|(i, r)| (i, r.clone()))
-                                    .collect();
-                                if filtered.is_empty() {
-                                    None
-                                } else {
-                                    let vis_heights: Vec<f32> = {
-                                        let guard = vcache.measured_layout_cache.read().ok();
-                                        filtered
-                                            .iter()
-                                            .map(|(_, r)| {
-                                                let k = crate::gui::components::archive_view::archive_card_cache_key(
-                                                    &r.board,
-                                                    r.thread_no,
-                                                );
-                                                guard
-                                                    .as_ref()
-                                                    .and_then(|g| {
-                                                        g.card_heights
-                                                            .get(&k)
-                                                            .or_else(|| g.estimated_heights.get(&k))
-                                                            .copied()
-                                                    })
-                                                    .unwrap_or_else(|| {
-                                                        crate::gui::components::archive_view::ArchiveView::fast_archive_card_height_estimate(
-                                                            r,
-                                                            font_scale,
-                                                        )
-                                                    })
-                                            })
-                                            .collect()
-                                    };
-                                    let mut raw_bounds = Vec::with_capacity(filtered.len());
-                                    let mut cursor = 12.0f32;
-                                    for (vis_i, &(orig_i, _)) in filtered.iter().enumerate() {
-                                        let h = vis_heights[vis_i];
-                                        let top = cursor;
-                                        let bottom = cursor + h;
-                                        raw_bounds.push((orig_i, top, bottom));
-                                        cursor = bottom + 12.0;
-                                    }
-                                    let raw_total_h = cursor.max(1.0);
-                                    s.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
-                                        .then(|| s.focused_idx())
-                                }
-                            } else {
-                                None
-                            };
-                            if let Some(new_orig_idx) = clamped_orig_idx {
-                                vcache.ensure_comment_content_at(s, new_orig_idx);
-                            }
-                        }
-                        realign
-                    };
-                    if let (Some(kind), Some(tr)) = (active_kind, realign_op) {
-                        let mut out = ChanOutcome::none();
-                        let task = core.apply_session_transition_for_tab(
-                            state.tabs,
-                            topo,
-                            &mut out,
-                            Some(id),
-                            &kind,
-                            tr,
-                        );
-                        out.push_task(task);
-                        return (Some(out), Task::none());
-                    }
-                }
-                (None, Task::none())
-            }
             ChanViewMessage::PostStreamCommentAction {
                 path,
                 post_no,
@@ -1610,28 +1457,6 @@ impl PluginView<ChanCore> for ChanIcedView {
                 topo,
                 BOARD_SCROLLABLE_ID,
                 |vc, s, kind| vc.apply_comment_body_event(s, kind, path, post_no, event),
-            ),
-            ChanViewMessage::ArchiveCommentAction {
-                path,
-                thread_no,
-                action,
-            } => self.handle_index_comment_interaction(
-                core,
-                state,
-                topo,
-                ARCHIVE_SCROLLABLE_ID,
-                |vc, s, kind| vc.apply_comment_action(s, kind, path, thread_no, action),
-            ),
-            ChanViewMessage::ArchiveCommentBodyEvent {
-                path,
-                thread_no,
-                event,
-            } => self.handle_index_comment_interaction(
-                core,
-                state,
-                topo,
-                ARCHIVE_SCROLLABLE_ID,
-                |vc, s, kind| vc.apply_comment_body_event(s, kind, path, thread_no, event),
             ),
             ChanViewMessage::QuickReplyCommentEditorAction { tab_id, action } => {
                 let Some(target_id) =
@@ -1919,7 +1744,7 @@ mod tests {
             "Expected clean capability diagnostic in screenshot_status, got: {shot_status}"
         );
 
-        // 4. Unported Board, Catalog, and Archive routes render unimplemented_route_placeholder without panicking
+        // 4. Unported Board and Catalog routes render unimplemented_route_placeholder without panicking
         for unported in [
             ChanRoute::Board {
                 board_code: "g".to_string(),
@@ -1929,10 +1754,6 @@ mod tests {
             ChanRoute::Catalog {
                 board_code: "g".to_string(),
                 site: "4chan".to_string(),
-            },
-            ChanRoute::Archive {
-                board_code: Some("g".to_string()),
-                site: None,
             },
         ] {
             let meta = scry_iced::PluginRouteMeta {

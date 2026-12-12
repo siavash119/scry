@@ -1526,13 +1526,17 @@ where
             fx.purged_private_media_keys.extend(purged);
             fx.view_events.push(ViewLifecycleStep::PurgeAllPrivate);
         }
-        let mut activated_archive_filter: Option<Option<String>> = None;
+        let mut activated_archive_filters: Option<(Option<String>, Option<String>, Option<String>)> =
+            None;
         let mut visits_to_record: Vec<(PluginRoute, String, bool)> = Vec::new();
         for (wid, tid, kind, _) in &ws_fx.activated_tabs {
             if let ShellTabKind::View(r) = kind {
                 if r.is_archive() {
-                    activated_archive_filter =
-                        Some(r.archive_plugin_filter().map(str::to_string));
+                    activated_archive_filters = Some((
+                        r.archive_plugin_filter().map(str::to_string),
+                        r.archive_site_filter().map(str::to_string),
+                        r.archive_container_filter().map(str::to_string),
+                    ));
                 } else if let Some(win) = self.workspace.window(*wid) {
                     let is_priv = win.is_private_window()
                         || win
@@ -1559,8 +1563,21 @@ where
         for (route, title, is_priv) in visits_to_record {
             self.record_visit_history_for_route(&route, &title, is_priv);
         }
-        if let Some(filter_opt) = activated_archive_filter {
-            self.archive_explorer.plugin_filter = filter_opt;
+        if let Some((plug_opt, site_opt, container_opt)) = activated_archive_filters {
+            let plugin_changed = self.archive_explorer.plugin_filter != plug_opt;
+            if plugin_changed {
+                self.archive_explorer.plugin_filter = plug_opt;
+                self.archive_explorer.site_filter = None;
+                self.archive_explorer.container_filter = None;
+                self.archive_explorer.available_sites.clear();
+                self.archive_explorer.available_containers.clear();
+            }
+            if site_opt.is_some() {
+                self.archive_explorer.site_filter = site_opt;
+            }
+            if container_opt.is_some() {
+                self.archive_explorer.container_filter = container_opt;
+            }
             self.archive_explorer.pending_delete = None;
             fx.merge(self.spawn_archive_explorer_refresh());
         }

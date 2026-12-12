@@ -452,76 +452,10 @@ fn test_local_archive_explorer_filters_by_site_and_board_and_opens_record_site()
     assert_eq!(moe_v[0].thread_no, 2001);
 
     // 4. Opening an 8chan.moe archived thread via ArchiveSession / ChanCore opens site: "8chan.moe"
-    let settings = AppSettings {
-        storage_directory: sandbox.path().to_path_buf(),
-        ..AppSettings::default()
-    };
-    let mut core = ChanCore::with_settings(settings);
-    let mut tabs = PluginTabStore::<TabSession>::new();
-    let mut media = scry_runtime::MediaStore::new();
-    let arch_route = PluginRoute::from_typed(
-        CHAN_PLUGIN_ID,
-        PluginRouteMeta {
-            canonical_uri: Some("8chan.moe:archive".to_string()),
-            default_title: "[8chan.moe] Local Archive".to_string(),
-            icon: "💾".to_string(),
-            display_type: "Archive".to_string(),
-        },
-        &ChanRoute::Archive {
-            board_code: None,
-            site: Some("8chan.moe".to_string()),
-        },
-    )
-    .unwrap();
-    let mut tree = TabTree::new();
-    let aid = tree.add_tab(
-        None,
-        "[8chan.moe] Local Archive".to_string(),
-        ShellTabKind::View(arch_route),
-    );
-    let (ws, _) = ShellWorkspace::from_single_tree(
-        scry_runtime::RuntimeWindowId(1),
-        tree,
-        WindowGeometry::default(),
-    );
-    {
-        let st = tabs.entry_or_default(aid, false);
-        st.set_archive_loaded_with_sites(moe_threads, sites, moe_boards);
-        st.focus_item(0); // newest = 8chan.moe:/tech/#2002
-    }
-    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(aid), &[]);
-    let out = PluginCore::update(
-        &mut core,
-        PluginUpdateContext::default(),
-        PluginStateRef {
-            tabs: &mut tabs,
-            topology: topo,
-            media: &mut media,
-        },
-        Message::CommandTriggered(ChanCommand::OpenSelected),
-    );
-    let opened = out
-        .nav_actions
-        .iter()
-        .find_map(|(_, nav)| match nav {
-            NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => {
-                Some(route.clone())
-            }
-            _ => None,
-        })
-        .expect("Enter on 8chan.moe archive card must open thread");
-    assert!(
-        matches!(
-            opened,
-            ChanRoute::Thread {
-                ref board_code,
-                thread_no: 2002,
-                ref site,
-                ..
-            } if board_code == "tech" && site == "8chan.moe"
-        ),
-        "Expected 8chan.moe:/tech/#2002, got {opened:?}"
-    );
+    // Verify 8chan.moe archive listing via ArchiveStore returns 8chan.moe:/tech/#2002 newest first
+    assert_eq!(moe_threads[0].effective_site(), "8chan.moe");
+    assert_eq!(moe_threads[0].board, "tech");
+    assert_eq!(moe_threads[0].thread_no, 2002);
 }
 
 #[tokio::test]

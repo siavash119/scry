@@ -14,7 +14,6 @@ use crate::model::api::{
     PostWriteError, SiteId, Thread,
 };
 use crate::model::command::ChanCommand;
-use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::repository::ChanRepository;
 pub use crate::model::repository::{
     CrossQuoteFetchOutcome, FullMediaArchiveOutcome, IngestionPhase, PreparedBoardData,
@@ -115,56 +114,6 @@ pub enum CatalogMessage {
     Refresh,
     BackToBoard,
     ToggleQuickReply,
-}
-
-#[derive(Debug, Clone)]
-pub enum ArchiveMessage {
-    OpenThread {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenThreadOnSite {
-        site: String,
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenThreadBackground {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenThreadBackgroundOnSite {
-        site: String,
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    DeleteThread {
-        board_code: String,
-        thread_no: u64,
-    },
-    DeleteThreadForSite {
-        site: String,
-        board_code: String,
-        thread_no: u64,
-    },
-    FilterChanged(String),
-    SiteSelected(String),
-    ToggleSitePicker,
-    CloseSitePicker,
-    BoardSelected(String),
-    ToggleBoardPicker,
-    CloseBoardPicker,
-    ToggleFullMediaOnly,
-    RescanArchive,
-    RebuildDatabase,
-    ThreadFocused(usize),
-    ToggleExpandMedia(u64),
-    ToggleZoomMedia(u64),
-    ToggleExpandComment(u64),
-    Scrolled(StreamViewport),
 }
 
 #[derive(Debug, Clone)]
@@ -461,7 +410,6 @@ pub enum Message {
     CommandTriggered(ChanCommand),
     Board(BoardMessage),
     Catalog(CatalogMessage),
-    Archive(ArchiveMessage),
     PostStream(PostStreamMessage),
     QuickReply(QuickReplyMessage),
     QuickReplyForTab(TabId, QuickReplyMessage),
@@ -523,18 +471,6 @@ pub enum Message {
             std::collections::HashMap<u64, String>,
         >,
     },
-    ArchiveThreadsLoaded {
-        tab_id: TabId,
-        result: Result<(Vec<ArchivedThreadRecord>, Vec<String>), String>,
-    },
-    ArchiveThreadsFilteredLoaded {
-        tab_id: TabId,
-        result: Result<crate::model::archive_store::FilteredArchiveListing, String>,
-    },
-    ArchiveRescanComplete {
-        tab_id: TabId,
-        result: Result<(ScanReport, Vec<ArchivedThreadRecord>, Vec<String>), String>,
-    },
     ToggleArchiveThread(TabId),
     ArchiveThreadFullMedia(TabId),
     ThreadArchiveToggled {
@@ -551,13 +487,6 @@ pub enum Message {
         board_code: String,
         thread_no: u64,
         result: Result<FullMediaArchiveOutcome, String>,
-    },
-    ArchiveRescanFilteredComplete {
-        tab_id: TabId,
-        result: Result<crate::model::archive_store::FilteredArchiveRescanListing, String>,
-    },
-    OpenArchive {
-        board_code: Option<String>,
     },
     CatalogSortChanged(CatalogSort),
     OpenCatalog {

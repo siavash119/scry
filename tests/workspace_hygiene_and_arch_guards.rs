@@ -892,9 +892,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "qr_toggle_pin",
         "qr_toggle_detach",
         "refresh_all_threads",
-        "archive_cycle_board",
-        "archive_rescan",
-        "archive_toggle_full_media",
+        "scroll_post_body_bottom",
         // X (16)
         "activate_quoted_post",
         "toggle_hide_reposts",

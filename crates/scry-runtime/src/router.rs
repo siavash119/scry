@@ -2944,27 +2944,106 @@ impl RuntimeRouter {
 
     pub fn parse_system_archive_url(input: &str) -> Option<PluginRoute> {
         let trimmed = input.trim();
-        if trimmed.eq_ignore_ascii_case("scry://archive")
-            || trimmed.eq_ignore_ascii_case("scry://archive/")
-            || trimmed.eq_ignore_ascii_case("scry://archives")
-            || trimmed.eq_ignore_ascii_case("scry://archives/")
-            || trimmed.eq_ignore_ascii_case("about:archive")
-            || trimmed.eq_ignore_ascii_case("about:archives")
+        let (path_part, query_part) = match trimmed.split_once('?') {
+            Some((p, q)) => (p.trim(), Some(q.trim())),
+            None => (trimmed, None),
+        };
+        let mut site: Option<String> = None;
+        let mut container: Option<String> = None;
+        let mut query_plugin: Option<String> = None;
+        if let Some(q) = query_part {
+            for pair in q.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let val = v.trim();
+                    if val.is_empty() {
+                        continue;
+                    }
+                    if k.eq_ignore_ascii_case("plugin") {
+                        query_plugin = Some(val.to_string());
+                    } else if k.eq_ignore_ascii_case("site") {
+                        site = Some(val.to_string());
+                    } else if k.eq_ignore_ascii_case("container") || k.eq_ignore_ascii_case("board") {
+                        container = Some(val.to_string());
+                    }
+                }
+            }
+        }
+        if path_part.eq_ignore_ascii_case("scry://archive")
+            || path_part.eq_ignore_ascii_case("scry://archive/")
+            || path_part.eq_ignore_ascii_case("scry://archives")
+            || path_part.eq_ignore_ascii_case("scry://archives/")
+            || path_part.eq_ignore_ascii_case("about:archive")
+            || path_part.eq_ignore_ascii_case("about:archives")
+            || path_part.eq_ignore_ascii_case("archive")
+            || path_part.eq_ignore_ascii_case("archives")
         {
-            return Some(PluginRoute::archive(None));
+            return Some(PluginRoute::archive_filtered(
+                query_plugin.as_deref(),
+                site.as_deref(),
+                container.as_deref(),
+            ));
         }
         for prefix in ["scry://archive/", "scry://archives/"] {
-            if let Some(head) = trimmed.get(..prefix.len())
+            if let Some(head) = path_part.get(..prefix.len())
                 && head.eq_ignore_ascii_case(prefix)
-                && let Some(rest) = trimmed.get(prefix.len()..)
+                && let Some(rest) = path_part.get(prefix.len()..)
             {
                 let plug = rest.trim_matches('/');
-                return Some(PluginRoute::archive(if plug.is_empty() {
-                    None
+                let eff_plug = if plug.is_empty() {
+                    query_plugin.as_deref()
                 } else {
                     Some(plug)
-                }));
+                };
+                return Some(PluginRoute::archive_filtered(
+                    eff_plug,
+                    site.as_deref(),
+                    container.as_deref(),
+                ));
             }
+        }
+        // Shorthand `chan://archive`, `chan://{board}/archive`, `/{board}/archive`, or `{board}/archive`.
+        let chan_stripped = path_part
+            .strip_prefix("chan://")
+            .or_else(|| path_part.strip_prefix("CHAN://"));
+        if let Some(rest) = chan_stripped {
+            let trimmed_rest = rest.trim_matches('/');
+            if trimmed_rest.eq_ignore_ascii_case("archive")
+                || trimmed_rest.eq_ignore_ascii_case("archives")
+            {
+                return Some(PluginRoute::archive_filtered(
+                    Some("chan"),
+                    site.as_deref(),
+                    container.as_deref(),
+                ));
+            }
+            if let Some((board, tail)) = trimmed_rest.split_once('/')
+                && tail.eq_ignore_ascii_case("archive")
+                && !board.is_empty()
+                && board
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Some(PluginRoute::archive_filtered(
+                    Some("chan"),
+                    site.as_deref(),
+                    Some(board),
+                ));
+            }
+        }
+        let no_leading = path_part.trim_matches('/');
+        if let Some((board, tail)) = no_leading.split_once('/')
+            && tail.eq_ignore_ascii_case("archive")
+            && !board.is_empty()
+            && !board.contains(':')
+            && board
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Some(PluginRoute::archive_filtered(
+                Some("chan"),
+                site.as_deref(),
+                Some(board),
+            ));
         }
         None
     }

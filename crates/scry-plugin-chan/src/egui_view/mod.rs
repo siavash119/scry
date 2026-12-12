@@ -1,6 +1,5 @@
 //! `egui` [`PluginView`] surface (`ChanEguiView`) for [`ChanCore`], compiled under feature `"egui"`.
 
-pub mod archive_view;
 pub mod board_view;
 pub mod catalog_view;
 pub mod media;
@@ -229,13 +228,6 @@ impl ChanEguiView {
             .map(|c| c.post_stream.last_mounted_range.clone())
     }
 
-    /// Returns the last mounted `VirtualList` item range for `tab_id` (`Archive` Explorer).
-    pub fn archive_mounted_range(&self, tab_id: TabId) -> Option<Range<usize>> {
-        self.tabs
-            .get(tab_id)
-            .map(|c| c.archive_stream.last_mounted_range.clone())
-    }
-
     /// Returns `true` if middle-click auto-scroll is currently active on `tab_id`'s post stream.
     pub fn is_post_stream_autoscroll_active(&self, tab_id: TabId) -> bool {
         self.tabs
@@ -354,20 +346,6 @@ impl PluginView<ChanCore> for ChanEguiView {
                     tab_id,
                     route,
                     board_code,
-                    snap,
-                    ctx,
-                    &mut out_messages,
-                );
-            }
-            ChanRoute::Archive { board_code, site } => {
-                archive_view::ui_archive_view(
-                    ui,
-                    tab_cache,
-                    core,
-                    tab_id,
-                    route,
-                    site.as_deref(),
-                    board_code.as_deref(),
                     snap,
                     ctx,
                     &mut out_messages,

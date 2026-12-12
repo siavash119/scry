@@ -136,16 +136,9 @@ impl ChanCore {
                 .as_ref()
                 .and_then(|p| p.last().copied())
                 .unwrap_or(sk.item_key);
-            let resolved = state
-                .post_with_context_by_no(tab_kind, target_no)
-                .or_else(|| {
-                    state.archive_threads().and_then(|rows| {
-                        rows.iter()
-                            .find(|r| r.thread_no == target_no)
-                            .map(|r| (r.to_op_post(), r.thread_no, r.board.clone()))
-                    })
-                });
-            let Some((post, thread_no, board_code)) = resolved else {
+            let Some((post, thread_no, board_code)) =
+                state.post_with_context_by_no(tab_kind, target_no)
+            else {
                 continue;
             };
             let Some(att_post) = post.single_attachment_post(sk.attachment_idx) else {

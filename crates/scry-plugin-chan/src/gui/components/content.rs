@@ -49,10 +49,6 @@ impl ContentArea {
         let node_unread = badge.map_or(0, |b| b.primary_count);
         let node_dead = badge.is_some_and(|b| b.alert_label.is_some());
         let open_route = snap.route(tab_id);
-        let (archive_site, archive_board): (Option<&'a str>, Option<&'a str>) = match open_route {
-            Some(ChanRoute::Archive { board_code, site }) => (site.as_deref(), board_code.as_deref()),
-            _ => (None, None),
-        };
         let node_board_code: &'a str = match open_route {
             Some(
                 ChanRoute::Board { board_code, .. }
@@ -70,7 +66,6 @@ impl ContentArea {
                 ChanRoute::Board { board_code, .. } | ChanRoute::Thread { board_code, .. } => {
                     board_code.as_str()
                 }
-                ChanRoute::Archive { board_code, .. } => board_code.as_deref().unwrap_or(""),
                 _ => "",
             };
             let matches = if highlight_on || is_search_open {
@@ -143,13 +138,6 @@ impl ContentArea {
                     crate::gui::components::catalog_view::CatalogView::view_iced(
                         node_board_code,
                         visible_threads,
-                        ctx,
-                    )
-                }
-                ChanRoute::Archive { .. } => {
-                    crate::gui::components::archive_view::ArchiveView::view_filtered(
-                        archive_site,
-                        archive_board,
                         ctx,
                     )
                 }

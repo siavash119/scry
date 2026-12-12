@@ -1,5 +1,4 @@
 pub mod content;
-pub mod archive_view;
 pub mod board_view;
 pub mod catalog_view;
 pub mod post_stream_view;
@@ -22,7 +21,7 @@ use crate::model::settings::{GalleryLayoutMode, PostCardWidthMode};
 use crate::model::tab::TabId;
 
 /// Shared rendering context passed across all view components (`ThreadView`, `ContainerMergedView`,
-/// `BoardView`, `CatalogView`, `ArchiveView`, `nested_replies`, and `post_card`).
+/// `BoardView`, `CatalogView`, `nested_replies`, and `post_card`).
 #[derive(Clone, Copy)]
 pub struct ViewContext<'a, 'h> {
     pub tab_id: TabId,

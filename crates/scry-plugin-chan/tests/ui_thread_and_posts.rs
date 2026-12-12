@@ -1779,20 +1779,6 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             .selection()
             .is_some()
     );
-
-    let _ = app.send(scry_plugin_chan::ChanViewMessage::ArchiveCommentAction {
-        path: vec![100],
-        thread_no: 100,
-        action: Action::SelectAll,
-    });
-    assert!(
-        app.view_cache(t_id)
-            .comment_contents
-            .get(&[100])
-            .unwrap()
-            .selection()
-            .is_some()
-    );
 }
 
 #[test]
@@ -3171,7 +3157,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     app.chan_mut().settings.auto_update_threads = true;
     app.chan_mut().settings.auto_update_interval_secs = 30;
 
-    // 1. Verify 'R' / 'Shift+r' maps to ChanCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
+    // 1. Verify 'R' / 'Shift+r' maps to ChanCommand::RefreshAllThreads
     assert_eq!(
         parse_chan_key_command(
             &key_press_input_from_iced(
@@ -3182,17 +3168,6 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
             false
         ),
         Some(ChanCommand::RefreshAllThreads)
-    );
-    assert_eq!(
-        parse_chan_key_command(
-            &key_press_input_from_iced(
-                &Key::Character("r".into()),
-                &Code::KeyR,
-                &Modifiers::ALT,
-            ),
-            false
-        ),
-        Some(ChanCommand::ArchiveRescan)
     );
 
     // 2. Open two independent thread tabs t1 and t2
@@ -5301,16 +5276,6 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         })
     );
     assert_eq!(app.tab(catalog_tab).draft().comment.trim(), ">>7200");
-
-    // Archive tab remains strictly read-only (`available_post_destinations` is empty, `Open` refuses)
-    let archive_tab = app.add_tab(
-        None,
-        "Local Archives".to_string(),
-        TabKind::archive(None),
-    );
-    let _ = app.select_tab(archive_tab);
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
-    assert!(!app.tab(archive_tab).draft().is_open);
 
     // 3. Container tab with multi-board child threads (`/g/ #8000`, `/g/ #8100`, `/vt/ #9000`, plus dead `/g/ #8999`):
     //    - Default on open = focused post's live thread (`/vt/ #9000`)
