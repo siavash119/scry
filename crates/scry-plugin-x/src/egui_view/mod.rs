@@ -1646,10 +1646,10 @@ fn render_egui_nested_nodes_with_widths(
                                 universal_card_colored_pill(
                                     ui,
                                     "👻 Deleted",
-                                    (10.5 * scale).round(),
-                                    Vec2::new(5.0, 1.0),
+                                    (11.0 * scale).round(),
+                                    Vec2::new(6.0, 2.0),
                                     4,
-                                    p.bg_card,
+                                    p.bg_input,
                                     Stroke::new(1.0, p.danger),
                                     p.danger,
                                 );
@@ -2109,7 +2109,7 @@ fn render_egui_quoted_post(
     let consumed_before = was_card_pointer_consumed(ui.ctx());
     let mut clicked = false;
     let frame_resp = Frame::NONE
-        .fill(p.bg_surface)
+        .fill(p.bg_input)
         .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 8))
@@ -2436,7 +2436,7 @@ impl PluginView<XCore> for XEguiView {
             &format!("𝕏 {}", route.default_title()),
             &toolbar_pill_refs,
             &p,
-            |ui, record_w| {
+            |ui, _record_w| {
                 match route {
                     XRoute::ConversationThread { .. } => {
                         if let Some(action) = scry_egui::ui_archive_toolbar_controls(
@@ -2456,38 +2456,42 @@ impl PluginView<XCore> for XEguiView {
                             }
                         }
                         let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
-                        let r1 = ui.selectable_label(threaded_active, "🌳 Nested");
-                        record_w(&r1);
-                        if r1.clicked() && !threaded_active {
+                        if scry_egui::ui_toolbar_toggle_button(ui, "🌳 Nested", threaded_active, &p)
+                            .clicked()
+                            && !threaded_active
+                        {
                             emit(XMessage::ToggleConversationMode(tab_id));
                         }
                         let flat_active = mode == ConversationDisplayMode::FlatChronological;
-                        let r2 = ui.selectable_label(flat_active, "🕒 Flat");
-                        record_w(&r2);
-                        if r2.clicked() && !flat_active {
+                        if scry_egui::ui_toolbar_toggle_button(ui, "🕒 Flat", flat_active, &p)
+                            .clicked()
+                            && !flat_active
+                        {
                             emit(XMessage::ToggleConversationMode(tab_id));
                         }
                         let hide_pre_op = core.settings.hide_posts_before_op;
-                        let r_pre = ui.selectable_label(hide_pre_op, "🚫 Pre-OP");
-                        record_w(&r_pre);
-                        if r_pre.clicked() {
+                        if scry_egui::ui_toolbar_toggle_button(ui, "🚫 Pre-OP", hide_pre_op, &p)
+                            .clicked()
+                        {
                             emit(XMessage::ToggleHidePostsBeforeOp(!hide_pre_op));
                         }
                     }
                     XRoute::HomeTimeline { mode: hmode } => {
                         let fl_active = *hmode == HomeTimelineMode::Following;
-                        let r1 = ui.selectable_label(fl_active, "Following");
-                        record_w(&r1);
-                        if r1.clicked() && !fl_active {
+                        if scry_egui::ui_toolbar_toggle_button(ui, "Following", fl_active, &p)
+                            .clicked()
+                            && !fl_active
+                        {
                             emit(XMessage::SwitchHomeMode {
                                 tab_id,
                                 mode: HomeTimelineMode::Following,
                             });
                         }
                         let fy_active = *hmode == HomeTimelineMode::ForYou;
-                        let r2 = ui.selectable_label(fy_active, "For You");
-                        record_w(&r2);
-                        if r2.clicked() && !fy_active {
+                        if scry_egui::ui_toolbar_toggle_button(ui, "For You", fy_active, &p)
+                            .clicked()
+                            && !fy_active
+                        {
                             emit(XMessage::SwitchHomeMode {
                                 tab_id,
                                 mode: HomeTimelineMode::ForYou,
@@ -2501,9 +2505,9 @@ impl PluginView<XCore> for XEguiView {
                             (UserProfileTab::Media, "Media"),
                         ] {
                             let active = *ptab == t_val;
-                            let r = ui.selectable_label(active, lbl);
-                            record_w(&r);
-                            if r.clicked() && !active {
+                            if scry_egui::ui_toolbar_toggle_button(ui, lbl, active, &p).clicked()
+                                && !active
+                            {
                                 emit(XMessage::SwitchUserProfileTab {
                                     tab_id,
                                     tab: t_val,
@@ -2518,9 +2522,9 @@ impl PluginView<XCore> for XEguiView {
                             (SearchTab::Media, "Media"),
                         ] {
                             let active = *stab == s_val;
-                            let r = ui.selectable_label(active, lbl);
-                            record_w(&r);
-                            if r.clicked() && !active {
+                            if scry_egui::ui_toolbar_toggle_button(ui, lbl, active, &p).clicked()
+                                && !active
+                            {
                                 emit(XMessage::SwitchSearchTab {
                                     tab_id,
                                     tab: s_val,
@@ -2550,18 +2554,21 @@ impl PluginView<XCore> for XEguiView {
                                     }
                                 });
                             let picker_open = tab_opt.is_some_and(|t| t.location_picker_open);
-                            let r = ui.selectable_label(
+                            if scry_egui::ui_toolbar_toggle_button(
+                                ui,
+                                &format!("🌐 Location: {loc_name}"),
                                 picker_open,
-                                format!("🌐 Location: {loc_name}"),
-                            );
-                            record_w(&r);
-                            if r.clicked() {
+                                &p,
+                            )
+                            .clicked()
+                            {
                                 emit(XMessage::ToggleTrendLocationPicker(tab_id));
                             }
                         }
-                        let r_reg = ui.selectable_label(reg_active, "📍 Regional");
-                        record_w(&r_reg);
-                        if r_reg.clicked() && !reg_active {
+                        if scry_egui::ui_toolbar_toggle_button(ui, "📍 Regional", reg_active, &p)
+                            .clicked()
+                            && !reg_active
+                        {
                             emit(XMessage::SwitchExploreCategory {
                                 tab_id,
                                 category: None,
@@ -2569,9 +2576,10 @@ impl PluginView<XCore> for XEguiView {
                         }
                         for cat in ExploreCategory::ALL {
                             let active = *explore_tab == Some(cat);
-                            let r = ui.selectable_label(active, cat.label());
-                            record_w(&r);
-                            if r.clicked() && !active {
+                            if scry_egui::ui_toolbar_toggle_button(ui, cat.label(), active, &p)
+                                .clicked()
+                                && !active
+                            {
                                 emit(XMessage::SwitchExploreCategory {
                                     tab_id,
                                     category: Some(cat),
@@ -2584,15 +2592,12 @@ impl PluginView<XCore> for XEguiView {
 
                 if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
                     let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-                    let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
-                    record_w(&r_hr);
-                    if r_hr.clicked() {
+                    if scry_egui::ui_toolbar_toggle_button(ui, "🔁 Hide Reposts", hr, &p).clicked()
+                    {
                         emit(XMessage::ToggleHideReposts(tab_id));
                     }
                     let mo = tab_opt.is_some_and(XTabSession::media_only);
-                    let r_mo = ui.selectable_label(mo, "🖼 Media Only");
-                    record_w(&r_mo);
-                    if r_mo.clicked() {
+                    if scry_egui::ui_toolbar_toggle_button(ui, "🖼 Media Only", mo, &p).clicked() {
                         emit(XMessage::ToggleMediaOnly(tab_id));
                     }
                 }
@@ -2601,9 +2606,10 @@ impl PluginView<XCore> for XEguiView {
                     let loading_more = tab_opt
                         .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
                     let more_lbl = if loading_more { "⏳ More…" } else { "⬇ More" };
-                    let r_more = ui.button(more_lbl);
-                    record_w(&r_more);
-                    if r_more.clicked() && !loading_more {
+                    if scry_egui::ui_toolbar_toggle_button(ui, more_lbl, loading_more, &p)
+                        .clicked()
+                        && !loading_more
+                    {
                         emit(XMessage::LoadMoreFocal(tab_id));
                     }
                 }
@@ -2612,37 +2618,29 @@ impl PluginView<XCore> for XEguiView {
                     && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
                 {
                     let sel_n = tab.stream.selected_count();
-                    let r_sel = ui.selectable_label(
+                    if scry_egui::ui_toolbar_toggle_button(
+                        ui,
+                        &format!("☑ Selected ({sel_n})"),
                         tab.stream.is_selected_only(),
-                        format!("☑ Selected ({sel_n})"),
-                    );
-                    record_w(&r_sel);
-                    if r_sel.clicked() {
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit(XMessage::ToggleSelectedOnly(tab_id));
                     }
-                    let r_clr = ui.button("✕ Clear");
-                    record_w(&r_clr);
-                    if r_clr.clicked() {
+                    if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
                         emit(XMessage::ClearPostSelection(tab_id));
                     }
                 }
 
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                let r_auto = ui.selectable_label(auto_on, "🔄 Auto");
-                record_w(&r_auto);
-                if r_auto.clicked() {
+                if scry_egui::ui_toolbar_toggle_button(ui, "🔄 Auto", auto_on, &p).clicked() {
                     emit(XMessage::ToggleAutoRefresh(tab_id));
                 }
 
                 let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                let compose_lbl = if compose_open {
-                    RichText::new("✍ Compose").color(p.accent).strong()
-                } else {
-                    RichText::new("✍ Compose").color(p.text_primary)
-                };
-                let r_comp = ui.button(compose_lbl);
-                record_w(&r_comp);
-                if r_comp.clicked() {
+                if scry_egui::ui_toolbar_toggle_button(ui, "✍ Compose", compose_open, &p).clicked()
+                {
                     emit(XMessage::ToggleComposerPanel);
                 }
 
@@ -2714,35 +2712,31 @@ impl PluginView<XCore> for XEguiView {
             &format!("𝕏 Merged Stream ({} tabs)", descendants.len()),
             container_pill.as_deref(),
             &p,
-            |ui, record_w| {
+            |ui, _record_w| {
                 if let Some(tab) = tab_opt
                     && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
                 {
                     let sel_n = tab.stream.selected_count();
-                    let r_sel = ui.selectable_label(
+                    if scry_egui::ui_toolbar_toggle_button(
+                        ui,
+                        &format!("☑ Selected ({sel_n})"),
                         tab.stream.is_selected_only(),
-                        format!("☑ Selected ({sel_n})"),
-                    );
-                    record_w(&r_sel);
-                    if r_sel.clicked() {
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit(XMessage::ToggleSelectedOnly(container_id));
                     }
-                    let r_clr = ui.button("✕ Clear");
-                    record_w(&r_clr);
-                    if r_clr.clicked() {
+                    if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
                         emit(XMessage::ClearPostSelection(container_id));
                     }
                 }
                 let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-                let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
-                record_w(&r_hr);
-                if r_hr.clicked() {
+                if scry_egui::ui_toolbar_toggle_button(ui, "🔁 Hide Reposts", hr, &p).clicked() {
                     emit(XMessage::ToggleHideReposts(container_id));
                 }
                 let mo = tab_opt.is_some_and(XTabSession::media_only);
-                let r_mo = ui.selectable_label(mo, "🖼 Media Only");
-                record_w(&r_mo);
-                if r_mo.clicked() {
+                if scry_egui::ui_toolbar_toggle_button(ui, "🖼 Media Only", mo, &p).clicked() {
                     emit(XMessage::ToggleMediaOnly(container_id));
                 }
 
@@ -2751,23 +2745,19 @@ impl PluginView<XCore> for XEguiView {
                     XTabSession::effective_background_refresh_wave,
                 );
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                let r_auto = ui.selectable_label(
+                if scry_egui::ui_toolbar_toggle_button(
+                    ui,
+                    &bg_wave.auto_button_label("🔄 Auto"),
                     auto_on || bg_wave.is_active(),
-                    bg_wave.auto_button_label("🔄 Auto"),
-                );
-                record_w(&r_auto);
-                if r_auto.clicked() {
+                    &p,
+                )
+                .clicked()
+                {
                     emit(XMessage::ToggleAutoRefresh(container_id));
                 }
                 let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                let compose_lbl = if compose_open {
-                    RichText::new("✍ Compose").color(p.accent).strong()
-                } else {
-                    RichText::new("✍ Compose").color(p.text_primary)
-                };
-                let r_comp = ui.button(compose_lbl);
-                record_w(&r_comp);
-                if r_comp.clicked() {
+                if scry_egui::ui_toolbar_toggle_button(ui, "✍ Compose", compose_open, &p).clicked()
+                {
                     emit(XMessage::ToggleComposerPanel);
                 }
                 let manual_wave = tab_opt.map_or_else(
