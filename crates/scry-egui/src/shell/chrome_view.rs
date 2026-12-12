@@ -584,14 +584,8 @@ impl BrowserShell {
                     crate::settings_view::ui_settings_surface(self, ui, &sec, false, palette);
                     return;
                 } else if route.is_archive() {
-                    if !self.core.archive_explorer().loaded_once
-                        && !self.core.archive_explorer().is_loading
-                    {
-                        let _ = self.dispatch_shell(ShellAction::ArchiveExplorer {
-                            window_id: Some(wid),
-                            action: scry_runtime::ArchiveExplorerAction::Refresh,
-                        });
-                    }
+                    let fx = self.core.ensure_archive_explorer_loaded();
+                    self.apply_host_effects(fx);
                     let focus_search = std::mem::take(&mut self.pending_focus_archive_search);
                     self.archive_stream
                         .set_scroll_prefs(self.core.settings().scroll_prefs());

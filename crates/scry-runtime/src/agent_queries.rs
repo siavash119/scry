@@ -290,6 +290,65 @@ fn normalize_container_token(raw: &str) -> String {
     stripped.to_ascii_lowercase()
 }
 
+/// Unified 4-way [`ArchiveSortOrder`] comparator shared by archive listing and archive body search.
+pub(crate) fn sort_by_archive_order<T>(
+    items: &mut [T],
+    sort: crate::agent_bridge::ArchiveSortOrder,
+    key: impl Fn(&T) -> (i64, u64, &str),
+) {
+    match sort {
+        crate::agent_bridge::ArchiveSortOrder::Newest => {
+            items.sort_by_key(|item| std::cmp::Reverse(key(item).0));
+        }
+        crate::agent_bridge::ArchiveSortOrder::Oldest => {
+            items.sort_by_key(|item| key(item).0);
+        }
+        crate::agent_bridge::ArchiveSortOrder::MostReplies => {
+            items.sort_by_key(|item| {
+                let (ts, replies, _) = key(item);
+                (std::cmp::Reverse(replies), std::cmp::Reverse(ts))
+            });
+        }
+        crate::agent_bridge::ArchiveSortOrder::TitleAsc => {
+            items.sort_by(|a, b| {
+                let (ts_a, _, title_a) = key(a);
+                let (ts_b, _, title_b) = key(b);
+                title_a
+                    .to_ascii_lowercase()
+                    .cmp(&title_b.to_ascii_lowercase())
+                    .then_with(|| ts_b.cmp(&ts_a))
+            });
+        }
+    }
+}
+
+/// Applies `full_media_only`, `site_filter`, and unified 4-way [`ArchiveSortOrder`] sorting to
+/// archive body-search hits so `scry://archive`, CLI, and MCP share one filtering/sorting path.
+pub(crate) fn filter_and_sort_archive_search_hits(
+    hits: &mut Vec<AgentSearchHit>,
+    full_media_only: bool,
+    site_filter: Option<&str>,
+    sort: crate::agent_bridge::ArchiveSortOrder,
+) {
+    if full_media_only {
+        hits.retain(|h| h.is_full_media_archived);
+    }
+    if let Some(needle) = site_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+    {
+        hits.retain(|h| {
+            h.url.to_ascii_lowercase().contains(&needle)
+                || h.source.to_ascii_lowercase().contains(&needle)
+                || h.plugin_id.eq_ignore_ascii_case(&needle)
+        });
+    }
+    sort_by_archive_order(hits, sort, |h| {
+        (h.timestamp_unix, h.replies_count.unwrap_or(0), h.title.as_str())
+    });
+}
+
 /// Aggregates archived entries across planned candidates, applying optional `site`/`container`
 /// filtering, sorting by `opts.sort`, and applying `opts.offset` / `opts.limit` slicing after
 /// cross-plugin merge.
@@ -340,30 +399,9 @@ pub(crate) fn execute_list_archives_candidates(
     if let Some(ref want_container) = container_filter {
         all_entries.retain(|e| normalize_container_token(&e.container) == *want_container);
     }
-    match opts.sort {
-        crate::agent_bridge::ArchiveSortOrder::Newest => {
-            all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
-        }
-        crate::agent_bridge::ArchiveSortOrder::Oldest => {
-            all_entries.sort_by_key(|e| e.timestamp_unix);
-        }
-        crate::agent_bridge::ArchiveSortOrder::MostReplies => {
-            all_entries.sort_by_key(|e| {
-                (
-                    std::cmp::Reverse(e.replies_count),
-                    std::cmp::Reverse(e.timestamp_unix),
-                )
-            });
-        }
-        crate::agent_bridge::ArchiveSortOrder::TitleAsc => {
-            all_entries.sort_by(|a, b| {
-                a.title
-                    .to_ascii_lowercase()
-                    .cmp(&b.title.to_ascii_lowercase())
-                    .then_with(|| b.timestamp_unix.cmp(&a.timestamp_unix))
-            });
-        }
-    }
+    sort_by_archive_order(&mut all_entries, opts.sort, |e| {
+        (e.timestamp_unix, e.replies_count, e.title.as_str())
+    });
     all_entries
         .into_iter()
         .skip(opts.offset)

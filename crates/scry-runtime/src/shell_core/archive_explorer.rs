@@ -251,6 +251,153 @@ impl ArchiveExplorerState {
         }
     }
 
+    pub fn rescan_target_plugins(&self) -> Vec<String> {
+        if let Some(pid) = self.plugin_filter.as_deref() {
+            self.available_plugins
+                .iter()
+                .filter(|p| p.id == pid && p.can_rescan)
+                .map(|p| p.id.clone())
+                .collect()
+        } else {
+            self.available_plugins
+                .iter()
+                .filter(|p| p.can_rescan)
+                .map(|p| p.id.clone())
+                .collect()
+        }
+    }
+
+    fn cycle_optional_facet(
+        values: &[String],
+        current: Option<&str>,
+        forward: bool,
+    ) -> Option<Option<String>> {
+        if values.is_empty() {
+            return None;
+        }
+        let mut options: Vec<Option<String>> = Vec::with_capacity(values.len() + 1);
+        options.push(None);
+        for v in values {
+            options.push(Some(v.clone()));
+        }
+        let cur = options
+            .iter()
+            .position(|opt| match (opt.as_deref(), current) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            })
+            .unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % options.len()
+        } else {
+            (cur + options.len() - 1) % options.len()
+        };
+        Some(options[next].clone())
+    }
+
+    pub fn cycle_plugin_filter(&self, forward: bool) -> Option<Option<String>> {
+        let ids: Vec<String> = self
+            .available_plugins
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        Self::cycle_optional_facet(&ids, self.plugin_filter.as_deref(), forward)
+    }
+
+    pub fn cycle_site_filter(&self, forward: bool) -> Option<Option<String>> {
+        Self::cycle_optional_facet(
+            &self.available_sites,
+            self.site_filter.as_deref(),
+            forward,
+        )
+    }
+
+    pub fn cycle_container_filter(&self, forward: bool) -> Option<Option<String>> {
+        Self::cycle_optional_facet(
+            &self.available_containers,
+            self.container_filter.as_deref(),
+            forward,
+        )
+    }
+
+    pub fn show_site_facets(&self) -> bool {
+        self.available_sites.len() > 1 || self.site_filter.is_some()
+    }
+
+    pub fn show_container_facets(&self) -> bool {
+        self.available_containers.len() > 1 || self.container_filter.is_some()
+    }
+
+    pub fn is_chan_board_context(&self) -> bool {
+        self.plugin_filter.as_deref() == Some("chan")
+            || self
+                .site_filter
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("4chan") || s.contains("chan"))
+    }
+
+    pub fn container_facet_label(&self) -> &'static str {
+        if self.is_chan_board_context() {
+            "Board:"
+        } else {
+            "Board / Container:"
+        }
+    }
+
+    pub fn format_container_pill_label(&self, container: &str) -> String {
+        if !container.contains('/') && !container.starts_with('@') {
+            format!("/{container}/")
+        } else {
+            container.to_string()
+        }
+    }
+
+    pub fn count_pill_label(&self) -> String {
+        if self.is_body_search_active() {
+            format!("{} matches", self.body_hits.len())
+        } else {
+            format!("{} archived", self.entries.len())
+        }
+    }
+
+    pub fn search_placeholder(&self) -> &'static str {
+        if self.search_bodies {
+            "Search post bodies across archived threads…"
+        } else {
+            "Search archived titles, URLs, containers…"
+        }
+    }
+
+    pub fn delete_confirmation_prompt(&self) -> Option<String> {
+        let pending = self.pending_delete.as_ref()?;
+        let label_title = if pending.title.trim().is_empty() {
+            pending.thread_id.as_str()
+        } else {
+            pending.title.as_str()
+        };
+        Some(format!(
+            "Delete archived thread \"{label_title}\" ({}/{})?",
+            pending.site, pending.container,
+        ))
+    }
+
+    pub fn body_hit_display_title(hit: &AgentSearchHit) -> &str {
+        let title = hit.title.trim();
+        if !title.is_empty() {
+            return title;
+        }
+        hit.url.trim()
+    }
+
+    pub fn body_hit_source_pill(hit: &AgentSearchHit) -> String {
+        if hit.source.trim().is_empty() {
+            hit.plugin_id.clone()
+        } else {
+            format!("{} · {}", hit.plugin_id, hit.source.trim())
+        }
+    }
+
     fn update_facets_from_entries(&mut self) {
         if self.site_filter.is_none() {
             let mut sites: Vec<String> = self
@@ -362,6 +509,25 @@ where
         fx
     }
 
+    /// Spawns an initial archive refresh when an active window displays `scry://archive` and
+    /// no load has completed or is in flight yet.
+    pub fn ensure_archive_explorer_loaded(&mut self) -> HostEffects {
+        if self.archive_explorer.loaded_once || self.archive_explorer.is_loading {
+            return HostEffects::none();
+        }
+        let has_active_archive = self.workspace.window_ids().iter().any(|wid| {
+            self.workspace
+                .window(*wid)
+                .and_then(|w| w.active_tab())
+                .is_some_and(|t| matches!(&t.kind, scry_core::ShellTabKind::View(r) if r.is_archive()))
+        });
+        if has_active_archive {
+            self.spawn_archive_explorer_refresh()
+        } else {
+            HostEffects::none()
+        }
+    }
+
     /// Spawns a non-blocking off-thread refresh of `ArchiveExplorerState` via `HostEffects::shell_tasks`,
     /// guarded by a monotonic `request_gen` counter so stale results from rapid typing are dropped
     /// while keeping previous rows visible to prevent flicker.
@@ -468,43 +634,12 @@ where
         self.archive_explorer.is_loading = false;
         match result {
             Ok(mut hits) => {
-                if self.archive_explorer.full_media_only {
-                    hits.retain(|h| h.is_full_media_archived);
-                }
-                if let Some(ref site) = self.archive_explorer.site_filter {
-                    let needle = site.trim().to_ascii_lowercase();
-                    if !needle.is_empty() {
-                        hits.retain(|h| {
-                            h.url.to_ascii_lowercase().contains(&needle)
-                                || h.source.to_ascii_lowercase().contains(&needle)
-                                || h.plugin_id.eq_ignore_ascii_case(&needle)
-                        });
-                    }
-                }
-                match self.archive_explorer.sort_order {
-                    ArchiveSortOrder::Newest => {
-                        hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
-                    }
-                    ArchiveSortOrder::Oldest => {
-                        hits.sort_by_key(|h| h.timestamp_unix);
-                    }
-                    ArchiveSortOrder::MostReplies => {
-                        hits.sort_by_key(|h| {
-                            (
-                                std::cmp::Reverse(h.replies_count.unwrap_or(0)),
-                                std::cmp::Reverse(h.timestamp_unix),
-                            )
-                        });
-                    }
-                    ArchiveSortOrder::TitleAsc => {
-                        hits.sort_by(|a, b| {
-                            a.title
-                                .to_ascii_lowercase()
-                                .cmp(&b.title.to_ascii_lowercase())
-                                .then_with(|| b.timestamp_unix.cmp(&a.timestamp_unix))
-                        });
-                    }
-                }
+                crate::agent_queries::filter_and_sort_archive_search_hits(
+                    &mut hits,
+                    self.archive_explorer.full_media_only,
+                    self.archive_explorer.site_filter.as_deref(),
+                    self.archive_explorer.sort_order,
+                );
                 self.archive_explorer.body_hits = hits;
                 self.archive_explorer.focused_idx = if self.archive_explorer.body_hits.is_empty() {
                     0
