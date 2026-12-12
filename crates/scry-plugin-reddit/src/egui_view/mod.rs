@@ -847,165 +847,197 @@ impl PluginView<RedditCore> for RedditEguiView {
         let sess = snap.tab(tab_id).unwrap_or(&core.default_session);
         let is_priv = ctx.is_private || snap.is_tab_private(tab_id);
 
-        // Top toolbar
-        Frame::NONE
-            .fill(p.bg_surface)
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("Reddit · {}", route.default_title()))
-                            .size(14.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    if let Some(refreshed) = sess.formatted_refreshed_pill(ctx.timestamp_display_mode)
-                    {
-                        ui.label(RichText::new(refreshed).size(11.0).color(p.text_muted));
-                    }
-
-                    match route {
-                        RedditRoute::Subreddit { sort, time, .. } => {
-                            for s in RedditListingSort::ALL {
-                                if ui.selectable_label(*sort == s, s.label()).clicked() {
-                                    emit(RedditMessage::SelectListingSort { tab_id, sort: s });
-                                }
-                            }
-                            if *sort == RedditListingSort::Top {
-                                let cur_t = time.unwrap_or_default();
-                                for t in RedditTimeRange::ALL {
-                                    if ui.selectable_label(cur_t == t, t.label()).clicked() {
-                                        emit(RedditMessage::SelectTimeRange { tab_id, time: t });
-                                    }
-                                }
-                            }
-                        }
-                        RedditRoute::Thread { sort, .. } => {
-                            let cur_s = sort.unwrap_or(core.settings.default_comment_sort);
-                            for s in [
-                                RedditCommentSort::Best,
-                                RedditCommentSort::Top,
-                                RedditCommentSort::New,
-                            ] {
-                                if ui.selectable_label(cur_s == s, s.label()).clicked() {
-                                    emit(RedditMessage::SelectCommentSort { tab_id, sort: s });
-                                }
-                            }
-                            let thread_mode = sess.effective_thread_view_mode(&core.settings);
-                            let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
-                            if ui
-                                .add_sized(
-                                    egui::vec2(92.0, 20.0),
-                                    egui::Button::selectable(
-                                        is_flat,
-                                        if is_flat { "≡ Flat" } else { "↳ Threaded" },
-                                    ),
-                                )
+        // Top toolbar (shared responsive toolbar matching Iced chrome)
+        let mut toolbar_msgs: Vec<RedditMessage> = Vec::new();
+        let count_pill = if let Some(tree) = &sess.thread {
+            Some(format!("{} comments", tree.submission.num_comments))
+        } else {
+            sess.listing
+                .as_ref()
+                .map(|page| format!("{} posts", page.submissions.len()))
+        };
+        let refreshed_pill = sess.formatted_refreshed_pill(ctx.timestamp_display_mode);
+        scry_egui::ui_responsive_toolbar(
+            ui,
+            ("reddit_toolbar", tab_id),
+            &p,
+            &mut toolbar_msgs,
+            |ui, _| {
+                ui.label(
+                    RichText::new(format!("Reddit · {}", route.default_title()))
+                        .size(14.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                if let Some(ref count) = count_pill {
+                    let _ = scry_egui::ui_toolbar_pill(ui, count, &p);
+                }
+                if let Some(ref refreshed) = refreshed_pill {
+                    let _ = scry_egui::ui_toolbar_pill(ui, refreshed, &p);
+                }
+            },
+            |ui, msgs| {
+                match route {
+                    RedditRoute::Subreddit { sort, time, .. } => {
+                        for s in RedditListingSort::ALL {
+                            if scry_egui::ui_toolbar_toggle_button(ui, s.label(), *sort == s, &p)
                                 .clicked()
                             {
-                                emit(RedditMessage::ToggleThreadViewMode(tab_id));
+                                msgs.push(RedditMessage::SelectListingSort { tab_id, sort: s });
                             }
-                            if let Some(action) = scry_egui::ui_archive_toolbar_controls(
-                                ui,
-                                sess.archive_state,
-                                is_priv,
-                                sess.has_missing_archive_media(),
-                                &p,
-                            ) {
-                                match action {
-                                    scry_egui::ArchiveToolbarAction::ToggleArchive => {
-                                        emit(RedditMessage::ToggleArchiveThread(tab_id));
-                                    }
-                                    scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
-                                        emit(RedditMessage::ArchiveThreadFullMedia(tab_id));
-                                    }
+                        }
+                        if *sort == RedditListingSort::Top {
+                            let cur_t = time.unwrap_or_default();
+                            for t in RedditTimeRange::ALL {
+                                if scry_egui::ui_toolbar_toggle_button(
+                                    ui,
+                                    t.label(),
+                                    cur_t == t,
+                                    &p,
+                                )
+                                .clicked()
+                                {
+                                    msgs.push(RedditMessage::SelectTimeRange { tab_id, time: t });
                                 }
                             }
                         }
-                        RedditRoute::User {
-                            tab, sort, time, ..
-                        } => {
-                            for t in RedditUserTab::ALL {
-                                if ui.selectable_label(*tab == t, t.label()).clicked() {
-                                    emit(RedditMessage::SelectUserTab { tab_id, tab: t });
-                                }
+                    }
+                    RedditRoute::Thread { sort, .. } => {
+                        let cur_s = sort.unwrap_or(core.settings.default_comment_sort);
+                        for s in [
+                            RedditCommentSort::Best,
+                            RedditCommentSort::Top,
+                            RedditCommentSort::New,
+                        ] {
+                            if scry_egui::ui_toolbar_toggle_button(ui, s.label(), cur_s == s, &p)
+                                .clicked()
+                            {
+                                msgs.push(RedditMessage::SelectCommentSort { tab_id, sort: s });
                             }
-                            if *sort == RedditListingSort::Top {
-                                let cur_t = time.unwrap_or_default();
-                                for tr in RedditTimeRange::ALL {
-                                    if ui.selectable_label(cur_t == tr, tr.label()).clicked() {
-                                        emit(RedditMessage::SelectTimeRange { tab_id, time: tr });
-                                    }
+                        }
+                        let thread_mode = sess.effective_thread_view_mode(&core.settings);
+                        let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
+                        if scry_egui::ui_toolbar_toggle_button(
+                            ui,
+                            if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                            is_flat,
+                            &p,
+                        )
+                        .clicked()
+                        {
+                            msgs.push(RedditMessage::ToggleThreadViewMode(tab_id));
+                        }
+                        if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                            ui,
+                            sess.archive_state,
+                            is_priv,
+                            sess.has_missing_archive_media(),
+                            &p,
+                        ) {
+                            match action {
+                                scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                    msgs.push(RedditMessage::ToggleArchiveThread(tab_id));
+                                }
+                                scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                    msgs.push(RedditMessage::ArchiveThreadFullMedia(tab_id));
                                 }
                             }
                         }
-                        RedditRoute::Search { sort, time, .. } => {
-                            for s in [
-                                RedditSearchSort::Relevance,
-                                RedditSearchSort::Top,
-                                RedditSearchSort::New,
-                            ] {
-                                if ui.selectable_label(*sort == s, s.label()).clicked() {
-                                    emit(RedditMessage::SelectSearchSort { tab_id, sort: s });
-                                }
+                    }
+                    RedditRoute::User {
+                        tab, sort, time, ..
+                    } => {
+                        for t in RedditUserTab::ALL {
+                            if scry_egui::ui_toolbar_toggle_button(ui, t.label(), *tab == t, &p)
+                                .clicked()
+                            {
+                                msgs.push(RedditMessage::SelectUserTab { tab_id, tab: t });
                             }
+                        }
+                        if *sort == RedditListingSort::Top {
                             let cur_t = time.unwrap_or_default();
                             for tr in RedditTimeRange::ALL {
-                                if ui.selectable_label(cur_t == tr, tr.label()).clicked() {
-                                    emit(RedditMessage::SelectTimeRange { tab_id, time: tr });
+                                if scry_egui::ui_toolbar_toggle_button(
+                                    ui,
+                                    tr.label(),
+                                    cur_t == tr,
+                                    &p,
+                                )
+                                .clicked()
+                                {
+                                    msgs.push(RedditMessage::SelectTimeRange { tab_id, time: tr });
                                 }
                             }
                         }
                     }
-
-                    let mut filter_draft = sess.filter_query.clone();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut filter_draft)
-                                .hint_text("Filter…")
-                                .desired_width(130.0),
-                        )
-                        .changed()
-                    {
-                        emit(RedditMessage::SetFilterQuery {
-                            tab_id,
-                            query: filter_draft,
-                        });
+                    RedditRoute::Search { sort, time, .. } => {
+                        for s in [
+                            RedditSearchSort::Relevance,
+                            RedditSearchSort::Top,
+                            RedditSearchSort::New,
+                        ] {
+                            if scry_egui::ui_toolbar_toggle_button(ui, s.label(), *sort == s, &p)
+                                .clicked()
+                            {
+                                msgs.push(RedditMessage::SelectSearchSort { tab_id, sort: s });
+                            }
+                        }
+                        let cur_t = time.unwrap_or_default();
+                        for tr in RedditTimeRange::ALL {
+                            if scry_egui::ui_toolbar_toggle_button(ui, tr.label(), cur_t == tr, &p)
+                                .clicked()
+                            {
+                                msgs.push(RedditMessage::SelectTimeRange { tab_id, time: tr });
+                            }
+                        }
                     }
-                    if scry_egui::ui_toolbar_refresh_button(
+                }
+
+                if let Some(query) = scry_egui::ui_toolbar_filter_input(
+                    ui,
+                    egui::Id::unique(("reddit_filter_input", tab_id)),
+                    &sess.filter_query,
+                    "Filter…",
+                    &p,
+                ) {
+                    msgs.push(RedditMessage::SetFilterQuery { tab_id, query });
+                }
+                if scry_egui::ui_toolbar_refresh_button(
+                    ui,
+                    scry_core::RefreshWave::from_active(sess.loading),
+                    &p,
+                )
+                .clicked()
+                {
+                    msgs.push(RedditMessage::RefreshTab(tab_id));
+                }
+                let selected_count = sess.stream.selected_count();
+                if selected_count > 0 || sess.stream.is_selected_only() {
+                    if scry_egui::ui_toolbar_toggle_button(
                         ui,
-                        scry_core::RefreshWave::from_active(sess.loading),
+                        &format!("Selected ({selected_count})"),
+                        sess.stream.is_selected_only(),
                         &p,
                     )
                     .clicked()
                     {
-                        emit(RedditMessage::RefreshTab(tab_id));
+                        msgs.push(RedditMessage::ToggleSelectedOnly(tab_id));
                     }
-                    let selected_count = sess.stream.selected_count();
-                    if selected_count > 0 || sess.stream.is_selected_only() {
-                        if ui
-                            .selectable_label(
-                                sess.stream.is_selected_only(),
-                                format!("Selected ({selected_count})"),
-                            )
-                            .clicked()
-                        {
-                            emit(RedditMessage::ToggleSelectedOnly(tab_id));
-                        }
-                        if ui.button("Clear").clicked() {
-                            emit(RedditMessage::ClearSelection(tab_id));
-                        }
-                        if ui.button("Screenshot").clicked() {
-                            emit(RedditMessage::ScreenshotSelected(tab_id));
-                        }
+                    if scry_egui::ui_toolbar_button(ui, "Clear", &p).clicked() {
+                        msgs.push(RedditMessage::ClearSelection(tab_id));
                     }
-                    if let Some(ref shot_status) = sess.screenshot_status {
-                        ui.label(RichText::new(shot_status).size(11.0).color(p.text_muted));
+                    if scry_egui::ui_toolbar_button(ui, "Screenshot", &p).clicked() {
+                        msgs.push(RedditMessage::ScreenshotSelected(tab_id));
                     }
-                });
-            });
+                }
+                if let Some(ref shot_status) = sess.screenshot_status {
+                    let _ = scry_egui::ui_toolbar_pill(ui, shot_status, &p);
+                }
+            },
+        );
+        for msg in toolbar_msgs {
+            emit(msg);
+        }
 
         // Auth recovery & error banners above the virtual stream
         if sess.auth_recovery.is_some() || sess.error_message.is_some() {

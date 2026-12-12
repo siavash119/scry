@@ -23,6 +23,7 @@ pub mod settings_view;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
+pub mod toolbar;
 pub mod universal_card;
 pub mod virtual_stream;
 pub mod x11_wm_class;
@@ -81,7 +82,11 @@ pub use media::{
     open_native_media_player, record_tab_private_media, set_active_private_rendering_tab,
     should_push_down_expanded_media, trilinear_mipmap_texture_options,
 };
-pub use default_views::ui_toolbar_refresh_button;
+pub use toolbar::{
+    record_toolbar_item_width, ui_responsive_toolbar, ui_responsive_toolbar_titled,
+    ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
+    ui_toolbar_refresh_button, ui_toolbar_toggle_button,
+};
 pub use media_grid::{
     CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };

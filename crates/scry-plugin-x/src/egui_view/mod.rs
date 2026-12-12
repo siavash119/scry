@@ -26,8 +26,8 @@ use scry_runtime::{
 };
 use egui::text::LayoutJob;
 use egui::{
-    Align, CornerRadius, FontId, Frame, Id, Image, Layout, Margin, RichText, Sense, Stroke,
-    TextEdit, TextFormat, Vec2,
+    CornerRadius, FontId, Frame, Id, Image, Margin, RichText, Sense, Stroke, TextEdit, TextFormat,
+    Vec2,
 };
 
 use crate::core::card_spec::{
@@ -2049,107 +2049,14 @@ pub fn ui_x_responsive_toolbar_with_pills(
     p: &AppPalette,
     render_controls: impl FnOnce(&mut egui::Ui, &mut dyn FnMut(&egui::Response)),
 ) -> egui::Rect {
-    let widths_id = ui.make_persistent_id(("x_egui_toolbar_widths", id_salt));
-    let frame_resp = Frame::NONE
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .inner_margin(Margin::symmetric(14, 8))
-        .show(ui, |ui| {
-            let total_w = ui.available_width().max(160.0);
-            ui.set_min_width(total_w);
-            let top_left = ui.cursor().min;
-            let spacing_x = 6.0_f32;
-            let spacing_y = 6.0_f32;
-
-            let mut recorded_widths: Vec<f32> = Vec::new();
-            let cached_widths = ui.ctx().data(|d| d.get_temp::<Vec<f32>>(widths_id));
-
-            let mut row_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_size(
-                        top_left,
-                        Vec2::new(total_w, 26.0),
-                    ))
-                    .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
-            );
-            row_ui.spacing_mut().item_spacing = Vec2::new(spacing_x, spacing_y);
-            row_ui.add(
-                egui::Label::new(
-                    RichText::new(title)
-                        .size(15.0)
-                        .strong()
-                        .color(p.text_primary),
-                )
-                .wrap(),
-            );
-            for lbl in pills {
-                universal_card_colored_pill(
-                    &mut row_ui,
-                    lbl,
-                    11.0,
-                    Vec2::new(7.0, 2.0),
-                    8,
-                    p.bg_input,
-                    Stroke::new(1.0, p.border_subtle),
-                    p.text_secondary,
-                );
-            }
-
-            let cursor_after_left = row_ui.cursor().min;
-            let same_first_line = (cursor_after_left.y - top_left.y).abs() < 12.0;
-            if same_first_line && let Some(ref cw) = cached_widths {
-                let avail_rem = (top_left.x + total_w - cursor_after_left.x).max(0.0);
-                let mut fit_used = 0.0_f32;
-                let mut fit_count = 0usize;
-                for &w in cw {
-                    let needed = if fit_count == 0 { w } else { spacing_x + w };
-                    if fit_used + needed + 2.0 <= avail_rem {
-                        fit_used += needed;
-                        fit_count += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if fit_count == cw.len() && fit_count > 0 {
-                    let slack = (avail_rem - fit_used - 2.0).floor().max(0.0);
-                    if slack > 1.0 {
-                        row_ui.add_space(slack);
-                    }
-                }
-            }
-
-            render_controls(&mut row_ui, &mut |resp: &egui::Response| {
-                recorded_widths.push(resp.rect.width());
-            });
-
-            let widths_changed = match &cached_widths {
-                None => !recorded_widths.is_empty(),
-                Some(prev) => {
-                    prev.len() != recorded_widths.len()
-                        || prev
-                            .iter()
-                            .zip(&recorded_widths)
-                            .any(|(a, b)| (a - b).abs() > 1.0)
-                }
-            };
-            if widths_changed {
-                row_ui
-                    .ctx()
-                    .data_mut(|d| d.insert_temp(widths_id, recorded_widths));
-                row_ui
-                    .ctx()
-                    .request_discard("x egui toolbar control widths updated");
-            }
-
-            let row_rect = row_ui.min_rect();
-            let bottom_y = row_rect.max.y.max(top_left.y + 26.0);
-            let used_h = (bottom_y - top_left.y).max(26.0);
-            ui.advance_cursor_after_rect(egui::Rect::from_min_size(
-                top_left,
-                Vec2::new(total_w, used_h),
-            ));
-        });
-    frame_resp.response.rect
+    scry_egui::ui_responsive_toolbar_titled(
+        ui,
+        ("x_egui_toolbar", id_salt),
+        title,
+        pills,
+        p,
+        render_controls,
+    )
 }
 
 fn render_egui_poll(ui: &mut egui::Ui, poll: &XPoll, scale: f32, p: &AppPalette) {
