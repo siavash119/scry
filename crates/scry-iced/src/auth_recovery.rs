@@ -153,6 +153,10 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
         let mut col = column![
             text(self.state.title())
                 .size(s_title)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                })
                 .color(border_col)
                 .boxed(),
             text(self.state.explanation())
@@ -240,9 +244,13 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                 )
                 .padding([3, 8])
                 .style(move |_theme, status| {
-                    let hovered = matches!(status, iced::widget::button::Status::Hovered);
+                    let hovered = matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed
+                    );
                     let bg = if selected {
-                        p.accent
+                        if hovered { p.accent_hover } else { p.accent }
                     } else if hovered {
                         p.bg_card_hover
                     } else {
@@ -251,12 +259,16 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                     iced::widget::button::Style {
                         background: Some(bg.into()),
                         text_color: if selected {
-                            crate::theme::contrast_text_on_color(&p, p.accent)
+                            crate::theme::contrast_text_on_color(&p, bg)
+                        } else if hovered {
+                            p.text_primary
                         } else {
                             p.text_secondary
                         },
                         border: iced::Border {
-                            color: if selected || hovered {
+                            color: if selected && hovered {
+                                p.accent_hover
+                            } else if selected || hovered {
                                 p.accent
                             } else {
                                 p.border_subtle
@@ -318,9 +330,13 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
             let mut btn = button(text(label).size(s_btn).wrapping(Wrapping::None))
                 .padding([5, 10])
                 .style(move |_theme, status| {
-                    let hovered = matches!(status, iced::widget::button::Status::Hovered);
+                    let hovered = matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed
+                    );
                     let bg = if primary {
-                        p.accent
+                        if hovered { p.accent_hover } else { p.accent }
                     } else if hovered {
                         p.bg_card_hover
                     } else {
@@ -329,12 +345,14 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                     iced::widget::button::Style {
                         background: Some(bg.into()),
                         text_color: if primary {
-                            crate::theme::contrast_text_on_color(&p, p.accent)
+                            crate::theme::contrast_text_on_color(&p, bg)
                         } else {
                             p.text_primary
                         },
                         border: iced::Border {
-                            color: if primary || hovered {
+                            color: if primary && hovered {
+                                p.accent_hover
+                            } else if primary || hovered {
                                 p.accent
                             } else {
                                 p.border_subtle

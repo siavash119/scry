@@ -326,11 +326,30 @@ pub(crate) fn show_expanded_media(
                     .max_rect(btn_rect)
                     .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             );
-            let btn = egui::Button::new(RichText::new(zoom_label).size(11.0).color(p.text_primary))
-                .fill(p.bg_surface)
-                .stroke(Stroke::new(1.0, p.border_color))
-                .corner_radius(CornerRadius::same(4));
-            let z_resp = overlay_ui.add(btn);
+            let prev_widgets = overlay_ui.visuals().widgets.clone();
+            {
+                let hov_fg = crate::theme::contrast_text_on_color(p, p.accent);
+                let w = &mut overlay_ui.visuals_mut().widgets;
+                w.inactive.weak_bg_fill = p.bg_surface;
+                w.inactive.bg_fill = p.bg_surface;
+                w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+                w.inactive.fg_stroke.color = p.text_primary;
+                w.hovered.weak_bg_fill = p.accent;
+                w.hovered.bg_fill = p.accent;
+                w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+                w.hovered.fg_stroke.color = hov_fg;
+                w.hovered.expansion = 0.0;
+                w.active.weak_bg_fill = p.accent;
+                w.active.bg_fill = p.accent;
+                w.active.bg_stroke = Stroke::new(1.0, p.accent);
+                w.active.fg_stroke.color = hov_fg;
+                w.active.expansion = 0.0;
+            }
+            let z_resp = overlay_ui.add(
+                egui::Button::new(RichText::new(zoom_label).size(11.0))
+                    .corner_radius(CornerRadius::same(4)),
+            );
+            overlay_ui.visuals_mut().widgets = prev_widgets;
             if z_resp.clicked()
                 || (ui.rect_contains_pointer(btn_rect)
                     && ui

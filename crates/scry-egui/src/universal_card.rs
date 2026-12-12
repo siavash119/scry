@@ -304,15 +304,43 @@ pub fn universal_card_clickable_pill(
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
+    universal_card_clickable_pill_scaled(ui, label, 1.0, palette)
+}
+
+/// Renders a scaled compact clickable badge pill inside a [`UniversalCard`] header.
+pub fn universal_card_clickable_pill_scaled(
+    ui: &mut Ui,
+    label: &str,
+    font_scale: f32,
+    palette: &AppPalette,
+) -> egui::Response {
     let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let prev_widgets = ui.visuals().widgets.clone();
     let prev_pad = ui.spacing().button_padding;
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.bg_card_alt;
+        w.inactive.bg_fill = p.bg_card_alt;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
+        w.inactive.fg_stroke.color = p.text_secondary;
+        w.hovered.weak_bg_fill = p.bg_card_hover;
+        w.hovered.bg_fill = p.bg_card_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+        w.hovered.fg_stroke.color = p.accent;
+        w.hovered.expansion = 0.0;
+        w.active.weak_bg_fill = p.bg_card_hover;
+        w.active.bg_fill = p.bg_card_hover;
+        w.active.bg_stroke = Stroke::new(1.0, p.accent);
+        w.active.fg_stroke.color = p.accent;
+        w.active.expansion = 0.0;
+    }
     ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
-    let btn = egui::Button::new(RichText::new(label).size(11.0).color(p.text_secondary))
+    let btn = egui::Button::new(RichText::new(label).size((11.0 * scale).round()))
         .small()
-        .fill(p.bg_card_alt)
-        .stroke(Stroke::new(1.0, p.border_subtle))
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add(btn);
+    ui.visuals_mut().widgets = prev_widgets;
     ui.spacing_mut().button_padding = prev_pad;
     note_inner_response_consumption(ui.ctx(), &resp);
     resp
@@ -326,15 +354,31 @@ pub fn universal_card_action_button(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let fg = if enabled { p.text_primary } else { p.text_muted };
+    let prev_widgets = ui.visuals().widgets.clone();
     let prev_pad = ui.spacing().button_padding;
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.bg_input;
+        w.inactive.bg_fill = p.bg_input;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+        w.inactive.fg_stroke.color = if enabled { p.text_primary } else { p.text_muted };
+        w.hovered.weak_bg_fill = p.bg_card_hover;
+        w.hovered.bg_fill = p.bg_card_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+        w.hovered.fg_stroke.color = p.accent;
+        w.hovered.expansion = 0.0;
+        w.active.weak_bg_fill = p.bg_card_hover;
+        w.active.bg_fill = p.bg_card_hover;
+        w.active.bg_stroke = Stroke::new(1.0, p.accent);
+        w.active.fg_stroke.color = p.accent;
+        w.active.expansion = 0.0;
+    }
     ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+    let btn = egui::Button::new(RichText::new(label).size(12.0))
         .small()
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add_enabled(enabled, btn);
+    ui.visuals_mut().widgets = prev_widgets;
     ui.spacing_mut().button_padding = prev_pad;
     note_inner_response_consumption(ui.ctx(), &resp);
     resp
@@ -492,15 +536,29 @@ pub fn show_collapsible_body(
         ui.add_space(4.0);
         let btn_label = if is_expanded { labels.1 } else { labels.0 };
         let scale = font_scale.clamp(0.5, 3.0);
-        let btn = egui::Button::new(
-            RichText::new(btn_label)
-                .size((11.0 * scale).round())
-                .color(p.accent),
-        )
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(4));
-        let resp = ui.add(btn);
+        let prev_widgets = ui.visuals().widgets.clone();
+        {
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.weak_bg_fill = p.bg_input;
+            w.inactive.bg_fill = p.bg_input;
+            w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+            w.inactive.fg_stroke.color = p.accent;
+            w.hovered.weak_bg_fill = p.bg_card_hover;
+            w.hovered.bg_fill = p.bg_card_hover;
+            w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+            w.hovered.fg_stroke.color = p.accent;
+            w.hovered.expansion = 0.0;
+            w.active.weak_bg_fill = p.bg_card_hover;
+            w.active.bg_fill = p.bg_card_hover;
+            w.active.bg_stroke = Stroke::new(1.0, p.accent);
+            w.active.fg_stroke.color = p.accent;
+            w.active.expansion = 0.0;
+        }
+        let resp = ui.add(
+            egui::Button::new(RichText::new(btn_label).size((11.0 * scale).round()))
+                .corner_radius(CornerRadius::same(4)),
+        );
+        ui.visuals_mut().widgets = prev_widgets;
         note_inner_response_consumption(ui.ctx(), &resp);
         if resp.clicked() {
             toggle_clicked = true;
@@ -872,9 +930,9 @@ impl<'a> UniversalCard<'a> {
         let scale = self.font_scale;
         let s_sub = ((if is_compact { 13.0 } else { 15.0 }) * scale).round();
         let base_row_h = ((if is_compact { 14.0 } else { 16.0 }) * scale).round();
-        let header_body_gap = if is_compact { 4.0 } else { 6.0 };
+        let header_body_gap = if is_compact { 6.0 } else { 8.0 };
         let col_gap = if is_compact { 10.0 } else { 12.0 };
-        let right_spacing = if is_compact { 3.0 } else { 5.0 };
+        let right_spacing = if is_compact { 4.0 } else { 6.0 };
 
         let avail_stream_w = ui.available_width().max(160.0);
         let target_outer_w = self
@@ -961,8 +1019,13 @@ impl<'a> UniversalCard<'a> {
         let stub_btn_ref = &stub_btn_clicked;
         let header_right_fn: Option<UiSlot<'_>> = if is_collapsed_stub && !for_screenshot {
             Some(Box::new(move |ui: &mut Ui| {
-                if universal_card_clickable_pill(ui, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, &p)
-                    .clicked()
+                if universal_card_clickable_pill_scaled(
+                    ui,
+                    DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+                    scale,
+                    &p,
+                )
+                .clicked()
                 {
                     stub_btn_ref.set(true);
                 }
@@ -1024,9 +1087,10 @@ impl<'a> UniversalCard<'a> {
                                     lfn(ui);
                                 }
                                 if show_expanded_stub_pill
-                                    && universal_card_clickable_pill(
+                                    && universal_card_clickable_pill_scaled(
                                         ui,
                                         DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
+                                        scale,
                                         &p,
                                     )
                                     .clicked()
@@ -1038,7 +1102,7 @@ impl<'a> UniversalCard<'a> {
                                     let _ = universal_card_colored_pill(
                                         ui,
                                         "MATCH",
-                                        10.0,
+                                        (10.0 * scale).round(),
                                         egui::vec2(4.0, 1.0),
                                         3,
                                         p.match_highlight,
@@ -1305,7 +1369,7 @@ impl<'a> UniversalCard<'a> {
                 body_content_bottom_y = Some(cui.min_rect().max.y.max(body_top.y + 1.0));
 
                 if let Some(extra_fn) = extra_children {
-                    cui.add_space(8.0);
+                    cui.add_space(12.0);
                     extra_fn(cui);
                 }
             });

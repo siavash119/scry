@@ -49,6 +49,8 @@ pub fn palette_rich_text_signature(p: &AppPalette) -> u64 {
     p.text_muted.to_array().hash(&mut h);
     p.bg_input.to_array().hash(&mut h);
     p.bg_card.to_array().hash(&mut h);
+    p.bg_card_hover.to_array().hash(&mut h);
+    p.border_color.to_array().hash(&mut h);
     p.accent.to_array().hash(&mut h);
     p.accent_green.to_array().hash(&mut h);
     p.accent_orange.to_array().hash(&mut h);

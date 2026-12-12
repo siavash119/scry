@@ -32,21 +32,22 @@ pub fn collapsible_toggle_button<'a, Message: Clone + 'a>(
 
     button(text(label).size((11.0 * scale).round()).color(p.accent))
         .padding([3, 8])
-        .style(move |_theme, status| button::Style {
-            background: Some(
-                if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+        .style(move |_theme, status| {
+            let active = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(if active {
                     p.bg_card_hover.into()
                 } else {
                     p.bg_input.into()
+                }),
+                text_color: p.accent,
+                border: iced::Border {
+                    color: if active { p.accent } else { p.border_color },
+                    width: 1.0,
+                    radius: 4.0.into(),
                 },
-            ),
-            text_color: p.accent,
-            border: iced::Border {
-                color: p.border_color,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
+                ..Default::default()
+            }
         })
         .on_press(on_toggle)
         .boxed()

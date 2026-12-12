@@ -200,15 +200,29 @@ pub fn universal_card_clickable_pill<'a, Message: Clone + 'a>(
     on_press: Message,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
+    universal_card_clickable_pill_scaled(label, 1.0, on_press, palette)
+}
+
+/// Renders a scaled compact clickable badge pill inside a [`UniversalCard`] header.
+pub fn universal_card_clickable_pill_scaled<'a, Message: Clone + 'a>(
+    label: impl Into<String>,
+    font_scale: f32,
+    on_press: Message,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
     let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
     button(
         text(label.into())
-            .size(11)
+            .size((11.0 * scale).round())
             .wrapping(iced::widget::text::Wrapping::None),
     )
     .padding([2, 6])
     .style(move |_theme, status| {
-        let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+        let is_hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
         iced::widget::button::Style {
             background: Some(if is_hovered { p.bg_card_hover } else { p.bg_card_alt }.into()),
             text_color: if is_hovered { p.accent } else { p.text_secondary },
@@ -341,6 +355,7 @@ pub struct UniversalCard<'a, Message> {
     semantic_border: Option<(Color, f32)>,
     background_override: Option<Color>,
     selectable: Option<(bool, Message)>,
+    collapsed_stub: Option<(String, Message)>,
     expanded_stub_collapse: Option<Message>,
     on_press: Option<Message>,
     on_alt_press: Option<Message>,
@@ -381,6 +396,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             semantic_border: None,
             background_override: None,
             selectable: None,
+            collapsed_stub: None,
             expanded_stub_collapse: None,
             on_press: None,
             on_alt_press: None,
@@ -510,8 +526,6 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
     /// (`🔇 Filtered … — activate to expand`), wiring both card click and a right-aligned
     /// `"Expand"` button to `on_expand`.
     pub fn collapsed_stub(mut self, stub: CollapsedCardStubSpec<'_>, on_expand: Message) -> Self {
-        let p = self.palette;
-        let scale = self.font_scale;
         let lbl = stub.format_label();
         self.is_compact = true;
         self.padding.top = 6.0;
@@ -526,19 +540,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         self.body = None;
         self.footer = None;
         self.extra_children.clear();
-        self.header_items.push(
-            text(lbl)
-                .size((12.0 * scale).round())
-                .color(p.text_muted)
-                .boxed(),
-        );
-        if !self.for_screenshot {
-            self.right_header_items.push(universal_card_clickable_pill(
-                DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
-                on_expand.clone(),
-                &p,
-            ));
-        }
+        self.collapsed_stub = Some((lbl, on_expand.clone()));
         self.on_press = Some(on_expand);
         self
     }
@@ -792,6 +794,26 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         let col_gap = if is_compact { 10.0 } else { 12.0 };
         let right_spacing = if is_compact { 4.0 } else { 6.0 };
 
+        if let Some((stub_lbl, on_expand)) = self.collapsed_stub.take() {
+            self.header_items.clear();
+            self.right_header_items.clear();
+            self.header_items.push(
+                text(stub_lbl)
+                    .size((12.0 * scale).round())
+                    .color(p.text_muted)
+                    .boxed(),
+            );
+            if !self.for_screenshot {
+                self.right_header_items
+                    .push(universal_card_clickable_pill_scaled(
+                        DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+                        scale,
+                        on_expand,
+                        &p,
+                    ));
+            }
+        }
+
         let is_selected_card = !self.for_screenshot
             && self.selectable.as_ref().is_some_and(|(sel, _)| *sel);
         if !self.for_screenshot
@@ -804,8 +826,9 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         if !self.for_screenshot
             && let Some(collapse_msg) = self.expanded_stub_collapse.take()
         {
-            self.header_items.push(universal_card_clickable_pill(
+            self.header_items.push(universal_card_clickable_pill_scaled(
                 DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
+                scale,
                 collapse_msg,
                 &p,
             ));
@@ -815,7 +838,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             let match_fg = contrast_text_on_highlight(&p);
             let match_pill = container(
                 text("MATCH")
-                    .size(10)
+                    .size((10.0 * scale).round())
                     .wrapping(iced::widget::text::Wrapping::None)
                     .color(match_fg),
             )
@@ -867,6 +890,10 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             right_col = right_col.push(
                 text(heading_str)
                     .size(s_sub)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    })
                     .color(color_opt.unwrap_or(p.text_primary))
                     .boxed(),
             );
