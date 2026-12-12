@@ -768,6 +768,89 @@ impl IntoRegisteredPlugin for XCore {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn egui_styled_chip_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    pad: Vec2,
+    idle_bg: egui::Color32,
+    hover_bg: egui::Color32,
+    idle_border: egui::Color32,
+    hover_border: egui::Color32,
+    idle_fg: egui::Color32,
+    hover_fg: egui::Color32,
+) -> egui::Response {
+    let prev_widgets = ui.visuals().widgets.clone();
+    let prev_pad = ui.spacing().button_padding;
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = idle_bg;
+        w.inactive.bg_fill = idle_bg;
+        w.inactive.bg_stroke = Stroke::new(1.0, idle_border);
+        w.inactive.fg_stroke.color = idle_fg;
+        w.hovered.weak_bg_fill = hover_bg;
+        w.hovered.bg_fill = hover_bg;
+        w.hovered.bg_stroke = Stroke::new(1.0, hover_border);
+        w.hovered.fg_stroke.color = hover_fg;
+        w.hovered.expansion = 0.0;
+        w.active.weak_bg_fill = hover_bg;
+        w.active.bg_fill = hover_bg;
+        w.active.bg_stroke = Stroke::new(1.0, hover_border);
+        w.active.fg_stroke.color = hover_fg;
+        w.active.expansion = 0.0;
+    }
+    ui.spacing_mut().button_padding = pad;
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(font_size))
+            .corner_radius(CornerRadius::same(4)),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    ui.spacing_mut().button_padding = prev_pad;
+    resp
+}
+
+fn egui_unnest_close_button(ui: &mut egui::Ui, scale: f32, p: &AppPalette) -> egui::Response {
+    egui_styled_chip_button(
+        ui,
+        "✕",
+        (11.0 * scale).round(),
+        Vec2::new(6.0, 2.0),
+        p.bg_card,
+        p.bg_card_hover,
+        p.border_subtle,
+        p.danger,
+        p.text_muted,
+        p.danger,
+    )
+}
+
+fn egui_reply_to_chip(
+    ui: &mut egui::Ui,
+    handle: &str,
+    is_open: bool,
+    scale: f32,
+    p: &AppPalette,
+) -> egui::Response {
+    let lbl = if is_open {
+        format!("↩ @{handle} ▾")
+    } else {
+        format!("↩ Replying to @{handle}")
+    };
+    egui_styled_chip_button(
+        ui,
+        &lbl,
+        (11.0 * scale).round(),
+        Vec2::new(6.0, 2.0),
+        p.bg_input,
+        p.bg_card_hover,
+        if is_open { p.accent } else { p.border_subtle },
+        p.accent,
+        if is_open { p.accent_hover } else { p.accent },
+        p.accent_hover,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_egui_reply_pills_row(
     ui: &mut egui::Ui,
     tab_id: TabId,
@@ -790,10 +873,17 @@ fn render_egui_reply_pills_row(
                 } else {
                     format!("💬 Show {} replies", format_compact_count(unloaded_replies))
                 };
-                let btn = ui.small_button(
-                    RichText::new(lbl)
-                        .size((11.0 * scale).round())
-                        .color(p.accent),
+                let btn = egui_styled_chip_button(
+                    ui,
+                    &lbl,
+                    (11.0 * scale).round(),
+                    Vec2::new(6.0, 2.0),
+                    p.bg_input,
+                    p.bg_card_hover,
+                    p.border_subtle,
+                    p.accent,
+                    p.accent,
+                    p.accent_hover,
                 );
                 note_inner_response_consumption(ui.ctx(), &btn);
                 if btn.clicked() {
@@ -815,8 +905,18 @@ fn render_egui_reply_pills_row(
             let is_open = tab.is_nested_open(parent_path, bl.status_id);
             let icon = if bl.is_quote { "❝" } else { "↪" };
             let lbl = format!("{icon} @{}", bl.author_handle);
-            let fg = if is_open { p.accent_hover } else { p.accent };
-            let btn = ui.small_button(RichText::new(lbl).size((11.0 * scale).round()).color(fg));
+            let btn = egui_styled_chip_button(
+                ui,
+                &lbl,
+                (11.0 * scale).round(),
+                Vec2::new(6.0, 2.0),
+                if is_open { p.bg_input } else { p.bg_card_alt },
+                p.bg_card_hover,
+                if is_open { p.accent } else { p.border_subtle },
+                p.accent,
+                if is_open { p.accent } else { p.text_secondary },
+                p.accent,
+            );
             note_inner_response_consumption(ui.ctx(), &btn);
             if btn.clicked() {
                 row_emits_ref.borrow_mut().push(XMessage::ToggleNestedTarget {
@@ -841,10 +941,17 @@ fn render_egui_reply_pills_row(
             } else {
                 format!("⬇ +{} more", format_compact_count(unloaded_replies))
             };
-            let btn = ui.small_button(
-                RichText::new(more_lbl)
-                    .size((11.0 * scale).round())
-                    .color(p.accent),
+            let btn = egui_styled_chip_button(
+                ui,
+                &more_lbl,
+                (11.0 * scale).round(),
+                Vec2::new(6.0, 2.0),
+                p.bg_input,
+                p.bg_card_hover,
+                p.border_subtle,
+                p.accent,
+                p.accent,
+                p.accent_hover,
             );
             note_inner_response_consumption(ui.ctx(), &btn);
             if btn.clicked() {
@@ -1132,14 +1239,7 @@ fn render_egui_post_card(
             let is_open = tab.is_nested_open(root_path, parent_sid);
             let row_emits_ref = &row_emits;
             card = card.push_sub_header(move |ui| {
-                let lbl = if is_open {
-                    format!("↩ @{r_handle_cl} ▾")
-                } else {
-                    format!("↩ Replying to @{r_handle_cl}")
-                };
-                let fg = if is_open { p.accent_hover } else { p.accent };
-                let btn =
-                    ui.small_button(RichText::new(lbl).size((11.0 * scale).round()).color(fg));
+                let btn = egui_reply_to_chip(ui, &r_handle_cl, is_open, scale, p);
                 note_inner_response_consumption(ui.ctx(), &btn);
                 if btn.clicked() {
                     row_emits_ref
@@ -1361,7 +1461,7 @@ fn render_egui_post_card(
             }
             if has_inline_confirm {
                 let mut conf_msgs = Vec::new();
-                render_egui_inline_confirmations(ui, tab_id, post, tab, p, &mut conf_msgs);
+                render_egui_inline_confirmations(ui, tab_id, post, tab, scale, p, &mut conf_msgs);
                 row_emits_ref.borrow_mut().extend(conf_msgs);
             }
             if !nested_nodes.is_empty() {
@@ -1566,8 +1666,7 @@ fn render_egui_nested_nodes_with_widths(
                                     });
                                 if !for_screenshot {
                                     card = card.focused(is_sub_focused).header_right(|ui| {
-                                        let x_btn =
-                                            ui.small_button(RichText::new("✕").color(p.text_muted));
+                                        let x_btn = egui_unnest_close_button(ui, scale, p);
                                         note_inner_response_consumption(ui.ctx(), &x_btn);
                                         if x_btn.clicked()
                                             && let Some(emits) = row_emits_ref
@@ -1661,8 +1760,7 @@ fn render_egui_nested_nodes_with_widths(
                             .focused(is_sub_focused)
                             .sense_click(true)
                             .header_right(move |ui| {
-                                let x_btn =
-                                    ui.small_button(RichText::new("✕").color(p.text_muted));
+                                let x_btn = egui_unnest_close_button(ui, scale, p);
                                 note_inner_response_consumption(ui.ctx(), &x_btn);
                                 if x_btn.clicked() {
                                     inner_ref.borrow_mut().push(XMessage::UnnestPath {
@@ -1682,15 +1780,7 @@ fn render_egui_nested_nodes_with_widths(
                             let is_open = tab.is_nested_open(path_copy, parent_sid);
                             let inner_ref = &inner_emits;
                             card = card.push_sub_header(move |ui| {
-                                let lbl = if is_open {
-                                    format!("↩ @{r_cl} ▾")
-                                } else {
-                                    format!("↩ Replying to @{r_cl}")
-                                };
-                                let fg = if is_open { p.accent } else { p.text_secondary };
-                                let btn = ui.small_button(
-                                    RichText::new(lbl).size((11.0 * scale).round()).color(fg),
-                                );
+                                let btn = egui_reply_to_chip(ui, &r_cl, is_open, scale, p);
                                 note_inner_response_consumption(ui.ctx(), &btn);
                                 if btn.clicked() {
                                     inner_ref.borrow_mut().push(XMessage::ToggleNestedTarget {
@@ -1926,6 +2016,7 @@ fn render_egui_nested_nodes_with_widths(
                                     tab_id,
                                     post,
                                     tab,
+                                    scale,
                                     p,
                                     &mut conf_msgs,
                                 );

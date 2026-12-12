@@ -366,12 +366,13 @@ pub fn view_composer_panel<'a>(
 fn compact_action_chip<'a>(
     label: String,
     active_color: Option<iced::Color>,
+    scale: f32,
     p: &AppPalette,
     msg: XMessage,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
     let fg = active_color.unwrap_or(p.text_secondary);
-    button(text(label).size(11.5).color(fg))
+    button(text(label).size((11.5 * scale).round()).color(fg))
         .padding([2, 7])
         .style(move |_theme, status| {
             let hov = matches!(status, iced::widget::button::Status::Hovered);
@@ -419,6 +420,7 @@ pub fn render_iced_post_footer<'a>(
         compact_action_chip(
             format!("💬 {}", format_compact_count(post.reply_count)),
             None,
+            scale,
             p,
             XMessage::OpenComposerReply {
                 tab_id: Some(tab_id),
@@ -429,6 +431,7 @@ pub fn render_iced_post_footer<'a>(
         compact_action_chip(
             format!("🔁 {}", format_compact_count(post.repost_count)),
             post.reposted.then_some(p.accent_green),
+            scale,
             p,
             XMessage::PromptRepostChoice {
                 tab_id,
@@ -438,6 +441,7 @@ pub fn render_iced_post_footer<'a>(
         compact_action_chip(
             format!("♥ {}", format_compact_count(post.like_count)),
             post.liked.then_some(p.danger),
+            scale,
             p,
             XMessage::ToggleLikePost {
                 tab_id,
@@ -447,6 +451,7 @@ pub fn render_iced_post_footer<'a>(
         compact_action_chip(
             format!("🔖 {}", format_compact_count(post.bookmark_count)),
             post.bookmarked.then_some(p.accent),
+            scale,
             p,
             XMessage::ToggleBookmarkPost {
                 tab_id,
@@ -463,6 +468,7 @@ pub fn render_iced_post_footer<'a>(
         items.push(compact_action_chip(
             play_lbl.to_string(),
             Some(p.accent),
+            scale,
             p,
             XMessage::OpenPostInPlayer {
                 tab_id,
@@ -474,6 +480,7 @@ pub fn render_iced_post_footer<'a>(
         items.push(compact_action_chip(
             "💾".to_string(),
             None,
+            scale,
             p,
             XMessage::SavePostMedia {
                 tab_id,
@@ -493,13 +500,14 @@ pub fn render_iced_post_footer<'a>(
             container(compact_action_chip(
                 pin_lbl.to_string(),
                 is_post_pinned.then_some(p.accent_green),
+                scale,
                 p,
                 XMessage::TogglePinPost {
                     tab_id,
                     status_id: post.status_id,
                 },
             ))
-            .width(Length::Fixed(86.0))
+            .width(Length::Fixed((86.0 * scale).round()))
             .align_x(iced::alignment::Horizontal::Center)
             .boxed(),
         );
@@ -507,6 +515,7 @@ pub fn render_iced_post_footer<'a>(
     items.push(compact_action_chip(
         "↗ Web".to_string(),
         None,
+        scale,
         p,
         XMessage::OpenPostInBrowser {
             tab_id,
@@ -517,6 +526,7 @@ pub fn render_iced_post_footer<'a>(
         items.push(compact_action_chip(
             "🗑 Delete".to_string(),
             Some(p.danger),
+            scale,
             p,
             XMessage::PromptDeletePost {
                 tab_id,
@@ -543,6 +553,7 @@ pub fn render_iced_inline_confirmations<'a>(
     tab_id: TabId,
     post: &XPost,
     tab: &XTabSession,
+    scale: f32,
     p: &AppPalette,
 ) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
     let p_copy = *p;
@@ -553,10 +564,14 @@ pub fn render_iced_inline_confirmations<'a>(
             "🔁 Confirm Repost"
         };
         let bar = row![
-            text("Repost or Quote?").size(12).color(p.text_primary).boxed(),
+            text("Repost or Quote?")
+                .size((12.0 * scale).round())
+                .color(p.text_primary)
+                .boxed(),
             compact_action_chip(
                 rt_lbl.to_string(),
                 Some(p.accent_green),
+                scale,
                 p,
                 XMessage::ConfirmRepost {
                     tab_id,
@@ -566,6 +581,7 @@ pub fn render_iced_inline_confirmations<'a>(
             compact_action_chip(
                 "✍ Quote Post".to_string(),
                 Some(p.accent),
+                scale,
                 p,
                 XMessage::OpenComposerQuote {
                     tab_id: Some(tab_id),
@@ -576,6 +592,7 @@ pub fn render_iced_inline_confirmations<'a>(
             compact_action_chip(
                 "Cancel".to_string(),
                 None,
+                scale,
                 p,
                 XMessage::CancelRepostPrompt { tab_id },
             ),
@@ -603,12 +620,13 @@ pub fn render_iced_inline_confirmations<'a>(
     if tab.pending_delete_confirm == Some(post.status_id) {
         let bar = row![
             text("Delete your post permanently?")
-                .size(12)
+                .size((12.0 * scale).round())
                 .color(p.danger)
                 .boxed(),
             compact_action_chip(
                 "🗑 Confirm Delete".to_string(),
                 Some(p.danger),
+                scale,
                 p,
                 XMessage::ConfirmDeletePost {
                     tab_id,
@@ -618,6 +636,7 @@ pub fn render_iced_inline_confirmations<'a>(
             compact_action_chip(
                 "Cancel".to_string(),
                 None,
+                scale,
                 p,
                 XMessage::CancelDeletePrompt { tab_id },
             ),
