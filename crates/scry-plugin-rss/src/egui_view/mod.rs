@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use egui::{Frame, Margin, RichText, Stroke};
 use scry_core::{
-    CardMediaTileKind, CardPadding, CardWidthMode, TabId, TabViewCache, TimestampDisplayMode,
+    CardMediaTileKind, CardWidthMode, TabId, TabViewCache, TimestampDisplayMode,
 };
 use scry_egui::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, CustomColorsExt, EguiViewContext,
@@ -16,7 +16,7 @@ use scry_egui::{
     RenderedScreenshot, UniversalCard, compute_egui_stream_geometry_key,
     render_egui_offscreen_with_options, universal_card_colored_pill,
 };
-use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes, format_post_timestamp};
+use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes};
 
 use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::{RssEntry, RssRoute};
@@ -75,68 +75,10 @@ impl IntoRegisteredPlugin for RssCore {
     }
 }
 
-const RSS_CARD_PADDING: CardPadding = CardPadding {
-    top: 10.0,
-    right: 12.0,
-    bottom: 10.0,
-    left: 12.0,
+use crate::core::card_spec::{
+    RSS_CARD_PADDING, build_rss_entry_card_model, estimate_entry_height_px, rss_card_outer_width,
+    rss_scaled_pt as scaled_pt,
 };
-
-fn scaled_pt(base: f32, font_scale: f32) -> f32 {
-    (base * font_scale).clamp(8.0, 48.0)
-}
-
-fn rss_card_outer_width(mode: CardWidthMode, max_card_width: f32, stream_avail_w: f32) -> f32 {
-    let avail = stream_avail_w.max(240.0);
-    match mode {
-        CardWidthMode::Expand => avail,
-        CardWidthMode::Fixed | CardWidthMode::Tight => {
-            if max_card_width > 0.0 {
-                avail.min(max_card_width.max(280.0))
-            } else {
-                avail
-            }
-        }
-    }
-}
-
-fn entry_snippet(entry: &RssEntry, max_chars: usize) -> String {
-    let raw = if !entry.summary.trim().is_empty() {
-        entry.summary.trim()
-    } else {
-        entry.content_text.trim()
-    };
-    if raw.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    for (idx, ch) in raw.chars().enumerate() {
-        if idx >= max_chars {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn estimate_entry_height_px(entry: &RssEntry, outer_w: f32, font_scale: f32) -> f32 {
-    let inner_w = (outer_w - RSS_CARD_PADDING.left - RSS_CARD_PADDING.right).max(180.0);
-    let chars_per_line = (inner_w / (7.5 * font_scale)).max(24.0);
-    let title_lines = ((entry.title.chars().count() as f32) / chars_per_line)
-        .ceil()
-        .clamp(1.0, 4.0);
-    let snippet = entry_snippet(entry, 320);
-    let body_lines = if snippet.is_empty() {
-        0.0
-    } else {
-        ((snippet.chars().count() as f32) / chars_per_line)
-            .ceil()
-            .clamp(1.0, 6.0)
-    };
-    let media_h = if entry.media_url.is_some() { 180.0 } else { 0.0 };
-    (68.0 + title_lines * 20.0 * font_scale + body_lines * 18.0 * font_scale + media_h).max(88.0)
-}
 
 #[allow(clippy::too_many_arguments)]
 fn render_egui_rss_entry_card(
@@ -155,17 +97,18 @@ fn render_egui_rss_entry_card(
     p: &AppPalette,
     emit: &mut dyn FnMut(RssMessage),
 ) -> CardSlotRects {
-    let badge_pt = scaled_pt(11.0, font_scale);
-    let header_pt = scaled_pt(12.0, font_scale);
-    let title_pt = scaled_pt(if full_article { 17.0 } else { 14.0 }, font_scale);
-    let body_pt = scaled_pt(13.0, font_scale);
+    let model = build_rss_entry_card_model(entry, font_scale, timestamp_mode, full_article);
+    let badge_pt = model.badge_pt;
+    let header_pt = model.header_pt;
+    let title_pt = model.title_pt;
+    let body_pt = model.body_pt;
 
-    let title_color = if entry.is_read && !full_article {
+    let title_color = if model.is_dimmed {
         p.text_muted
     } else {
         p.text_primary
     };
-    let body_color = if entry.is_read && !full_article {
+    let body_color = if model.is_dimmed {
         p.text_muted
     } else {
         p.text_secondary
@@ -196,21 +139,23 @@ fn render_egui_rss_entry_card(
     }
 
     let is_read = entry.is_read;
-    let author_opt = entry.author.clone();
-    let published_ts = entry.published_ts;
+    let pill_label = model.read_badge_label;
+    let is_unread_accent = model.is_unread_accent;
+    let badge_w = model.read_badge_width;
+    let author_opt = model.author;
+    let timestamp_opt = model.timestamp_label;
     card = card.header_left(move |ui| {
-        let (pill_label, fill, stroke_col, fg) = if is_read {
-            ("Read", p.bg_input, p.border_subtle, p.text_muted)
+        let (fill, stroke_col, fg) = if !is_unread_accent {
+            (p.bg_input, p.border_subtle, p.text_muted)
         } else {
             (
-                "Unread",
                 p.accent,
                 p.accent,
                 scry_egui::contrast_text_on_color(p, p.accent),
             )
         };
         ui.allocate_ui_with_layout(
-            egui::vec2((58.0 * font_scale).round(), (18.0 * font_scale).round()),
+            egui::vec2(badge_w, (18.0 * font_scale).round()),
             egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
             |ui| {
                 let _ = universal_card_colored_pill(
@@ -225,29 +170,20 @@ fn render_egui_rss_entry_card(
                 );
             },
         );
-        if let Some(ref author) = author_opt
-            && !author.trim().is_empty()
-        {
+        if let Some(ref author) = author_opt {
             ui.label(
                 RichText::new(author)
                     .size(header_pt)
                     .color(p.text_secondary),
             );
         }
-        if let Some(ts) = published_ts
-            && ts > 0
-        {
-            let formatted = format_post_timestamp(ts, timestamp_mode, None);
+        if let Some(ref formatted) = timestamp_opt {
             ui.label(RichText::new(formatted).size(header_pt).color(p.text_muted));
         }
     });
 
     let title_str = entry.title.clone();
-    let body_text = if full_article {
-        entry.body_text().to_string()
-    } else {
-        entry_snippet(entry, 320)
-    };
+    let body_text = model.body_text;
     card = card.body(move |ui| {
         ui.label(
             RichText::new(&title_str)
