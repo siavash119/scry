@@ -2302,7 +2302,7 @@ impl<Message> CardMedia<Message> {
                 orig_w,
                 orig_h,
                 max_box: self.max_thumbnail_box,
-                extra_height: 24.0,
+                extra_height: 0.0,
             }
         } else if is_static_full_ready && self.expansion_mode.is_full_resolution() {
             let (ow, oh) = resolved_nat.unwrap_or((125, 125));
@@ -2341,7 +2341,7 @@ impl<Message> CardMedia<Message> {
         Message: Clone + 'a,
     {
         use iced::Widget as _;
-        use iced::widget::{column, container, image, text};
+        use iced::widget::{container, image, text};
         use crate::expanded_media::{
             ExpandedMediaKind, ExpandedMediaParams, build_expanded_media, wrap_interactive,
         };
@@ -2386,31 +2386,53 @@ impl<Message> CardMedia<Message> {
                         .center_y(Length::Fixed(thumb_px_h))
                         .boxed()
                 };
-                let interactive = wrap_interactive(
-                    thumb_el,
-                    initial_mods,
-                    false,
-                    self.on_toggle.clone(),
-                    None,
-                    self.on_secondary_press.clone(),
-                );
                 let lbl = if badge_label.is_empty() {
                     "▶ VIDEO".to_string()
                 } else {
                     badge_label.clone()
                 };
-                let fg = crate::theme::contrast_text_on_color(&p, p.accent);
-                let tag = container(text(lbl).size(11).color(fg))
-                    .padding([2, 6])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.accent.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                column![interactive, tag].spacing(4).boxed()
+                let pill = container(
+                    text(lbl)
+                        .size(10)
+                        .color(p.text_primary)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .padding([2, 6])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(
+                        iced::Color {
+                            a: 0.88,
+                            ..p.bg_surface
+                        }
+                        .into(),
+                    ),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+                let overlay = container(pill)
+                    .padding(6)
+                    .width(Length::Fixed(thumb_px_w))
+                    .height(Length::Fixed(thumb_px_h))
+                    .align_x(iced::alignment::Horizontal::Left)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .clip(true)
+                    .boxed();
+                let stacked = iced::widget::Stack::with_children(vec![thumb_el, overlay])
+                    .width(Length::Fixed(thumb_px_w))
+                    .height(Length::Fixed(thumb_px_h))
+                    .boxed();
+                wrap_interactive(
+                    stacked,
+                    initial_mods,
+                    false,
+                    self.on_toggle.clone(),
+                    None,
+                    self.on_secondary_press.clone(),
+                )
             }
             CardMediaKind::AnimatedGif | CardMediaKind::StaticImage if is_expanded => {
                 let expanded_kind = if matches!(self.kind, CardMediaKind::AnimatedGif) {
