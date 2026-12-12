@@ -482,6 +482,7 @@ impl EguiScrollSurface {
         }
 
         let mut deferred_scroll_issued = false;
+        crate::universal_card::reset_card_interaction_flags(ui.ctx());
         let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
             plan.begin_content(ui);
             let inner = add_contents(ui, rel_viewport, &mut plan);

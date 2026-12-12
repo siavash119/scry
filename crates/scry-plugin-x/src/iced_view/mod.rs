@@ -20,7 +20,7 @@ use scry_iced::{
     build_iced_rich_text_spans, compute_stream_geometry_key, compute_universal_card_geometry,
     execute_scroll_intents_with_scroll_prefs, link_yielding_click_area,
     mount_virtual_stream_slice, render_element_to_rendered_screenshot, render_rich_text_spans,
-    should_emit_stream_scroll, stream_media_tile_id, text_input_style,
+    resolve_stream_card_width, should_emit_stream_scroll, stream_media_tile_id, text_input_style,
     toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
     wrap_screenshot_card_column,
 };
@@ -379,35 +379,15 @@ impl XIcedView {
                 (outer_w, outer_h)
             },
             |idx, cached_exact| {
-                let (width_len, outer_w) = match width_mode {
-                    CardWidthMode::Expand => (Length::Fill, (vp_w - h_stream_pad).max(200.0)),
-                    CardWidthMode::Fixed => {
-                        let avail = (vp_w - h_stream_pad).max(200.0);
-                        let fw = if max_card_width > 0.0 {
-                            avail.min(max_card_width.max(220.0))
-                        } else {
-                            avail
-                        };
-                        (Length::Fixed(fw), fw)
-                    }
-                    CardWidthMode::Tight => {
-                        if let Some((w, _)) = cached_exact.filter(|&(w, _)| w > 0.0) {
-                            (Length::Fixed(w), w)
-                        } else {
-                            let spec = build_spec(idx);
-                            let (len_v, w, _) = compute_universal_card_geometry(
-                                &spec,
-                                width_mode,
-                                max_card_width,
-                                vp_w,
-                                vp_h,
-                                h_stream_pad,
-                                true,
-                            );
-                            (len_v, w)
-                        }
-                    }
-                };
+                let (width_len, outer_w) = resolve_stream_card_width(
+                    width_mode,
+                    max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    cached_exact,
+                    || build_spec(idx),
+                );
                 let item = &items[idx];
                 let item_key = item.stream_key();
                 let is_focused = idx == focused_idx;
