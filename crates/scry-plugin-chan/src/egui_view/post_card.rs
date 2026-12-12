@@ -1184,7 +1184,7 @@ fn render_projected_nested_replies(
                                 &child_board_owned,
                                 child_thread_no,
                                 &prefix_owned,
-                                true,
+                                is_nested_focused,
                                 false,
                                 is_you,
                                 quotes_you,
@@ -1593,7 +1593,7 @@ fn render_post_header_left(
             }
         } else {
             let (fill, fg) = match badge.kind {
-                PostBadgeKind::You => {
+                PostBadgeKind::You | PostBadgeKind::Archive => {
                     (p.accent_green, contrast_text_on_color(&p, p.accent_green))
                 }
                 PostBadgeKind::QuotesYou | PostBadgeKind::Sticky => (
@@ -1603,7 +1603,6 @@ fn render_post_header_left(
                 PostBadgeKind::Op | PostBadgeKind::SourceThread => {
                     (p.accent, contrast_text_on_color(&p, p.accent))
                 }
-                PostBadgeKind::Archive => (p.bg_card_alt, p.accent),
                 PostBadgeKind::Deleted => (p.danger, contrast_text_on_color(&p, p.danger)),
             };
             render_scaled_status_pill(ui, &badge.label, scale, fill, fg);
