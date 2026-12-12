@@ -171,7 +171,6 @@ impl ChanTabViewCache {
             let is_container =
                 !session.merged_posts().is_empty() && session.thread_data().is_none();
             let stream_opt = session.post_stream_with_board("");
-            let archive_opt = session.archive_threads();
             for &no in post_nos {
                 guard.evict_item(no);
                 if is_container
@@ -183,17 +182,6 @@ impl ChanTabViewCache {
                                 true,
                                 item.board_code,
                                 item.post.stream_key(),
-                            );
-                            guard.evict_item(ck);
-                        }
-                    }
-                }
-                if let Some(records) = archive_opt {
-                    for rec in records {
-                        if rec.thread_no == no {
-                            let ck = crate::gui::components::archive_view::archive_card_cache_key(
-                                &rec.board,
-                                rec.thread_no,
                             );
                             guard.evict_item(ck);
                         }
@@ -282,9 +270,6 @@ impl ChanTabViewCache {
     pub fn sync_body_pool(&mut self, session: &TabSession) -> bool {
         if session.post_stream_with_board("").is_some() {
             return self.sync_post_stream_body_pool(session);
-        }
-        if session.archive_threads().is_some() {
-            return self.sync_archive_body_pool(session);
         }
         if let Some(index) = session.board_data() {
             let mut to_ensure = Vec::new();
@@ -511,76 +496,6 @@ impl ChanTabViewCache {
             Some(path) => extra_retained.contains(&StreamItemKey::sub(root, path.clone())),
             None => true,
         });
-
-        inserted_new
-    }
-
-    fn sync_archive_body_pool(&mut self, session: &TabSession) -> bool {
-        let vis_records: Vec<(u64, u64, String)> = {
-            let Some(records) = session.archive_threads() else {
-                return false;
-            };
-            records
-                .iter()
-                .filter(|r| session.is_archive_record_visible_in_view(r))
-                .map(|r| {
-                    let cache_k = crate::gui::components::archive_view::archive_card_cache_key(
-                        &r.board,
-                        r.thread_no,
-                    );
-                    let clean = r
-                        .comment
-                        .as_deref()
-                        .map(crate::model::api::clean_html_comment)
-                        .unwrap_or_default();
-                    (r.thread_no, cache_k, clean)
-                })
-                .collect()
-        };
-
-        if vis_records.is_empty() {
-            self.comment_contents.clear();
-            return false;
-        }
-
-        let est_heights: Vec<f32> = {
-            let guard = self.measured_layout_cache.read().ok();
-            vis_records
-                .iter()
-                .map(|&(_, cache_k, _)| {
-                    guard
-                        .as_ref()
-                        .and_then(|g| {
-                            g.card_heights
-                                .get(&cache_k)
-                                .or_else(|| g.estimated_heights.get(&cache_k))
-                                .copied()
-                        })
-                        .unwrap_or(180.0)
-                })
-                .collect()
-        };
-
-        let total_vis = vis_records.len();
-        let focused_vis = Some(session.focused_idx().min(total_vis - 1));
-        let plan = session.stream().plan(&est_heights, focused_vis);
-
-        let mut inserted_new = false;
-        for vis_i in plan.hydration_indices() {
-            if let Some((t_no, _, text)) = vis_records.get(vis_i)
-                && !text.is_empty()
-                && !self.comment_contents.contains_key(&[*t_no])
-            {
-                inserted_new = true;
-            }
-        }
-
-        self.comment_contents
-            .0
-            .sync_with_plan(total_vis, &plan, &[], |vis_i| {
-                let (t_no, _, text) = vis_records.get(vis_i)?;
-                Some((*t_no, Cow::Borrowed(text.as_str())))
-            });
 
         inserted_new
     }

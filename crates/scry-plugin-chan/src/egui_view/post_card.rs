@@ -1736,15 +1736,6 @@ pub(crate) fn render_scaled_status_pill(
     );
 }
 
-pub(crate) fn render_status_pill(
-    ui: &mut Ui,
-    label: &str,
-    fill: egui::Color32,
-    fg: egui::Color32,
-) {
-    render_scaled_status_pill(ui, label, 1.0, fill, fg);
-}
-
 pub(crate) fn push_comment_interaction_message(
     act: CommentSpanInteraction,
     out_messages: &mut Vec<Message>,

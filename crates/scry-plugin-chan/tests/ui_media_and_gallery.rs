@@ -1725,7 +1725,6 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     fn make_two_frame_gif_bytes(w: u32, h: u32) -> Vec<u8> {
         use image::codecs::gif::{GifEncoder, Repeat};
@@ -2035,40 +2034,6 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     );
     app.tab_mut(board_tab).set_media_expanded_at_path(&[900], true);
     assert!(app.tab(board_tab).has_expanded_gif());
-
-    let archive_tab = app.add_tab(None, "Archive", TabKind::archive(None));
-    app.tab_mut(archive_tab)
-        .set_archive_threads(Some(vec![ArchivedThreadRecord {
-            board: "wsg".to_string(),
-            thread_no: 901,
-            op_time: 1_795_000_901,
-            last_modified: 1_795_000_901,
-            subject: None,
-            comment: None,
-            author: None,
-            tripcode: None,
-            replies_count: 0,
-            images_count: 1,
-            is_closed: false,
-            is_sticky: false,
-            is_dead: false,
-            op_media_tim: Some(1_795_000_901),
-            op_media_filename: Some("arch".to_string()),
-            op_media_ext: Some(".gif".to_string()),
-            op_media_w: Some(200),
-            op_media_h: Some(200),
-            op_media_size: Some(1024),
-            op_media_md5: None,
-            folder_path: String::new(),
-            has_thumbnail: true,
-            has_original_media: true,
-            is_fully_archived: true,
-            scanned_at: 1_795_000_901,
-            ..Default::default()
-        }]));
-    app.tab_mut(archive_tab)
-        .set_media_expanded_at_path(&[901], true);
-    assert!(app.tab(archive_tab).has_expanded_gif());
 }
 
 #[test]

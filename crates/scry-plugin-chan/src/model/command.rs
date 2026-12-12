@@ -88,10 +88,7 @@ pub enum ChanCommand {
     ScrollViewPageUp,
     ScrollViewPageDown,
     FocusFilterInput,
-    OpenArchive,
-    ArchiveCycleBoard,
-    ArchiveRescan,
-    ArchiveToggleFullMedia,
+    ScrollPostBodyBottom,
     CycleCatalogSort,
     ToggleCatalogNavigationMode,
     CopyPostText,
@@ -176,12 +173,10 @@ impl ChanCommand {
             ],
         },
         KeybindSection {
-            title: "Filter, Archive & Refresh",
+            title: "Filter & Refresh",
             commands: &[
                 ChanCommand::RefreshAllThreads,
-                ChanCommand::ArchiveCycleBoard,
-                ChanCommand::ArchiveRescan,
-                ChanCommand::ArchiveToggleFullMedia,
+                ChanCommand::ScrollPostBodyBottom,
             ],
         },
     ];
@@ -234,9 +229,7 @@ impl ChanCommand {
             ChanCommand::ScrollViewPageUp,
             ChanCommand::ScrollViewPageDown,
             ChanCommand::FocusFilterInput,
-            ChanCommand::ArchiveCycleBoard,
-            ChanCommand::ArchiveRescan,
-            ChanCommand::ArchiveToggleFullMedia,
+            ChanCommand::ScrollPostBodyBottom,
             ChanCommand::CycleCatalogSort,
             ChanCommand::ToggleCatalogNavigationMode,
             ChanCommand::CopyPostText,
@@ -429,10 +422,7 @@ impl ChanCommand {
             ChanCommand::ScrollViewPageUp => STREAM_ACTION_PAGE_UP,
             ChanCommand::ScrollViewPageDown => STREAM_ACTION_PAGE_DOWN,
             ChanCommand::FocusFilterInput => STREAM_ACTION_FOCUS_FILTER,
-            ChanCommand::OpenArchive => "open_archive",
-            ChanCommand::ArchiveCycleBoard => "archive_cycle_board",
-            ChanCommand::ArchiveRescan => "archive_rescan",
-            ChanCommand::ArchiveToggleFullMedia => "archive_toggle_full_media",
+            ChanCommand::ScrollPostBodyBottom => "scroll_post_body_bottom",
             ChanCommand::CycleCatalogSort => "cycle_catalog_sort",
             ChanCommand::ToggleCatalogNavigationMode => "toggle_catalog_navigation_mode",
             ChanCommand::CopyPostText => STREAM_ACTION_COPY_TEXT,
@@ -523,10 +513,7 @@ impl ChanCommand {
             ChanCommand::ScrollViewPageUp => "Scroll Page Up",
             ChanCommand::ScrollViewPageDown => "Scroll Page Down",
             ChanCommand::FocusFilterInput => "Focus Filter Posts Input",
-            ChanCommand::OpenArchive => "Open Local Archive",
-            ChanCommand::ArchiveCycleBoard => "Scroll Post Body to Bottom / Archive: Cycle Board",
-            ChanCommand::ArchiveRescan => "Archive: Rescan Local Archive",
-            ChanCommand::ArchiveToggleFullMedia => "Archive: Toggle Full Media Filter",
+            ChanCommand::ScrollPostBodyBottom => "Scroll Post Body to Bottom",
             ChanCommand::CycleCatalogSort => "Cycle Catalog Sort Mode",
             ChanCommand::ToggleCatalogNavigationMode => "Toggle Catalog Grid Navigation",
             ChanCommand::CopyPostText => "Copy Focused Post Text",
@@ -637,10 +624,9 @@ impl ChanCommand {
                 Some(ChanCommand::ScrollViewPageDown)
             }
             STREAM_ACTION_FOCUS_FILTER => Some(ChanCommand::FocusFilterInput),
-            "open_archive" => Some(ChanCommand::OpenArchive),
-            "archive_cycle_board" => Some(ChanCommand::ArchiveCycleBoard),
-            "archive_rescan" => Some(ChanCommand::ArchiveRescan),
-            "archive_toggle_full_media" => Some(ChanCommand::ArchiveToggleFullMedia),
+            "scroll_post_body_bottom" | "archive_cycle_board" => {
+                Some(ChanCommand::ScrollPostBodyBottom)
+            }
             "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
             "toggle_catalog_navigation_mode" => Some(ChanCommand::ToggleCatalogNavigationMode),
             STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
@@ -712,7 +698,6 @@ impl ChanCommand {
                 | ChanCommand::QrTogglePin
                 | ChanCommand::QrToggleDetach
                 | ChanCommand::FocusFilterInput
-                | ChanCommand::OpenArchive
                 | ChanCommand::ScreenshotThread
                 | ChanCommand::ScreenshotSaveAs
                 | ChanCommand::ToggleArchiveThread
@@ -756,12 +741,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
     m.insert("next_page".to_string(), vec!["L".to_string()]);
     m.insert("prev_page".to_string(), vec!["H".to_string()]);
-    m.insert("archive_cycle_board".to_string(), vec!["B".to_string()]);
-    m.insert("archive_rescan".to_string(), vec!["Alt+r".to_string()]);
-    m.insert(
-        "archive_toggle_full_media".to_string(),
-        vec!["F".to_string()],
-    );
+    m.insert("scroll_post_body_bottom".to_string(), vec!["B".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
     m.insert(
         "toggle_catalog_navigation_mode".to_string(),

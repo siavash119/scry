@@ -165,13 +165,40 @@ impl PluginRoute {
     /// Built-in `scry://archive` system route (`plugin` e.g. `Some("chan")`, `Some("x")`,
     /// `Some("reddit")`, `Some("notes")`, or `None` for all plugins).
     pub fn archive(plugin: Option<&str>) -> Self {
+        Self::archive_filtered(plugin, None, None)
+    }
+
+    /// Built-in `scry://archive` system route with optional `plugin`, `site`, and `container`
+    /// filter presets (e.g. `scry://archive/chan?site=4chan&container=g`).
+    pub fn archive_filtered(
+        plugin: Option<&str>,
+        site: Option<&str>,
+        container: Option<&str>,
+    ) -> Self {
         let plug = plugin
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty() && s != "all");
-        let uri = match &plug {
+        let site_clean = site
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
+        let container_clean = container
+            .map(|s| s.trim().trim_matches('/').to_string())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let mut uri = match &plug {
             Some(p) => format!("scry://archive/{p}"),
             None => "scry://archive".to_string(),
         };
+        let mut query_parts = Vec::new();
+        if let Some(ref s) = site_clean {
+            query_parts.push(format!("site={s}"));
+        }
+        if let Some(ref c) = container_clean {
+            query_parts.push(format!("container={c}"));
+        }
+        if !query_parts.is_empty() {
+            uri.push('?');
+            uri.push_str(&query_parts.join("&"));
+        }
         Self {
             plugin_id: SYSTEM_PLUGIN_ID.to_string(),
             uri,
@@ -181,6 +208,8 @@ impl PluginRoute {
             payload: serde_json::json!({
                 "kind": "archive",
                 "plugin": plug,
+                "site": site_clean,
+                "container": container_clean,
             }),
             cached: empty_route_cache(),
         }
@@ -198,6 +227,22 @@ impl PluginRoute {
     pub fn archive_plugin_filter(&self) -> Option<&str> {
         if self.is_archive() {
             self.payload.get("plugin").and_then(|v| v.as_str())
+        } else {
+            None
+        }
+    }
+
+    pub fn archive_site_filter(&self) -> Option<&str> {
+        if self.is_archive() {
+            self.payload.get("site").and_then(|v| v.as_str())
+        } else {
+            None
+        }
+    }
+
+    pub fn archive_container_filter(&self) -> Option<&str> {
+        if self.is_archive() {
+            self.payload.get("container").and_then(|v| v.as_str())
         } else {
             None
         }

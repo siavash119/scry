@@ -465,7 +465,7 @@ impl PluginCore for ChanCore {
                 let site_id = self.route_site_id(route);
                 self.format_site_tab_title(&site_id, &base_title)
             }
-            ChanRoute::Archive { .. } | ChanRoute::Custom { .. } => base_title,
+            ChanRoute::Custom { .. } => base_title,
         };
         PluginRouteMeta {
             canonical_uri: route.canonical_uri_with_registry(&self.settings.site_registry),
@@ -562,19 +562,7 @@ impl PluginCore for ChanCore {
                     focus: true,
                 }
             }
-            SiteParsedTarget::Archive { board_code } => {
-                let title = match &board_code {
-                    Some(b) => format!("/{b}/ - Archive"),
-                    None => "Local Archive".to_string(),
-                };
-                NavAction::OpenNew {
-                    title,
-                    route: ChanRoute::Archive {
-                        board_code,
-                        site: None,
-                    },
-                }
-            }
+            SiteParsedTarget::Archive { .. } => return None,
         };
         Some((nav, PluginTask::none()))
     }
@@ -616,16 +604,6 @@ impl PluginCore for ChanCore {
             (ChanRoute::Catalog { board_code: ab, .. }, ChanRoute::Catalog { board_code: bb, .. }) => {
                 self.route_site_id(a) == self.route_site_id(b) && ab.eq_ignore_ascii_case(bb)
             }
-            (
-                ChanRoute::Archive {
-                    board_code: ab,
-                    site: asite,
-                },
-                ChanRoute::Archive {
-                    board_code: bb,
-                    site: bsite,
-                },
-            ) => ab == bb && asite == bsite,
             (ChanRoute::Custom { url: au, .. }, ChanRoute::Custom { url: bu, .. }) => au == bu,
             _ => false,
         }
@@ -643,16 +621,12 @@ impl PluginCore for ChanCore {
         )]
     }
 
-    fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
-        let is_archive_active = matches!(
-            ctx.active_typed::<ChanRoute>(),
-            Some(ChanRoute::Archive { .. })
-        );
+    fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         vec![PluginHeaderAction {
             action_id: "open_archives".to_string(),
             icon: String::new(),
             label: "Archives".to_string(),
-            is_active: is_archive_active,
+            is_active: false,
         }]
     }
 
@@ -1083,14 +1057,6 @@ impl PluginCore for ChanCore {
                         board_code,
                         self.settings.effective_auto_refresh_stale_boards_mins(),
                     ),
-                    ChanRoute::Archive { board_code, site } => {
-                        crate::core::tasks::fetch_archive_threads_filtered(
-                            self.repo.maintenance(),
-                            tab_id,
-                            site.clone(),
-                            board_code.clone(),
-                        )
-                    }
                     ChanRoute::Custom { .. } => PluginTask::none(),
                 };
                 out.with_task(task)
@@ -1196,15 +1162,11 @@ impl PluginCore for ChanCore {
             }
             PluginEvent::HeaderAction(action_id) => {
                 if action_id == "open_archives" {
-                    let mut out = ChanOutcome::none();
-                    let task = self.update_inner(
-                        tabs,
-                        media,
-                        topo,
-                        &mut out,
-                        Message::OpenArchive { board_code: None },
-                    );
-                    out.with_task(task)
+                    PluginOutcome::none().with_cross_url(
+                        None,
+                        "scry://archive/chan".to_string(),
+                        scry_runtime::CrossUrlMode::OpenChild,
+                    )
                 } else {
                     PluginOutcome::none()
                 }
@@ -1390,9 +1352,6 @@ impl PluginCore for ChanCore {
             ChanRoute::Board { .. } if tab.board_data().is_some() => StreamScrollerKind::Board,
             ChanRoute::Catalog { .. } if tab.catalog_data().is_some() => {
                 StreamScrollerKind::Catalog
-            }
-            ChanRoute::Archive { .. } if tab.archive_threads().is_some() => {
-                StreamScrollerKind::Archive
             }
             _ => return None,
         };
@@ -1783,7 +1742,6 @@ impl PluginCore for ChanCore {
             Some(ChanRoute::Board { board_code, .. } | ChanRoute::Thread { board_code, .. }) => {
                 board_code.as_str()
             }
-            Some(ChanRoute::Archive { board_code, .. }) => board_code.as_deref().unwrap_or(""),
             _ => "",
         };
         let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);

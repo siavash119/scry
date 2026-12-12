@@ -155,9 +155,9 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 56 | `save_focused_media_as` | Save Focused Media As… | Tab | `Alt+Shift+s` |
 | 57 | `open_file_explorer` | Open Archive / Cache Folder in File Manager | Tab | `Ctrl+e` |
 
-### Plugin-Specific Keybinds (55 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
+### Plugin-Specific Keybinds (53 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
 
-#### `chan` Plugin (28 Actions)
+#### `chan` Plugin (26 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | Post & Thread Navigation | `jump_to_new_posts` | Tab | `Alt+n` | Jump to first unread post in active thread |
@@ -185,10 +185,8 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Quick Reply Panel | `qr_toggle_randomize_filename` | Panel(`quick_reply`, input-allowed) | `Alt+f` | Toggle randomized upload filename |
 | Quick Reply Panel | `qr_toggle_pin` | Panel(`quick_reply`, input-allowed) | `Alt+i` | Toggle keeping `QuickReply` open after submit |
 | Quick Reply Panel | `qr_toggle_detach` | Panel(`quick_reply`, input-allowed) | `Alt+d` | Detach / dock `QuickReply` window |
-| Filter, Archive & Refresh | `refresh_all_threads` | Tab | `R` | Refresh all live open thread tabs |
-| Filter, Archive & Refresh | `archive_cycle_board` | Tab | `B` | Cycle board filter in Archive view |
-| Filter, Archive & Refresh | `archive_rescan` | Tab | `Alt+r` | Rescan local archive |
-| Filter, Archive & Refresh | `archive_toggle_full_media` | Tab | `F` | Toggle `Full Media` archive filter |
+| Filter & Refresh | `refresh_all_threads` | Tab | `R` | Refresh all live open thread tabs |
+| Filter & Refresh | `scroll_post_body_bottom` | Tab | `B` | Scroll focused post body to bottom (legacy `chan.json` alias: `archive_cycle_board`) |
 
 #### `x` Plugin (16 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |

@@ -675,143 +675,6 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
 }
 
 #[test]
-fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsible_op_and_rescan() {
-    use scry_plugin_chan::egui_view::ChanEguiView;
-    use scry_plugin_chan::model::db::ArchivedThreadRecord;
-
-    let (_sandbox, mut shell, ctx) = create_sandboxed_chan_egui_shell("egui_archive_explorer_view");
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
-    let frame_input = || egui::RawInput {
-        screen_rect: Some(screen),
-        predicted_dt: 0.016,
-        ..Default::default()
-    };
-
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::OpenArchive { board_code: None },
-    );
-    let archive_tab = shell
-        .focused_tree()
-        .and_then(|t| t.active_tab_id)
-        .expect("archive tab id");
-    for _ in 0..60 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        shell.run_headless_frame(&ctx, frame_input());
-        if shell
-            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(archive_tab))
-            .is_some_and(|s| s.archive_threads().is_some())
-        {
-            break;
-        }
-    }
-
-    let tall_archive_com = (0..28)
-        .map(|l| format!("Archived OP detailed history line #{l}"))
-        .collect::<Vec<_>>()
-        .join("<br>");
-
-    let records: Vec<ArchivedThreadRecord> = (0..120_u64)
-        .map(|i| ArchivedThreadRecord {
-            board: if i % 2 == 0 {
-                "g".to_string()
-            } else {
-                "a".to_string()
-            },
-            thread_no: 910_000 + i,
-            op_time: 1_713_000_000 + i * 60,
-            last_modified: 1_713_100_000 + i * 60,
-            subject: Some(format!("Archived Thread Title #{i}")),
-            comment: Some(if i == 0 {
-                tall_archive_com.clone()
-            } else {
-                format!("Archived summary body #{i}")
-            }),
-            author: Some("Anonymous".to_string()),
-            replies_count: 42 + (i as u32),
-            images_count: 10 + (i as u32 % 8),
-            is_sticky: i == 0,
-            is_closed: i == 1,
-            is_dead: i == 2,
-            is_fully_archived: i % 5 == 0,
-            folder_path: format!("g/2024-04/{}", 910_000 + i),
-            ..Default::default()
-        })
-        .collect();
-
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ArchiveThreadsLoaded {
-            tab_id: archive_tab,
-            result: Ok((records, vec!["g".to_string(), "a".to_string()])),
-        },
-    );
-
-    let out = shell.run_headless_frame(&ctx, frame_input());
-    assert!(
-        !contains_rendered_substr(&out, "Route view not yet ported"),
-        "Archive Explorer must render virtualized thread list instead of placeholder"
-    );
-    assert!(contains_rendered_substr(&out, "Local Archive"));
-    assert!(contains_rendered_substr(&out, "120 Threads"));
-    assert!(contains_rendered_substr(&out, "Archived Thread Title #0"));
-    assert!(contains_rendered_substr(&out, "Full Media"));
-    assert!(contains_rendered_substr(&out, "Rescan Archive"));
-    assert!(contains_rendered_substr(&out, "Show Full Post"));
-
-    // Verify VirtualList bounds mounted items on 120 archived threads!
-    let mounted = shell
-        .router()
-        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
-        .and_then(|v| v.archive_mounted_range(archive_tab))
-        .expect("archive VirtualList mounted range");
-    assert!(
-        mounted.len() < 40,
-        "Archive VirtualList must virtualize 120 threads (mounted {})",
-        mounted.len()
-    );
-
-    // Toggle FullMediaArchive filter -> 120 / 5 = 24 threads!
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Archive(scry_plugin_chan::core::ArchiveMessage::ToggleFullMediaOnly),
-    );
-    let out_full = shell.run_headless_frame(&ctx, frame_input());
-    assert!(contains_rendered_substr(&out_full, "24 Threads"));
-
-    // Open Board Picker dropdown -> renders board options ("All Boards", "g", "a")
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Archive(scry_plugin_chan::core::ArchiveMessage::ToggleBoardPicker),
-    );
-    let out_picker = shell.run_headless_frame(&ctx, frame_input());
-    assert!(contains_rendered_substr(&out_picker, "All Boards"));
-
-    // Select board "g" via BoardSelected
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Archive(scry_plugin_chan::core::ArchiveMessage::BoardSelected(
-            "g".to_string(),
-        )),
-    );
-    std::thread::sleep(std::time::Duration::from_millis(15));
-    let out_board_g = shell.run_headless_frame(&ctx, frame_input());
-    assert!(contains_rendered_substr(
-        &out_board_g,
-        "/g/ - Local Archive"
-    ));
-
-    // Trigger RescanArchive control cleanly in sandboxed archive
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Archive(scry_plugin_chan::core::ArchiveMessage::RescanArchive),
-    );
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let _out_rescan = shell.run_headless_frame(&ctx, frame_input());
-}
-
-#[test]
 fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_wheel_passthrough() {
     use scry_plugin_chan::egui_view::rich_comment::{RenderedCommentInspection, find_span_screen_rect};
     use scry_plugin_chan::model::api::post::QuoteTarget;
@@ -6130,7 +5993,6 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     use scry_plugin_chan::core::{PostStreamMessage, SettingsMessage};
     use scry_plugin_chan::egui_view::ChanEguiView;
     use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
-    use scry_plugin_chan::model::db::ArchivedThreadRecord;
     use scry_plugin_chan::model::session::ThreadViewMode;
     use scry_plugin_chan::model::settings::PostCardWidthMode;
 
@@ -6693,79 +6555,6 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
         &tcat1_unfocused,
         cat1_focused,
         &card_text_layout_snapshot(&out_cat_1, cat1_focused),
-    );
-
-    // 6. Archive Explorer View: focusing (`j`)!
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::OpenArchive { board_code: None },
-    );
-    let _ = settle(&mut shell, &ctx);
-    let archive_tab = shell
-        .focused_tree()
-        .and_then(|t| t.active_tab_id)
-        .expect("archive tab");
-    let records: Vec<ArchivedThreadRecord> = (0..3_u64)
-        .map(|i| ArchivedThreadRecord {
-            board: "g".to_string(),
-            thread_no: 998_000 + i,
-            op_time: 1_717_300_000 + i * 60,
-            last_modified: 1_717_310_000 + i * 60,
-            subject: Some(format!("Archived Topic #{i}")),
-            comment: Some(format!("Archived body summary #{i} staying motionless.")),
-            author: Some("Anonymous".to_string()),
-            replies_count: 20 + i as u32,
-            images_count: 5,
-            is_fully_archived: true,
-            folder_path: format!("g/2026-11/{}", 998_000 + i),
-            ..Default::default()
-        })
-        .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ArchiveThreadsLoaded {
-            tab_id: archive_tab,
-            result: Ok((records, vec!["g".to_string()])),
-        },
-    );
-    let out_arc_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
-    let arc0_focused = scry_egui::card_rect_by_id(
-        &ctx,
-        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_000),
-    )
-    .expect("archive card 0 focused");
-    let arc1_unfocused = scry_egui::card_rect_by_id(
-        &ctx,
-        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_001),
-    )
-    .expect("archive card 1 unfocused");
-    let tarc0_focused = card_text_layout_snapshot(&out_arc_0, arc0_focused);
-    let tarc1_unfocused = card_text_layout_snapshot(&out_arc_0, arc1_unfocused);
-
-    let out_arc_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
-    let arc0_unfocused = scry_egui::card_rect_by_id(
-        &ctx,
-        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_000),
-    )
-    .expect("archive card 0 unfocused");
-    let arc1_focused = scry_egui::card_rect_by_id(
-        &ctx,
-        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_001),
-    )
-    .expect("archive card 1 focused");
-    assert_zero_card_shift(
-        "Archive #998000 unfocus",
-        arc0_focused,
-        &tarc0_focused,
-        arc0_unfocused,
-        &card_text_layout_snapshot(&out_arc_1, arc0_unfocused),
-    );
-    assert_zero_card_shift(
-        "Archive #998001 focus",
-        arc1_unfocused,
-        &tarc1_unfocused,
-        arc1_focused,
-        &card_text_layout_snapshot(&out_arc_1, arc1_focused),
     );
 }
 
@@ -9308,7 +9097,6 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
 fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_markup() {
     use scry_core::MediaExpansionMode;
     use scry_egui::theme::DARK_PALETTE;
-    use scry_plugin_chan::core::ArchiveMessage;
     use scry_plugin_chan::egui_view::rich_comment::{
         build_comment_layout_job, egui_code_text_color, egui_pinktext_color,
     };
@@ -9546,24 +9334,13 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     }
 
     let _arch_tab = open_url_and_settle(&mut shell, &ctx, screen, "archive");
-    let out_arch_all = shell.run_headless_frame(&ctx, raw());
-    assert!(contains_rendered_substr(&out_arch_all, "All Sites ▼"));
-    assert!(contains_rendered_substr(&out_arch_all, "4chan Archived Thread"));
-    assert!(contains_rendered_substr(&out_arch_all, "8chan Archived Thread"));
-
-    // Filter to `8chan.moe` via `ArchiveMessage::SiteSelected`
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Archive(ArchiveMessage::SiteSelected("8chan.moe".to_string())),
+    assert!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id.and_then(|id| t.nodes.get(&id)))
+            .is_some_and(|n| matches!(&n.kind, scry_core::ShellTabKind::View(r) if r.is_archive())),
+        "URL 'archive' must open unified scry://archive"
     );
-    for _ in 0..30 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = shell.run_headless_frame(&ctx, raw());
-    }
-    let out_arch_moe = shell.run_headless_frame(&ctx, raw());
-    assert!(contains_rendered_substr(&out_arch_moe, "8chan.moe ▼"));
-    assert!(contains_rendered_substr(&out_arch_moe, "8chan Archived Thread"));
-    assert!(!contains_rendered_substr(&out_arch_moe, "4chan Archived Thread"));
 }
 
 #[test]

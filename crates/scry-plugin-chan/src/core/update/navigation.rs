@@ -6,7 +6,7 @@ use scry_runtime::{PluginTask, ScrollIntent, ScrollOp, StreamScrollerKind};
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
 use crate::core::tasks::{
-    fetch_archive_threads_filtered, fetch_board_remote, fetch_catalog_remote,
+    fetch_board_remote, fetch_catalog_remote,
     fetch_container_remote, fetch_thread_from_post_url, load_board_initial, load_catalog_initial, load_container_initial,
     load_thread_initial,
 };
@@ -371,20 +371,6 @@ impl ChanCore {
                     }
                 }
                 load_container_initial(scoped_repo, tab_id, children, in_ram)
-            }
-            TabKind::View(ChanRoute::Archive { board_code, site }) => {
-                let state = tabs.entry_or_default(tab_id, is_private);
-                if state.archive_threads().is_some() {
-                    self.is_refreshing = false;
-                    return PluginTask::none();
-                }
-                self.is_refreshing = true;
-                fetch_archive_threads_filtered(
-                    self.repo.maintenance(),
-                    tab_id,
-                    site.clone(),
-                    board_code.clone(),
-                )
             }
             _ => {
                 self.is_refreshing = false;
@@ -779,18 +765,6 @@ impl ChanCore {
                         child_state.set_is_auto_updating(false);
                     }
                     return fetch_container_remote(scoped_repo, tab_id, children);
-                }
-                TabKind::View(ChanRoute::Archive { board_code, site }) => {
-                    self.is_refreshing = true;
-                    tabs.entry_or_default(tab_id, is_private)
-                        .manual_refresh_mut()
-                        .start_batch(1);
-                    return fetch_archive_threads_filtered(
-                        self.repo.maintenance(),
-                        tab_id,
-                        site.clone(),
-                        board_code.clone(),
-                    );
                 }
                 _ => {}
             }

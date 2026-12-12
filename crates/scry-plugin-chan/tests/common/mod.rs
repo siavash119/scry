@@ -146,7 +146,6 @@ fn is_tab_disk_seeded_in(shell: &BrowserShell, _temp_dir: &std::path::Path, tab_
     };
     let archives_dir = &chan.settings.storage_directory;
     match shell_tab_kind_to_chan(&node.kind) {
-        Some(TabKind::View(ChanRoute::Archive { .. })) => false,
         Some(TabKind::View(ChanRoute::Thread {
             board_code,
             thread_no,
@@ -645,25 +644,23 @@ impl TestApp {
             && matches!(
                 &ev,
                 ViewEvent::Core(
-                    scry_plugin_chan::core::Message::Archive(_)
-                        | scry_plugin_chan::core::Message::OpenArchive { .. }
-                        | scry_plugin_chan::core::Message::PostStream(
-                            scry_plugin_chan::core::PostStreamMessage::TogglePostYou(_)
-                        )
-                        | scry_plugin_chan::core::Message::Board(
-                            scry_plugin_chan::core::BoardMessage::TogglePostYou(_)
-                                | scry_plugin_chan::core::BoardMessage::OpenArchive(_)
-                        )
-                        | scry_plugin_chan::core::Message::QuickReply(
-                            scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
-                        )
-                        | scry_plugin_chan::core::Message::QuickReplyForTab(
-                            _,
-                            scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
-                        )
-                        | scry_plugin_chan::core::Message::CommandTriggered(
-                            ChanCommand::TogglePostYou | ChanCommand::OpenArchive
-                        )
+                    scry_plugin_chan::core::Message::PostStream(
+                        scry_plugin_chan::core::PostStreamMessage::TogglePostYou(_)
+                    )
+                    | scry_plugin_chan::core::Message::Board(
+                        scry_plugin_chan::core::BoardMessage::TogglePostYou(_)
+                            | scry_plugin_chan::core::BoardMessage::OpenArchive(_)
+                    )
+                    | scry_plugin_chan::core::Message::QuickReply(
+                        scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
+                    )
+                    | scry_plugin_chan::core::Message::QuickReplyForTab(
+                        _,
+                        scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
+                    )
+                    | scry_plugin_chan::core::Message::CommandTriggered(
+                        ChanCommand::TogglePostYou
+                    )
                 )
             );
         let is_post_submitted = matches!(

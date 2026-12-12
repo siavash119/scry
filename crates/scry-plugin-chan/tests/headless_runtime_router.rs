@@ -143,11 +143,14 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
     };
 
     let (arch_nav, _) = parse_url_in_core(&mut core, "chan://g/archive", false)
-        .expect("ChanCore should claim chan://g/archive");
+        .expect("ShellCore should route chan://g/archive to scry://archive");
     let arch_route = match arch_nav {
-        NavAction::OpenNew { route, .. } => route,
+        NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
         other => panic!("unexpected archive nav: {other:?}"),
     };
+    assert!(arch_route.is_archive());
+    assert_eq!(arch_route.archive_plugin_filter(), Some("chan"));
+    assert_eq!(arch_route.archive_container_filter(), Some("g"));
 
     let (thread_nav, _) = parse_url_in_core(
         &mut core,
@@ -222,17 +225,13 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
         "Catalog data must load via ShellCore::settle without GUI"
     );
 
-    // Archive tab
-    let arch_tid =
-        add_tab_and_get_id(&mut core, win_id, None, "/g/ - Archive", arch_route, false, true);
+    // Archive tab (unified scry://archive/chan?container=g)
+    let _arch_tid =
+        add_tab_and_get_id(&mut core, win_id, None, "Archives", arch_route, false, true);
     core.settle().await;
     assert_eq!(
-        core.router()
-            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(arch_tid))
-            .and_then(|s| s.archive_threads())
-            .map(|v| v.len()),
-        Some(1),
+        core.archive_explorer().entries.len(),
+        1,
         "Archive SQLite index must load via ShellCore::settle without GUI"
     );
 
@@ -1746,8 +1745,8 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
         other => panic!("Expected mixed Chan+Notes UnifiedFeed, got {other:?}"),
     }
 
-    // 5. Unported Board, Catalog, and Archive routes render mock_unimplemented_route_placeholder
-    for url in ["https://boards.4chan.org/g/", "/g/catalog", "chan://g/archive"] {
+    // 5. Unported Board and Catalog routes render mock_unimplemented_route_placeholder
+    for url in ["https://boards.4chan.org/g/", "/g/catalog"] {
         let (nav, _) = parse_url_in_core(&mut shell.core, url, false)
             .unwrap_or_else(|| panic!("claim {url}"));
         let route = match nav {
@@ -2281,7 +2280,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
 
 #[tokio::test]
 async fn test_headless_chan_core_off_thread_you_toggle_post_submitted_and_delete_archived_thread() {
-    use scry_plugin_chan::core::{ArchiveMessage, QuickReplyMessage};
+    use scry_plugin_chan::core::QuickReplyMessage;
 
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
     let (_sandbox, mut core) =
@@ -2427,44 +2426,37 @@ async fn test_headless_chan_core_off_thread_you_toggle_post_submitted_and_delete
     else {
         panic!("unexpected archive nav");
     };
-    let arch_tid =
-        add_tab_and_get_id(&mut core, win_id, None, "/g/ - Archive", arch_route, false, true);
+    assert!(arch_route.is_archive());
+    let _arch_tid =
+        add_tab_and_get_id(&mut core, win_id, None, "Archives", arch_route, false, true);
     core.settle().await;
-    assert_eq!(
-        core.router()
-            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(arch_tid))
-            .and_then(|s| s.archive_threads())
-            .map(|v| v.len()),
-        Some(1)
-    );
-
-    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::Archive(
-        ArchiveMessage::DeleteThread {
-            board_code: "g".to_string(),
-            thread_no: 110203754,
+    assert_eq!(core.archive_explorer().entries.len(), 1);
+    let entry = core.archive_explorer().entries[0].clone();
+    core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: Some(win_id),
+        action: scry_runtime::ArchiveExplorerAction::RequestDelete {
+            plugin_id: entry.plugin_id.clone(),
+            site: entry.site.clone(),
+            container: entry.container.clone(),
+            thread_id: entry.thread_id.clone(),
+            title: entry.title.clone(),
         },
-    ))));
-    assert_eq!(
-        core.router()
-            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(arch_tid))
-            .and_then(|s| s.archive_threads())
-            .map(|v| v.len()),
-        Some(0),
-        "ArchiveMessage::DeleteThread must remove record optimistically in RAM before settle()"
-    );
+    });
+    core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: Some(win_id),
+        action: scry_runtime::ArchiveExplorerAction::ConfirmDelete,
+    });
     core.settle().await;
     assert!(
         !thread_dir.exists(),
-        "ArchiveMessage::DeleteThread must remove local thread directory off-thread"
+        "ArchiveExplorer ConfirmDelete must remove local thread directory off-thread"
     );
     let (remaining, _) = store
         .list_indexed_threads(Some("g"), None, None)
         .expect("list indexed");
     assert!(
         remaining.is_empty(),
-        "ArchiveMessage::DeleteThread must delete SQLite index record off-thread"
+        "ArchiveExplorer ConfirmDelete must delete SQLite index record off-thread"
     );
 }
 

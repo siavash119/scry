@@ -5,7 +5,7 @@ use scry_runtime::{
 };
 
 use crate::core::message::{
-    ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
+    BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, QUICK_REPLY_PANEL_KEY, TabSession};
 use crate::model::command::ChanCommand;
@@ -282,24 +282,6 @@ impl ChanCore {
                     }
                     match action {
                         SelectionAction::None => {}
-                        SelectionAction::SelectArchiveSite(choice) => {
-                            let label = choice.unwrap_or_else(|| "All Sites".to_string());
-                            return self.handle_archive_message(
-                                tabs,
-                                topo,
-                                out,
-                                ArchiveMessage::SiteSelected(label),
-                            );
-                        }
-                        SelectionAction::SelectArchiveBoard(choice) => {
-                            let label = choice.unwrap_or_else(|| "All Boards".to_string());
-                            return self.handle_archive_message(
-                                tabs,
-                                topo,
-                                out,
-                                ArchiveMessage::BoardSelected(label),
-                            );
-                        }
                         SelectionAction::OpenThread {
                             site,
                             board_code,
@@ -658,7 +640,6 @@ impl ChanCore {
                         TabKind::View(ChanRoute::Thread { .. })
                             | TabKind::Container
                             | TabKind::View(ChanRoute::Board { .. })
-                            | TabKind::View(ChanRoute::Archive { .. })
                     )
                 {
                     let is_priv = self.is_tab_private(tabs, topo, id);
@@ -727,9 +708,7 @@ impl ChanCore {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind)
                     && matches!(
                         tab_kind,
-                        TabKind::View(ChanRoute::Thread { .. })
-                            | TabKind::Container
-                            | TabKind::View(ChanRoute::Archive { .. })
+                        TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
                     )
                 {
                     let is_priv = self.is_tab_private(tabs, topo, id);
@@ -939,68 +918,19 @@ impl ChanCore {
                     out.focus_target = Some(FocusTarget::FilterPostsInput(tid));
                 }
             }
-            ChanCommand::OpenArchive => {
-                let current_board = active_kind.and_then(|k| match k {
-                    TabKind::View(ChanRoute::Board { board_code, .. })
-                    | TabKind::View(ChanRoute::Catalog { board_code, .. })
-                    | TabKind::View(ChanRoute::Thread { board_code, .. }) => Some(board_code),
-                    _ => None,
-                });
-                return self.update_inner(
-                    tabs,
-                    media,
-                    topo,
-                    out,
-                    Message::OpenArchive {
-                        board_code: current_board,
-                    },
-                );
-            }
-            ChanCommand::ArchiveCycleBoard => {
+            ChanCommand::ScrollPostBodyBottom => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    if let TabKind::View(ChanRoute::Archive { board_code, .. }) = &tab_kind {
-                        let current = board_code
-                            .as_ref()
-                            .map(|b| b.trim_start_matches('/').to_string());
-                        tabs.entry_or_default(id, is_priv)
-                            .toggle_archive_board_picker(current.as_deref());
-                    } else {
-                        let tr = tabs
-                            .entry_or_default(id, is_priv)
-                            .align_selected_post_body(&tab_kind, &self.compiled_filters, false);
-                        return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
-                    }
-                }
-            }
-            ChanCommand::ArchiveRescan => {
-                if matches!(active_kind, Some(TabKind::View(ChanRoute::Archive { .. }))) {
-                    return self.handle_archive_message(
-                        tabs,
-                        topo,
-                        out,
-                        ArchiveMessage::RescanArchive,
-                    );
-                }
-            }
-            ChanCommand::ArchiveToggleFullMedia => {
-                if matches!(active_kind, Some(TabKind::View(ChanRoute::Archive { .. }))) {
-                    return self.handle_archive_message(
-                        tabs,
-                        topo,
-                        out,
-                        ArchiveMessage::ToggleFullMediaOnly,
-                    );
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .align_selected_post_body(&tab_kind, &self.compiled_filters, false);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             ChanCommand::TogglePostNesting => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    if matches!(
-                        tab_kind,
-                        TabKind::View(ChanRoute::Board { .. })
-                            | TabKind::View(ChanRoute::Archive { .. })
-                    ) {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
                         tabs.entry_or_default(id, is_priv)
                             .toggle_focused_op_comment_expansion(
                                 &tab_kind,
@@ -1038,11 +968,7 @@ impl ChanCore {
             ChanCommand::ToggleRootNesting => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    if matches!(
-                        tab_kind,
-                        TabKind::View(ChanRoute::Board { .. })
-                            | TabKind::View(ChanRoute::Archive { .. })
-                    ) {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
                         tabs.entry_or_default(id, is_priv)
                             .toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters);
                     } else {
@@ -1490,34 +1416,6 @@ impl ChanCore {
             ChanCommand::DeleteSelectedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) {
-                        let archive_target = {
-                            let state = tabs.entry_or_default(id, is_priv);
-                            state
-                                .archive_threads()
-                                .and_then(|threads| threads.get(state.focused_idx()))
-                                .map(|r| {
-                                    (
-                                        r.effective_site().to_string(),
-                                        r.board.clone(),
-                                        r.thread_no,
-                                    )
-                                })
-                        };
-                        if let Some((site, board_code, thread_no)) = archive_target {
-                            return self.handle_archive_message(
-                                tabs,
-                                topo,
-                                out,
-                                ArchiveMessage::DeleteThreadForSite {
-                                    site,
-                                    board_code,
-                                    thread_no,
-                                },
-                            );
-                        }
-                    }
-
                     let target = {
                         let state = tabs.entry_or_default(id, is_priv);
                         state
@@ -2038,28 +1936,6 @@ impl ChanCore {
                             && let Some((ref fp, f_tno, ref f_board)) = focused_ctx
                         {
                             let _ = push_post_attachments(fp, f_tno, f_board, true, true);
-                        }
-                    }
-                }
-                TabKind::View(ChanRoute::Archive { .. }) => {
-                    if let Some(records) = state.archive_threads() {
-                        let focused_key = focused_ctx
-                            .as_ref()
-                            .map(|(_, tno, board)| (*tno, board.as_str()));
-                        for rec in records
-                            .iter()
-                            .filter(|r| state.is_archive_record_visible_in_view(r))
-                        {
-                            let op = rec.to_op_post();
-                            let is_focused = focused_key
-                                .is_some_and(|(tno, b)| tno == rec.thread_no && b == rec.board);
-                            let _ = push_post_attachments(
-                                &op,
-                                rec.thread_no,
-                                &rec.board,
-                                false,
-                                is_focused,
-                            );
                         }
                     }
                 }

@@ -5171,16 +5171,6 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
                 "plan9".to_string(),
             )),
         ),
-        (
-            "Archive (/g/)",
-            ChanRoute::Archive {
-                board_code: Some("g".to_string()),
-                site: None,
-            },
-            scry_plugin_chan::Message::Archive(scry_plugin_chan::core::ArchiveMessage::FilterChanged(
-                "unix".to_string(),
-            )),
-        ),
     ] {
         let meta = shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)

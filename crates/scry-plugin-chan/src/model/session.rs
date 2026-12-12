@@ -314,8 +314,6 @@ pub enum SelectionAction {
         thread_no: u64,
         subject: String,
     },
-    SelectArchiveSite(Option<String>),
-    SelectArchiveBoard(Option<String>),
     MediaToggled(MediaToggleOutcome),
 }
 
@@ -3386,45 +3384,21 @@ impl TabSession {
                 raw_total_h = cursor.max(1.0);
             }
         } else {
-            match tab_kind {
-                TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                    if let Some(index) = self.board_data() {
-                        let mut cursor = 16.0f32;
-                        for (idx, thread) in index.threads.iter().enumerate() {
-                            if !is_thread_visible(thread, board_code, &self.search_filter, filters)
-                            {
-                                continue;
-                            }
-                            let h = 220.0 + (thread.replies().len() as f32) * 115.0;
-                            let top = cursor;
-                            let bottom = cursor + h;
-                            raw_bounds.push((idx, top, bottom));
-                            cursor = bottom + 16.0;
-                        }
-                        raw_total_h = cursor.max(1.0);
+            if let TabKind::View(ChanRoute::Board { board_code, .. }) = tab_kind
+                && let Some(index) = self.board_data()
+            {
+                let mut cursor = 16.0f32;
+                for (idx, thread) in index.threads.iter().enumerate() {
+                    if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
+                        continue;
                     }
+                    let h = 220.0 + (thread.replies().len() as f32) * 115.0;
+                    let top = cursor;
+                    let bottom = cursor + h;
+                    raw_bounds.push((idx, top, bottom));
+                    cursor = bottom + 16.0;
                 }
-                TabKind::View(ChanRoute::Archive { .. }) => {
-                    if let Some(records) = self.archive_threads() {
-                        let mut cursor = 12.0f32;
-                        for (idx, record) in records.iter().enumerate() {
-                            if !self.is_archive_record_visible_in_view(record) {
-                                continue;
-                            }
-                            let h = if record.comment.as_ref().is_some_and(|c| !c.is_empty()) {
-                                220.0
-                            } else {
-                                150.0
-                            };
-                            let top = cursor;
-                            let bottom = cursor + h;
-                            raw_bounds.push((idx, top, bottom));
-                            cursor = bottom + 12.0;
-                        }
-                        raw_total_h = cursor.max(1.0);
-                    }
-                }
-                _ => {}
+                raw_total_h = cursor.max(1.0);
             }
         }
 
@@ -4335,10 +4309,6 @@ impl TabSession {
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 self.visible_catalog_threads(board_code, filters).len()
             }
-            TabKind::View(ChanRoute::Archive { .. }) => self
-                .archive_threads()
-                .map(|records| records.len())
-                .unwrap_or(0),
             _ => 0,
         }
     }
@@ -4362,10 +4332,6 @@ impl TabSession {
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 idx < self.visible_catalog_threads(board_code, filters).len()
             }
-            TabKind::View(ChanRoute::Archive { .. }) => self
-                .archive_threads()
-                .and_then(|records| records.get(idx))
-                .is_some_and(|r| self.is_archive_record_visible_in_view(r)),
             _ => false,
         }
     }
@@ -4395,10 +4361,6 @@ impl TabSession {
                 .visible_catalog_threads(board_code, filters)
                 .get(idx)
                 .map(|t| t.stream_item_key(board_code)),
-            TabKind::View(ChanRoute::Archive { .. }) => self
-                .archive_threads()
-                .and_then(|records| records.get(idx))
-                .map(|r| r.thread_no),
             _ => None,
         }
     }
@@ -4469,11 +4431,6 @@ impl TabSession {
                         (p.clone(), op_no, eff_b)
                     })
                 })
-            }
-            TabKind::View(ChanRoute::Archive { .. }) => {
-                let records = self.archive_threads()?;
-                let record = records.iter().find(|r| r.thread_no == post_no)?;
-                Some((record.to_op_post(), record.thread_no, record.board.clone()))
             }
             _ => None,
         }
@@ -4624,19 +4581,6 @@ impl TabSession {
                     ..Default::default()
                 };
                 Some((post, ct.no, eff_b))
-            }
-            TabKind::View(ChanRoute::Archive { .. }) => {
-                let records = self.archive_threads()?;
-                let full_only = self.archive_full_media_only();
-                let is_vis = |r: &ArchivedThreadRecord| {
-                    (!full_only || r.is_fully_archived)
-                        && is_archive_record_visible(r, &self.search_filter)
-                };
-                let record = records
-                    .get(self.stream.focused_idx)
-                    .filter(|r| is_vis(r))
-                    .or_else(|| records.iter().find(|r| is_vis(r)))?;
-                Some((record.to_op_post(), record.thread_no, record.board.clone()))
             }
             _ => None,
         }
@@ -4898,50 +4842,6 @@ impl TabSession {
                     .or_else(|| (!site.trim().is_empty()).then(|| site.clone()));
                 Some((eff_site, eff_b, ct.no, ct.display_title().to_string()))
             }
-            TabKind::View(ChanRoute::Archive { .. }) => {
-                let records = self.archive_threads()?;
-                let full_only = self.archive_full_media_only();
-                let is_vis = |r: &ArchivedThreadRecord| {
-                    (!full_only || r.is_fully_archived)
-                        && is_archive_record_visible(r, &self.search_filter)
-                };
-                let record = records
-                    .get(self.stream.focused_idx)
-                    .filter(|r| is_vis(r))
-                    .or_else(|| records.iter().find(|r| is_vis(r)))?;
-                let subject = if let Some(sub) = record.subject.as_deref() {
-                    let clean = crate::model::api::post::decode_html_entities(sub)
-                        .replace("\r\n", " ")
-                        .replace(['\n', '\r'], " ");
-                    let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !collapsed.is_empty() {
-                        Some(collapsed)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-                .or_else(|| {
-                    let com = record.comment.as_deref()?;
-                    let clean = crate::model::api::clean_html_comment(com)
-                        .replace("\r\n", " ")
-                        .replace(['\n', '\r'], " ");
-                    let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if collapsed.is_empty() {
-                        None
-                    } else {
-                        Some(collapsed)
-                    }
-                })
-                .unwrap_or_else(|| format!("#{}", record.thread_no));
-                Some((
-                    Some(record.effective_site().to_string()),
-                    record.board.clone(),
-                    record.thread_no,
-                    subject,
-                ))
-            }
             TabKind::Container => {
                 let stream = self.post_stream(tab_kind)?;
                 let item = stream
@@ -4978,30 +4878,13 @@ impl TabSession {
         }
     }
 
-    /// Activates the currently focused item (`Enter`/`o`) across all 5 `TabKind` views,
-    /// including the Archive site/board pickers, thread opening, and root/nested media toggling.
+    /// Activates the currently focused item (`Enter`/`o`) across `Board`, `Catalog`, `Thread`, and
+    /// `Container` views, including thread opening and root/nested media toggling.
     pub fn activate_selected(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> SelectionAction {
-        if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) {
-            if self.archive_site_picker_open() {
-                let choice = self.selected_archive_site_choice();
-                if let RouteSession::Archive(s) = &mut self.route {
-                    s.site_picker_open = false;
-                }
-                return SelectionAction::SelectArchiveSite(choice);
-            }
-            if self.archive_board_picker_open() {
-                let choice = self.selected_archive_board_choice();
-                if let RouteSession::Archive(s) = &mut self.route {
-                    s.board_picker_open = false;
-                }
-                return SelectionAction::SelectArchiveBoard(choice);
-            }
-        }
-
         match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. }) => {
                 if self.focused_nested_path().is_none()
@@ -5030,8 +4913,7 @@ impl TabSession {
                     SelectionAction::None
                 }
             }
-            TabKind::View(ChanRoute::Catalog { .. })
-            | TabKind::View(ChanRoute::Archive { .. }) => {
+            TabKind::View(ChanRoute::Catalog { .. }) => {
                 if let Some((site, board_code, thread_no, subject)) =
                     self.resolve_open_thread_target_with_site(tab_kind, filters)
                 {
@@ -5751,10 +5633,7 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<u64> {
-        if !matches!(
-            tab_kind,
-            TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Archive { .. })
-        ) {
+        if !matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
             return None;
         }
         let (post, _, _) = self.focused_post_with_context(tab_kind, filters)?;
@@ -5785,21 +5664,6 @@ impl TabSession {
                     .filter_map(|t| t.op())
                     .filter(|op| op.com.as_ref().is_some_and(|c| !c.trim().is_empty()))
                     .map(|op| op.no)
-                    .collect()
-            }
-            TabKind::View(ChanRoute::Archive { .. }) => {
-                let Some(records) = self.archive_threads() else {
-                    return false;
-                };
-                let full_only = self.archive_full_media_only();
-                records
-                    .iter()
-                    .filter(|r| {
-                        (!full_only || r.is_fully_archived)
-                            && is_archive_record_visible(r, &self.search_filter)
-                            && r.comment.as_ref().is_some_and(|c| !c.trim().is_empty())
-                    })
-                    .map(|r| r.thread_no)
                     .collect()
             }
             _ => return false,
@@ -6065,9 +5929,7 @@ impl TabSession {
     ) -> MediaToggleOutcome {
         if !matches!(
             tab_kind,
-            TabKind::View(ChanRoute::Thread { .. })
-                | TabKind::Container
-                | TabKind::View(ChanRoute::Archive { .. })
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
         ) {
             return MediaToggleOutcome::None;
         }
@@ -6304,43 +6166,7 @@ impl TabSession {
 
             return downloads;
         }
-        match tab_kind {
-            TabKind::View(ChanRoute::Archive { .. }) => {
-                let Some(threads) = self.archive_threads() else {
-                    return Vec::new();
-                };
-                let focused_thread_no = threads
-                    .get(self.stream.focused_idx)
-                    .or_else(|| threads.first())
-                    .map(|r| r.thread_no);
-                let candidates: Vec<(Post, u64, String)> = threads
-                    .iter()
-                    .map(|r| (r.to_op_post(), r.thread_no, r.board.clone()))
-                    .filter(|(p, _, _)| p.has_file() && !p.is_video())
-                    .collect();
-                let all_already_expanded = !candidates.is_empty()
-                    && candidates
-                        .iter()
-                        .all(|(p, _, _)| self.stream.is_root_media_expanded(p.no));
-
-                let downloads = if all_already_expanded {
-                    self.stream.clear_expanded_media();
-                    Vec::new()
-                } else {
-                    for (p, _, _) in &candidates {
-                        self.stream.set_media_expanded(p.no, None, true);
-                    }
-                    candidates
-                };
-                self.invalidate_all_layouts();
-                if let Some(t_no) = focused_thread_no {
-                    self.stream.pending_post_layout_check = None;
-                    self.set_pending_scroll_target(t_no);
-                }
-                downloads
-            }
-            _ => Vec::new(),
-        }
+        Vec::new()
     }
 
     /// Updates `view_mode`, advances `focused_idx` to the next visible post if toggling into a filtered
@@ -6836,10 +6662,7 @@ impl TabSession {
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         if total_items == 0 {
-            return if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
-                    && self.archive_threads().is_some())
-            {
+            return if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. })) {
                 self.apply_scroll_target_transition(
                     tab_kind,
                     scry_core::StreamScrollTarget::SnapEnd,
@@ -6886,10 +6709,7 @@ impl TabSession {
             }
         }
 
-        let preserve_sub = matches!(
-            tab_kind,
-            TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
-        );
+        let preserve_sub = matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }));
         let next_idx = match vis_indices.binary_search(&cur_i) {
             Ok(vis_pos) => {
                 let saved_sub = self.stream.sub_focus.clone();
@@ -6988,10 +6808,7 @@ impl TabSession {
                 | TabKind::Container
                 | TabKind::View(ChanRoute::Board { .. })
                 | TabKind::View(ChanRoute::Catalog { .. })
-                | TabKind::View(ChanRoute::Archive { .. })
-        ) || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
-            && self.archive_threads().is_none())
-        {
+        ) {
             return SessionTransition::default();
         }
         let total_items = self.stream_item_len(tab_kind, filters);
@@ -7037,10 +6854,7 @@ impl TabSession {
             }
         }
 
-        let preserve_sub = matches!(
-            tab_kind,
-            TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
-        );
+        let preserve_sub = matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }));
         let bound = self.stream.focused_idx.min(total_items);
         let prev_idx = if total_items > 0 && self.stream.focused_idx > 0 {
             match vis_indices.binary_search(&bound) {
@@ -7118,7 +6932,6 @@ impl TabSession {
                 | TabKind::Container
                 | TabKind::View(ChanRoute::Board { .. })
                 | TabKind::View(ChanRoute::Catalog { .. })
-                | TabKind::View(ChanRoute::Archive { .. })
         ) {
             self.stream.scroll_y = 0.0;
             return SessionTransition::default();
@@ -7162,9 +6975,7 @@ impl TabSession {
             self.stream.scroll_y = 0.0;
             if matches!(
                 tab_kind,
-                TabKind::Container
-                    | TabKind::View(ChanRoute::Catalog { .. })
-                    | TabKind::View(ChanRoute::Archive { .. })
+                TabKind::Container | TabKind::View(ChanRoute::Catalog { .. })
             ) {
                 self.stream.focused_idx = 0;
             }
@@ -7256,7 +7067,6 @@ impl TabSession {
                 | TabKind::Container
                 | TabKind::View(ChanRoute::Board { .. })
                 | TabKind::View(ChanRoute::Catalog { .. })
-                | TabKind::View(ChanRoute::Archive { .. })
         ) {
             return SessionTransition::default();
         }
@@ -7286,15 +7096,6 @@ impl TabSession {
             }
         } else if matches!(tab_kind, TabKind::Container) && !self.merged_posts().is_empty() {
             let idx = self.merged_posts().len() - 1;
-            record_if_moved(self, idx);
-            self.stream.focused_idx = idx;
-        } else if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
-            && let Some(len) = self
-                .archive_threads()
-                .filter(|t| !t.is_empty())
-                .map(|t| t.len())
-        {
-            let idx = len - 1;
             record_if_moved(self, idx);
             self.stream.focused_idx = idx;
         }
@@ -9754,87 +9555,6 @@ mod tests {
         let media_posts = cli_session.required_media_posts(&cli_kind, &plan);
         assert_eq!(media_posts.len(), 1);
         assert_eq!(media_posts[0].no, 100);
-    }
-
-    #[test]
-    fn test_archive_full_media_only_cursor_and_search_visibility() {
-        use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
-
-        let records = vec![
-            ArchivedThreadRecord {
-                board: "g".to_string(),
-                thread_no: 500,
-                subject: Some("Partial One".to_string()),
-                comment: Some("match token".to_string()),
-                is_fully_archived: false,
-                ..Default::default()
-            },
-            ArchivedThreadRecord {
-                board: "g".to_string(),
-                thread_no: 501,
-                subject: Some("Full One".to_string()),
-                comment: Some("match token".to_string()),
-                is_fully_archived: true,
-                ..Default::default()
-            },
-            ArchivedThreadRecord {
-                board: "g".to_string(),
-                thread_no: 502,
-                subject: Some("Partial Two".to_string()),
-                comment: Some("match token".to_string()),
-                is_fully_archived: false,
-                ..Default::default()
-            },
-            ArchivedThreadRecord {
-                board: "g".to_string(),
-                thread_no: 503,
-                subject: Some("Full Two".to_string()),
-                comment: Some("match token".to_string()),
-                is_fully_archived: true,
-                ..Default::default()
-            },
-        ];
-        let mut session = TabSession::with_archive(records);
-        session.set_archive_loaded(session.archive_threads().unwrap_or(&[]).to_vec(), vec!["g".to_string()]);
-        session.set_archive_full_media_only(true);
-        session.set_in_page_search_query("match token".to_string());
-        session.focus_item(0); // #500 is hidden when archive_full_media_only == true
-        let kind = TabKind::View(ChanRoute::Archive {
-            board_code: None,
-            site: None,
-        });
-
-        session.ensure_focused_visible(&kind, &[]);
-        assert_eq!(session.focused_idx(), 1);
-
-        assert_eq!(session.matching_visible_post_indices("", &[]), vec![1, 3]);
-
-        assert_eq!(
-            session.navigate_next(&kind, &[]).scroll,
-            Some(ScrollOp::AlignItem {
-                item_key: 503,
-                sub_path: None,
-                slot: ScrollSlot::Card,
-                mode: ScrollAlignMode::FocusStep { is_down: true },
-            })
-        );
-        assert_eq!(session.focused_idx(), 3);
-
-        assert_eq!(
-            session.navigate_prev(&kind, &[]).scroll,
-            Some(ScrollOp::AlignItem {
-                item_key: 501,
-                sub_path: None,
-                slot: ScrollSlot::Card,
-                mode: ScrollAlignMode::FocusStep { is_down: false },
-            })
-        );
-        assert_eq!(session.focused_idx(), 1);
-
-        session.navigate_bottom(&kind, &[]);
-        assert_eq!(session.focused_idx(), 3);
-        session.navigate_top(&kind, &[]);
-        assert_eq!(session.focused_idx(), 1);
     }
 
     #[test]

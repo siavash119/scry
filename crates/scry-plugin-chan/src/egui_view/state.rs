@@ -48,7 +48,6 @@ pub struct CachedEguiCaptchaTextures {
 pub struct ChanEguiTabCache {
     pub is_private: bool,
     pub post_stream: EguiVirtualStreamState<NestedReplyPath>,
-    pub archive_stream: EguiVirtualStreamState<()>,
     pub board_scroll: EguiScrollSurface,
     pub board_animating_until: f64,
     pub catalog_scroll: EguiScrollSurface,
@@ -89,7 +88,6 @@ impl ChanEguiTabCache {
 
     pub fn reset_all_layouts(&mut self) {
         self.post_stream.reset_virtual_list();
-        self.archive_stream.reset_virtual_list();
         self.catalog_measured_heights.clear();
         self.catalog_geom_key = 0;
     }
@@ -97,12 +95,10 @@ impl ChanEguiTabCache {
     pub fn invalidate_post_layout(&mut self, post_no: u64) {
         self.invalidate_post_comments(post_no);
         self.post_stream.invalidate_measured_height(post_no);
-        self.archive_stream.invalidate_measured_height(post_no);
     }
 
     pub fn cancel_all_autoscrolls(&mut self) {
         self.post_stream.autoscroll.cancel();
-        self.archive_stream.autoscroll.cancel();
         self.board_scroll.cancel_autoscroll();
         self.catalog_scroll.cancel_autoscroll();
         self.gallery_scroll.cancel_autoscroll();
@@ -116,16 +112,13 @@ impl ChanEguiTabCache {
                 self.post_stream.queue_scroll_intent(intent);
                 self.gallery_scroll.push_op(intent.op.clone());
             }
-            StreamScrollerKind::Archive => {
-                self.archive_stream.queue_scroll_intent(intent);
-            }
             StreamScrollerKind::Board => {
                 self.board_scroll.push_op(intent.op.clone());
             }
             StreamScrollerKind::Catalog => {
                 self.catalog_scroll.push_op(intent.op.clone());
             }
-            StreamScrollerKind::Custom(_) => {
+            StreamScrollerKind::Archive | StreamScrollerKind::Custom(_) => {
                 self.post_stream.queue_scroll_intent(intent);
             }
         }
@@ -155,7 +148,6 @@ impl ChanEguiTabCache {
                     self.clear_comments();
                 }
                 self.post_stream.clear_measured_heights();
-                self.archive_stream.clear_measured_heights();
             } else if let DirtyPosts::Posts(post_nos) = dirty
                 && !post_nos.is_empty()
             {
@@ -165,7 +157,6 @@ impl ChanEguiTabCache {
             }
             if rev.comments_epoch != prev.comments_epoch {
                 self.post_stream.virtual_list.reset();
-                self.archive_stream.virtual_list.reset();
             }
         }
 
@@ -202,11 +193,6 @@ impl ChanEguiTabCache {
                     mode: ScrollAlignMode::AlignEdge { align_top: true },
                 };
                 match tab_kind {
-                    crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Archive {
-                        ..
-                    }) => {
-                        self.archive_stream.queue_scroll_op(op);
-                    }
                     crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Board {
                         ..
                     }) => {
@@ -233,7 +219,6 @@ impl ChanEguiTabCache {
                         ..
                     } => {
                         self.post_stream.invalidate_measured_height(*item_key);
-                        self.archive_stream.invalidate_measured_height(*item_key);
                         let full_path = sub_key.clone().unwrap_or_else(|| vec![*item_key]);
                         let is_selected =
                             session.is_focused_media_path(tab_kind, &full_path, compiled_filters);
@@ -251,7 +236,6 @@ impl ChanEguiTabCache {
                         item_key, sub_key, ..
                     } => {
                         self.post_stream.invalidate_measured_height(*item_key);
-                        self.archive_stream.invalidate_measured_height(*item_key);
                         ScrollOp::AlignItem {
                             item_key: *item_key,
                             sub_path: sub_key.clone(),
@@ -263,7 +247,6 @@ impl ChanEguiTabCache {
                         item_key, sub_key, ..
                     } => {
                         self.post_stream.invalidate_measured_height(*item_key);
-                        self.archive_stream.invalidate_measured_height(*item_key);
                         ScrollOp::AlignItem {
                             item_key: *item_key,
                             sub_path: sub_key.clone(),
@@ -277,11 +260,6 @@ impl ChanEguiTabCache {
                         ..
                     }) => {
                         self.board_scroll.push_op(op);
-                    }
-                    crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Archive {
-                        ..
-                    }) => {
-                        self.archive_stream.queue_scroll_op(op);
                     }
                     _ => {
                         self.post_stream.queue_scroll_op(op);

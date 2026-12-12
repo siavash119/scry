@@ -1369,21 +1369,20 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     });
     assert_eq!(app.title(), "scry-chan - Custom Tab Name");
 
-    // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
+    // 4. Sidebar OpenArchives button opens unified scry://archive/chan tab and updates window title
     let _ = app.sidebar(SidebarMessage::HeaderAction(
         RouterHeaderAction::PluginAction {
             plugin_id: CHAN_PLUGIN_ID.to_string(),
             action_id: "open_archives".to_string(),
         },
     ));
-    assert!(matches!(
-        app.active_chan_kind(),
-        Some(TabKind::View(ChanRoute::Archive {
-            board_code: None,
-            ..
-        }))
-    ));
-    assert_eq!(app.title(), "scry-chan - Local Archive");
+    assert!(
+        app.focused_tree()
+            .and_then(|t| t.active_tab_id.and_then(|id| t.nodes.get(&id)))
+            .is_some_and(|n| matches!(&n.kind, scry_core::ShellTabKind::View(r) if r.is_archive())),
+        "Sidebar Archives button must open unified scry://archive tab"
+    );
+    assert_eq!(app.title(), "scry-chan - Archives");
 
     // 5. Sidebar OpenSettings button opens standalone SettingsWindow
     assert!(!app.is_settings_window_open());

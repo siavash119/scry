@@ -8,7 +8,6 @@ use crate::core::{
     PreparedMergedData, PreparedThreadData, PreparedThreadError,
 };
 use crate::gui::components::PostStreamMessage;
-use crate::gui::components::archive_view::ArchiveMessage;
 use crate::gui::components::board_view::BoardMessage;
 use crate::gui::components::catalog_view::CatalogMessage;
 use crate::model::settings::SettingsMessage;
@@ -76,7 +75,6 @@ pub enum Message {
     CommandTriggered(ChanCommand),
     Board(BoardMessage),
     Catalog(CatalogMessage),
-    Archive(ArchiveMessage),
     PostStream(PostStreamMessage),
     QuickReply(QuickReplyMessage),
     QuickReplyForTab(TabId, QuickReplyMessage),
@@ -106,24 +104,6 @@ pub enum Message {
         board_code: String,
         phase: IngestionPhase,
         result: Result<PreparedCatalogData, String>,
-    },
-    ArchiveThreadsLoaded {
-        tab_id: TabId,
-        result: Result<(Vec<crate::model::db::ArchivedThreadRecord>, Vec<String>), String>,
-    },
-    ArchiveRescanComplete {
-        tab_id: TabId,
-        result: Result<
-            (
-                crate::model::db::ScanReport,
-                Vec<crate::model::db::ArchivedThreadRecord>,
-                Vec<String>,
-            ),
-            String,
-        >,
-    },
-    OpenArchive {
-        board_code: Option<String>,
     },
     CatalogSortChanged(crate::gui::app::state::CatalogSort),
     OpenCatalog {
@@ -229,7 +209,6 @@ impl From<Message> for ChanIcedEvent {
             Message::CommandTriggered(cmd) => ViewEvent::Core(CoreMessage::CommandTriggered(cmd)),
             Message::Board(b) => ViewEvent::Core(CoreMessage::Board(b)),
             Message::Catalog(c) => ViewEvent::Core(CoreMessage::Catalog(c)),
-            Message::Archive(a) => ViewEvent::Core(CoreMessage::Archive(a)),
             Message::PostStream(ps) => ViewEvent::Core(CoreMessage::PostStream(ps)),
             Message::QuickReply(qr) => ViewEvent::Core(CoreMessage::QuickReply(qr)),
             Message::QuickReplyForTab(tid, qr) => {
@@ -285,15 +264,6 @@ impl From<Message> for ChanIcedEvent {
                 phase,
                 result,
             }),
-            Message::ArchiveThreadsLoaded { tab_id, result } => {
-                ViewEvent::Core(CoreMessage::ArchiveThreadsLoaded { tab_id, result })
-            }
-            Message::ArchiveRescanComplete { tab_id, result } => {
-                ViewEvent::Core(CoreMessage::ArchiveRescanComplete { tab_id, result })
-            }
-            Message::OpenArchive { board_code } => {
-                ViewEvent::Core(CoreMessage::OpenArchive { board_code })
-            }
             Message::CatalogSortChanged(s) => ViewEvent::Core(CoreMessage::CatalogSortChanged(s)),
             Message::OpenCatalog { board_code } => {
                 ViewEvent::Core(CoreMessage::OpenCatalog { board_code })
