@@ -677,6 +677,25 @@ impl<M> PluginTask<M> {
         }
         out
     }
+
+    /// Spawns all asynchronous tasks concurrently on the active Tokio runtime (mirroring
+    /// `BrowserShell`'s concurrent task execution) and collects every resulting message.
+    pub async fn collect_all_concurrent(self) -> Vec<M>
+    where
+        M: Send + 'static,
+    {
+        let mut out = self.ready;
+        let mut join_set = tokio::task::JoinSet::new();
+        for fut in self.futures {
+            join_set.spawn(fut);
+        }
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(msg) = res {
+                out.push(msg);
+            }
+        }
+        out
+    }
 }
 
 /// Logical scrollable surface targeted by a [`ScrollIntent`].

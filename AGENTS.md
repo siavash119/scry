@@ -1,6 +1,6 @@
 # scry (`scry`, `scry-chan`, & `scry-x`) — Agent Context (`AGENTS.md`)
 
-12-crate Cargo workspace built around **`scry`** (root multi-plugin desktop browser binary in `Cargo.toml` + `src/main.rs` using `ShellProfile::multi_plugin("scry", "scry")` with default features `["iced", "chan", "x", "reddit", "rss"]`, `crates/scry-core` pure `serde`+`serde_json` Tree Style Tab shell domain + `WindowWorkspace<W, R>` + `PluginTabStore<S>` + `VirtualStream<SubKey>` + `StreamJumpList` + `InlineReplyTree` + `RichTextSpan<Link>` + `UniversalCardSpec` / `CardMediaGrid` / `TextMeasurer` / `CardWidthMode` / `ImageScalingMode` + `CookieDomainSpec` / `CookieImportSource` / `AuthRecoveryState` + `RetentionPolicy` / `ArchiveSettings` / `PluginArchiveOverride` / `ThreadArchiveState` + `Bookmark` / `VisitHistory` + `ScreenshotFilenameConfig` + `CompiledSequenceMap<A>` + `DockablePanelPrefs` + `SettingsBundle`, `crates/scry-runtime` toolkit-free runtime owning `ShellCore` + `ShellProfile` + `PluginContext` + `scry://settings`, `scry://archive` (`ArchiveExplorer`), & `scry://unclaimed` system routes + `QuickSwitcher` + `MediaLightbox` + `AgentBridge` (`--json` CLI `fetch`/`search`/`archive`/`export`/`save-media`/`tabs`/`open`, stdio `scry mcp`, & local IPC RPC) + desktop notifications + toolkit-namespaced Unix socket (`<app>-<toolkit>.sock`) & Windows Named Pipe (`\\.\pipe\scry-...`) IPC (`--toolkit iced|egui`, `--no-ipc`) + cross-platform `arboard` CLI PNG clipboard + `ShellWorkspace` + `SettingsController` + `SharedCookieStore` + `EndpointRateLimiter` + `MediaStore` + plugin-agnostic `rolling_cache` (`AppRollingCacheStats { by_plugin, other_bytes }`, `plan_rolling_evictions`, `RollingPruneThrottle`, `inspect_app_rolling_cache`, `clear_app_rolling_cache`, `SavedMedia` helpers) + `archive_settings_ui` (`build_archive_settings_card`) + `ScreenshotWorkerPool` + `ExternalMediaPlayer` / `download_with_yt_dlp_blocking` + `CompiledTextMatcher` + `verified_io` (`write_atomic_0600` & magic-byte/digest verifiers) + `PluginCore` + `RuntimeRouter` + declarative `SettingsSectionSpec<M>` + semantic `ScrollIntent` / `FocusCycleIntent` / `ClipboardPayload`, `crates/scry-iced` `iced` `0.15-dev` unified `BrowserShell` (`BrowserShell::run` & `BrowserShell::run_standalone`) + `PluginView<C>` / `ViewPlugin<C, V>` + `ViewRouter` + `MediaCache` + `VirtualStreamController` / `KeyedVirtualColumn` / `MeasuredLayoutCache` + `UniversalCard` + `CardMediaGrid` + `AuthRecoveryBanner` + `archive_toolbar` + `ArchiveExplorer` + `QuickSwitcher` + `MediaLightbox` + `rich_text` + `CollapsibleContainer` + `selectable_text` + `DockablePanel` + `settings_form` + `scroll_ops` + standalone `SettingsWindow` / `scry://settings` `SettingsTab`, `crates/scry-egui` `eframe` / `egui` `0.38` + `egui_virtual_list` `0.13` immediate-mode `BrowserShell` (`BrowserShell::run` & `BrowserShell::run_standalone`, `wgpu` default + optional `glow`) + `PluginView<C>` / `ViewRouter` + trilinear-mipmapped `CardMedia` & `PrivateMediaBytesLoader` + `EguiVirtualStreamState` / `MiddleClickAutoScroll` + `UniversalCard` + `CardMediaGrid` + `AuthRecoveryBanner` + `archive_toolbar` + `ArchiveExplorer` + `QuickSwitcher` + `MediaLightbox` + `rich_text` (`RichTextCache` + `Galley` hit-testing) + `settings_view` + headless `egui-wgpu` offscreen `StreamScreenshot`, `crates/scry-plugin-notes` feature-gated `NotesCore` + `NotesIcedView` / `NotesEguiView` starter plugin, `crates/scry-plugin-chan` multi-site (`4chan` + `8chan.moe`) offline-first imageboard & two-tier `RollingCache` / `ThreadArchive` SQLite archiver feature-gated `ChanCore` + `ChanIcedView` / `ChanEguiView` plugin, `crates/scry-plugin-x` personal-session `x.com` browsing, regional trends, publishing, & two-tier SQLite archiver feature-gated `XCore` + `XIcedView` / `XEguiView` plugin, `crates/scry-plugin-reddit` read-only `reddit.com` / `redd.it` browsing, comment-tree reader, & two-tier SQLite archiver feature-gated `RedditCore` + `RedditIcedView` / `RedditEguiView` plugin, and `crates/scry-plugin-rss` local-first RSS 2.0 / Atom / JSON Feed 1.1 reader, OPML manager, & two-tier SQLite archiver feature-gated `RssCore` + `RssIcedView` / `RssEguiView` plugin) plus thin standalone single-plugin binaries **`crates/scry-chan`** (`ShellProfile::standalone("scry-chan", "scry-chan")`) and **`crates/scry-x`** (`ShellProfile::standalone("scry-x", "scry-x")`).
+12-crate Rust workspace for **`scry`**, a multi-window Tree Style Tab desktop browser and offline-first archiver supporting pluggable frontends (`iced` `0.15-dev` default; optional `egui` `0.38` via `wgpu`/`glow`) and modular plugins (`chan`, `x`, `reddit`, `rss`, optional `notes`), plus thin standalone `scry-chan` and `scry-x` binaries. See [`docs/impl/rust-workspace.md`](docs/impl/rust-workspace.md) for the full 12-crate map, Cargo features, and `scry-core` → `scry-runtime` → `scry-{iced,egui}` seam boundaries.
 
 ---
 
@@ -8,84 +8,29 @@
 
 Read the target document when your task matches its trigger:
 
-- **Writing or reviewing production/test code:** Read [`CODING_STANDARDS.md`](CODING_STANDARDS.md) for zero-panic rules, `scry-core` → `scry-runtime` → `scry-{iced,egui}` & feature-gated `PluginCore` vs `PluginView` cross-toolkit zero-contamination boundaries, `ChanSite`/`ArchiveStore` & `XEndpoints`/`XStore` routing invariants, screenshot fidelity, `ShellProfile::sandboxed`/`TestSandbox` isolation, and the mandatory `docs/spec/` + `docs/impl/` anti-drift rules.
-- **Portable behavior, schemas, protocols, keybinds, & UI contracts (`docs/spec/`):** Read [`docs/spec/README.md`](docs/spec/README.md) for the complete 14-document language- and framework-agnostic specification suite (`01`–`13` covering architecture/profiles, windows/tabs/privacy, `VirtualStream`/`UniversalCard`/`RefreshWave`/theming, all 43 `ShellCommand`s + 57 `SharedKeybind`s + 53 plugin keybinds + filters, storage/archiving/media/screenshots, cookies/rate-limiting, `shell.json`/`tab_tree_session.json`/Settings, `AgentBridge` CLI/MCP/IPC, and all 5 plugins `chan`/`x`/`reddit`/`rss`/`notes`). **Mandatory Anti-Drift Rule:** Any change to observable behavior, SQLite DDL, JSON schemas, wire protocols, keybindings, or UI layout invariants **MUST** update the corresponding `docs/spec/*.md` file(s) in the same commit (enforced by `docs_spec_suite_completeness_and_anti_drift_guard` in `tests/workspace_hygiene_and_arch_guards.rs`).
-- **Rust workspace, `iced` `0.15-dev`, `egui` `0.38`, & OS implementation details (`docs/impl/`):** Read [`docs/impl/README.md`](docs/impl/README.md) — specifically [`rust-workspace.md`](docs/impl/rust-workspace.md) (12-crate map, Cargo features, `PluginCore`/`PluginView`/`ShellCore` seams), [`iced.md`](docs/impl/iced.md) (`iced` `0.15-dev` & `vello-cpu` conventions), [`egui.md`](docs/impl/egui.md) (`egui` `0.38`, `PrivateMediaBytesLoader`, `wgpu` offscreen), and [`platform-os.md`](docs/impl/platform-os.md) (Linux X11/Wayland/Mesa EGL, macOS Keychain, Windows Named Pipes/DPAPI).
-- **Naming domain concepts or recording architectural trade-offs:** Read [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md), [`GLOSSARY.md`](GLOSSARY.md), [`crates/scry-plugin-chan/GLOSSARY.md`](crates/scry-plugin-chan/GLOSSARY.md), [`crates/scry-plugin-x/GLOSSARY.md`](crates/scry-plugin-x/GLOSSARY.md), [`crates/scry-plugin-reddit/GLOSSARY.md`](crates/scry-plugin-reddit/GLOSSARY.md), [`crates/scry-plugin-rss/GLOSSARY.md`](crates/scry-plugin-rss/GLOSSARY.md), [`docs/adr/`](docs/adr/), [`docs/research/`](docs/research/), and [`docs/agents/domain.md`](docs/agents/domain.md).
+- **Writing or reviewing production/test code:** Read [`CODING_STANDARDS.md`](CODING_STANDARDS.md) for zero-panic rules, cross-toolkit isolation, endpoint/archive routing, screenshot fidelity, `TestSandbox` isolation, and `docs/spec/` + `docs/impl/` anti-drift rules.
+- **Portable behavior, schemas, protocols, keybinds, & UI contracts (`docs/spec/`):** Read [`docs/spec/README.md`](docs/spec/README.md) (`01`–`13`). **Mandatory Anti-Drift Rule:** Any change to observable behavior, SQLite DDL, JSON schemas, wire protocols, keybindings, or UI layout invariants **MUST** update the corresponding `docs/spec/*.md` file(s) in the same commit (enforced by `docs_spec_suite_completeness_and_anti_drift_guard` in `tests/workspace_hygiene_and_arch_guards.rs`).
+- **Rust workspace, `iced`, `egui`, & OS implementation details (`docs/impl/`):** Read [`docs/impl/README.md`](docs/impl/README.md) (`rust-workspace.md`, `iced.md`, `egui.md`, `platform-os.md`).
+- **Naming domain concepts or recording architectural trade-offs:** Read [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md), [`GLOSSARY.md`](GLOSSARY.md), per-plugin `GLOSSARY.md` files, [`docs/adr/`](docs/adr/), [`docs/research/`](docs/research/), and [`docs/agents/domain.md`](docs/agents/domain.md).
 - **Tracking or triaging local issues under `.scratch/`:** Read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
 ---
 
-## 2. Build, Verification & CLI Commands
+## 2. Build & Verification Commands
 
-Run all commands from the repository root (the pre-commit hook runs both `clippy` and `cargo test` across the workspace):
+Run from the repository root (the pre-commit hook runs workspace `clippy --all-targets --all-features` and root `--all-features` tests):
 
 ```bash
-# Mandatory verification before completing any code task (0 warnings, 100% passing tests across all features)
-cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-features
+# Mandatory verification before completing any code task (0 warnings, 100% passing tests)
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+cargo test --locked --no-default-features
 
-# Zero-GUI runtime & plugin verification + feature-gated binary/frontend builds
-cargo test --no-default-features
-cargo test -p scry-runtime
-cargo test -p scry-egui
-cargo test -p scry-plugin-notes --no-default-features
-cargo test -p scry-plugin-chan --no-default-features
-cargo test -p scry-plugin-x --no-default-features
-cargo test -p scry-plugin-reddit --no-default-features
-cargo test -p scry-plugin-rss --no-default-features
-cargo build --release                                                             # Multi-plugin scry (iced + chan + x + reddit + rss)
-cargo check --no-default-features --features "iced,chan,x,reddit,rss"
-cargo check --no-default-features --features "egui,chan,notes,x,reddit,rss"
-cargo check --no-default-features --features "egui-glow,chan,notes,x,reddit,rss"
-cargo check -p scry-egui --no-default-features --features glow
-cargo check -p scry-chan --no-default-features --features iced
-cargo check -p scry-chan --no-default-features --features egui
-cargo check -p scry-chan --no-default-features --features egui-glow
-cargo check -p scry-x --no-default-features --features iced
-cargo check -p scry-x --no-default-features --features egui
-cargo check -p scry-x --no-default-features --features egui-glow
-cargo run
-cargo run -p scry-iced --example multi_view
-
-# Side-by-side Iced vs. egui (+ wgpu vs. glow) launch & 1,200-post auto-scroll benchmarks
-cargo run --no-default-features --features "egui,chan,notes,x" -- https://boards.4chan.org/g/ https://8chan.moe/v/ https://x.com/explore note:welcome
-cargo run --no-default-features --features "egui-glow,chan,notes,x" -- https://boards.4chan.org/g/
-cargo run --features egui -- --toolkit egui https://boards.4chan.org/g/
-cargo test -p scry-plugin-chan --test ui_thread_and_posts test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_invalidation -- --nocapture
-cargo test -p scry-plugin-chan --no-default-features --features egui --test egui_chan_reading_views test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark -- --nocapture
-
-# Top-level & multi-plugin scry CLI (`scry <subcommand>` / `scry <plugin_id> <subcommand>`) & GUI/IPC URL open (`--no-ipc` for side-by-side runs)
-cargo run -- import-cookies --from-browser
-cargo run -- download https://boards.4chan.org/g/thread/110203754
-cargo run -- screenshot https://x.com/rustlang/status/1800000000000000000 --width 960
-cargo run -- chan import-cookies --from-browser
-cargo run -- chan download https://boards.4chan.org/g/thread/110203754
-cargo run --no-default-features --features "egui,chan" -- chan screenshot /g/110203754 --posts 110203754 --width 960
-cargo run -- x import-cookies --from-browser
-cargo run -- x download https://x.com/rustlang/status/1800000000000000000
-cargo run -- x screenshot https://x.com/rustlang/status/1800000000000000000 --width 960
-cargo run -- x trends "United States"
-cargo run -- x post "Hello from scry"
-cargo run -- reddit download https://www.reddit.com/r/rust/comments/1abcdef/example/
-cargo run -- reddit screenshot https://www.reddit.com/r/rust/comments/1abcdef/example/ --width 960
-cargo run -- rss screenshot https://blog.rust-lang.org/feed.xml --width 960
-cargo run -- fetch https://boards.4chan.org/g/catalog --json
-cargo run -- mcp
-cargo run -- https://boards.4chan.org/g/ https://x.com/explore note:welcome
-cargo run -- --no-ipc https://boards.4chan.org/g/
-
-# Standalone scry-chan & scry-x CLI (`<bin> <subcommand>`) & GUI/IPC URL open
-cargo run -p scry-chan -- import-cookies --from-browser
-cargo run -p scry-chan -- download https://boards.4chan.org/g/thread/110203754
-cargo run -p scry-chan -- screenshot /g/110203754 --posts 110203754 --mode all --width 960
-cargo run -p scry-chan --no-default-features --features egui -- screenshot /g/110203754 --posts 110203754 --mode all --width 960
-cargo run -p scry-chan -- rescan
-cargo run -p scry-chan -- rebuild-db
-cargo run -p scry-x -- import-cookies --from-browser
-cargo run -p scry-x -- download https://x.com/rustlang/status/1800000000000000000
-cargo run -p scry-x -- screenshot https://x.com/rustlang/status/1800000000000000000 --width 960
-cargo run -p scry-x -- trends "United States"
-cargo run -p scry-x -- post "Hello from scry-x"
+# Primary release builds & frontend/plugin checks (`--help` lists all CLI/MCP subcommands)
+cargo build --release                                                    # Default: iced + chan + x + reddit + rss
+cargo check --no-default-features --features "egui,chan,x,reddit,rss"
+cargo check --no-default-features --features "egui-glow,chan,x,reddit,rss"
+cargo run -- --help
 ```
 
 ---
