@@ -52,8 +52,8 @@ mod dockable_panels;
 mod sidebar_drag;
 mod unified_feed;
 
-const MIN_SIDEBAR_WIDTH: f32 = 140.0;
-const MAX_SIDEBAR_WIDTH: f32 = 700.0;
+const MIN_SIDEBAR_WIDTH: f32 = scry_runtime::MIN_SIDEBAR_WIDTH;
+const MAX_SIDEBAR_WIDTH: f32 = scry_runtime::MAX_SIDEBAR_WIDTH;
 
 #[derive(Clone)]
 pub struct DeferredShellAction(Arc<std::sync::Mutex<Option<ShellAction>>>);
@@ -417,7 +417,7 @@ impl BrowserShell {
         let profile = Self::ensure_iced_toolkit_profile(profile);
         let (runtime, mut views, custom_containers) = router.into_parts();
         let mut boot = ShellBoot::new(profile, runtime)
-            .with_capabilities(HostCapabilities::desktop())
+            .with_capabilities(HostCapabilities::desktop().with_chrome_insets(5.0, 56.0))
             .with_custom_container_plugins(custom_containers)
             .private(private_window);
         if let Some(tree) = initial_tree {
@@ -2044,13 +2044,8 @@ impl BrowserShell {
                         }
                         return Task::none();
                     }
-                    let sidebar_w = if sb_vis {
-                        self.core.settings().sidebar_width + 5.0
-                    } else {
-                        0.0
-                    };
-                    let content_w = (width - sidebar_w).max(320.0);
-                    let content_h = (height - 56.0).max(240.0);
+                    let (content_w, content_h) =
+                        self.core.compute_content_pane_size(wid, width, height);
                     return self.dispatch_core(ShellAction::ResizeWindow {
                         window_id: wid,
                         width,
@@ -2419,10 +2414,7 @@ impl BrowserShell {
             ShellMessage::SidebarWidthReset => {
                 self.is_resizing_sidebar = false;
                 if let Some(wid) = self.core.workspace().focused_id() {
-                    return self.dispatch_core(ShellAction::SetSidebarWidth {
-                        window_id: wid,
-                        width: 250.0,
-                    });
+                    return self.dispatch_core(ShellAction::ResetSidebarWidth { window_id: wid });
                 }
                 self.core.settings_mut().reset_sidebar_width();
                 Task::none()

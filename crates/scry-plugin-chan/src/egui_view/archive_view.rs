@@ -361,6 +361,7 @@ pub fn ui_archive_view(
                         viewport_y: actual_vp.min.y,
                         viewport_width: actual_vp.width(),
                         viewport_height: actual_vp.height(),
+                        grid_inner_width: None,
                         content_height: actual_content_h,
                         suppress_focus_clamp,
                         clamped_focused_idx,

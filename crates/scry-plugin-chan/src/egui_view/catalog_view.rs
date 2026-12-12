@@ -303,12 +303,14 @@ pub fn ui_catalog_view(
     let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
     let actual_vp = sa_out.inner_rect;
     let actual_content_h = sa_out.content_size.y;
-    // Match `TabSession::catalog_grid_columns()` (`avail_w = viewport_width - 2 * padding`)
-    // to the exact `avail_w` used by `UniformGridLayout` above (accounting for scrollbar width).
-    let effective_vp_w =
-        rendered_avail_w.map_or(actual_vp.width(), |w| w + 2.0 * GRID_VIEWPORT_PADDING);
+    let grid_inner_changed = match (session.grid_inner_width(), rendered_avail_w) {
+        (Some(prev), Some(cur)) => (prev - cur).abs() >= 1.0,
+        (None, Some(_)) => true,
+        _ => false,
+    };
     tab_cache.catalog_scroll_y = actual_scroll_y;
-    if (session.viewport_width() - effective_vp_w).abs() >= 1.0
+    if grid_inner_changed
+        || (session.viewport_width() - actual_vp.width()).abs() >= 1.0
         || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
         || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
     {
@@ -316,8 +318,9 @@ pub fn ui_catalog_view(
             crate::core::StreamViewport {
                 scroll_y: actual_scroll_y,
                 viewport_y: actual_vp.min.y,
-                viewport_width: effective_vp_w,
+                viewport_width: actual_vp.width(),
                 viewport_height: actual_vp.height(),
+                grid_inner_width: rendered_avail_w,
                 content_height: actual_content_h,
                 suppress_focus_clamp: scroll_plan.has_programmatic_target,
                 clamped_focused_idx: None,

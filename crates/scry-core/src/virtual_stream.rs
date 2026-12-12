@@ -1421,6 +1421,7 @@ pub struct VirtualStream<SubKey = ()> {
     pub viewport_y: f32,
     pub viewport_width: f32,
     pub viewport_height: f32,
+    pub grid_inner_width: Option<f32>,
     pub content_height: f32,
     pub suppress_next_scroll_focus_clamp: bool,
     pub pending_scroll_realign: Option<StreamScrollTarget<SubKey>>,
@@ -1445,6 +1446,7 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
             && self.viewport_y == other.viewport_y
             && self.viewport_width == other.viewport_width
             && self.viewport_height == other.viewport_height
+            && self.grid_inner_width == other.grid_inner_width
             && self.content_height == other.content_height
             && self.suppress_next_scroll_focus_clamp == other.suppress_next_scroll_focus_clamp
             && self.pending_scroll_realign == other.pending_scroll_realign
@@ -1476,6 +1478,7 @@ impl<SubKey> VirtualStream<SubKey> {
             viewport_y: 48.0,
             viewport_width: 900.0,
             viewport_height: 700.0,
+            grid_inner_width: None,
             content_height: 1000.0,
             suppress_next_scroll_focus_clamp: false,
             pending_scroll_realign: None,
@@ -1487,6 +1490,24 @@ impl<SubKey> VirtualStream<SubKey> {
             revealed_sensitive_media: HashSet::new(),
             expanded_filter_stubs: BTreeSet::new(),
         }
+    }
+
+    /// Updates outer content viewport dimensions (e.g. on window resize or sidebar resize/toggle)
+    /// and clears any previously measured `grid_inner_width` override so grid column calculations
+    /// immediately reflect the new outer viewport width until the next measured grid pass.
+    pub fn set_viewport_size(&mut self, width: f32, height: f32) {
+        self.viewport_width = width.max(320.0);
+        self.viewport_height = height.max(240.0);
+        self.grid_inner_width = None;
+    }
+
+    /// Returns the usable inner width for a 2D `VirtualGrid`, preferring the toolkit-measured
+    /// `grid_inner_width` (which already accounts for scrollbar reservation) when available and
+    /// falling back to `viewport_width - 2.0 * padding`.
+    pub fn effective_grid_inner_width(&self, padding: f32, min_card_width: f32) -> f32 {
+        self.grid_inner_width
+            .unwrap_or(self.viewport_width - 2.0 * padding)
+            .max(min_card_width)
     }
 
     /// Returns the active attachment index (`0..attachment_count`) at `path`, defaulting to `0`.

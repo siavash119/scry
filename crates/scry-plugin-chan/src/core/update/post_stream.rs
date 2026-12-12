@@ -570,6 +570,7 @@ impl ChanCore {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_tr, changed) = {
                         let state = tabs.entry_or_default(id, is_private);
+                        state.set_grid_inner_width(vp.grid_inner_width);
                         let had_realign = state.pending_scroll_realign().is_some();
                         let info = state.record_scrolled_viewport(
                             vp.scroll_y,

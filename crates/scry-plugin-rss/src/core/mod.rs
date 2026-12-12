@@ -1590,11 +1590,8 @@ impl PluginCore for RssCore {
                 content_height,
                 ..
             } => {
-                let vp_w = content_width.max(320.0);
-                let vp_h = content_height.max(240.0);
                 for (_, tab) in state.tabs.iter_live_mut() {
-                    tab.stream.viewport_width = vp_w;
-                    tab.stream.viewport_height = vp_h;
+                    tab.stream.set_viewport_size(content_width, content_height);
                 }
             }
             PluginEvent::TabActivated {
