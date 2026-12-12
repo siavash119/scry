@@ -29,47 +29,13 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
         return None;
     }
 
-    let is_archived = state.is_archived;
-    let archive_btn = button(
-        text(state.archive_button_label())
-            .size(12)
-            .width(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Center)
-            .wrapping(Wrapping::None),
-    )
-    .width(Length::Fixed(ARCHIVE_BUTTON_WIDTH))
-    .on_press(on_toggle_archive)
-    .padding([4, 8])
-    .style(move |_theme, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(
-                if is_archived {
-                    p.accent
-                } else if hovered {
-                    p.bg_card_hover
-                } else {
-                    p.bg_card
-                }
-                .into(),
-            ),
-            text_color: if is_archived {
-                crate::theme::contrast_text_on_color(&p, p.accent)
-            } else {
-                p.text_secondary
-            },
-            border: iced::Border {
-                color: if is_archived {
-                    p.accent
-                } else {
-                    p.border_color
-                },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        }
-    });
+    let archive_btn = crate::toolbar::toolbar_toggle_button_fixed(
+        state.archive_button_label(),
+        state.is_archived,
+        ARCHIVE_BUTTON_WIDTH,
+        &p,
+        on_toggle_archive,
+    );
 
     let full_state = state.full_media_button_state(has_missing_media);
     let is_complete = matches!(full_state, FullMediaButtonState::Complete);

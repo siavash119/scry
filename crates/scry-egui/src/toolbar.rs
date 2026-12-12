@@ -206,7 +206,7 @@ pub fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui
     let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_primary))
         .wrap_mode(egui::TextWrapMode::Extend)
-        .fill(p.bg_input)
+        .fill(p.bg_card)
         .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add(btn);
@@ -240,7 +240,7 @@ pub fn ui_toolbar_toggle_button_sized(
     let (fill, fg, border) = if active {
         (p.accent, contrast_text_on_color(&p, p.accent), p.accent)
     } else {
-        (p.bg_input, p.text_secondary, p.border_color)
+        (p.bg_card, p.text_secondary, p.border_color)
     };
     let mut btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
         .wrap_mode(egui::TextWrapMode::Extend)

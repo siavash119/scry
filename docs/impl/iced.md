@@ -19,7 +19,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 - **Multi-Column Grids (`VirtualGrid`):** Mount catalogs and galleries through `scry_iced::view_virtual_grid` backed by `scry_core::UniformGridLayout` (never `row(...).wrap()`).
 - **`MeasuredLayoutCache` Locking Discipline:** Never hold a `MeasuredLayoutCache` `RwLock` guard across child widget construction, `view()`, or `layout()`. Snapshot needed dimensions inside a short scoped read lock and drop the guard first.
 - **Rich Text & Click Yielding:** Use `scry_iced::rich_text::build_iced_rich_text_spans` + `link_yielding_click_area` so inner `@mention`/`#hashtag`/URL links yield cleanly ahead of outer card click handlers.
-- **Toolbar Helpers:** Use `Toolbar::new(palette)` with `toolbar_button`, `toolbar_toggle_button`, and `toolbar_refresh_button` (which enforces `TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`).
+- **Toolbar Helpers:** Use `Toolbar::new(palette)` with `toolbar_button`, `toolbar_toggle_button`, `toolbar_toggle_button_fixed` (for Zero-Shift fixed-width toggles), and `toolbar_refresh_button` (which enforces `TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`).
 
 ---
 

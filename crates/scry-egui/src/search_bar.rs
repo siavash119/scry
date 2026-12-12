@@ -90,10 +90,16 @@ pub fn ui_search_bar_for_window(
             },
         );
 
-        if ui.small_button("▲").on_hover_text("Previous match").clicked() {
+        if crate::toolbar::ui_toolbar_button(ui, "▲", &p)
+            .on_hover_text("Previous match")
+            .clicked()
+        {
             do_prev = true;
         }
-        if ui.small_button("▼").on_hover_text("Next match").clicked() {
+        if crate::toolbar::ui_toolbar_button(ui, "▼", &p)
+            .on_hover_text("Next match")
+            .clicked()
+        {
             do_next = true;
         }
 
