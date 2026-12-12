@@ -1066,8 +1066,8 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         rendered_texts(&out_del_open)
     );
     assert!(contains_rendered_substr(&out_del_open, "Image only"));
-    assert!(contains_rendered_substr(&out_del_open, "🖼 File Only"));
-    assert!(contains_rendered_substr(&out_del_open, "🗑 Delete Post"));
+    assert!(contains_rendered_substr(&out_del_open, "File Only"));
+    assert!(contains_rendered_substr(&out_del_open, "Delete Post"));
     assert!(contains_rendered_substr(&out_del_open, "Cancel"));
 
     // ConfirmationSecret input must receive focus automatically
@@ -2329,7 +2329,7 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
     let hdr_detach_pos =
         find_text_center(&out_banners, "↗ Detach").expect("docked header detach button");
     let keep_open_pos =
-        find_text_center(&out_banners, "📌 Keep Open").expect("Row 1 Keep Open button");
+        find_text_center(&out_banners, "Keep Open").expect("Row 1 Keep Open button");
     assert!(
         (hdr_title_pos.y - hdr_detach_pos.y).abs() < 4.0,
         "Docked header title ({:?}) and ↗ Detach ({:?}) must share a single compact header row",
@@ -2639,9 +2639,9 @@ fn test_egui_eight_chan_quick_reply_multiboard_multi_attachments_image_captcha_a
     for _ in 0..2 {
         out = shell.run_headless_frame(&ctx, raw());
     }
-    assert!(contains_rendered_substr(&out, "🌐 Open in Browser"));
-    assert!(contains_rendered_substr(&out, "📥 Import Cookies"));
-    assert!(contains_rendered_substr(&out, "📋 Paste Cookies"));
+    assert!(contains_rendered_substr(&out, "Open in Browser"));
+    assert!(contains_rendered_substr(&out, "Import Cookies"));
+    assert!(contains_rendered_substr(&out, "Paste Cookies"));
 }
 
 

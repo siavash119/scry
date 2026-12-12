@@ -216,9 +216,10 @@ pub fn render_panel_chrome_bar(
     meta: &EguiPanelMeta,
     palette: &AppPalette,
     out_actions: &mut Vec<DockablePanelUiAction>,
-) {
+) -> Vec2 {
     let p = *palette;
     let avail_w = ui.available_width().max(120.0);
+    let mut drag_delta = Vec2::ZERO;
     ui.allocate_ui_with_layout(
         Vec2::new(avail_w, 22.0),
         Layout::right_to_left(Align::Center),
@@ -280,13 +281,13 @@ pub fn render_panel_chrome_bar(
 
             if !panel_id.is_tab_scoped() {
                 let is_pinned = state.pinned_tab_id.is_some();
-                let pin_lbl = if is_pinned { "📌 Pinned" } else { "📌 Pin" };
+                let pin_lbl = if is_pinned { "● Pinned" } else { "○ Pin" };
                 let pin_color = if is_pinned { p.accent } else { p.text_secondary };
                 if ui
                     .add(
                         egui::Button::new(RichText::new(pin_lbl).color(pin_color))
                             .small()
-                            .min_size(Vec2::new(78.0, 0.0)),
+                            .min_size(Vec2::new(70.0, 0.0)),
                     )
                     .on_hover_text("Pin panel to current tab")
                     .clicked()
@@ -303,14 +304,18 @@ pub fn render_panel_chrome_bar(
                     ui.set_max_width(rem_left);
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if !state.is_detached {
-                        ui.label(RichText::new("⠿").size(12.0).color(p.text_muted));
+                        ui.add(
+                            egui::Label::new(RichText::new("⠿").size(12.0).color(p.text_muted))
+                                .selectable(false),
+                        );
                     }
                     if !meta.title.is_empty() {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&meta.title).size(12.5).color(p.text_primary),
                             )
-                            .truncate(),
+                            .truncate()
+                            .selectable(false),
                         );
                     }
                     if let Some(ref badge) = meta.badge_text {
@@ -324,17 +329,29 @@ pub fn render_panel_chrome_bar(
                                     egui::Label::new(
                                         RichText::new(badge).size(11.0).color(p.text_secondary),
                                     )
-                                    .truncate(),
+                                    .truncate()
+                                    .selectable(false),
                                 );
                             });
                     }
                 },
             );
-            if !state.is_detached {
-                left_resp.response.on_hover_cursor(egui::CursorIcon::Grab);
+            let drag_id = ui.scope_id().with(("scry_panel_chrome_drag", panel_id));
+            let drag_resp = ui.interact(left_resp.response.rect, drag_id, egui::Sense::drag());
+            if drag_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if state.is_detached {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                } else {
+                    drag_delta = drag_resp.drag_delta();
+                }
+            } else if drag_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
         },
     );
+    drag_delta
 }
 
 /// Hosts a docked `DockablePanel` inside an `egui::Window` constrained to `constrain_rect`.
@@ -374,11 +391,13 @@ pub fn show_docked_panel_window(
         .unwrap_or(state.min_height)
         .max(state.min_height)
         .min(max_win_h);
+    let current_pos = state.position.unwrap_or(init_pos);
     let mut win = egui::Window::new(meta.title.clone())
         .id(win_id)
         .title_bar(false)
+        .movable(false)
         .constrain_to(constrain_rect)
-        .default_pos(init_pos)
+        .current_pos(current_pos)
         .vscroll(false)
         .collapsible(false)
         .frame(frame);
@@ -398,10 +417,7 @@ pub fn show_docked_panel_window(
         .resizable(true)
     };
 
-    if state.position.is_none() {
-        win = win.current_pos(init_pos);
-    }
-
+    let mut header_drag_delta = Vec2::ZERO;
     let inner = win.show(ctx, |ui| {
         ui.set_style(style);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -419,7 +435,8 @@ pub fn show_docked_panel_window(
             })
             .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
-                render_panel_chrome_bar(ui, panel_id, state, meta, &p, &mut actions);
+                header_drag_delta =
+                    render_panel_chrome_bar(ui, panel_id, state, meta, &p, &mut actions);
             });
         if !state.is_collapsed {
             let hr = hdr_resp.response.rect;
@@ -442,7 +459,15 @@ pub fn show_docked_panel_window(
 
     if let Some(resp) = inner {
         let rect = resp.response.rect;
-        state.position = Some(rect.min);
+        let mut next_pos = rect.min + header_drag_delta;
+        let max_x = (constrain_rect.max.x - rect.width()).max(constrain_rect.min.x);
+        let max_y = (constrain_rect.max.y - rect.height()).max(constrain_rect.min.y);
+        next_pos.x = next_pos.x.clamp(constrain_rect.min.x, max_x);
+        next_pos.y = next_pos.y.clamp(constrain_rect.min.y, max_y);
+        state.position = Some(next_pos);
+        if header_drag_delta != Vec2::ZERO {
+            ctx.request_repaint();
+        }
         if !state.is_collapsed {
             state.width = rect.width().max(state.min_width);
             state.height = rect.height().max(state.min_height);

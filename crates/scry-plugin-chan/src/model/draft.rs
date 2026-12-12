@@ -241,19 +241,19 @@ impl QuickReplyErrorBanner {
                 )),
                 actions: vec![
                     QuickReplyRecoveryAction::OpenInBrowser {
-                        label: "🌐 Open in Browser".to_string(),
+                        label: "Open in Browser".to_string(),
                         url: open_url.clone(),
                     },
                     QuickReplyRecoveryAction::ImportBrowserCookies {
-                        label: "📥 Import Cookies".to_string(),
+                        label: "Import Cookies".to_string(),
                         domain: domain.clone(),
                     },
                     QuickReplyRecoveryAction::PasteClipboardCookies {
-                        label: "📋 Paste Cookies".to_string(),
+                        label: "Paste Cookies".to_string(),
                         domain: domain.clone(),
                     },
                     QuickReplyRecoveryAction::OpenAuthSettings {
-                        label: "🔐 Auth Settings".to_string(),
+                        label: "Auth Settings".to_string(),
                     },
                 ],
                 kind,
@@ -1357,17 +1357,17 @@ impl PostDraft {
 
         let cooldown_rem = self.captcha_reload_cooldown_remaining(now);
         let captcha_load_button_label = if self.is_loading_captcha {
-            "🔄 Loading CAPTCHA...".to_string()
+            "Loading CAPTCHA...".to_string()
         } else if self.has_any_captcha_loaded() {
             if cooldown_rem > 0 {
-                format!("🔄 Reload ({cooldown_rem}s)")
+                format!("Reload ({cooldown_rem}s)")
             } else {
-                "🔄 Reload".to_string()
+                "Reload".to_string()
             }
         } else if self.block_bypass_state.is_some() {
-            "🔐 Load Bypass CAPTCHA".to_string()
+            "Load Bypass CAPTCHA".to_string()
         } else {
-            "🔐 Load CAPTCHA".to_string()
+            "Load CAPTCHA".to_string()
         };
 
         let captcha_ttl_badge = self.captcha_ttl_remaining(now).map(|ttl| {
