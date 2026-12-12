@@ -185,6 +185,28 @@ pub fn toolbar_toggle_button<'a, Message: 'a + Clone>(
         .boxed()
 }
 
+/// Fixed-width toolbar toggle button (`Length::Fixed(width_px)` applied directly to the button with
+/// centered text) for Zero-Shift Control Sizing on label-swapping toggles such as Reddit's
+/// `"≡ Flat"` ↔ `"↳ Threaded"` (`92px`).
+pub fn toolbar_toggle_button_fixed<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    is_active: bool,
+    width_px: f32,
+    palette: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let content = container(text(label.into()).size(12).wrapping(Wrapping::None))
+        .width(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Center);
+    button(content)
+        .width(Length::Fixed(width_px))
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_toggle_button_style(&p, is_active, status))
+        .on_press(on_press)
+        .boxed()
+}
+
 /// Standard toolbar refresh button with fixed width (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH`)
 /// and non-reentrant behavior while refreshing.
 pub fn toolbar_refresh_button<'a, Message: 'a + Clone>(

@@ -35,36 +35,15 @@ pub fn ui_archive_toolbar_controls(
 
     let mut action = None;
 
-    let archive_fill = if state.is_archived {
-        p.accent
-    } else {
-        p.bg_card
-    };
-    let archive_fg = if state.is_archived {
-        crate::theme::contrast_text_on_color(p, p.accent)
-    } else {
-        p.text_secondary
-    };
-    let archive_stroke = Stroke::new(
-        1.0,
-        if state.is_archived {
-            p.accent
-        } else {
-            p.border_color
-        },
-    );
-    let archive_btn = egui::Button::new(
-        RichText::new(state.archive_button_label())
-            .size(12.0)
-            .color(archive_fg),
+    if crate::toolbar::ui_toolbar_toggle_button_sized(
+        ui,
+        state.archive_button_label(),
+        state.is_archived,
+        ARCHIVE_BUTTON_WIDTH,
+        p,
     )
-    .min_size(egui::vec2(ARCHIVE_BUTTON_WIDTH, 0.0))
-    .fill(archive_fill)
-    .stroke(archive_stroke)
-    .corner_radius(CornerRadius::same(4));
-    let archive_resp = ui.add(archive_btn);
-    crate::toolbar::record_toolbar_item_width(ui, archive_resp.rect.width());
-    if archive_resp.clicked() {
+    .clicked()
+    {
         action = Some(ArchiveToolbarAction::ToggleArchive);
     }
 

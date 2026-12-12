@@ -88,28 +88,12 @@ impl SearchBar {
         let prev_btn = button(text("▲").size(11))
             .on_press(SearchBarMessage::Prev)
             .padding([3, 8])
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: Some(p.bg_input.into()),
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 3.0.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_theme, status| crate::toolbar::toolbar_button_style(&p, status));
 
         let next_btn = button(text("▼").size(11))
             .on_press(SearchBarMessage::Next)
             .padding([3, 8])
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: Some(p.bg_input.into()),
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 3.0.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_theme, status| crate::toolbar::toolbar_button_style(&p, status));
 
         let highlight_label = if highlight_enabled {
             "Highlight [ON]"
