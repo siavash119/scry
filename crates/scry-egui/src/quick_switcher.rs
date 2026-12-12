@@ -9,7 +9,7 @@ use scry_runtime::{QuickSwitcherAction, QuickSwitcherState};
 
 use crate::theme::AppPalette;
 
-const MODAL_MAX_WIDTH: f32 = 560.0;
+const MODAL_MAX_WIDTH: f32 = 640.0;
 const MODAL_TOP_OFFSET: f32 = 64.0;
 const LIST_MAX_HEIGHT: f32 = 380.0;
 const ROW_HEIGHT: f32 = 42.0;
@@ -53,7 +53,7 @@ pub fn show_quick_switcher(
     let modal_width = (viewport_rect.width() - 32.0).clamp(240.0, MODAL_MAX_WIDTH);
     let card_frame = Frame::NONE
         .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0, palette.border_color))
+        .stroke(Stroke::new(1.5, palette.accent))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12));
 

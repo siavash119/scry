@@ -406,18 +406,54 @@ impl BrowserShell {
             egui::Panel::bottom(egui::Id::unique(("scry_screenshot_toast", wid)))
                 .frame(toast_frame)
                 .show(ui, |toast_ui| {
-                    toast_ui.horizontal(|row_ui| {
-                        row_ui.label(
-                            egui::RichText::new(format!("{dot} {shot_msg}"))
-                                .size(12.0)
-                                .color(fg),
-                        );
-                        row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r_ui| {
-                            if r_ui.small_button("✕").clicked() {
+                    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(toast_ui);
+                    toast_ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |row_ui| {
+                            let prev_widgets = row_ui.visuals().widgets.clone();
+                            {
+                                let w = &mut row_ui.visuals_mut().widgets;
+                                w.inactive.weak_bg_fill = content_p.bg_surface;
+                                w.inactive.bg_fill = content_p.bg_surface;
+                                w.inactive.bg_stroke =
+                                    Stroke::new(1.0, content_p.border_subtle);
+                                w.inactive.fg_stroke.color = content_p.text_secondary;
+                                w.hovered.weak_bg_fill = content_p.bg_card_hover;
+                                w.hovered.bg_fill = content_p.bg_card_hover;
+                                w.hovered.bg_stroke = Stroke::new(1.0, content_p.border_color);
+                                w.hovered.fg_stroke.color = content_p.text_primary;
+                                w.hovered.expansion = 0.0;
+                                w.active.weak_bg_fill = content_p.bg_card_hover;
+                                w.active.bg_fill = content_p.bg_card_hover;
+                                w.active.bg_stroke = Stroke::new(1.0, content_p.border_color);
+                                w.active.fg_stroke.color = content_p.text_primary;
+                                w.active.expansion = 0.0;
+                            }
+                            let close_clicked = row_ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("✕").size(ctrl_pt))
+                                        .corner_radius(CornerRadius::same(4)),
+                                )
+                                .clicked();
+                            row_ui.visuals_mut().widgets = prev_widgets;
+                            if close_clicked {
                                 dismiss_toast = true;
                             }
-                        });
-                    });
+                            row_ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |l_ui| {
+                                    l_ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("{dot} {shot_msg}"))
+                                                .size(ctrl_pt)
+                                                .color(fg),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        },
+                    );
                 });
             if dismiss_toast {
                 let _ = self.dispatch_shell(ShellAction::DismissTabScreenshotStatus(active_id));

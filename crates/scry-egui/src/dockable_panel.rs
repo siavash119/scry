@@ -170,53 +170,48 @@ fn render_panel_chrome_bar(
         |ui| {
             ui.set_max_width(avail_w);
             ui.spacing_mut().item_spacing.x = 4.0;
+            let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
             if !state.is_detached {
-                let r = ui
-                    .small_button(RichText::new("✕").color(p.text_secondary))
-                    .on_hover_text("Close panel");
+                let r =
+                    crate::toolbar::ui_toolbar_button(ui, "✕", &p).on_hover_text("Close panel");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::Close);
                 }
                 let detach_lbl = if avail_w >= 280.0 { "↗ Detach" } else { "↗" };
-                let r = ui
-                    .small_button(RichText::new(detach_lbl).color(p.text_primary))
+                let r = crate::toolbar::ui_toolbar_button(ui, detach_lbl, &p)
                     .on_hover_text("Detach into standalone window");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleDetach);
                 }
                 let collapse_lbl = if state.is_collapsed { "▢" } else { "—" };
-                let r = ui
-                    .small_button(RichText::new(collapse_lbl).color(p.text_primary))
+                let r = crate::toolbar::ui_toolbar_button(ui, collapse_lbl, &p)
                     .on_hover_text("Collapse / expand panel body");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleCollapse);
                 }
             } else {
-                let r = ui
-                    .small_button(RichText::new("✕").color(p.text_secondary))
-                    .on_hover_text("Close panel");
+                let r =
+                    crate::toolbar::ui_toolbar_button(ui, "✕", &p).on_hover_text("Close panel");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::Close);
                 }
-                let r = ui
-                    .small_button(RichText::new("↙ Dock").color(p.text_primary))
+                let r = crate::toolbar::ui_toolbar_button(ui, "↙ Dock", &p)
                     .on_hover_text("Dock back into browser window");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleDetach);
                 }
-                let aot_color = if state.always_on_top {
-                    p.accent
-                } else {
-                    p.text_secondary
-                };
-                let r = ui
-                    .small_button(RichText::new("⬆ Top").color(aot_color))
-                    .on_hover_text("Always on top");
+                let r = crate::toolbar::ui_toolbar_toggle_button(
+                    ui,
+                    "⬆ Top",
+                    state.always_on_top,
+                    &p,
+                )
+                .on_hover_text("Always on top");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleAlwaysOnTop);
@@ -226,14 +221,10 @@ fn render_panel_chrome_bar(
             if !panel_id.is_tab_scoped() {
                 let is_pinned = state.pinned_tab_id.is_some();
                 let pin_lbl = if is_pinned { "● Pinned" } else { "○ Pin" };
-                let pin_color = if is_pinned { p.accent } else { p.text_secondary };
-                let r = ui
-                    .add(
-                        egui::Button::new(RichText::new(pin_lbl).color(pin_color))
-                            .small()
-                            .min_size(Vec2::new(80.0, 0.0)),
-                    )
-                    .on_hover_text("Pin panel to current tab");
+                let r = crate::toolbar::ui_toolbar_toggle_button_sized(
+                    ui, pin_lbl, is_pinned, 80.0, &p,
+                )
+                .on_hover_text("Pin panel to current tab");
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::TogglePin);
@@ -249,14 +240,18 @@ fn render_panel_chrome_bar(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if !state.is_detached {
                         ui.add(
-                            egui::Label::new(RichText::new("⠿").size(12.0).color(p.text_muted))
-                                .selectable(false),
+                            egui::Label::new(
+                                RichText::new("⠿").size(ctrl_pt).color(p.text_muted),
+                            )
+                            .selectable(false),
                         );
                     }
                     if !meta.title.is_empty() {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&meta.title).size(12.5).color(p.text_primary),
+                                RichText::new(&meta.title)
+                                    .size(ctrl_pt + 0.5)
+                                    .color(p.text_primary),
                             )
                             .truncate()
                             .selectable(false),
@@ -271,7 +266,9 @@ fn render_panel_chrome_bar(
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(badge).size(11.0).color(p.text_secondary),
+                                        RichText::new(badge)
+                                            .size(small_pt)
+                                            .color(p.text_secondary),
                                     )
                                     .truncate()
                                     .selectable(false),

@@ -91,132 +91,77 @@ pub fn show_media_lightbox(
                 ui.set_max_size(vec2(inner_w, inner_h));
 
                 // Top bar: lay out fixed right-side controls first so long titles never clip them.
+                let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+                let status_opt = state
+                    .status
+                    .as_ref()
+                    .filter(|s| !s.text.trim().is_empty());
                 ui.allocate_ui_with_layout(
                     vec2(inner_w, TOP_BAR_HEIGHT),
                     Layout::right_to_left(Align::Center),
                     |bar_ui| {
                         bar_ui.spacing_mut().item_spacing.x = 6.0;
 
-                        if bar_ui
-                            .add(Button::new(
-                                RichText::new("✕").size(13.0).color(palette.text_primary),
-                            ))
+                        if crate::toolbar::ui_toolbar_button(bar_ui, "✕", palette)
                             .on_hover_text("Close")
                             .clicked()
                         {
                             action = Some(MediaLightboxAction::Close);
                         }
 
-                        if bar_ui
-                            .add_enabled(
-                                current_item.is_some(),
-                                Button::new(
-                                    RichText::new("💾").size(13.0).color(palette.text_primary),
-                                ),
-                            )
-                            .on_hover_text("Save As")
-                            .clicked()
-                        {
-                            action = Some(MediaLightboxAction::SaveAs);
-                        }
-
-                        if bar_ui
-                            .add_enabled(
-                                current_item.is_some(),
-                                Button::new(
-                                    RichText::new("Save").size(12.0).color(palette.text_primary),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            action = Some(MediaLightboxAction::SaveQuick);
-                        }
-
-                        if !is_video {
-                            if bar_ui
-                                .add_enabled(
-                                    current_item.is_some(),
-                                    Button::new(
-                                        RichText::new("+").size(13.0).color(palette.text_primary),
-                                    ),
-                                )
-                                .on_hover_text("Zoom in")
+                        if current_item.is_some() {
+                            if crate::toolbar::ui_toolbar_button(bar_ui, "💾", palette)
+                                .on_hover_text("Save As")
                                 .clicked()
                             {
-                                action = Some(MediaLightboxAction::ZoomIn);
+                                action = Some(MediaLightboxAction::SaveAs);
                             }
 
-                            let zoom_label = state.zoom.label();
-                            if bar_ui
-                                .add_enabled(
-                                    current_item.is_some(),
-                                    Button::new(
-                                        RichText::new(zoom_label)
-                                            .size(12.0)
-                                            .color(palette.text_primary),
-                                    ),
+                            if crate::toolbar::ui_toolbar_button(bar_ui, "Save", palette).clicked()
+                            {
+                                action = Some(MediaLightboxAction::SaveQuick);
+                            }
+
+                            if !is_video {
+                                if crate::toolbar::ui_toolbar_button(bar_ui, "+", palette)
+                                    .on_hover_text("Zoom in")
+                                    .clicked()
+                                {
+                                    action = Some(MediaLightboxAction::ZoomIn);
+                                }
+
+                                let zoom_label = state.zoom.label();
+                                if crate::toolbar::ui_toolbar_toggle_button_sized(
+                                    bar_ui,
+                                    &zoom_label,
+                                    false,
+                                    56.0,
+                                    palette,
                                 )
                                 .on_hover_text("Toggle Fit / 1:1")
                                 .clicked()
-                            {
-                                action = Some(MediaLightboxAction::ToggleZoom);
-                            }
+                                {
+                                    action = Some(MediaLightboxAction::ToggleZoom);
+                                }
 
-                            if bar_ui
-                                .add_enabled(
-                                    current_item.is_some(),
-                                    Button::new(
-                                        RichText::new("-").size(13.0).color(palette.text_primary),
-                                    ),
-                                )
-                                .on_hover_text("Zoom out")
-                                .clicked()
-                            {
-                                action = Some(MediaLightboxAction::ZoomOut);
+                                if crate::toolbar::ui_toolbar_button(bar_ui, "-", palette)
+                                    .on_hover_text("Zoom out")
+                                    .clicked()
+                                {
+                                    action = Some(MediaLightboxAction::ZoomOut);
+                                }
                             }
                         }
 
-                        if bar_ui
-                            .add_enabled(
-                                has_multiple,
-                                Button::new(
-                                    RichText::new("Next").size(12.0).color(palette.text_primary),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            action = Some(MediaLightboxAction::Next);
-                        }
-
-                        if bar_ui
-                            .add_enabled(
-                                has_multiple,
-                                Button::new(
-                                    RichText::new("Prev").size(12.0).color(palette.text_primary),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            action = Some(MediaLightboxAction::Prev);
-                        }
-
-                        if let Some(status) = state.status.as_ref().filter(|s| !s.text.trim().is_empty()) {
-                            let fg = status_pill_color(status.tone, palette);
-                            let [r, g, b, _] = fg.to_srgba_unmultiplied();
-                            let bg = Color32::from_rgba_unmultiplied(r, g, b, 34);
-                            Frame::NONE
-                                .fill(bg)
-                                .stroke(Stroke::new(1.0, fg))
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(Margin::symmetric(6, 2))
-                                .show(bar_ui, |pill_ui| {
-                                    pill_ui.add(
-                                        Label::new(
-                                            RichText::new(&status.text).size(11.5).color(fg),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
+                        if has_multiple {
+                            if crate::toolbar::ui_toolbar_button(bar_ui, "Next", palette).clicked()
+                            {
+                                action = Some(MediaLightboxAction::Next);
+                            }
+                            if crate::toolbar::ui_toolbar_button(bar_ui, "Prev", palette).clicked()
+                            {
+                                action = Some(MediaLightboxAction::Prev);
+                            }
                         }
 
                         // Remaining space on the left: counter pill, title, and subtitle.
@@ -271,8 +216,13 @@ pub fn show_media_lightbox(
                 ui.separator();
                 ui.add_space(6.0);
 
-                // Main media stage.
-                let stage_size = ui.available_size().max(vec2(1.0, 1.0));
+                // Main media stage (reserving room for optional bottom status bar).
+                let status_reserve = if status_opt.is_some() { 32.0 } else { 0.0 };
+                let avail_stage = ui.available_size();
+                let stage_size = vec2(
+                    avail_stage.x.max(1.0),
+                    (avail_stage.y - status_reserve).max(1.0),
+                );
                 let Some(item) = current_item else {
                     ui.allocate_ui_with_layout(
                         stage_size,
@@ -280,11 +230,27 @@ pub fn show_media_lightbox(
                         |stage_ui| {
                             stage_ui.label(
                                 RichText::new("No media available.")
-                                    .size(13.0)
+                                    .size(ctrl_pt + 1.0)
                                     .color(palette.text_muted),
                             );
                         },
                     );
+                    if let Some(status) = status_opt {
+                        ui.add_space(6.0);
+                        let fg = status_pill_color(status.tone, palette);
+                        Frame::NONE
+                            .fill(palette.bg_card)
+                            .stroke(Stroke::new(1.0, palette.border_subtle))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |s_ui| {
+                                s_ui.set_min_width(s_ui.available_width());
+                                s_ui.add(
+                                    Label::new(RichText::new(&status.text).size(small_pt).color(fg))
+                                        .truncate(),
+                                );
+                            });
+                    }
                     return;
                 };
 
@@ -330,6 +296,22 @@ pub fn show_media_lightbox(
                         }
                         show_image_stage(ui, stage_size, state, item, media, palette);
                     }
+                }
+                if let Some(status) = status_opt {
+                    ui.add_space(6.0);
+                    let fg = status_pill_color(status.tone, palette);
+                    Frame::NONE
+                        .fill(palette.bg_card)
+                        .stroke(Stroke::new(1.0, palette.border_subtle))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |s_ui| {
+                            s_ui.set_min_width(s_ui.available_width());
+                            s_ui.add(
+                                Label::new(RichText::new(&status.text).size(small_pt).color(fg))
+                                    .truncate(),
+                            );
+                        });
                 }
             });
         });

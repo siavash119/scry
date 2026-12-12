@@ -1455,12 +1455,7 @@ pub fn render_unified_feed_screenshot_cards(
 }
 
 fn mode_button(ui: &mut egui::Ui, label: &str, active: bool, p: &AppPalette) -> bool {
-    let txt = if active {
-        RichText::new(label).size(12.0).color(p.accent).strong()
-    } else {
-        RichText::new(label).size(12.0).color(p.text_secondary)
-    };
-    ui.small_button(txt).clicked()
+    crate::toolbar::ui_toolbar_toggle_button(ui, label, active, p).clicked()
 }
 
 fn open_new_child_tab_in_container(
@@ -1498,6 +1493,30 @@ fn render_folder_overview(
     let mut close_child: Option<TabId> = None;
     let mut add_child = false;
 
+    let count_pill = format!("{} items", child_rows.len());
+    let mut toolbar_state = &mut add_child;
+    crate::toolbar::ui_responsive_toolbar(
+        ui,
+        ("scry_folder_overview_toolbar", container_id),
+        p,
+        &mut toolbar_state,
+        |ui, _| {
+            let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+            ui.label(
+                RichText::new(format!("📁 {folder_title}"))
+                    .size(body_pt + 2.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            let _ = crate::toolbar::ui_toolbar_pill(ui, &count_pill, p);
+        },
+        |ui, add_flag| {
+            if crate::toolbar::ui_toolbar_button(ui, "+ New Child Tab", p).clicked() {
+                **add_flag = true;
+            }
+        },
+    );
+
     let saved_scroll = shell.core.folder_overview_scroll(container_id);
     let fo_state = shell.folder_ui.entry_or_default(container_id, is_private);
     fo_state.scroll_y = saved_scroll;
@@ -1515,25 +1534,6 @@ fn render_folder_overview(
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
                     let (body_pt, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("📁 {folder_title}"))
-                                .size(body_pt + 5.0)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        ui.label(
-                            RichText::new(format!("({} items)", child_rows.len()))
-                                .size(ctrl_pt)
-                                .color(p.text_muted),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("+ New Child Tab").clicked() {
-                                add_child = true;
-                            }
-                        });
-                    });
-                    ui.add_space(10.0);
 
                     if child_rows.is_empty() {
                         ui.label(
@@ -1570,13 +1570,68 @@ fn render_folder_overview(
                                                 RichText::new(uri).size(small_pt).color(p.text_muted),
                                             );
                                         }
+                                        if let Some(ref badge) = row_model.badge {
+                                            let badge_bg = match badge.kind {
+                                                scry_runtime::SidebarBadgeKind::Unread => {
+                                                    p.accent_green
+                                                }
+                                                scry_runtime::SidebarBadgeKind::Highlight => {
+                                                    p.accent_orange
+                                                }
+                                                scry_runtime::SidebarBadgeKind::Alert => p.danger,
+                                            };
+                                            let badge_fg =
+                                                crate::theme::contrast_text_on_color(p, badge_bg);
+                                            let _ = crate::universal_card::universal_card_colored_pill(
+                                                ui,
+                                                &badge.label,
+                                                small_pt,
+                                                egui::vec2(6.0, 2.0),
+                                                8,
+                                                badge_bg,
+                                                Stroke::NONE,
+                                                badge_fg,
+                                            );
+                                        }
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if ui.small_button("✕").clicked() {
+                                                let prev_widgets = ui.visuals().widgets.clone();
+                                                {
+                                                    let w = &mut ui.visuals_mut().widgets;
+                                                    w.inactive.weak_bg_fill = p.bg_card;
+                                                    w.inactive.bg_fill = p.bg_card;
+                                                    w.inactive.bg_stroke =
+                                                        Stroke::new(1.0, p.border_color);
+                                                    w.inactive.fg_stroke.color = p.danger;
+                                                    w.hovered.weak_bg_fill = p.bg_card_hover;
+                                                    w.hovered.bg_fill = p.bg_card_hover;
+                                                    w.hovered.bg_stroke =
+                                                        Stroke::new(1.0, p.danger);
+                                                    w.hovered.fg_stroke.color = p.danger;
+                                                    w.hovered.expansion = 0.0;
+                                                    w.active.weak_bg_fill = p.bg_card_hover;
+                                                    w.active.bg_fill = p.bg_card_hover;
+                                                    w.active.bg_stroke =
+                                                        Stroke::new(1.0, p.danger);
+                                                    w.active.fg_stroke.color = p.danger;
+                                                    w.active.expansion = 0.0;
+                                                }
+                                                let close_clicked = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("✕").size(ctrl_pt),
+                                                        )
+                                                        .corner_radius(CornerRadius::same(4)),
+                                                    )
+                                                    .clicked();
+                                                ui.visuals_mut().widgets = prev_widgets;
+                                                if close_clicked {
                                                     close_child = Some(cid);
                                                 }
-                                                if ui.small_button("Open").clicked() {
+                                                if crate::toolbar::ui_toolbar_button(ui, "Open", p)
+                                                    .clicked()
+                                                {
                                                     focus_child = Some(cid);
                                                 }
                                             },

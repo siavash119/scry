@@ -1475,7 +1475,7 @@ pub fn view_container_overview_from_rows<'a>(
                 let bg = match badge.kind {
                     SidebarBadgeKind::Alert => p.danger,
                     SidebarBadgeKind::Highlight => p.accent_orange,
-                    SidebarBadgeKind::Unread => p.accent,
+                    SidebarBadgeKind::Unread => p.accent_green,
                 };
                 let fg = crate::theme::contrast_text_on_color(&p, bg);
                 let pill = container(text(badge.label.clone()).size(11).color(fg))
