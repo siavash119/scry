@@ -131,10 +131,9 @@ pub fn show_media_lightbox(
                                 }
 
                                 let zoom_label = state.zoom.label();
-                                if crate::toolbar::ui_toolbar_toggle_button_sized(
+                                if crate::toolbar::ui_toolbar_button_sized(
                                     bar_ui,
                                     &zoom_label,
-                                    false,
                                     56.0,
                                     palette,
                                 )
