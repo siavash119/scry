@@ -5979,6 +5979,10 @@ mod tests {
             .map(|vo| vo.commands.clone())
             .unwrap_or_default();
         assert!(
+            vp1_cmds.contains(&egui::ViewportCommand::Visible(false)),
+            "Closing a detached Deferred panel must emit ViewportCommand::Visible(false) so X11/Windows/macOS hide the OS window immediately even when ROOT is occluded; got commands: {vp1_cmds:?}"
+        );
+        assert!(
             vp1_cmds.contains(&egui::ViewportCommand::Close),
             "Closing a detached Deferred panel must emit ViewportCommand::Close on its viewport immediately so it does not linger as an empty window when the main window is in the background; got commands: {vp1_cmds:?}"
         );
@@ -6018,6 +6022,10 @@ mod tests {
             .get(&vp_id)
             .map(|vo| vo.commands.clone())
             .unwrap_or_default();
+        assert!(
+            vp2_cmds.contains(&egui::ViewportCommand::Visible(false)),
+            "Stale deferred frame after panel close must emit ViewportCommand::Visible(false)"
+        );
         assert!(
             vp2_cmds.contains(&egui::ViewportCommand::Close),
             "Stale deferred frame after panel close must emit ViewportCommand::Close"
