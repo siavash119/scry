@@ -666,13 +666,7 @@ fn secondary_button(ui: &mut Ui, label: &str, p: &AppPalette) -> egui::Response 
 }
 
 fn danger_button(ui: &mut Ui, label: &str, p: &AppPalette) -> egui::Response {
-    let fg = contrast_text_on_color(p, p.danger);
-    ui.add(
-        egui::Button::new(RichText::new(label).size(12.0).color(fg))
-            .fill(p.danger)
-            .stroke(Stroke::new(1.0, p.danger))
-            .corner_radius(CornerRadius::same(4)),
-    )
+    crate::settings_view::ui_settings_danger_button(ui, label, p)
 }
 
 fn subtle_danger_button(ui: &mut Ui, label: &str, p: &AppPalette) -> egui::Response {
