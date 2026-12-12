@@ -1156,6 +1156,86 @@ where
             .unwrap_or(self.settings.sidebar_width)
     }
 
+    /// Updates a window's live sidebar width without writing settings to disk (used during drag)
+    /// and notifies plugins of the resulting content viewport width change.
+    pub fn set_sidebar_width_live(&mut self, window_id: RuntimeWindowId, width: f32) -> HostEffects {
+        self.apply_sidebar_width(window_id, width, false)
+    }
+
+    pub(super) fn apply_sidebar_width(
+        &mut self,
+        window_id: RuntimeWindowId,
+        width: f32,
+        persist: bool,
+    ) -> HostEffects {
+        const MIN_SIDEBAR_W: f32 = 140.0;
+        const MAX_SIDEBAR_W: f32 = 700.0;
+        let clamped = width.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W);
+        if self.workspace.contains_window(window_id) {
+            self.sidebar_widths.insert(window_id, clamped);
+            self.settings.set_sidebar_width(clamped, persist);
+            return self.notify_window_content_resized(window_id);
+        }
+        HostEffects::none()
+    }
+
+    pub(super) fn notify_window_content_resized(
+        &mut self,
+        window_id: RuntimeWindowId,
+    ) -> HostEffects {
+        const SIDEBAR_DIVIDER_W: f32 = 5.0;
+        const CHROME_OVERHEAD_H: f32 = 56.0;
+        const MIN_CONTENT_W: f32 = 320.0;
+        const MIN_CONTENT_H: f32 = 240.0;
+        let Some(win) = self.workspace.window(window_id) else {
+            return HostEffects::none();
+        };
+        let geom = win.geometry;
+        let sidebar_w = if geom.sidebar_visible {
+            self.sidebar_width(window_id) + SIDEBAR_DIVIDER_W
+        } else {
+            0.0
+        };
+        let content_width = (geom.width - sidebar_w).max(MIN_CONTENT_W);
+        let content_height = (geom.height - CHROME_OVERHEAD_H).max(MIN_CONTENT_H);
+        self.notify_content_resized(window_id, content_width, content_height)
+    }
+
+    fn notify_content_resized(
+        &mut self,
+        window_id: RuntimeWindowId,
+        content_width: f32,
+        content_height: f32,
+    ) -> HostEffects {
+        let active_tab = self
+            .workspace
+            .window(window_id)
+            .and_then(|w| w.active_tab_id());
+        let ctx = self.make_plugin_update_ctx(Some(window_id));
+        let steps = self.router.as_mut().notify_window_resized_detailed(
+            &self.workspace,
+            active_tab,
+            content_width,
+            content_height,
+            ctx,
+            &mut self.media,
+        );
+        let mut fx = HostEffects::none();
+        for step in steps {
+            if let Some(ev) = step.event {
+                fx.view_events.push(ViewLifecycleStep::PluginEvent {
+                    plugin_id: step.plugin_id.clone(),
+                    ctx: step.ctx,
+                    event: ev,
+                    tab_reset: step.tab_reset,
+                    scroll_intents: step.outcome.scroll_intents.clone(),
+                });
+            }
+            fx.merge(self.apply_plugin_outcome_internal(Some(&step.plugin_id), step.outcome));
+        }
+        fx
+    }
+
     pub fn search_state(&self, tab_id: TabId) -> Option<&TabSearchState> {
         self.search_states.get(&tab_id)
     }
@@ -1862,47 +1942,20 @@ where
                 );
                 let mut fx = self.commit_workspace_effects(ws_fx);
                 self.settings.save_window_size(width, height);
-                let active_tab = self
-                    .workspace
-                    .window(window_id)
-                    .and_then(|w| w.active_tab_id());
-                let ctx = self.make_plugin_update_ctx(Some(window_id));
-                let steps = self.router.as_mut().notify_window_resized_detailed(
-                    &self.workspace,
-                    active_tab,
-                    content_width,
-                    content_height,
-                    ctx,
-                    &mut self.media,
-                );
-                for step in steps {
-                    if let Some(ev) = step.event {
-                        fx.view_events.push(ViewLifecycleStep::PluginEvent {
-                            plugin_id: step.plugin_id.clone(),
-                            ctx: step.ctx,
-                            event: ev,
-                            tab_reset: step.tab_reset,
-                            scroll_intents: step.outcome.scroll_intents.clone(),
-                        });
-                    }
-                    fx.merge(self.apply_plugin_outcome_internal(Some(&step.plugin_id), step.outcome));
-                }
+                fx.merge(self.notify_content_resized(window_id, content_width, content_height));
                 fx
             }
             ShellAction::SetSidebarWidth { window_id, width } => {
-                let clamped = width.clamp(140.0, 700.0);
-                if self.workspace.contains_window(window_id) {
-                    self.sidebar_widths.insert(window_id, clamped);
-                    self.settings.set_sidebar_width(clamped, true);
-                }
-                HostEffects::none()
+                self.apply_sidebar_width(window_id, width, true)
             }
             ShellAction::SetSidebarVisible { window_id, visible } => {
                 if let Some(win) = self.workspace.window(window_id)
                     && win.geometry.sidebar_visible != visible
                 {
                     let ws_fx = self.workspace.toggle_sidebar(window_id);
-                    return self.commit_workspace_effects(ws_fx);
+                    let mut fx = self.commit_workspace_effects(ws_fx);
+                    fx.merge(self.notify_window_content_resized(window_id));
+                    return fx;
                 }
                 HostEffects::none()
             }

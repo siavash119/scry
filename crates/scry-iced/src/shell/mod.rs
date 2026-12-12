@@ -2045,7 +2045,7 @@ impl BrowserShell {
                         return Task::none();
                     }
                     let sidebar_w = if sb_vis {
-                        self.core.settings().sidebar_width
+                        self.core.settings().sidebar_width + 5.0
                     } else {
                         0.0
                     };
@@ -2394,6 +2394,10 @@ impl BrowserShell {
             ShellMessage::SidebarResized(x) => {
                 if self.is_resizing_sidebar {
                     let clamped = x.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+                    if let Some(wid) = self.core.workspace().focused_id() {
+                        let fx = self.core.set_sidebar_width_live(wid, clamped);
+                        return self.apply_host_effects(fx);
+                    }
                     self.core
                         .settings_mut()
                         .set_sidebar_width(clamped, false);
@@ -2402,11 +2406,24 @@ impl BrowserShell {
             }
             ShellMessage::SidebarResizeEnded => {
                 self.is_resizing_sidebar = false;
+                let width = self.core.settings().sidebar_width;
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    return self.dispatch_core(ShellAction::SetSidebarWidth {
+                        window_id: wid,
+                        width,
+                    });
+                }
                 self.save_shell_settings();
                 Task::none()
             }
             ShellMessage::SidebarWidthReset => {
                 self.is_resizing_sidebar = false;
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    return self.dispatch_core(ShellAction::SetSidebarWidth {
+                        window_id: wid,
+                        width: 250.0,
+                    });
+                }
                 self.core.settings_mut().reset_sidebar_width();
                 Task::none()
             }

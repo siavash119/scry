@@ -941,7 +941,10 @@ pub fn ui_sidebar_for_window(
         && (pos.x - sb_rect.max.x).abs() <= 6.0
         && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
     {
-        shell.core.settings_mut().reset_sidebar_width();
+        let _ = shell.dispatch_shell(scry_runtime::ShellAction::SetSidebarWidth {
+            window_id: wid,
+            width: 250.0,
+        });
     }
 
     // Apply deferred mutations cleanly

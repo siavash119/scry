@@ -160,6 +160,7 @@ pub fn ui_catalog_view(
 
     let mut deferred_scroll_issued = false;
     let mut newly_measured: Vec<(u64, f32)> = Vec::new();
+    let mut rendered_avail_w: Option<f32> = None;
     let measured_map = &tab_cache.catalog_measured_heights;
     let pad_i8 = GRID_VIEWPORT_PADDING.round() as i8;
 
@@ -218,6 +219,7 @@ pub fn ui_catalog_view(
             }
 
             let avail_w = ui.available_width().max(CATALOG_CARD_OUTER_WIDTH);
+            rendered_avail_w = Some(avail_w);
             let card_keys: Vec<u64> = threads
                 .iter()
                 .map(|t| t.stream_item_key(board_code))
@@ -301,8 +303,12 @@ pub fn ui_catalog_view(
     let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
     let actual_vp = sa_out.inner_rect;
     let actual_content_h = sa_out.content_size.y;
+    // Match `TabSession::catalog_grid_columns()` (`avail_w = viewport_width - 2 * padding`)
+    // to the exact `avail_w` used by `UniformGridLayout` above (accounting for scrollbar width).
+    let effective_vp_w =
+        rendered_avail_w.map_or(actual_vp.width(), |w| w + 2.0 * GRID_VIEWPORT_PADDING);
     tab_cache.catalog_scroll_y = actual_scroll_y;
-    if (session.viewport_width() - actual_vp.width()).abs() >= 1.0
+    if (session.viewport_width() - effective_vp_w).abs() >= 1.0
         || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
         || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
     {
@@ -310,7 +316,7 @@ pub fn ui_catalog_view(
             crate::core::StreamViewport {
                 scroll_y: actual_scroll_y,
                 viewport_y: actual_vp.min.y,
-                viewport_width: actual_vp.width(),
+                viewport_width: effective_vp_w,
                 viewport_height: actual_vp.height(),
                 content_height: actual_content_h,
                 suppress_focus_clamp: scroll_plan.has_programmatic_target,

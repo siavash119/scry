@@ -10017,6 +10017,130 @@ fn test_chan_egui_stream_jump_list_restores_scroll_y_and_nested_path_on_ctrl_o_c
     );
 }
 
+#[test]
+fn test_sidebar_resize_immediately_updates_catalog_vim_grid_columns_without_scrolling() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_sidebar_resize_vim_grid_cols");
+    let wid = shell.workspace().focused_id().expect("primary window");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+    let threads: Vec<scry_plugin_chan::model::api::catalog::CatalogThread> = (0..24_u64)
+        .map(|i| scry_plugin_chan::model::api::catalog::CatalogThread {
+            no: 200_000 + i,
+            sub: Some(format!("Catalog thread {i}")),
+            com: Some(format!("Body {i}")),
+            replies: Some(i as u32),
+            images: Some(1),
+            time: 1_700_000_000 + i,
+            ..Default::default()
+        })
+        .collect();
+    send_egui_catalog_loaded(
+        &mut shell,
+        tab_id,
+        Ok(vec![scry_plugin_chan::model::api::catalog::CatalogPage {
+            page: 1,
+            threads,
+        }]),
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    // Enable VimGrid mode via the `Alt+Shift+g` shortcut.
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::G,
+                physical_key: Some(egui::Key::G),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+
+    // Establish initial window geometry (1200x900) and narrow sidebar (200px -> ~1000px content -> 4 cols).
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::ResizeWindow {
+        window_id: wid,
+        width: 1200.0,
+        height: 900.0,
+        content_width: 1000.0,
+        content_height: 844.0,
+    });
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::SetSidebarWidth {
+        window_id: wid,
+        width: 200.0,
+    });
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let cols_narrow = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.catalog_grid_columns())
+        .expect("catalog session");
+    assert!(
+        cols_narrow >= 4,
+        "Expected >= 4 columns with narrow sidebar; got {cols_narrow}"
+    );
+
+    // Widen sidebar to 600px -> ~600px content -> 2 columns; do NOT touch scrollbar!
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::SetSidebarWidth {
+        window_id: wid,
+        width: 600.0,
+    });
+    let cols_wide_immediate = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.catalog_grid_columns())
+        .expect("catalog session");
+    assert!(
+        cols_wide_immediate < cols_narrow,
+        "SetSidebarWidth must immediately update catalog_grid_columns without requiring a scroll event: before={cols_narrow} after={cols_wide_immediate}"
+    );
+
+    // Verify pressing `j` (Down in VimGrid) immediately steps by `cols_wide_immediate` (not stale `cols_narrow`).
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::J,
+                physical_key: Some(egui::Key::J),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    let focused_after_j = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.focused_idx())
+        .expect("focused_idx");
+    assert_eq!(
+        focused_after_j, cols_wide_immediate,
+        "VimGrid Down (`j`) after sidebar resize must advance by the new column count ({cols_wide_immediate}), not stale {cols_narrow}"
+    );
+}
+
 
 
 
