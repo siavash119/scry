@@ -1317,8 +1317,11 @@ impl XCore {
         let endpoints = XEndpoints::default();
         let cookie_store = XCookieStore::in_memory();
         let ops_registry = GraphQlOpsRegistry::default();
+        let mut media_concurrency_overrides = HashMap::new();
+        media_concurrency_overrides.insert("twimg".to_string(), 16);
         let rate_limiter = EndpointRateLimiter::new(EndpointRateLimitConfig {
             enforce_rate_limits: settings.enforce_rate_limits,
+            media_concurrency_overrides,
             ..Default::default()
         });
         let client = XClient::new(
@@ -2683,23 +2686,31 @@ impl XCore {
 
             if let Some((bytes, suffix, ext)) = resolved {
                 if persist
-                    && let Some(ref store) = store_opt
+                    && let Some(store) = store_opt
                 {
                     let now = now_unix_secs();
-                    let _ = store.ingest_posts(
-                        std::slice::from_ref(&post),
-                        retention,
-                        post_pinned,
-                        now,
-                    );
-                    if let Ok(disk_path) = store.write_orig_bytes(
-                        post_status_id,
-                        &media_id,
-                        &suffix,
-                        &bytes,
-                        post_pinned,
-                        now,
-                    ) {
+                    let post_for_io = post.clone();
+                    let media_id_for_io = media_id.clone();
+                    let suffix_for_io = suffix.clone();
+                    let bytes_for_io = bytes.clone();
+                    let persisted = tokio::task::spawn_blocking(move || {
+                        let _ = store.ingest_posts(
+                            std::slice::from_ref(&post_for_io),
+                            retention,
+                            post_pinned,
+                            now,
+                        );
+                        store.write_orig_bytes(
+                            post_status_id,
+                            &media_id_for_io,
+                            &suffix_for_io,
+                            &bytes_for_io,
+                            post_pinned,
+                            now,
+                        )
+                    })
+                    .await;
+                    if let Ok(Ok(disk_path)) = persisted {
                         return XMessage::ExternalPlayerMediaReady {
                             tab_id,
                             status_id: post_status_id,

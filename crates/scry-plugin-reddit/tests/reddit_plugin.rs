@@ -2050,6 +2050,224 @@ fn test_reddit_flat_chronological_thread_mode_parent_jumps_and_toggle() {
     assert_eq!(de.thread_view_mode, RedditThreadViewMode::Flat);
 }
 
+#[test]
+fn test_reddit_flat_mode_inline_reply_nesting_c_shift_c_d_h_l() {
+    use scry_core::{
+        PluginTabStore, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_JUMP_TO_NESTED_POST,
+        STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_TOGGLE_POST_NESTING,
+        STREAM_ACTION_TOGGLE_ROOT_NESTING, TabId, TimestampDisplayMode,
+    };
+    use scry_plugin_reddit::{
+        RedditCore, RedditLinkTarget, RedditTabSession, RedditThreadViewMode,
+    };
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ShellWorkspace,
+    };
+
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 89;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    // build_deep_thread_fixture: c1 -> (c1a, c1b), c2 -> (c2a)
+    // Add a grandchild c1a_child under c1a so we can test 2-level inline nesting + Shift+C!
+    let mut tree = build_deep_thread_fixture();
+    if let Some(scry_plugin_reddit::RedditCommentNode::Comment { replies, .. }) =
+        tree.roots.first_mut()
+        && let Some(scry_plugin_reddit::RedditCommentNode::Comment {
+            replies: c1a_replies,
+            ..
+        }) = replies.first_mut()
+    {
+        c1a_replies.push(scry_plugin_reddit::RedditCommentNode::Comment {
+            comment: scry_plugin_reddit::RedditComment {
+                id: "c1ai".to_string(),
+                fullname: "t1_c1ai".to_string(),
+                parent_id: "t1_c1a".to_string(),
+                author: "grandchild_author".to_string(),
+                body: "Grandchild reply to c1a".to_string(),
+                score: 7,
+                created_utc: 1_700_000_060,
+                depth: 2,
+                is_submitter: false,
+                distinguished: None,
+                permalink: "/r/rust/comments/sub99/_/c1ai/".to_string(),
+                stickied: false,
+                author_flair: None,
+                inline_media: Vec::new(),
+            },
+            replies: Vec::new(),
+        });
+    }
+    sess.thread = Some(tree);
+    sess.thread_view_mode = Some(RedditThreadViewMode::Flat);
+
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+    let mut send_key = |core: &mut RedditCore,
+                        tabs: &mut PluginTabStore<RedditTabSession>,
+                        action_id: &str| {
+        let state = PluginStateRef {
+            tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        };
+        core.on_event(
+            ctx,
+            state,
+            PluginEvent::KeybindAction(action_id.to_string()),
+        )
+    };
+
+    // Initially nothing is expanded inline -> project_thread_tree returns None; c1 has clickable
+    // ToggleFlatReplies footer pill.
+    assert!(
+        tabs.get(tab_id)
+            .and_then(|s| s.project_thread_tree(&core.settings, TimestampDisplayMode::Relative))
+            .is_none()
+    );
+    let initial_cards = tabs
+        .get(tab_id)
+        .expect("tab")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let c1_idx = initial_cards
+        .iter()
+        .position(|(k, _)| k == "c:c1")
+        .expect("c1 present");
+    assert!(
+        initial_cards[c1_idx].1.footer_pills.iter().any(|p| {
+            matches!(
+                &p.action,
+                Some(RedditLinkTarget::ToggleFlatReplies(path)) if path == &vec!["c1".to_string()]
+            )
+        }),
+        "flat comment with replies must expose clickable ToggleFlatReplies pill"
+    );
+
+    // Focus c1 and press `c` (TogglePostNesting) -> expands c1's direct replies (c1a, c1b) inline
+    tabs.get_mut(tab_id).expect("tab").stream.focused_idx = c1_idx;
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_TOGGLE_POST_NESTING);
+    let (_, roots) = tabs
+        .get(tab_id)
+        .and_then(|s| s.project_thread_tree(&core.settings, TimestampDisplayMode::Relative))
+        .expect("Flat mode with expanded inline replies must project_thread_tree");
+    let c1_node = roots.iter().find(|n| n.card_key == "c:c1").expect("c1 node");
+    let child_keys: Vec<&str> = c1_node.children.iter().map(|c| c.card_key.as_str()).collect();
+    assert_eq!(child_keys, vec!["flat_inline:c1/c1a", "flat_inline:c1/c1b"]);
+
+    // Press `l` (NestChild) on c1 -> steps focus into first inline child `flat_inline:c1/c1a`
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_NEST_CHILD);
+    let cards_after_l1 = tabs
+        .get(tab_id)
+        .expect("tab")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let focused_key = &cards_after_l1[tabs.get(tab_id).expect("tab").stream.focused_idx].0;
+    assert_eq!(focused_key, "flat_inline:c1/c1a");
+
+    // Press `l` (NestChild) again on `flat_inline:c1/c1a` -> auto-expands c1a's reply (`c1ai`)
+    // inline AND steps focus into `flat_inline:c1/c1a/c1ai`!
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_NEST_CHILD);
+    let cards_after_l2 = tabs
+        .get(tab_id)
+        .expect("tab")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let focused_key = &cards_after_l2[tabs.get(tab_id).expect("tab").stream.focused_idx].0;
+    assert_eq!(focused_key, "flat_inline:c1/c1a/c1ai");
+
+    // Press `h` (NestParent) -> steps focus back to inline parent `flat_inline:c1/c1a`
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_NEST_PARENT);
+    let focused_key = &cards_after_l2[tabs.get(tab_id).expect("tab").stream.focused_idx].0;
+    assert_eq!(focused_key, "flat_inline:c1/c1a");
+
+    // Press `d` (CloseNested) on `flat_inline:c1/c1a/c1ai` -> collapses `c1a`'s inline replies and
+    // returns focus to `flat_inline:c1/c1a`
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_NEST_CHILD);
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_CLOSE_NESTED);
+    let cards_after_d = tabs
+        .get(tab_id)
+        .expect("tab")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let focused_key = &cards_after_d[tabs.get(tab_id).expect("tab").stream.focused_idx].0;
+    assert_eq!(focused_key, "flat_inline:c1/c1a");
+    assert!(
+        !cards_after_d
+            .iter()
+            .any(|(k, _)| k == "flat_inline:c1/c1a/c1ai"),
+        "`d` must collapse the focused nested reply's parent inline expansion"
+    );
+
+    // Press `T` (`JumpToNestedPost`) while focused on `flat_inline:c1/c1a` -> opens `c1a`'s permalink
+    let t_out = send_key(&mut core, &mut tabs, STREAM_ACTION_JUMP_TO_NESTED_POST);
+    assert!(
+        t_out.nav_actions.iter().any(|(_, act)| matches!(
+            act,
+            scry_core::NavAction::OpenNew {
+                route: RedditRoute::Thread {
+                    comment_id: Some(cid),
+                    ..
+                },
+                ..
+            } if cid == "c1a"
+        )),
+        "`T` on an inline-nested flat comment must open that comment's canonical permalink"
+    );
+
+    // Press `Shift+C` (ToggleRootNesting) while focused on `flat_inline:c1/c1a` -> collapses the
+    // root `c1` inline expansion completely and restores focus to `c:c1`!
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_TOGGLE_ROOT_NESTING);
+    let cards_after_shift_c = tabs
+        .get(tab_id)
+        .expect("tab")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let focused_key = &cards_after_shift_c[tabs.get(tab_id).expect("tab").stream.focused_idx].0;
+    assert_eq!(focused_key, "c:c1");
+    assert!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .flat_expanded_replies
+            .is_empty(),
+        "Shift+C from inside an inline child must collapse the root comment's inline replies"
+    );
+    assert!(
+        tabs.get(tab_id)
+            .and_then(|s| s.project_thread_tree(&core.settings, TimestampDisplayMode::Relative))
+            .is_none()
+    );
+
+    // `Hide` filter hiding `c2a` (the only reply to `c2`) must suppress `c2`'s reply pill and
+    // prevent phantom expansion on `c`.
+    core.settings.filter_rules.push(scry_plugin_reddit::RedditFilterRule {
+        pattern: "Child 2a".to_string(),
+        action: scry_plugin_reddit::RedditFilterAction::Hide,
+        enabled: true,
+    });
+    let filtered_cards = tabs
+        .get(tab_id)
+        .expect("tab")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let c2_idx = filtered_cards
+        .iter()
+        .position(|(k, _)| k == "c:c2")
+        .expect("c2 present");
+    assert!(
+        filtered_cards[c2_idx].1.footer_pills.is_empty(),
+        "hidden replies must not produce a phantom reply count pill"
+    );
+    tabs.get_mut(tab_id).expect("tab").stream.focused_idx = c2_idx;
+    let _ = send_key(&mut core, &mut tabs, STREAM_ACTION_TOGGLE_POST_NESTING);
+    assert!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .flat_expanded_replies
+            .is_empty(),
+        "pressing `c` on a comment whose only replies are Hide-filtered must not create a phantom expansion"
+    );
+}
+
 #[cfg(any(feature = "iced", feature = "egui"))]
 fn make_synthetic_listing(count: usize) -> scry_plugin_reddit::model::submission::RedditListingPage {
     use scry_plugin_reddit::model::submission::RedditListingPage;
@@ -2465,8 +2683,8 @@ fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
 #[test]
 fn test_reddit_op_image_expand_and_zoom_keybinds() {
     use scry_core::{
-        MediaExpansionMode, PluginTabStore, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-        STREAM_ACTION_ZOOM_MEDIA, TabId,
+        MediaExpansionMode, PluginTabStore, STREAM_ACTION_ACTIVATE,
+        STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_ZOOM_MEDIA, TabId,
     };
     use scry_runtime::{
         MediaStore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
@@ -2538,7 +2756,7 @@ fn test_reddit_op_image_expand_and_zoom_keybinds() {
             ctx,
             state,
             PluginEvent::KeybindAction(action_id.to_string()),
-        );
+        )
     };
 
     assert_eq!(
@@ -2587,6 +2805,81 @@ fn test_reddit_op_image_expand_and_zoom_keybinds() {
             .stream
             .media_expansion_mode(0, None),
         MediaExpansionMode::Thumbnail
+    );
+
+    // `o` / `Enter` (`STREAM_ACTION_ACTIVATE`) on a thread OP image expands inline instead of
+    // opening the raw `i.redd.it` link in the external web browser.
+    let act_out = dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ACTIVATE);
+    assert!(
+        act_out.nav_actions.is_empty(),
+        "activating an inline-expandable OP image must not launch an external browser URL"
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Fit
+    );
+
+    // `o` / `Enter` again collapses Fit -> Thumbnail
+    let act_out2 = dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ACTIVATE);
+    assert!(act_out2.nav_actions.is_empty());
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Thumbnail
+    );
+
+    // NSFW OP image: first `o` reveals blur (stays Thumbnail), second `o` expands to Fit
+    if let Some(th) = tabs.get_mut(tab_id).and_then(|s| s.thread.as_mut()) {
+        th.submission.over_18 = true;
+    }
+    let nsfw_reveal = dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ACTIVATE);
+    assert!(nsfw_reveal.cross_url_actions.is_empty());
+    assert!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .revealed_sensitive
+            .contains("img1"),
+        "first `o` on NSFW OP image must reveal blur first"
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Thumbnail
+    );
+    let _ = dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ACTIVATE);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Fit
+    );
+
+    // ExternalLink OP: `o` still launches the external URL in the web browser
+    if let Some(th) = tabs.get_mut(tab_id).and_then(|s| s.thread.as_mut()) {
+        th.submission.over_18 = false;
+        th.submission.domain = "example.com".to_string();
+        th.submission.url = "https://example.com/article".to_string();
+        th.submission.media = scry_plugin_reddit::RedditMediaKind::ExternalLink {
+            url: "https://example.com/article".to_string(),
+            domain: "example.com".to_string(),
+            thumb_url: None,
+        };
+    }
+    let ext_out = dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ACTIVATE);
+    assert!(
+        ext_out
+            .cross_url_actions
+            .iter()
+            .any(|req| req.url == "https://example.com/article"),
+        "`o` on an ExternalLink OP must still open the article URL in the external browser"
     );
 }
 

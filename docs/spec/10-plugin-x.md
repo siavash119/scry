@@ -50,6 +50,11 @@ When no `auth_token` is present (or in a `PrivateTab` with `use_account_cookies_
 - `XComposer` (`DockablePanel` key `"x_composer"`) supports new posts, replies (`in_reply_to_tweet_id`), quote-posts (`attachment_url`), and media uploads (chunked `INIT` / `APPEND` / `FINALIZE` / `STATUS` via `upload.x.com/i/media/upload.json`).
 - **Write Circuit Breakers:** If an account-mutating endpoint returns `HTTP 401`, `HTTP 403` (locked/suspended/CSRF), or `HTTP 429`, the client trips a per-action cooldown circuit breaker and surfaces `AuthRecoveryState` rather than retrying writes blindly.
 
+### 2.6 CDN Media Concurrency & Persistence
+- Configures `media_concurrency_overrides["twimg"] = 16` on `EndpointRateLimiter` for multiplexed `pbs.twimg.com` fetches (still bounded and honoring `429`/`503` `Retry-After` backoff).
+- Prioritizes the leading visible window (`VISIBLE_THUMB_PRIORITY_WINDOW = 12` attachments in stream order) at `RequestPriority::Interactive` and yields off-screen `Background` tail tasks once so on-screen posts claim wave-1 permits first.
+- Offloads `XStore` SQLite/disk media persistence (`write_thumb_bytes` / `write_orig_bytes`) to a blocking I/O worker pool so disk writes never stall async network workers.
+
 ---
 
 ## 3. Two-Tier SQLite Schema (`x_store.db`)

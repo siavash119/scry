@@ -121,6 +121,9 @@ pub struct RedditTabSession {
     pub search_matches: Vec<usize>,
     pub search_cursor: Option<usize>,
     pub collapsed_comments: HashSet<String>,
+    /// Comment paths (`[root_id]` or `[root_id, child_id, ...]`) whose direct replies are expanded
+    /// inline underneath the card in Chan-style `RedditThreadViewMode::Flat` mode.
+    pub flat_expanded_replies: HashSet<Vec<String>>,
     pub revealed_sensitive: HashSet<String>,
     pub revealed_stubs: HashSet<String>,
     pub thread_view_mode: Option<RedditThreadViewMode>,
@@ -129,6 +132,14 @@ pub struct RedditTabSession {
     pub stream: VirtualStream<String>,
     pub screenshot_status: Option<String>,
     pub screenshot_in_progress: bool,
+}
+
+struct FlatProjectionCtx<'a> {
+    subreddit: &'a str,
+    author_by_id: &'a HashMap<&'a str, &'a str>,
+    children_by_parent: &'a HashMap<&'a str, Vec<&'a crate::model::comment::RedditComment>>,
+    settings: &'a RedditSettings,
+    timestamp_mode: TimestampDisplayMode,
 }
 
 impl Default for RedditTabSession {
@@ -160,6 +171,7 @@ impl RedditTabSession {
             search_matches: Vec::new(),
             search_cursor: None,
             collapsed_comments: HashSet::new(),
+            flat_expanded_replies: HashSet::new(),
             revealed_sensitive: HashSet::new(),
             revealed_stubs: HashSet::new(),
             thread_view_mode: None,
@@ -274,106 +286,24 @@ impl RedditTabSession {
 
             let q = self.filter_query.trim().to_ascii_lowercase();
             if self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat {
-                let chronological = tree.flatten_chronological();
-                let mut author_by_id: HashMap<&str, &str> =
-                    HashMap::with_capacity(chronological.len());
-                let mut reply_counts: HashMap<&str, usize> = HashMap::new();
-                for c in &chronological {
-                    author_by_id.insert(c.id.as_str(), c.author.as_str());
-                    if let Some(pid) = c.parent_id.strip_prefix("t1_") {
-                        *reply_counts.entry(pid).or_insert(0) += 1;
+                let mut next_idx = 1usize;
+                let flat_nodes = self.project_flat_thread_nodes(
+                    tree,
+                    settings,
+                    timestamp_mode,
+                    &q,
+                    &mut next_idx,
+                );
+                fn flatten_flat_nodes(
+                    nodes: Vec<RedditNestedCardNode>,
+                    out: &mut Vec<(String, RedditCardSpec)>,
+                ) {
+                    for node in nodes {
+                        out.push((node.card_key, node.spec));
+                        flatten_flat_nodes(node.children, out);
                     }
                 }
-                for comment in chronological {
-                    let hidden_by_rule = settings.filter_rules.iter().any(|r| {
-                        r.action == RedditFilterAction::Hide
-                            && r.matches_comment(&comment.author, &comment.body)
-                    });
-                    if hidden_by_rule {
-                        continue;
-                    }
-                    if !q.is_empty()
-                        && !comment.body.to_ascii_lowercase().contains(&q)
-                        && !comment.author.to_ascii_lowercase().contains(&q)
-                    {
-                        continue;
-                    }
-                    let key = format!("c:{}", comment.id);
-                    let idx = out.len();
-                    let stubbed = !self.revealed_stubs.contains(&key)
-                        && settings.filter_rules.iter().any(|r| {
-                            r.action == RedditFilterAction::Stub
-                                && r.matches_comment(&comment.author, &comment.body)
-                        });
-                    if stubbed {
-                        out.push((
-                            key.clone(),
-                            project_stub_card(
-                                &key,
-                                format!("u/{} (filtered comment)", comment.author),
-                                0,
-                                settings,
-                                self.stream.focused_idx == idx,
-                            ),
-                        ));
-                    } else {
-                        let mut spec = project_comment_card(
-                            comment,
-                            false,
-                            0,
-                            settings,
-                            timestamp_mode,
-                            self.stream.focused_idx == idx,
-                            self.stream.is_card_selected(reddit_card_stream_key(&key)),
-                        );
-                        // Chan-style flat card: zero indentation, parent quote jump link, reply count.
-                        spec.nesting_depth = 0;
-                        spec.footer_pills.clear();
-                        if let Some(parent_cid) = comment.parent_id.strip_prefix("t1_") {
-                            let label = match author_by_id.get(parent_cid) {
-                                Some(pa) => format!("↳ >>u/{pa} ({parent_cid})"),
-                                None => format!("↳ >>{parent_cid}"),
-                            };
-                            let mut prefixed = vec![
-                                scry_core::RichTextSpan::link(
-                                    label,
-                                    RedditLinkTarget::JumpToComment(parent_cid.to_string()),
-                                ),
-                                scry_core::RichTextSpan::plain("\n"),
-                            ];
-                            prefixed.extend(spec.body_spans);
-                            spec.body_spans = prefixed;
-                        } else {
-                            let mut prefixed = vec![
-                                scry_core::RichTextSpan::link(
-                                    "↳ >>OP".to_string(),
-                                    RedditLinkTarget::JumpToComment(String::new()),
-                                ),
-                                scry_core::RichTextSpan::plain("\n"),
-                            ];
-                            prefixed.extend(spec.body_spans);
-                            spec.body_spans = prefixed;
-                        }
-                        if let Some(&rc) = reply_counts.get(comment.id.as_str())
-                            && rc > 0
-                        {
-                            spec.footer_pills.push(card_spec::RedditFooterPill {
-                                label: format!(
-                                    "💬 {rc} {}",
-                                    if rc == 1 { "reply" } else { "replies" }
-                                ),
-                                tone: card_spec::RedditCardTone::Muted,
-                                action: None,
-                            });
-                        }
-                        if let Some(grid) = spec.media_grid.as_mut() {
-                            grid.subreddit = tree.submission.subreddit.clone();
-                            grid.expansion_mode =
-                                self.stream.media_expansion_mode(idx as u64, None);
-                        }
-                        out.push((key, spec));
-                    }
-                }
+                flatten_flat_nodes(flat_nodes, &mut out);
             } else {
                 let flat = tree.flatten_visible(&self.collapsed_comments);
                 for entry in flat {
@@ -507,9 +437,11 @@ impl RedditTabSession {
         settings: &RedditSettings,
         timestamp_mode: TimestampDisplayMode,
     ) -> Option<(RedditCardSpec, Vec<RedditNestedCardNode>)> {
-        if self.stream.is_selected_only()
-            || self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat
-        {
+        if self.stream.is_selected_only() {
+            return None;
+        }
+        let is_flat = self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat;
+        if is_flat && self.flat_expanded_replies.is_empty() {
             return None;
         }
         let tree = self.thread.as_ref()?;
@@ -528,15 +460,342 @@ impl RedditTabSession {
         );
         let q = self.filter_query.trim().to_ascii_lowercase();
         let mut next_idx = 1usize;
-        let roots = self.project_comment_nodes_recursive(
-            &tree.roots,
-            &tree.submission.subreddit,
+        let roots = if is_flat {
+            self.project_flat_thread_nodes(tree, settings, timestamp_mode, &q, &mut next_idx)
+        } else {
+            self.project_comment_nodes_recursive(
+                &tree.roots,
+                &tree.submission.subreddit,
+                settings,
+                timestamp_mode,
+                &q,
+                &mut next_idx,
+            )
+        };
+        Some((op_card, roots))
+    }
+
+    /// Maximum inline reply nesting depth in Chan-style `RedditThreadViewMode::Flat` mode.
+    pub const MAX_FLAT_INLINE_NESTED_DEPTH: usize = 6;
+
+    /// Builds the canonical card key for a flat-mode comment at `path` (`[id]` -> `"c:<id>"`,
+    /// nested inline `[root, child, ...]` -> `"flat_inline:<root>/<child>/..."`).
+    pub fn flat_card_key_for_path(path: &[String]) -> String {
+        if path.len() == 1 {
+            format!("c:{}", path[0])
+        } else {
+            format!("flat_inline:{}", path.join("/"))
+        }
+    }
+
+    /// Parses a flat-mode comment path from a card key (`"c:<id>"` or `"flat_inline:<p0>/<p1>/..."`).
+    pub fn parse_flat_comment_path(card_key: &str) -> Option<Vec<String>> {
+        if let Some(cid) = card_key.strip_prefix("c:") {
+            if cid.is_empty() {
+                None
+            } else {
+                Some(vec![cid.to_string()])
+            }
+        } else if let Some(rest) = card_key.strip_prefix("flat_inline:") {
+            let parts: Vec<String> = rest
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            (!parts.is_empty()).then_some(parts)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a deterministic order-independent hash of `self.flat_expanded_replies` for
+    /// Iced and egui view-cache invalidation.
+    pub fn flat_expanded_replies_hash(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.flat_expanded_replies.len().hash(&mut h);
+        let xor: u64 = self.flat_expanded_replies.iter().fold(0u64, |acc, path| {
+            let mut ih = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut ih);
+            acc ^ ih.finish()
+        });
+        xor.hash(&mut h);
+        h.finish()
+    }
+
+    fn is_comment_hidden_by_filter(
+        comment: &crate::model::comment::RedditComment,
+        settings: &RedditSettings,
+    ) -> bool {
+        settings.filter_rules.iter().any(|r| {
+            r.action == RedditFilterAction::Hide && r.matches_comment(&comment.author, &comment.body)
+        })
+    }
+
+    fn is_comment_stubbed_by_filter(
+        &self,
+        card_key: &str,
+        comment: &crate::model::comment::RedditComment,
+        settings: &RedditSettings,
+    ) -> bool {
+        !self.revealed_stubs.contains(card_key)
+            && settings.filter_rules.iter().any(|r| {
+                r.action == RedditFilterAction::Stub
+                    && r.matches_comment(&comment.author, &comment.body)
+            })
+    }
+
+    /// Returns `true` if `comment_id` has at least one visible (non-`Hide`-filtered) direct reply
+    /// in the loaded thread.
+    pub fn flat_comment_has_replies(&self, comment_id: &str, settings: &RedditSettings) -> bool {
+        let Some(ref tree) = self.thread else {
+            return false;
+        };
+        let target_parent = format!("t1_{comment_id}");
+        tree.flatten_chronological().into_iter().any(|c| {
+            c.parent_id == target_parent && !Self::is_comment_hidden_by_filter(c, settings)
+        })
+    }
+
+    /// Toggles inline expansion of direct replies at `path` in Flat mode.
+    /// Collapsing `path` also prunes any deeper expanded descendants beneath `path`.
+    /// Returns `true` if `path` is now expanded, `false` if collapsed (or if the comment is
+    /// stubbed or has no visible direct replies).
+    pub fn toggle_flat_replies_at_path(
+        &mut self,
+        path: Vec<String>,
+        settings: &RedditSettings,
+    ) -> bool {
+        if path.is_empty() || path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+            return false;
+        }
+        if self.flat_expanded_replies.remove(&path) {
+            self.flat_expanded_replies
+                .retain(|p| !(p.len() > path.len() && p.starts_with(&path)));
+            return false;
+        }
+        let Some(leaf_id) = path.last() else {
+            return false;
+        };
+        let card_key = Self::flat_card_key_for_path(&path);
+        if let Some(ref tree) = self.thread
+            && let Some(comment) = tree
+                .flatten_chronological()
+                .into_iter()
+                .find(|c| c.id == *leaf_id)
+            && (Self::is_comment_hidden_by_filter(comment, settings)
+                || self.is_comment_stubbed_by_filter(&card_key, comment, settings))
+        {
+            return false;
+        }
+        if !self.flat_comment_has_replies(leaf_id, settings) {
+            return false;
+        }
+        self.flat_expanded_replies.insert(path);
+        true
+    }
+
+    /// Collapses all expanded inline replies in Flat mode if any are open; otherwise expands all
+    /// visible, non-stubbed top-level comments that have visible direct replies.
+    /// Returns `true` if expanded, `false` if collapsed.
+    pub fn toggle_all_flat_replies(&mut self, settings: &RedditSettings) -> bool {
+        if !self.flat_expanded_replies.is_empty() {
+            self.flat_expanded_replies.clear();
+            return false;
+        }
+        let Some(ref tree) = self.thread else {
+            return false;
+        };
+        let visible: Vec<&crate::model::comment::RedditComment> = tree
+            .flatten_chronological()
+            .into_iter()
+            .filter(|c| !Self::is_comment_hidden_by_filter(c, settings))
+            .collect();
+        let mut has_children: HashSet<&str> = HashSet::new();
+        for c in &visible {
+            if let Some(pid) = c.parent_id.strip_prefix("t1_") {
+                has_children.insert(pid);
+            }
+        }
+        let to_expand: Vec<Vec<String>> = visible
+            .iter()
+            .filter(|c| {
+                has_children.contains(c.id.as_str())
+                    && !self.is_comment_stubbed_by_filter(&format!("c:{}", c.id), c, settings)
+            })
+            .map(|c| vec![c.id.clone()])
+            .collect();
+        if to_expand.is_empty() {
+            return false;
+        }
+        for path in to_expand {
+            self.flat_expanded_replies.insert(path);
+        }
+        true
+    }
+
+    fn project_flat_thread_nodes(
+        &self,
+        tree: &RedditCommentTree,
+        settings: &RedditSettings,
+        timestamp_mode: TimestampDisplayMode,
+        q: &str,
+        next_idx: &mut usize,
+    ) -> Vec<RedditNestedCardNode> {
+        let chronological = tree.flatten_chronological();
+        let mut author_by_id: HashMap<&str, &str> = HashMap::with_capacity(chronological.len());
+        let mut children_by_parent: HashMap<&str, Vec<&crate::model::comment::RedditComment>> =
+            HashMap::new();
+        for &c in &chronological {
+            author_by_id.insert(c.id.as_str(), c.author.as_str());
+            if !Self::is_comment_hidden_by_filter(c, settings)
+                && let Some(pid) = c.parent_id.strip_prefix("t1_")
+            {
+                children_by_parent.entry(pid).or_default().push(c);
+            }
+        }
+        let fctx = FlatProjectionCtx {
+            subreddit: &tree.submission.subreddit,
+            author_by_id: &author_by_id,
+            children_by_parent: &children_by_parent,
             settings,
             timestamp_mode,
-            &q,
-            &mut next_idx,
+        };
+
+        let mut out = Vec::new();
+        for comment in chronological {
+            if Self::is_comment_hidden_by_filter(comment, settings) {
+                continue;
+            }
+            if !q.is_empty()
+                && !comment.body.to_ascii_lowercase().contains(q)
+                && !comment.author.to_ascii_lowercase().contains(q)
+            {
+                continue;
+            }
+            let path = vec![comment.id.clone()];
+            out.push(self.build_flat_comment_node(comment, path, &fctx, next_idx));
+        }
+        out
+    }
+
+    fn build_flat_comment_node(
+        &self,
+        comment: &crate::model::comment::RedditComment,
+        path: Vec<String>,
+        fctx: &FlatProjectionCtx<'_>,
+        next_idx: &mut usize,
+    ) -> RedditNestedCardNode {
+        let key = Self::flat_card_key_for_path(&path);
+        let idx = *next_idx;
+        *next_idx += 1;
+        let depth = path.len().saturating_sub(1);
+        if self.is_comment_stubbed_by_filter(&key, comment, fctx.settings) {
+            return RedditNestedCardNode {
+                item_key: idx as u64,
+                card_key: key.clone(),
+                raw_depth: depth as u16,
+                spec: project_stub_card(
+                    &key,
+                    format!("u/{} (filtered comment)", comment.author),
+                    0,
+                    fctx.settings,
+                    self.stream.focused_idx == idx,
+                ),
+                children: Vec::new(),
+            };
+        }
+
+        let mut spec = project_comment_card(
+            comment,
+            false,
+            0,
+            fctx.settings,
+            fctx.timestamp_mode,
+            self.stream.focused_idx == idx,
+            self.stream.is_card_selected(reddit_card_stream_key(&key)),
         );
-        Some((op_card, roots))
+        // Chan-style flat card: zero indentation, parent quote jump link, interactive reply pill.
+        spec.nesting_depth = 0;
+        spec.footer_pills.clear();
+        if let Some(parent_cid) = comment.parent_id.strip_prefix("t1_") {
+            let label = match fctx.author_by_id.get(parent_cid) {
+                Some(pa) => format!("↳ >>u/{pa} ({parent_cid})"),
+                None => format!("↳ >>{parent_cid}"),
+            };
+            let mut prefixed = vec![
+                scry_core::RichTextSpan::link(
+                    label,
+                    RedditLinkTarget::JumpToComment(parent_cid.to_string()),
+                ),
+                scry_core::RichTextSpan::plain("\n"),
+            ];
+            prefixed.extend(spec.body_spans);
+            spec.body_spans = prefixed;
+        } else {
+            let mut prefixed = vec![
+                scry_core::RichTextSpan::link(
+                    "↳ >>OP".to_string(),
+                    RedditLinkTarget::JumpToComment(String::new()),
+                ),
+                scry_core::RichTextSpan::plain("\n"),
+            ];
+            prefixed.extend(spec.body_spans);
+            spec.body_spans = prefixed;
+        }
+
+        let direct_replies = fctx
+            .children_by_parent
+            .get(comment.id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let is_expanded = self.flat_expanded_replies.contains(&path);
+        if !direct_replies.is_empty() {
+            let rc = direct_replies.len();
+            let can_nest = path.len() < Self::MAX_FLAT_INLINE_NESTED_DEPTH;
+            spec.footer_pills.push(card_spec::RedditFooterPill {
+                label: if is_expanded {
+                    format!("▾ {rc} {}", if rc == 1 { "reply" } else { "replies" })
+                } else {
+                    format!("💬 {rc} {}", if rc == 1 { "reply" } else { "replies" })
+                },
+                tone: if is_expanded {
+                    card_spec::RedditCardTone::Accent
+                } else {
+                    card_spec::RedditCardTone::Muted
+                },
+                action: can_nest.then(|| RedditLinkTarget::ToggleFlatReplies(path.clone())),
+            });
+        }
+        if depth > 0 {
+            let parent_path = path[..path.len() - 1].to_vec();
+            spec.footer_pills.push(card_spec::RedditFooterPill {
+                label: "✕ Close".to_string(),
+                tone: card_spec::RedditCardTone::Muted,
+                action: Some(RedditLinkTarget::ToggleFlatReplies(parent_path)),
+            });
+        }
+        if let Some(grid) = spec.media_grid.as_mut() {
+            grid.subreddit = fctx.subreddit.to_string();
+            grid.expansion_mode = self.stream.media_expansion_mode(idx as u64, None);
+        }
+
+        let mut children = Vec::new();
+        if is_expanded && path.len() < Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+            for &child in direct_replies {
+                let mut child_path = path.clone();
+                child_path.push(child.id.clone());
+                children.push(self.build_flat_comment_node(child, child_path, fctx, next_idx));
+            }
+        }
+
+        RedditNestedCardNode {
+            item_key: idx as u64,
+            card_key: key,
+            raw_depth: depth as u16,
+            spec,
+            children,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -925,6 +1184,10 @@ pub enum RedditMessage {
     ToggleCollapseComment {
         tab_id: TabId,
         comment_id: String,
+    },
+    ToggleFlatReplies {
+        tab_id: TabId,
+        path: Vec<String>,
     },
     RevealSensitive {
         tab_id: TabId,
@@ -2076,6 +2339,33 @@ impl PluginCore for RedditCore {
                     });
                 }
             }
+            RedditMessage::ToggleFlatReplies { tab_id, path } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    if sess.stream.is_selected_only() {
+                        return out;
+                    }
+                    let expanded = sess.toggle_flat_replies_at_path(path.clone(), &self.settings);
+                    let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let target_key = RedditTabSession::flat_card_key_for_path(&path);
+                    if let Some(idx) = cards.iter().position(|(k, _)| k == &target_key) {
+                        sess.stream.focused_idx = idx;
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: idx as u64,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: if expanded {
+                                    ScrollAlignMode::ExpandedCard
+                                } else {
+                                    ScrollAlignMode::CollapsedCard
+                                },
+                            },
+                        });
+                    }
+                }
+            }
             RedditMessage::ToggleCollapseComment { tab_id, comment_id } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     let was_collapsed = sess.collapsed_comments.remove(&comment_id);
@@ -2363,6 +2653,13 @@ impl PluginCore for RedditCore {
                         _ctx,
                         state,
                         RedditMessage::ToggleCollapseComment { tab_id, comment_id },
+                    );
+                }
+                RedditLinkTarget::ToggleFlatReplies(path) => {
+                    return self.update(
+                        _ctx,
+                        state,
+                        RedditMessage::ToggleFlatReplies { tab_id, path },
                     );
                 }
                 RedditLinkTarget::LoadMore {
