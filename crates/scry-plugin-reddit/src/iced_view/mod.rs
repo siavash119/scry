@@ -309,7 +309,7 @@ fn build_reddit_universal_card<'a>(
     media_cache: &MediaCache,
     outer_w: f32,
     padding: CardPadding,
-    bg_color: iced::Color,
+    bg_color: Option<iced::Color>,
     semantic_border: Option<(iced::Color, f32)>,
     for_screenshot: bool,
     ctx: &PluginViewContext<'a>,
@@ -335,7 +335,7 @@ fn build_reddit_universal_card<'a>(
         .font_scale(font_scale)
         .focused(spec.is_focused)
         .for_screenshot(for_screenshot)
-        .background_override(Some(bg_color))
+        .background_override(bg_color)
         .semantic_border(semantic_border);
 
     for item in spec.header_items {
@@ -348,13 +348,19 @@ fn build_reddit_universal_card<'a>(
                     &pal,
                 ));
             }
-            RedditHeaderItem::Text { text: txt, tone, .. } => {
-                card = card.push_header_item(
-                    text(txt)
-                        .size(header_pt)
-                        .color(tone_color(tone, &pal))
-                        .boxed(),
-                );
+            RedditHeaderItem::Text {
+                text: txt,
+                tone,
+                bold,
+            } => {
+                let mut t = text(txt).size(header_pt).color(tone_color(tone, &pal));
+                if bold {
+                    t = t.font(iced::Font {
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    });
+                }
+                card = card.push_header_item(t.boxed());
             }
         }
     }
@@ -535,7 +541,7 @@ fn render_reddit_card<'a>(
         media_cache,
         outer_w,
         ROOT_CARD_PADDING,
-        pal.bg_card,
+        None,
         semantic_border,
         for_screenshot,
         ctx,
@@ -635,7 +641,7 @@ fn render_reddit_nested_node<'a>(
         media_cache,
         outer_w,
         padding,
-        bg_color,
+        Some(bg_color),
         semantic_border,
         for_screenshot,
         ctx,
@@ -873,7 +879,12 @@ impl PluginView<RedditCore> for RedditIcedView {
         }
 
         if let Some(ref err) = sess.error_message {
-            list_col = list_col.push(text(err.clone()).size(12).color(p.danger).boxed());
+            list_col = list_col.push(
+                text(err.clone())
+                    .size(scaled_pt(12.0, font_scale))
+                    .color(p.danger)
+                    .boxed(),
+            );
         }
 
         let media_cache = snap.media;
@@ -1006,7 +1017,7 @@ impl PluginView<RedditCore> for RedditIcedView {
             if cards.is_empty() && !sess.loading {
                 list_col = list_col.push(
                     text("No Reddit items loaded yet. Click Refresh to fetch.")
-                        .size(13)
+                        .size(scaled_pt(13.0, font_scale))
                         .color(p.text_muted)
                         .boxed(),
                 );
@@ -1083,7 +1094,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                 "Load more"
             };
             list_col = list_col.push(
-                button(text(lbl).size(12))
+                button(text(lbl).size(scaled_pt(12.0, font_scale)))
                     .padding([8, 16])
                     .style(move |_theme, status| toolbar_button_style(&p, status))
                     .on_press(ViewEvent::Core(RedditMessage::LoadMoreListing(tab_id)))
