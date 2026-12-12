@@ -126,6 +126,7 @@ fn render_egui_rss_entry_card(
     font_scale: f32,
     timestamp_mode: TimestampDisplayMode,
     is_focused: bool,
+    search_highlight_on: bool,
     full_article: bool,
     for_screenshot: bool,
     p: &AppPalette,
@@ -148,11 +149,12 @@ fn render_egui_rss_entry_card(
         p.text_secondary
     };
 
-    let semantic_border = if entry.is_read {
-        Some((p.border_subtle, 1.0))
-    } else {
-        Some((p.border_color, 1.0))
-    };
+    let is_selected = !for_screenshot && !full_article && sess.stream.is_card_selected(entry.key);
+    let is_matched = !for_screenshot
+        && !full_article
+        && search_highlight_on
+        && sess.search_matches.binary_search(&vis_idx).is_ok();
+    let semantic_border = (entry.is_read && !is_selected).then_some((p.border_subtle, 1.0));
 
     let pending_msgs: RefCell<Vec<RssMessage>> = RefCell::new(Vec::new());
     let pending_ref = &pending_msgs;
@@ -165,9 +167,11 @@ fn render_egui_rss_entry_card(
         .semantic_border(semantic_border);
 
     if !for_screenshot {
-        card = card.focused(is_focused && !full_article);
+        card = card
+            .focused(is_focused && !full_article)
+            .matched(is_matched);
         if !full_article {
-            card = card.selectable(sess.stream.is_card_selected(entry.key));
+            card = card.selectable(is_selected);
         }
     }
 
@@ -566,6 +570,7 @@ impl PluginView<RssCore> for RssEguiView {
                                     font_scale,
                                     ctx.timestamp_display_mode,
                                     false,
+                                    false,
                                     true,
                                     false,
                                     &p,
@@ -684,6 +689,8 @@ impl PluginView<RssCore> for RssEguiView {
                         font_scale,
                         ctx.timestamp_display_mode,
                         vis_idx == focused_idx,
+                        ctx.search
+                            .is_some_and(|s| s.highlight_enabled && !s.query.trim().is_empty()),
                         false,
                         false,
                         &p,
@@ -805,6 +812,7 @@ pub fn render_rss_screenshot_job(
                             card_outer_w,
                             scale,
                             TimestampDisplayMode::SystemTime,
+                            false,
                             false,
                             job.full_article,
                             true,
