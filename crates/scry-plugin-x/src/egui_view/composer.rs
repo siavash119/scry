@@ -18,15 +18,7 @@ pub fn is_egui_panel_private(
     target_tab: Option<TabId>,
     snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
 ) -> bool {
-    if let Some(tid) = target_tab.or(snap.active_tab)
-        && snap.is_tab_private(tid)
-    {
-        return true;
-    }
-    snap.workspace
-        .focused_id()
-        .and_then(|wid| snap.workspace.window(wid))
-        .is_some_and(|w| w.tab_tree().is_private_window)
+    crate::core::view_models::is_x_panel_private(target_tab, &snap)
 }
 
 pub fn apply_egui_composer_focus(target: &FocusTarget, ctx: &egui::Context) {
@@ -54,11 +46,11 @@ pub fn composer_panel_meta(
         return None;
     }
     let is_priv = is_egui_panel_private(target_tab, snap);
-    let chip = core.composer_lane(is_priv).draft.target.chip_label();
+    let spec = crate::core::view_models::build_x_composer_view_spec(core, is_priv);
     Some(
-        EguiPanelMeta::new("✍ Compose X Post")
-            .with_badge(chip)
-            .with_min_size(340.0, 240.0),
+        EguiPanelMeta::new(spec.panel_title)
+            .with_badge(spec.chip_label)
+            .with_min_size(spec.min_size.0, spec.min_size.1),
     )
 }
 

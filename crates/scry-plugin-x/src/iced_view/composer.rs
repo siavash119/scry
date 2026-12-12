@@ -71,15 +71,7 @@ pub fn is_iced_panel_private(
     target_tab: Option<TabId>,
     snap: PluginSnapshot<'_, XRoute, XTabSession>,
 ) -> bool {
-    if let Some(tid) = target_tab.or(snap.active_tab)
-        && snap.is_tab_private(tid)
-    {
-        return true;
-    }
-    snap.workspace
-        .focused_id()
-        .and_then(|wid| snap.workspace.window(wid))
-        .is_some_and(|w| w.tab_tree().is_private_window)
+    crate::core::view_models::is_x_panel_private(target_tab, &snap)
 }
 
 pub fn view_composer_panel<'a>(
@@ -99,12 +91,13 @@ pub fn view_composer_panel<'a>(
     let lane = core.composer_lane(is_priv);
     let draft = &lane.draft;
 
-    let chip_label = draft.target.chip_label();
-    let mut panel = DockablePanelContent::new("✍ Compose X Post", iced::widget::Space::new().boxed())
+    let spec = crate::core::view_models::build_x_composer_view_spec(core, is_priv);
+    let chip_label = spec.chip_label;
+    let mut panel = DockablePanelContent::new(spec.panel_title, iced::widget::Space::new().boxed())
         .with_badge(toolbar_pill(chip_label.clone(), &p))
-        .with_min_size(340.0, 240.0);
-    if is_priv {
-        panel = panel.with_badge(toolbar_pill("🕶️ Private RAM", &p));
+        .with_min_size(spec.min_size.0, spec.min_size.1);
+    if let Some(priv_badge) = spec.private_badge {
+        panel = panel.with_badge(toolbar_pill(priv_badge, &p));
     }
 
     let mut col_items: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::new();

@@ -49,7 +49,7 @@ use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
 use crate::model::timeline::{
-    XUserProfile, fallback_common_trend_locations, filter_trend_locations,
+    XUserProfile,
 };
 
 use self::composer::{
@@ -2216,6 +2216,7 @@ fn render_egui_user_profile_header(
     p: &AppPalette,
     emit: &mut dyn FnMut(XMessage),
 ) {
+    let model = crate::core::view_models::build_x_profile_header_model(prof);
     Frame::NONE
         .inner_margin(Margin::symmetric(16, 8))
         .show(ui, |ui| {
@@ -2238,13 +2239,6 @@ fn render_egui_user_profile_header(
                                     .corner_radius(CornerRadius::same(24)),
                             );
                         } else {
-                            let initial = prof
-                                .name
-                                .chars()
-                                .next()
-                                .unwrap_or('@')
-                                .to_uppercase()
-                                .to_string();
                             let (rect, _) =
                                 ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
                             ui.painter().rect(
@@ -2257,7 +2251,7 @@ fn render_egui_user_profile_header(
                             ui.painter().text(
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
-                                initial,
+                                &model.avatar_initial,
                                 egui::FontId::proportional((18.0 * scale).round()),
                                 p.text_primary,
                             );
@@ -2267,34 +2261,21 @@ fn render_egui_user_profile_header(
                             ui.spacing_mut().item_spacing.y = 4.0;
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let name_lbl = if prof.verified {
-                                    format!("{} ✓", prof.name)
-                                } else if prof.protected {
-                                    format!("{} 🔒", prof.name)
-                                } else {
-                                    prof.name.clone()
-                                };
                                 ui.label(
-                                    RichText::new(name_lbl)
+                                    RichText::new(&model.display_name)
                                         .size((16.0 * scale).round())
                                         .strong()
                                         .color(p.text_primary),
                                 );
                                 ui.label(
-                                    RichText::new(format!("@{}", prof.handle))
+                                    RichText::new(&model.handle_label)
                                         .size((13.5 * scale).round())
                                         .color(p.text_secondary),
                                 );
                             });
 
-                            let stats_lbl = format!(
-                                "{} Followers · {} Following · {} Posts",
-                                format_compact_count(prof.followers_count),
-                                format_compact_count(prof.following_count),
-                                format_compact_count(prof.statuses_count),
-                            );
                             ui.label(
-                                RichText::new(stats_lbl)
+                                RichText::new(&model.stats_label)
                                     .size((12.0 * scale).round())
                                     .color(p.text_muted),
                             );
@@ -2315,10 +2296,11 @@ fn render_egui_user_profile_header(
                                 );
                             }
 
-                            if let Some(ref site) = prof.website_url
+                            if let (Some(site), Some(site_lbl)) =
+                                (prof.website_url.as_ref(), model.website_label.as_deref())
                                 && ui
                                     .button(
-                                        RichText::new(format!("🔗 {site}"))
+                                        RichText::new(site_lbl)
                                             .size((11.5 * scale).round())
                                             .color(p.accent),
                                     )
@@ -2344,14 +2326,11 @@ fn render_egui_trend_location_picker(
     p: &AppPalette,
     emit: &mut dyn FnMut(XMessage),
 ) {
-    let fallback_locs = fallback_common_trend_locations();
-    let all_locs = if tab.trend_locations.is_empty() {
-        fallback_locs.as_slice()
-    } else {
-        tab.trend_locations.as_slice()
-    };
-    let filtered = filter_trend_locations(all_locs, &tab.location_filter_query);
-    let summary_txt = format!("{} / {} locations", filtered.len(), all_locs.len());
+    let picker = crate::core::view_models::build_x_trend_location_picker_model(
+        &tab.trend_locations,
+        &tab.location_filter_query,
+        active_woeid,
+    );
 
     Frame::NONE
         .inner_margin(Margin::symmetric(16, 6))
@@ -2382,42 +2361,27 @@ fn render_egui_trend_location_picker(
                                 emit(XMessage::SubmitTrendLocationFilter(tab_id));
                             }
                             ui.label(
-                                RichText::new(summary_txt)
+                                RichText::new(&picker.summary_text)
                                     .size((12.0 * scale).round())
                                     .color(p.text_muted),
                             );
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                            let typed_woeid = tab
-                                .location_filter_query
-                                .trim()
-                                .parse::<u32>()
-                                .ok()
-                                .filter(|&n| n > 0);
-                            let mut saw_typed_woeid = false;
-                            for loc in filtered.into_iter().take(24) {
-                                if typed_woeid == Some(loc.woeid) {
-                                    saw_typed_woeid = true;
-                                }
-                                let is_active = loc.woeid == active_woeid;
-                                if ui
-                                    .selectable_label(is_active, loc.display_label())
-                                    .clicked()
+                            for chip in &picker.chips {
+                                if scry_egui::ui_toolbar_toggle_button(
+                                    ui,
+                                    &chip.label,
+                                    chip.is_active,
+                                    p,
+                                )
+                                .clicked()
                                 {
                                     emit(XMessage::SelectTrendLocation {
                                         tab_id,
-                                        woeid: loc.woeid,
+                                        woeid: chip.woeid,
                                     });
                                 }
-                            }
-                            if let Some(w) = typed_woeid
-                                && !saw_typed_woeid
-                                && ui
-                                    .selectable_label(w == active_woeid, format!("WOEID {w}"))
-                                    .clicked()
-                            {
-                                emit(XMessage::SelectTrendLocation { tab_id, woeid: w });
                             }
                         });
                     });

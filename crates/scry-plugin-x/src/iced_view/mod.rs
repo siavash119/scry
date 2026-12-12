@@ -50,7 +50,7 @@ use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
 use crate::model::timeline::{
-    XUserProfile, fallback_common_trend_locations, filter_trend_locations,
+    XUserProfile,
 };
 
 use self::composer::{
@@ -1868,6 +1868,7 @@ fn render_user_profile_header<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
+    let model = crate::core::view_models::build_x_profile_header_model(prof);
     let avatar_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> =
         if let Some(av_key) = tab.media_thumbs.get(&prof.avatar_media_id()) {
             let handle = media_cache.resolve_handle_ref_nonblocking(av_key);
@@ -1876,15 +1877,8 @@ fn render_user_profile_header<'a>(
                 .height(Length::Fixed(48.0))
                 .boxed()
         } else {
-            let initial = prof
-                .name
-                .chars()
-                .next()
-                .unwrap_or('@')
-                .to_uppercase()
-                .to_string();
             container(
-                text(initial)
+                text(model.avatar_initial)
                     .size((18.0 * scale).round())
                     .color(p.text_primary),
             )
@@ -1904,28 +1898,13 @@ fn render_user_profile_header<'a>(
             .boxed()
         };
 
-    let name_lbl = if prof.verified {
-        format!("{} ✓", prof.name)
-    } else if prof.protected {
-        format!("{} 🔒", prof.name)
-    } else {
-        prof.name.clone()
-    };
-
-    let stats_lbl = format!(
-        "{} Followers · {} Following · {} Posts",
-        format_compact_count(prof.followers_count),
-        format_compact_count(prof.following_count),
-        format_compact_count(prof.statuses_count),
-    );
-
     let mut info_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
         row![
-            text(name_lbl)
+            text(model.display_name)
                 .size((16.0 * scale).round())
                 .color(p.text_primary)
                 .boxed(),
-            text(format!("@{}", prof.handle))
+            text(model.handle_label)
                 .size((13.5 * scale).round())
                 .color(p.text_secondary)
                 .boxed(),
@@ -1934,7 +1913,7 @@ fn render_user_profile_header<'a>(
         .align_y(Alignment::Center)
         .wrap()
         .boxed(),
-        text(stats_lbl)
+        text(model.stats_label)
             .size((12.0 * scale).round())
             .color(p.text_muted)
             .boxed(),
@@ -1950,9 +1929,8 @@ fn render_user_profile_header<'a>(
             false,
         ));
     }
-    if let Some(ref site) = prof.website_url {
+    if let (Some(site), Some(site_lbl)) = (prof.website_url.as_ref(), model.website_label) {
         let site_url = site.clone();
-        let site_lbl = format!("🔗 {site}");
         info_col.push(
             button(text(site_lbl).size((11.5 * scale).round()))
                 .padding([3, 8])
@@ -2020,14 +1998,11 @@ fn render_trend_location_picker<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
-    let fallback_locs = fallback_common_trend_locations();
-    let all_locs = if tab.trend_locations.is_empty() {
-        fallback_locs.as_slice()
-    } else {
-        tab.trend_locations.as_slice()
-    };
-    let filtered = filter_trend_locations(all_locs, &tab.location_filter_query);
-    let summary_txt = format!("{} / {} locations", filtered.len(), all_locs.len());
+    let picker = crate::core::view_models::build_x_trend_location_picker_model(
+        &tab.trend_locations,
+        &tab.location_filter_query,
+        active_woeid,
+    );
 
     let filter_input = text_input("Search country, city, or WOEID…", &tab.location_filter_query)
         .id(Id::from(format!("x_trend_loc_filter_{tab_id}")))
@@ -2040,52 +2015,27 @@ fn render_trend_location_picker<'a>(
         .style(move |_t, status| text_input_style(&p_copy, status))
         .boxed();
 
-    let mut chips: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::new();
-    let typed_woeid = tab
-        .location_filter_query
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|&n| n > 0);
-    let mut saw_typed_woeid = false;
-    for loc in filtered.into_iter().take(24) {
-        if typed_woeid == Some(loc.woeid) {
-            saw_typed_woeid = true;
-        }
-        let is_active = loc.woeid == active_woeid;
-        let lbl = loc.display_label();
-        let target_woeid = loc.woeid;
-        chips.push(
-            button(text(lbl).size((11.5 * scale).round()))
+    let chips: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = picker
+        .chips
+        .into_iter()
+        .map(|chip| {
+            let is_active = chip.is_active;
+            let target_woeid = chip.woeid;
+            button(text(chip.label).size((11.5 * scale).round()))
                 .padding([4, 8])
                 .style(move |_t, status| toolbar_toggle_button_style(&p_copy, is_active, status))
                 .on_press(ViewEvent::Core(XMessage::SelectTrendLocation {
                     tab_id,
                     woeid: target_woeid,
                 }))
-                .boxed(),
-        );
-    }
-    if let Some(w) = typed_woeid
-        && !saw_typed_woeid
-    {
-        let is_active = w == active_woeid;
-        chips.push(
-            button(text(format!("WOEID {w}")).size((11.5 * scale).round()))
-                .padding([4, 8])
-                .style(move |_t, status| toolbar_toggle_button_style(&p_copy, is_active, status))
-                .on_press(ViewEvent::Core(XMessage::SelectTrendLocation {
-                    tab_id,
-                    woeid: w,
-                }))
-                .boxed(),
-        );
-    }
+                .boxed()
+        })
+        .collect();
 
     let panel = column![
         row![
             filter_input,
-            text(summary_txt)
+            text(picker.summary_text)
                 .size((12.0 * scale).round())
                 .color(p.text_muted)
                 .boxed(),
