@@ -16,7 +16,7 @@ use egui::{
 
 use crate::input::focus_and_select_all_text_edit;
 use crate::shell::{BrowserShell, TabDragState};
-use crate::theme::{AppPalette, contrast_text_on_color, contrast_text_on_highlight};
+use crate::theme::{AppPalette, contrast_text_on_color};
 
 pub fn sidebar_url_input_id(wid: RuntimeWindowId) -> Id {
     Id::unique(("scry_sidebar_url_input", wid))
@@ -219,7 +219,7 @@ pub fn ui_sidebar_for_window(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Recently Closed")
+                        RichText::new(hist.header_label)
                             .size(12.0)
                             .strong()
                             .color(p.text_secondary),
@@ -264,7 +264,6 @@ pub fn ui_sidebar_for_window(
                     }
                     for win_entry in &hist.windows {
                         let idx = win_entry.index;
-                        let count = win_entry.tab_count;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             if ui.small_button("✕").clicked() {
@@ -274,7 +273,7 @@ pub fn ui_sidebar_for_window(
                             if ui
                                 .add_sized(
                                     [avail, 20.0],
-                                    egui::Button::new(format!("🪟 Restore Window ({count} tabs)"))
+                                    egui::Button::new(&win_entry.display_label)
                                         .small()
                                         .truncate(),
                                 )
@@ -588,12 +587,14 @@ pub fn ui_sidebar_for_window(
                                 SidebarBadgeKind::Alert => {
                                     (p.danger, contrast_text_on_color(&p, p.danger))
                                 }
-                                SidebarBadgeKind::Highlight => {
-                                    (p.match_highlight, contrast_text_on_highlight(&p))
-                                }
-                                SidebarBadgeKind::Unread => {
-                                    (p.accent, contrast_text_on_color(&p, p.accent))
-                                }
+                                SidebarBadgeKind::Highlight => (
+                                    p.accent_orange,
+                                    contrast_text_on_color(&p, p.accent_orange),
+                                ),
+                                SidebarBadgeKind::Unread => (
+                                    p.accent_green,
+                                    contrast_text_on_color(&p, p.accent_green),
+                                ),
                             };
                             badges_left_x = paint_badge_pill_right(
                                 &painter,
