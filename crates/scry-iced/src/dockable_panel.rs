@@ -716,6 +716,37 @@ fn wrap_panel_body_scroll<'a, M: 'a>(
     .boxed()
 }
 
+fn wrap_draggable_header_bar<'a, M: Clone + 'a>(
+    header_inner: Element<'a, M>,
+    radius: f32,
+    is_dragging: bool,
+    on_start_drag: M,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    let p = *palette;
+    mouse_area(
+        container(header_inner)
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_theme| container::Style {
+                background: Some(p.bg_card.into()),
+                border: Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            }),
+    )
+    .on_press(on_start_drag)
+    .interaction(if is_dragging {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Grab
+    })
+    .boxed()
+}
+
 /// Renders a docked floating panel overlay inside a [`BrowserShell`](crate::BrowserShell) window
 /// with consistent header chrome (`⠿` drag handle, title, badges, optional `📌` Pin toggle,
 /// `—`/`▢` Collapse toggle, `↗ Detach`, `✕` Close) and bottom-right `◢` resize grip.
@@ -735,29 +766,21 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
     effective_state.width = effective_state.width.max(eff_min_w);
     effective_state.height = effective_state.height.max(eff_min_h);
 
-    let drag_handle_area: Element<'a, M> = mouse_area(
-        container(
-            row![
-                text("⠿").size(13).color(p.text_muted),
-                text(content.title)
-                    .size(13)
-                    .width(Length::Fill)
-                    .wrapping(Wrapping::None)
-                    .ellipsis(Ellipsis::End)
-                    .color(p.text_primary),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([2, 4]),
+    let title_area: Element<'a, M> = container(
+        row![
+            text("⠿").size(13).color(p.text_muted),
+            text(content.title)
+                .size(13)
+                .width(Length::Fill)
+                .wrapping(Wrapping::None)
+                .ellipsis(Ellipsis::End)
+                .color(p.text_primary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
-    .on_press(on_action(DockablePanelAction::StartDrag))
-    .interaction(if effective_state.is_dragging() {
-        iced::mouse::Interaction::Grabbing
-    } else {
-        iced::mouse::Interaction::Grab
-    })
+    .width(Length::Fill)
+    .padding([2, 4])
     .boxed();
 
     let mut controls_row = row![].spacing(4).align_y(Alignment::Center);
@@ -802,30 +825,25 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
 
     let header_inner: Element<'a, M> = if effective_state.width < 340.0 {
         column![
-            drag_handle_area,
+            title_area,
             controls_row.wrap().vertical_spacing(4).boxed(),
         ]
         .spacing(4)
         .width(Length::Fill)
         .boxed()
     } else {
-        row![drag_handle_area, controls_row.boxed()]
+        row![title_area, controls_row.boxed()]
             .spacing(4)
             .align_y(Alignment::Center)
             .boxed()
     };
-    let header_bar = container(header_inner)
-    .padding([6, 10])
-    .width(Length::Fill)
-    .style(move |_theme| container::Style {
-        background: Some(p.bg_card.into()),
-        border: Border {
-            color: p.border_color,
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        ..Default::default()
-    });
+    let header_bar = wrap_draggable_header_bar(
+        header_inner,
+        4.0,
+        effective_state.is_dragging(),
+        on_action(DockablePanelAction::StartDrag),
+        &p,
+    );
 
     let card: Element<'a, M> = if effective_state.is_collapsed {
         container(header_bar)
@@ -954,18 +972,13 @@ pub fn view_detached_panel<'a, M: Clone + 'a>(
             .align_y(Alignment::Center)
             .boxed()
     };
-    let header_bar = container(header_inner)
-    .padding([6, 10])
-    .width(Length::Fill)
-    .style(move |_theme| container::Style {
-        background: Some(p.bg_card.into()),
-        border: Border {
-            color: p.border_color,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
-    });
+    let header_bar = wrap_draggable_header_bar(
+        header_inner,
+        0.0,
+        false,
+        on_action(DockablePanelAction::StartDrag),
+        &p,
+    );
 
     let body_scroll = wrap_panel_body_scroll(content.body, content.smooth_wheel_scrolling);
 
