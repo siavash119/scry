@@ -53,7 +53,9 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
             && matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(
-                if hovered {
+                if !full_state.is_enabled() && !is_complete {
+                    p.bg_input
+                } else if hovered {
                     p.bg_card_hover
                 } else {
                     p.bg_card
@@ -72,6 +74,8 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
             border: iced::Border {
                 color: if is_complete || hovered {
                     p.accent
+                } else if !full_state.is_enabled() {
+                    p.border_subtle
                 } else {
                     p.border_color
                 },

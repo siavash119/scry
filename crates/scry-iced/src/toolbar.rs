@@ -82,7 +82,10 @@ pub fn toolbar_button_style(
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
     let p = *palette;
-    let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+    let is_hovered = matches!(
+        status,
+        iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+    );
     iced::widget::button::Style {
         background: if is_hovered {
             Some(p.bg_card_hover.into())
@@ -106,7 +109,10 @@ pub fn toolbar_toggle_button_style(
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
     let p = *palette;
-    let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+    let is_hovered = matches!(
+        status,
+        iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+    );
     if is_active {
         let bg = if is_hovered { p.accent_hover } else { p.accent };
         iced::widget::button::Style {
