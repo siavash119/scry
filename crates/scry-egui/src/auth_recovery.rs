@@ -167,20 +167,53 @@ impl<'a> AuthRecoveryBanner<'a> {
                                 );
                                 for opt in opts {
                                     let selected = active_src == &opt.source;
-                                    let chip = egui::Button::new(
-                                        RichText::new(&opt.label).size(s_chip).color(if selected {
-                                            crate::theme::contrast_text_on_color(&p, p.accent)
+                                    let prev_widgets = ui.visuals().widgets.clone();
+                                    {
+                                        let w = &mut ui.visuals_mut().widgets;
+                                        if selected {
+                                            let fg =
+                                                crate::theme::contrast_text_on_color(&p, p.accent);
+                                            let hov_fg = crate::theme::contrast_text_on_color(
+                                                &p,
+                                                p.accent_hover,
+                                            );
+                                            w.inactive.weak_bg_fill = p.accent;
+                                            w.inactive.bg_fill = p.accent;
+                                            w.inactive.bg_stroke = Stroke::new(1.0, p.accent);
+                                            w.inactive.fg_stroke.color = fg;
+                                            w.hovered.weak_bg_fill = p.accent_hover;
+                                            w.hovered.bg_fill = p.accent_hover;
+                                            w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
+                                            w.hovered.fg_stroke.color = hov_fg;
+                                            w.hovered.expansion = 0.0;
+                                            w.active.weak_bg_fill = p.accent_hover;
+                                            w.active.bg_fill = p.accent_hover;
+                                            w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+                                            w.active.fg_stroke.color = hov_fg;
+                                            w.active.expansion = 0.0;
                                         } else {
-                                            p.text_secondary
-                                        }),
-                                    )
-                                    .fill(if selected { p.accent } else { p.bg_input })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if selected { p.accent } else { p.border_subtle },
-                                    ))
-                                    .corner_radius(CornerRadius::same(4));
-                                    let chip_resp = ui.add(chip);
+                                            w.inactive.weak_bg_fill = p.bg_input;
+                                            w.inactive.bg_fill = p.bg_input;
+                                            w.inactive.bg_stroke =
+                                                Stroke::new(1.0, p.border_subtle);
+                                            w.inactive.fg_stroke.color = p.text_secondary;
+                                            w.hovered.weak_bg_fill = p.bg_card_hover;
+                                            w.hovered.bg_fill = p.bg_card_hover;
+                                            w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+                                            w.hovered.fg_stroke.color = p.text_primary;
+                                            w.hovered.expansion = 0.0;
+                                            w.active.weak_bg_fill = p.bg_card_hover;
+                                            w.active.bg_fill = p.bg_card_hover;
+                                            w.active.bg_stroke = Stroke::new(1.0, p.accent);
+                                            w.active.fg_stroke.color = p.text_primary;
+                                            w.active.expansion = 0.0;
+                                        }
+                                    }
+                                    let chip_resp = ui.add(
+                                        egui::Button::new(RichText::new(&opt.label).size(s_chip))
+                                            .corner_radius(CornerRadius::same(4)),
+                                    );
+                                    ui.visuals_mut().widgets = prev_widgets;
                                     note_inner_response_consumption(ui.ctx(), &chip_resp);
                                     if chip_resp.clicked() {
                                         out.selected_source = Some(opt.source.clone());
@@ -189,15 +222,29 @@ impl<'a> AuthRecoveryBanner<'a> {
                                         ));
                                     }
                                 }
-                                let custom_chip = egui::Button::new(
-                                    RichText::new("Custom Dir…")
-                                        .size(s_chip)
-                                        .color(p.text_secondary),
-                                )
-                                .fill(p.bg_input)
-                                .stroke(Stroke::new(1.0, p.border_subtle))
-                                .corner_radius(CornerRadius::same(4));
-                                let custom_resp = ui.add(custom_chip);
+                                let prev_widgets = ui.visuals().widgets.clone();
+                                {
+                                    let w = &mut ui.visuals_mut().widgets;
+                                    w.inactive.weak_bg_fill = p.bg_input;
+                                    w.inactive.bg_fill = p.bg_input;
+                                    w.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
+                                    w.inactive.fg_stroke.color = p.text_secondary;
+                                    w.hovered.weak_bg_fill = p.bg_card_hover;
+                                    w.hovered.bg_fill = p.bg_card_hover;
+                                    w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+                                    w.hovered.fg_stroke.color = p.text_primary;
+                                    w.hovered.expansion = 0.0;
+                                    w.active.weak_bg_fill = p.bg_card_hover;
+                                    w.active.bg_fill = p.bg_card_hover;
+                                    w.active.bg_stroke = Stroke::new(1.0, p.accent);
+                                    w.active.fg_stroke.color = p.text_primary;
+                                    w.active.expansion = 0.0;
+                                }
+                                let custom_resp = ui.add(
+                                    egui::Button::new(RichText::new("Custom Dir…").size(s_chip))
+                                        .corner_radius(CornerRadius::same(4)),
+                                );
+                                ui.visuals_mut().widgets = prev_widgets;
                                 note_inner_response_consumption(ui.ctx(), &custom_resp);
                                 if custom_resp.clicked() {
                                     out.action = Some(AuthRecoveryAction::BrowseCustomSourceDir);
@@ -207,47 +254,77 @@ impl<'a> AuthRecoveryBanner<'a> {
 
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                            let make_btn = |label: &str, primary: bool| {
-                                egui::Button::new(RichText::new(label).size(s_btn).color(
+                            let add_btn = |ui: &mut Ui, label: &str, primary: bool| {
+                                let prev_widgets = ui.visuals().widgets.clone();
+                                {
+                                    let w = &mut ui.visuals_mut().widgets;
                                     if primary {
-                                        crate::theme::contrast_text_on_color(&p, p.accent)
+                                        let fg = crate::theme::contrast_text_on_color(&p, p.accent);
+                                        let hov_fg = crate::theme::contrast_text_on_color(
+                                            &p,
+                                            p.accent_hover,
+                                        );
+                                        w.inactive.weak_bg_fill = p.accent;
+                                        w.inactive.bg_fill = p.accent;
+                                        w.inactive.bg_stroke = Stroke::new(1.0, p.accent);
+                                        w.inactive.fg_stroke.color = fg;
+                                        w.hovered.weak_bg_fill = p.accent_hover;
+                                        w.hovered.bg_fill = p.accent_hover;
+                                        w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
+                                        w.hovered.fg_stroke.color = hov_fg;
+                                        w.hovered.expansion = 0.0;
+                                        w.active.weak_bg_fill = p.accent_hover;
+                                        w.active.bg_fill = p.accent_hover;
+                                        w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+                                        w.active.fg_stroke.color = hov_fg;
+                                        w.active.expansion = 0.0;
                                     } else {
-                                        p.text_primary
-                                    },
-                                ))
-                                .fill(if primary { p.accent } else { p.bg_input })
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if primary { p.accent } else { p.border_subtle },
-                                ))
-                                .corner_radius(CornerRadius::same(5))
+                                        w.inactive.weak_bg_fill = p.bg_input;
+                                        w.inactive.bg_fill = p.bg_input;
+                                        w.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
+                                        w.inactive.fg_stroke.color = p.text_primary;
+                                        w.hovered.weak_bg_fill = p.bg_card_hover;
+                                        w.hovered.bg_fill = p.bg_card_hover;
+                                        w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+                                        w.hovered.fg_stroke.color = p.text_primary;
+                                        w.hovered.expansion = 0.0;
+                                        w.active.weak_bg_fill = p.bg_card_hover;
+                                        w.active.bg_fill = p.bg_card_hover;
+                                        w.active.bg_stroke = Stroke::new(1.0, p.accent);
+                                        w.active.fg_stroke.color = p.text_primary;
+                                        w.active.expansion = 0.0;
+                                    }
+                                }
+                                let resp = ui.add(
+                                    egui::Button::new(RichText::new(label).size(s_btn))
+                                        .corner_radius(CornerRadius::same(5)),
+                                );
+                                ui.visuals_mut().widgets = prev_widgets;
+                                resp
                             };
 
-                            let open_resp =
-                                ui.add(make_btn(self.state.open_browser_label(), false));
+                            let open_resp = add_btn(ui, self.state.open_browser_label(), false);
                             note_inner_response_consumption(ui.ctx(), &open_resp);
                             if open_resp.clicked() {
                                 out.open_browser_clicked = true;
                                 out.action = Some(AuthRecoveryAction::OpenBrowser);
                             }
 
-                            let import_resp =
-                                ui.add(make_btn(self.state.import_cookies_label(), true));
+                            let import_resp = add_btn(ui, self.state.import_cookies_label(), true);
                             note_inner_response_consumption(ui.ctx(), &import_resp);
                             if import_resp.clicked() {
                                 out.import_cookies_clicked = true;
                                 out.action = Some(AuthRecoveryAction::ImportFromBrowser);
                             }
 
-                            let paste_resp =
-                                ui.add(make_btn(self.state.paste_cookies_label(), true));
+                            let paste_resp = add_btn(ui, self.state.paste_cookies_label(), true);
                             note_inner_response_consumption(ui.ctx(), &paste_resp);
                             if paste_resp.clicked() {
                                 out.paste_cookies_clicked = true;
                                 out.action = Some(AuthRecoveryAction::PasteCookies);
                             }
 
-                            let retry_resp = ui.add(make_btn(self.state.retry_label(), false));
+                            let retry_resp = add_btn(ui, self.state.retry_label(), false);
                             note_inner_response_consumption(ui.ctx(), &retry_resp);
                             if retry_resp.clicked() {
                                 out.retry_clicked = true;
