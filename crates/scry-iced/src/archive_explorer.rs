@@ -409,7 +409,7 @@ fn build_status_banner<'a>(
     .width(Length::Fill)
     .padding([8, 12])
     .style(move |_theme| container::Style {
-        background: Some(p.bg_card_alt.into()),
+        background: Some(p.bg_card.into()),
         border: Border {
             color: p.accent,
             width: 1.0,
@@ -515,8 +515,9 @@ fn build_open_export_buttons<'a>(
     palette: &AppPalette,
 ) -> Vec<Element<'a, ArchiveExplorerAction>> {
     vec![
-        toolbar_button(
+        toolbar_toggle_button(
             "Open",
+            true,
             palette,
             ArchiveExplorerAction::OpenEntry {
                 url: url.to_string(),
