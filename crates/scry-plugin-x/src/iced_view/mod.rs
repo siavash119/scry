@@ -1337,7 +1337,7 @@ fn render_iced_post_card<'a>(
         ));
     }
     if !rcx.for_screenshot
-        && let Some(confirm_bar) = render_iced_inline_confirmations(tab_id, post, tab, p)
+        && let Some(confirm_bar) = render_iced_inline_confirmations(tab_id, post, tab, scale, p)
     {
         card = card.push_extra_child(confirm_bar);
     }
@@ -1758,7 +1758,8 @@ fn render_iced_nested_nodes_with_widths<'a>(
             ));
         }
         if !for_screenshot
-            && let Some(confirm_bar) = render_iced_inline_confirmations(tab_id, post, tab, p)
+            && let Some(confirm_bar) =
+                render_iced_inline_confirmations(tab_id, post, tab, scale, p)
         {
             card = card.push_extra_child(confirm_bar);
         }

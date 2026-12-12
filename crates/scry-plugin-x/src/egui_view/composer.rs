@@ -101,13 +101,14 @@ pub fn ui_composer_panel(
                     );
                 });
         }
-        if spec.can_reset_target && ui.small_button("↺ New Post").clicked() {
+        if spec.can_reset_target
+            && scry_egui::ui_toolbar_button(ui, "↺ New Post", &p).clicked()
+        {
             emit(XMessage::ResetComposerTargetToNew {
                 is_private: is_priv,
             });
         }
-        if ui
-            .selectable_label(draft.long_form, "Long-Form (>280)")
+        if scry_egui::ui_toolbar_toggle_button(ui, "Long-Form (>280)", draft.long_form, &p)
             .clicked()
         {
             emit(XMessage::ComposerToggleLongForm {
@@ -179,12 +180,12 @@ pub fn ui_composer_panel(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if ui.button("Attach Media").clicked() {
+        if scry_egui::ui_toolbar_button(ui, "Attach Media", &p).clicked() {
             emit(XMessage::RequestDraftFilePicker {
                 is_private: is_priv,
             });
         }
-        if ui.button("Paste Media").clicked() {
+        if scry_egui::ui_toolbar_button(ui, "Paste Media", &p).clicked() {
             emit(XMessage::PasteDraftFromClipboard {
                 is_private: is_priv,
             });
@@ -215,7 +216,7 @@ pub fn ui_composer_panel(
                         .size(11.5)
                         .color(p.text_primary),
                     );
-                    if ui.small_button("✕ Remove").clicked() {
+                    if scry_egui::ui_toolbar_button(ui, "✕ Remove", &p).clicked() {
                         emit(XMessage::RemoveDraftAttachment {
                             is_private: is_priv,
                             index: idx,
@@ -272,7 +273,7 @@ pub fn ui_composer_panel(
                 active_tab,
             });
         }
-        if ui.button("Clear").clicked() {
+        if scry_egui::ui_toolbar_button(ui, "Clear", &p).clicked() {
             emit(XMessage::ClearComposerDraft {
                 is_private: is_priv,
             });
@@ -280,6 +281,48 @@ pub fn ui_composer_panel(
     });
 
     Some(meta)
+}
+
+fn egui_compact_action_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    active_color: Option<egui::Color32>,
+    min_width: Option<f32>,
+    scale: f32,
+    p: &AppPalette,
+) -> egui::Response {
+    let fg = active_color.unwrap_or(p.text_secondary);
+    let idle_border = active_color.unwrap_or(p.border_subtle);
+    let hover_border = active_color.unwrap_or(p.border_color);
+    let prev_widgets = ui.visuals().widgets.clone();
+    let prev_pad = ui.spacing().button_padding;
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.bg_input;
+        w.inactive.bg_fill = p.bg_input;
+        w.inactive.bg_stroke = Stroke::new(1.0, idle_border);
+        w.inactive.fg_stroke.color = fg;
+        w.hovered.weak_bg_fill = p.bg_card_hover;
+        w.hovered.bg_fill = p.bg_card_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, hover_border);
+        w.hovered.fg_stroke.color = fg;
+        w.hovered.expansion = 0.0;
+        w.active.weak_bg_fill = p.bg_card_hover;
+        w.active.bg_fill = p.bg_card_hover;
+        w.active.bg_stroke = Stroke::new(1.0, hover_border);
+        w.active.fg_stroke.color = fg;
+        w.active.expansion = 0.0;
+    }
+    ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
+    let mut btn = egui::Button::new(RichText::new(label).size((11.5 * scale).round()))
+        .corner_radius(CornerRadius::same(4));
+    if let Some(mw) = min_width {
+        btn = btn.min_size(egui::vec2(mw, 0.0));
+    }
+    let resp = ui.add(btn);
+    ui.visuals_mut().widgets = prev_widgets;
+    ui.spacing_mut().button_padding = prev_pad;
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -299,10 +342,13 @@ pub fn render_egui_post_footer(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
 
-        let reply_btn = ui.small_button(
-            RichText::new(format!("💬 {}", format_compact_count(post.reply_count)))
-                .size((11.5 * scale).round())
-                .color(p.text_secondary),
+        let reply_btn = egui_compact_action_chip(
+            ui,
+            &format!("💬 {}", format_compact_count(post.reply_count)),
+            None,
+            None,
+            scale,
+            p,
         );
         note_inner_response_consumption(ui.ctx(), &reply_btn);
         if reply_btn.clicked() {
@@ -313,15 +359,13 @@ pub fn render_egui_post_footer(
             });
         }
 
-        let rt_fg = if post.reposted {
-            p.accent_green
-        } else {
-            p.text_secondary
-        };
-        let rt_btn = ui.small_button(
-            RichText::new(format!("🔁 {}", format_compact_count(post.repost_count)))
-                .size((11.5 * scale).round())
-                .color(rt_fg),
+        let rt_btn = egui_compact_action_chip(
+            ui,
+            &format!("🔁 {}", format_compact_count(post.repost_count)),
+            post.reposted.then_some(p.accent_green),
+            None,
+            scale,
+            p,
         );
         note_inner_response_consumption(ui.ctx(), &rt_btn);
         if rt_btn.clicked() {
@@ -331,15 +375,13 @@ pub fn render_egui_post_footer(
             });
         }
 
-        let like_fg = if post.liked {
-            p.danger
-        } else {
-            p.text_secondary
-        };
-        let like_btn = ui.small_button(
-            RichText::new(format!("♥ {}", format_compact_count(post.like_count)))
-                .size((11.5 * scale).round())
-                .color(like_fg),
+        let like_btn = egui_compact_action_chip(
+            ui,
+            &format!("♥ {}", format_compact_count(post.like_count)),
+            post.liked.then_some(p.danger),
+            None,
+            scale,
+            p,
         );
         note_inner_response_consumption(ui.ctx(), &like_btn);
         if like_btn.clicked() {
@@ -349,15 +391,13 @@ pub fn render_egui_post_footer(
             });
         }
 
-        let bm_fg = if post.bookmarked {
-            p.accent
-        } else {
-            p.text_secondary
-        };
-        let bm_btn = ui.small_button(
-            RichText::new(format!("🔖 {}", format_compact_count(post.bookmark_count)))
-                .size((11.5 * scale).round())
-                .color(bm_fg),
+        let bm_btn = egui_compact_action_chip(
+            ui,
+            &format!("🔖 {}", format_compact_count(post.bookmark_count)),
+            post.bookmarked.then_some(p.accent),
+            None,
+            scale,
+            p,
         );
         note_inner_response_consumption(ui.ctx(), &bm_btn);
         if bm_btn.clicked() {
@@ -373,11 +413,8 @@ pub fn render_egui_post_footer(
             } else {
                 "▶ Play"
             };
-            let play_btn = ui.small_button(
-                RichText::new(play_lbl)
-                    .size((11.5 * scale).round())
-                    .color(p.accent),
-            );
+            let play_btn =
+                egui_compact_action_chip(ui, play_lbl, Some(p.accent), None, scale, p);
             note_inner_response_consumption(ui.ctx(), &play_btn);
             if play_btn.clicked() {
                 out_msgs.push(XMessage::OpenPostInPlayer {
@@ -388,12 +425,7 @@ pub fn render_egui_post_footer(
         }
 
         if !post.media.is_empty() {
-            let save_btn = ui
-                .small_button(
-                    RichText::new("💾")
-                        .size((11.5 * scale).round())
-                        .color(p.text_secondary),
-                )
+            let save_btn = egui_compact_action_chip(ui, "💾", None, None, scale, p)
                 .on_hover_text("Save Media As…");
             note_inner_response_consumption(ui.ctx(), &save_btn);
             if save_btn.clicked() {
@@ -407,19 +439,18 @@ pub fn render_egui_post_footer(
         }
 
         if !is_private {
-            let (pin_lbl, pin_fg) = if is_post_pinned {
-                ("💾 Archived", p.accent_green)
+            let pin_lbl = if is_post_pinned {
+                "💾 Archived"
             } else {
-                ("💾 Archive", p.text_secondary)
+                "💾 Archive"
             };
-            let pin_btn = ui.add(
-                egui::Button::new(
-                    RichText::new(pin_lbl)
-                        .size((11.5 * scale).round())
-                        .color(pin_fg),
-                )
-                .small()
-                .min_size(egui::vec2((86.0 * scale).round(), 0.0)),
+            let pin_btn = egui_compact_action_chip(
+                ui,
+                pin_lbl,
+                is_post_pinned.then_some(p.accent_green),
+                Some((86.0 * scale).round()),
+                scale,
+                p,
             );
             note_inner_response_consumption(ui.ctx(), &pin_btn);
             if pin_btn.clicked() {
@@ -430,11 +461,7 @@ pub fn render_egui_post_footer(
             }
         }
 
-        let web_btn = ui.small_button(
-            RichText::new("↗ Web")
-                .size((11.5 * scale).round())
-                .color(p.text_secondary),
-        );
+        let web_btn = egui_compact_action_chip(ui, "↗ Web", None, None, scale, p);
         note_inner_response_consumption(ui.ctx(), &web_btn);
         if web_btn.clicked() {
             out_msgs.push(XMessage::OpenPostInBrowser {
@@ -444,11 +471,8 @@ pub fn render_egui_post_footer(
         }
 
         if is_own {
-            let del_btn = ui.small_button(
-                RichText::new("🗑 Delete")
-                    .size((11.5 * scale).round())
-                    .color(p.danger),
-            );
+            let del_btn =
+                egui_compact_action_chip(ui, "🗑 Delete", Some(p.danger), None, scale, p);
             note_inner_response_consumption(ui.ctx(), &del_btn);
             if del_btn.clicked() {
                 out_msgs.push(XMessage::PromptDeletePost {
@@ -473,6 +497,7 @@ pub fn render_egui_inline_confirmations(
     tab_id: TabId,
     post: &XPost,
     tab: &XTabSession,
+    scale: f32,
     p: &AppPalette,
     out_msgs: &mut Vec<XMessage>,
 ) {
@@ -487,7 +512,7 @@ pub fn render_egui_inline_confirmations(
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
                         RichText::new("Repost or Quote?")
-                            .size(12.0)
+                            .size((12.0 * scale).round())
                             .color(p.text_primary),
                     );
                     let rt_lbl = if post.reposted {
@@ -495,7 +520,14 @@ pub fn render_egui_inline_confirmations(
                     } else {
                         "🔁 Confirm Repost"
                     };
-                    let b1 = ui.small_button(RichText::new(rt_lbl).color(p.accent_green));
+                    let b1 = egui_compact_action_chip(
+                        ui,
+                        rt_lbl,
+                        Some(p.accent_green),
+                        None,
+                        scale,
+                        p,
+                    );
                     note_inner_response_consumption(ui.ctx(), &b1);
                     if b1.clicked() {
                         out_msgs.push(XMessage::ConfirmRepost {
@@ -503,7 +535,14 @@ pub fn render_egui_inline_confirmations(
                             status_id: post.status_id,
                         });
                     }
-                    let b2 = ui.small_button(RichText::new("✍ Quote Post").color(p.accent));
+                    let b2 = egui_compact_action_chip(
+                        ui,
+                        "✍ Quote Post",
+                        Some(p.accent),
+                        None,
+                        scale,
+                        p,
+                    );
                     note_inner_response_consumption(ui.ctx(), &b2);
                     if b2.clicked() {
                         out_msgs.push(XMessage::OpenComposerQuote {
@@ -512,7 +551,7 @@ pub fn render_egui_inline_confirmations(
                             author_handle: post.author.handle.clone(),
                         });
                     }
-                    let b3 = ui.small_button("Cancel");
+                    let b3 = egui_compact_action_chip(ui, "Cancel", None, None, scale, p);
                     note_inner_response_consumption(ui.ctx(), &b3);
                     if b3.clicked() {
                         out_msgs.push(XMessage::CancelRepostPrompt { tab_id });
@@ -530,11 +569,17 @@ pub fn render_egui_inline_confirmations(
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
                         RichText::new("Delete your post permanently?")
-                            .size(12.0)
+                            .size((12.0 * scale).round())
                             .color(p.danger),
                     );
-                    let b1 =
-                        ui.small_button(RichText::new("🗑 Confirm Delete").color(p.danger));
+                    let b1 = egui_compact_action_chip(
+                        ui,
+                        "🗑 Confirm Delete",
+                        Some(p.danger),
+                        None,
+                        scale,
+                        p,
+                    );
                     note_inner_response_consumption(ui.ctx(), &b1);
                     if b1.clicked() {
                         out_msgs.push(XMessage::ConfirmDeletePost {
@@ -542,7 +587,7 @@ pub fn render_egui_inline_confirmations(
                             status_id: post.status_id,
                         });
                     }
-                    let b2 = ui.small_button("Cancel");
+                    let b2 = egui_compact_action_chip(ui, "Cancel", None, None, scale, p);
                     note_inner_response_consumption(ui.ctx(), &b2);
                     if b2.clicked() {
                         out_msgs.push(XMessage::CancelDeletePrompt { tab_id });
