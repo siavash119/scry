@@ -465,6 +465,7 @@ impl EguiScrollSurface {
         let scroll_id = ui.make_persistent_id(&id_salt);
         let known_max_y = load_known_max_scroll_y(ui.ctx(), scroll_id);
         let prev_scroll_y = self.scroll_y;
+        crate::universal_card::reset_card_interaction_flags(ui.ctx());
         let auto_override_y = self.autoscroll.pre_scroll_step(ui.ctx(), self.scroll_y);
 
         let mut plan = NonVirtualScrollPlan::new(self.scroll_y, known_max_y, auto_override_y);
@@ -482,7 +483,6 @@ impl EguiScrollSurface {
         }
 
         let mut deferred_scroll_issued = false;
-        crate::universal_card::reset_card_interaction_flags(ui.ctx());
         let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
             plan.begin_content(ui);
             let inner = add_contents(ui, rel_viewport, &mut plan);
