@@ -80,6 +80,40 @@ use crate::core::card_spec::{
     rss_scaled_pt as scaled_pt,
 };
 
+fn egui_card_action_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    p: &AppPalette,
+) -> egui::Response {
+    let prev_pad = ui.spacing().button_padding;
+    let prev_widgets = ui.visuals().widgets.clone();
+    ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.bg_card;
+        w.inactive.bg_fill = p.bg_card;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+        w.inactive.fg_stroke.color = p.text_primary;
+        w.hovered.weak_bg_fill = p.bg_card_hover;
+        w.hovered.bg_fill = p.bg_card_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+        w.hovered.fg_stroke.color = p.text_primary;
+        w.active.weak_bg_fill = p.bg_card_hover;
+        w.active.bg_fill = p.bg_card_hover;
+        w.active.bg_stroke = Stroke::new(1.0, p.accent);
+        w.active.fg_stroke.color = p.text_primary;
+    }
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(font_size))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .corner_radius(egui::CornerRadius::same(4)),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    ui.spacing_mut().button_padding = prev_pad;
+    resp
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_egui_rss_entry_card(
     ui: &mut egui::Ui,
@@ -128,7 +162,6 @@ fn render_egui_rss_entry_card(
         .padding(RSS_CARD_PADDING)
         .font_scale(font_scale)
         .for_screenshot(for_screenshot)
-        .background_override(Some(p.bg_card))
         .semantic_border(semantic_border);
 
     if !for_screenshot {
@@ -223,9 +256,7 @@ fn render_egui_rss_entry_card(
         card = card.footer(move |ui| {
             ui.horizontal_wrapped(|ui| {
                 if !full_article {
-                    if ui
-                        .small_button(RichText::new("Read Article").size(badge_pt))
-                        .clicked()
+                    if egui_card_action_btn(ui, "Read Article", badge_pt, p).clicked()
                         && let Ok(mut q) = pending_ref.try_borrow_mut()
                     {
                         q.push(RssMessage::OpenArticle {
@@ -234,9 +265,7 @@ fn render_egui_rss_entry_card(
                             entry_id: entry_id.clone(),
                         });
                     }
-                } else if ui
-                    .small_button(RichText::new("Back to Feed").size(badge_pt))
-                    .clicked()
+                } else if egui_card_action_btn(ui, "Back to Feed", badge_pt, p).clicked()
                     && let Ok(mut q) = pending_ref.try_borrow_mut()
                 {
                     q.push(RssMessage::OpenFeed {
@@ -253,9 +282,7 @@ fn render_egui_rss_entry_card(
                     } else {
                         "Open Link"
                     };
-                    if ui
-                        .small_button(RichText::new(link_label).size(badge_pt))
-                        .clicked()
+                    if egui_card_action_btn(ui, link_label, badge_pt, p).clicked()
                         && let Ok(mut q) = pending_ref.try_borrow_mut()
                     {
                         q.push(RssMessage::OpenExternalUrl {
@@ -266,9 +293,7 @@ fn render_egui_rss_entry_card(
                 }
 
                 let toggle_label = if is_read { "Mark Unread" } else { "Mark Read" };
-                if ui
-                    .small_button(RichText::new(toggle_label).size(badge_pt))
-                    .clicked()
+                if egui_card_action_btn(ui, toggle_label, badge_pt, p).clicked()
                     && let Ok(mut q) = pending_ref.try_borrow_mut()
                 {
                     q.push(RssMessage::ToggleEntryRead {
@@ -340,8 +365,9 @@ impl PluginView<RssCore> for RssEguiView {
             ("rss_toolbar", tab_id),
             &p,
             &mut toolbar_msgs,
-            |ui, _| {
-                ui.label(RichText::new(&title).size(14.0).strong().color(p.text_primary));
+            |ui, msgs| {
+                let (_, _, _, title_pt) = scry_egui::ui_chrome_font_sizes(ui);
+                ui.label(RichText::new(&title).size(title_pt).color(p.text_primary));
                 let _ = scry_egui::ui_toolbar_pill(ui, &entries_pill, &p);
                 if let Some(ref unread) = unread_pill {
                     let _ = scry_egui::ui_toolbar_pill(ui, unread, &p);
@@ -349,8 +375,6 @@ impl PluginView<RssCore> for RssEguiView {
                 if let Some(ref refreshed) = refreshed_pill {
                     let _ = scry_egui::ui_toolbar_pill(ui, refreshed, &p);
                 }
-            },
-            |ui, msgs| {
                 if matches!(route, RssRoute::Subscriptions | RssRoute::Feed { .. }) {
                     if scry_egui::ui_toolbar_toggle_button(ui, "Unread Only", sess.unread_only, &p)
                         .clicked()
@@ -378,38 +402,12 @@ impl PluginView<RssCore> for RssEguiView {
                     }
                 }
                 match route {
-                    RssRoute::Subscriptions => {
-                        if !is_priv {
-                            if scry_egui::ui_toolbar_button(ui, "Import OPML", &p).clicked() {
-                                msgs.push(RssMessage::RequestImportOpmlDialog);
-                            }
-                            if scry_egui::ui_toolbar_button(ui, "Export OPML", &p).clicked() {
-                                msgs.push(RssMessage::RequestExportOpmlDialog);
-                            }
-                        }
-                    }
                     RssRoute::Feed { .. } => {
                         if !is_priv
                             && sess.feed.is_some()
                             && scry_egui::ui_toolbar_button(ui, "Subscribe", &p).clicked()
                         {
                             msgs.push(RssMessage::SubscribeCurrentFeed(tab_id));
-                        }
-                        if let Some(action) = scry_egui::ui_archive_toolbar_controls(
-                            ui,
-                            sess.archive_state,
-                            is_priv,
-                            sess.has_missing_archive_media(),
-                            &p,
-                        ) {
-                            match action {
-                                scry_egui::ArchiveToolbarAction::ToggleArchive => {
-                                    msgs.push(RssMessage::ToggleArchiveFeed(tab_id));
-                                }
-                                scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
-                                    msgs.push(RssMessage::ArchiveFeedFullMedia(tab_id));
-                                }
-                            }
                         }
                     }
                     RssRoute::Article { feed_url, .. } => {
@@ -424,6 +422,23 @@ impl PluginView<RssCore> for RssEguiView {
                         {
                             msgs.push(RssMessage::OpenExternalUrl { tab_id, url: link });
                         }
+                    }
+                    RssRoute::Subscriptions => {}
+                }
+            },
+            |ui, msgs| {
+                match route {
+                    RssRoute::Subscriptions => {
+                        if !is_priv {
+                            if scry_egui::ui_toolbar_button(ui, "Import OPML", &p).clicked() {
+                                msgs.push(RssMessage::RequestImportOpmlDialog);
+                            }
+                            if scry_egui::ui_toolbar_button(ui, "Export OPML", &p).clicked() {
+                                msgs.push(RssMessage::RequestExportOpmlDialog);
+                            }
+                        }
+                    }
+                    RssRoute::Feed { .. } | RssRoute::Article { .. } => {
                         if let Some(action) = scry_egui::ui_archive_toolbar_controls(
                             ui,
                             sess.archive_state,
@@ -447,7 +462,7 @@ impl PluginView<RssCore> for RssEguiView {
                     ui,
                     egui::Id::unique(("rss_filter_input", tab_id)),
                     &sess.filter_query,
-                    "Filter…",
+                    "Filter",
                     &p,
                 ) {
                     msgs.push(RssMessage::SetFilterQuery { tab_id, query });
@@ -490,19 +505,21 @@ impl PluginView<RssCore> for RssEguiView {
                         );
                     } else if !sess.subscriptions.is_empty() {
                         ui.horizontal_wrapped(|ui| {
+                            let chip_pt = scaled_pt(11.0, font_scale);
                             for sub in &sess.subscriptions {
                                 let label = if sub.title.trim().is_empty() {
                                     sub.feed_url.as_str()
                                 } else {
                                     sub.title.as_str()
                                 };
-                                if ui.small_button(label).clicked() {
+                                if egui_card_action_btn(ui, label, chip_pt, &p).clicked() {
                                     emit(RssMessage::OpenFeed {
                                         tab_id,
                                         url: sub.feed_url.clone(),
                                     });
                                 }
-                                if !is_priv && ui.small_button("×").clicked() {
+                                if !is_priv && egui_card_action_btn(ui, "×", chip_pt, &p).clicked()
+                                {
                                     emit(RssMessage::UnsubscribeFeed {
                                         tab_id,
                                         feed_url: sub.feed_url.clone(),
