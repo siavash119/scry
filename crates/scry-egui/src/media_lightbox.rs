@@ -412,20 +412,34 @@ fn show_video_stage(
                         }
 
                         col_ui.add_space(4.0);
-                        let btn = Button::new(
-                            RichText::new("Open in Media Player")
-                                .size(13.0)
-                                .strong()
-                                .color(crate::theme::contrast_text_on_color(
-                                    palette,
-                                    palette.accent,
-                                )),
-                        )
-                        .fill(palette.accent)
-                        .corner_radius(CornerRadius::same(6));
+                        let prev_widgets = col_ui.visuals().widgets.clone();
+                        {
+                            let w = &mut col_ui.visuals_mut().widgets;
+                            let idle_fg =
+                                crate::theme::contrast_text_on_color(palette, palette.accent);
+                            let hover_fg = crate::theme::contrast_text_on_color(
+                                palette,
+                                palette.accent_hover,
+                            );
+                            w.inactive.weak_bg_fill = palette.accent;
+                            w.inactive.bg_fill = palette.accent;
+                            w.inactive.bg_stroke = Stroke::new(1.0, palette.accent);
+                            w.inactive.fg_stroke.color = idle_fg;
+                            w.hovered.weak_bg_fill = palette.accent_hover;
+                            w.hovered.bg_fill = palette.accent_hover;
+                            w.hovered.bg_stroke = Stroke::new(1.0, palette.accent_hover);
+                            w.hovered.fg_stroke.color = hover_fg;
+                            w.active.weak_bg_fill = palette.accent_hover;
+                            w.active.bg_fill = palette.accent_hover;
+                            w.active.bg_stroke = Stroke::new(1.0, palette.accent_hover);
+                            w.active.fg_stroke.color = hover_fg;
+                        }
+                        let btn = Button::new(RichText::new("Open in Media Player").size(13.0))
+                            .corner_radius(CornerRadius::same(6));
                         if col_ui.add_sized(vec2(200.0, 32.0), btn).clicked() {
                             open_clicked = true;
                         }
+                        col_ui.visuals_mut().widgets = prev_widgets;
                     });
                 });
         },
