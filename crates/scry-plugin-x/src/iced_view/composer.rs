@@ -303,28 +303,36 @@ pub fn view_composer_panel<'a>(
         }
     };
 
+    let is_disabled = over_limit || draft.is_empty();
     let submit_btn = button(text(submit_lbl).size(12.5))
         .padding([6, 14])
         .style(move |_t, status| {
-            let hov = matches!(status, iced::widget::button::Status::Hovered);
+            let hov = matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            );
+            let bg = if is_disabled {
+                p.bg_input
+            } else if hov {
+                p.accent_hover
+            } else {
+                p.accent
+            };
             iced::widget::button::Style {
-                background: Some(
-                    if over_limit || draft.is_empty() {
-                        p.bg_input
-                    } else if hov {
-                        p.accent_hover
-                    } else {
-                        p.accent
-                    }
-                    .into(),
-                ),
-                text_color: if over_limit || draft.is_empty() {
+                background: Some(bg.into()),
+                text_color: if is_disabled {
                     p.text_muted
                 } else {
-                    scry_iced::contrast_text_on_color(&p, p.accent)
+                    scry_iced::contrast_text_on_color(&p, bg)
                 },
                 border: iced::Border {
-                    color: if over_limit { p.danger } else { p.accent },
+                    color: if over_limit {
+                        p.danger
+                    } else if is_disabled {
+                        p.border_subtle
+                    } else {
+                        bg
+                    },
                     width: 1.0,
                     radius: 5.0.into(),
                 },

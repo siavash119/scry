@@ -254,21 +254,19 @@ pub fn ui_composer_panel(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let btn = egui::Button::new(
-            RichText::new(submit_lbl)
-                .strong()
-                .color(if over_limit || draft.is_empty() {
-                    p.text_muted
-                } else {
-                    scry_egui::contrast_text_on_color(&p, p.accent)
-                }),
-        )
-        .fill(if over_limit || draft.is_empty() {
-            p.bg_input
+        let is_disabled = over_limit || draft.is_empty();
+        let clicked = if is_disabled {
+            let border = if over_limit { p.danger } else { p.border_subtle };
+            let btn = egui::Button::new(RichText::new(submit_lbl).size(12.5).color(p.text_muted))
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0, border))
+                .corner_radius(CornerRadius::same(5));
+            ui.add(btn).clicked()
         } else {
-            p.accent
-        });
-        if ui.add(btn).clicked() {
+            scry_egui::ui_primary_button(ui, submit_lbl, 12.5, 5, &p).clicked()
+        };
+        if clicked {
             emit(XMessage::SubmitComposerDraft {
                 is_private: is_priv,
                 active_tab,

@@ -231,7 +231,7 @@ fn render_panel_chrome_bar(
                     .add(
                         egui::Button::new(RichText::new(pin_lbl).color(pin_color))
                             .small()
-                            .min_size(Vec2::new(70.0, 0.0)),
+                            .min_size(Vec2::new(80.0, 0.0)),
                     )
                     .on_hover_text("Pin panel to current tab");
                 out_button_rects.push(r.rect);

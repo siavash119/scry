@@ -255,6 +255,45 @@ pub fn ui_toolbar_toggle_button_sized(
     resp
 }
 
+/// Renders a primary accent action button (`p.accent` idle → `p.accent_hover` on hover/press)
+/// with per-state contrast-checked foreground text, saving/restoring `ui.visuals_mut().widgets`
+/// directly so `egui::Ui::horizontal_wrapped` line wrapping is preserved.
+pub fn ui_primary_button(
+    ui: &mut Ui,
+    label: &str,
+    font_size: f32,
+    radius: u8,
+    palette: &AppPalette,
+) -> egui::Response {
+    let p = *palette;
+    let prev_widgets = ui.visuals().widgets.clone();
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        let idle_fg = contrast_text_on_color(&p, p.accent);
+        let hover_fg = contrast_text_on_color(&p, p.accent_hover);
+        w.inactive.weak_bg_fill = p.accent;
+        w.inactive.bg_fill = p.accent;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.accent);
+        w.inactive.fg_stroke.color = idle_fg;
+        w.hovered.weak_bg_fill = p.accent_hover;
+        w.hovered.bg_fill = p.accent_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
+        w.hovered.fg_stroke.color = hover_fg;
+        w.active.weak_bg_fill = p.accent_hover;
+        w.active.bg_fill = p.accent_hover;
+        w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+        w.active.fg_stroke.color = hover_fg;
+    }
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(font_size))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .corner_radius(CornerRadius::same(radius)),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    record_toolbar_item_width(ui, resp.rect.width());
+    resp
+}
+
 /// Renders a disabled toolbar button and records its width when inside a toolbar.
 pub fn ui_toolbar_disabled_button(
     ui: &mut Ui,
