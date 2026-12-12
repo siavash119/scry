@@ -1170,9 +1170,18 @@ impl TabSession {
         let h_changed = (self.stream.viewport_height - height).abs() >= 1.0;
         self.stream.viewport_width = width;
         self.stream.viewport_height = height;
+        self.stream.grid_inner_width = None;
         if h_changed && !self.stream.expanded_media.is_empty() {
             self.invalidate_expanded_media_layouts();
         }
+    }
+
+    pub fn grid_inner_width(&self) -> Option<f32> {
+        self.stream.grid_inner_width
+    }
+
+    pub fn set_grid_inner_width(&mut self, width: Option<f32>) {
+        self.stream.grid_inner_width = width;
     }
 
     pub fn set_content_height(&mut self, content_height: f32) {
@@ -3343,8 +3352,9 @@ impl TabSession {
                 use crate::core::geometry::{
                     GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
                 };
-                let avail_w = (self.stream.viewport_width - 2.0 * GRID_VIEWPORT_PADDING)
-                    .max(GALLERY_CARD_OUTER_WIDTH);
+                let avail_w = self
+                    .stream
+                    .effective_grid_inner_width(GRID_VIEWPORT_PADDING, GALLERY_CARD_OUTER_WIDTH);
                 let cols = scry_core::compute_uniform_grid_columns(
                     avail_w,
                     GALLERY_CARD_OUTER_WIDTH,
@@ -6707,8 +6717,9 @@ impl TabSession {
         use crate::core::geometry::{
             CATALOG_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
         };
-        let avail_w = (self.stream.viewport_width - 2.0 * GRID_VIEWPORT_PADDING)
-            .max(CATALOG_CARD_OUTER_WIDTH);
+        let avail_w = self
+            .stream
+            .effective_grid_inner_width(GRID_VIEWPORT_PADDING, CATALOG_CARD_OUTER_WIDTH);
         scry_core::compute_uniform_grid_columns(avail_w, CATALOG_CARD_OUTER_WIDTH, GRID_CARD_GAP)
             .max(1)
     }

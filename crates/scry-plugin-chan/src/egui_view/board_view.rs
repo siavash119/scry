@@ -980,6 +980,7 @@ pub fn ui_board_view(
             viewport_y: actual_vp.min.y,
             viewport_width: actual_vp.width(),
             viewport_height: actual_vp.height(),
+            grid_inner_width: None,
             content_height: actual_content_h,
             suppress_focus_clamp: scroll_plan.has_programmatic_target,
             clamped_focused_idx: None,

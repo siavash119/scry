@@ -83,13 +83,24 @@ use screenshots::ShellScreenshotCompletion;
 /// to opening/focusing an inline `scry://settings` `SettingsTab`, degrade `NewWindow` /
 /// `NewPrivateWindow` / `MoveTabToNewWindow` cleanly without spawning secondary OS windows, and
 /// keep `DockablePanel`s docked inline rather than detached `AuxiliaryWindow`s.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Canonical sidebar width bounds and reset default shared across `ShellCore` and all frontends.
+pub const MIN_SIDEBAR_WIDTH: f32 = 140.0;
+pub const MAX_SIDEBAR_WIDTH: f32 = 700.0;
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 250.0;
+pub const MIN_CONTENT_WIDTH: f32 = 320.0;
+pub const MIN_CONTENT_HEIGHT: f32 = 240.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HostCapabilities {
     pub multi_window: bool,
     pub detached_auxiliary_windows: bool,
     pub native_file_dialogs: bool,
     pub image_clipboard: bool,
     pub offscreen_capture: bool,
+    /// Horizontal pixel width consumed by the toolkit's sidebar resize divider when visible.
+    pub sidebar_divider_width: f32,
+    /// Vertical pixel overhead consumed by toolkit chrome above/around the content pane.
+    pub chrome_overhead_height: f32,
 }
 
 impl Default for HostCapabilities {
@@ -107,6 +118,8 @@ impl HostCapabilities {
             native_file_dialogs: true,
             image_clipboard: true,
             offscreen_capture: true,
+            sidebar_divider_width: 0.0,
+            chrome_overhead_height: 0.0,
         }
     }
 
@@ -118,6 +131,8 @@ impl HostCapabilities {
             native_file_dialogs: false,
             image_clipboard: false,
             offscreen_capture: false,
+            sidebar_divider_width: 0.0,
+            chrome_overhead_height: 0.0,
         }
     }
 
@@ -129,7 +144,20 @@ impl HostCapabilities {
             native_file_dialogs: false,
             image_clipboard: true,
             offscreen_capture: false,
+            sidebar_divider_width: 0.0,
+            chrome_overhead_height: 0.0,
         }
+    }
+
+    /// Configures toolkit-specific chrome insets used by [`ShellCore::compute_content_pane_size`].
+    pub const fn with_chrome_insets(
+        mut self,
+        sidebar_divider_width: f32,
+        chrome_overhead_height: f32,
+    ) -> Self {
+        self.sidebar_divider_width = sidebar_divider_width;
+        self.chrome_overhead_height = chrome_overhead_height;
+        self
     }
 }
 
@@ -686,6 +714,9 @@ pub enum ShellAction {
         window_id: RuntimeWindowId,
         width: f32,
     },
+    ResetSidebarWidth {
+        window_id: RuntimeWindowId,
+    },
     SetSidebarVisible {
         window_id: RuntimeWindowId,
         visible: bool,
@@ -1168,9 +1199,7 @@ where
         width: f32,
         persist: bool,
     ) -> HostEffects {
-        const MIN_SIDEBAR_W: f32 = 140.0;
-        const MAX_SIDEBAR_W: f32 = 700.0;
-        let clamped = width.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W);
+        let clamped = width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
         if self.workspace.contains_window(window_id) {
             self.sidebar_widths.insert(window_id, clamped);
             self.settings.set_sidebar_width(clamped, persist);
@@ -1179,25 +1208,39 @@ where
         HostEffects::none()
     }
 
+    /// Computes the content-pane `(width, height)` for `window_id` given outer window dimensions,
+    /// accounting for sidebar visibility and toolkit chrome insets declared in [`HostCapabilities`].
+    pub fn compute_content_pane_size(
+        &self,
+        window_id: RuntimeWindowId,
+        window_width: f32,
+        window_height: f32,
+    ) -> (f32, f32) {
+        let sidebar_vis = self
+            .workspace
+            .window(window_id)
+            .is_none_or(|w| w.geometry.sidebar_visible);
+        let sidebar_w = if sidebar_vis {
+            self.sidebar_width(window_id) + self.capabilities.sidebar_divider_width
+        } else {
+            0.0
+        };
+        let content_width = (window_width - sidebar_w).max(MIN_CONTENT_WIDTH);
+        let content_height =
+            (window_height - self.capabilities.chrome_overhead_height).max(MIN_CONTENT_HEIGHT);
+        (content_width, content_height)
+    }
+
     pub(super) fn notify_window_content_resized(
         &mut self,
         window_id: RuntimeWindowId,
     ) -> HostEffects {
-        const SIDEBAR_DIVIDER_W: f32 = 5.0;
-        const CHROME_OVERHEAD_H: f32 = 56.0;
-        const MIN_CONTENT_W: f32 = 320.0;
-        const MIN_CONTENT_H: f32 = 240.0;
         let Some(win) = self.workspace.window(window_id) else {
             return HostEffects::none();
         };
         let geom = win.geometry;
-        let sidebar_w = if geom.sidebar_visible {
-            self.sidebar_width(window_id) + SIDEBAR_DIVIDER_W
-        } else {
-            0.0
-        };
-        let content_width = (geom.width - sidebar_w).max(MIN_CONTENT_W);
-        let content_height = (geom.height - CHROME_OVERHEAD_H).max(MIN_CONTENT_H);
+        let (content_width, content_height) =
+            self.compute_content_pane_size(window_id, geom.width, geom.height);
         self.notify_content_resized(window_id, content_width, content_height)
     }
 
@@ -1207,6 +1250,9 @@ where
         content_width: f32,
         content_height: f32,
     ) -> HostEffects {
+        for (_, feed_stream) in self.unified_feeds.iter_live_mut() {
+            feed_stream.set_viewport_size(content_width, content_height);
+        }
         let active_tab = self
             .workspace
             .window(window_id)
@@ -1947,6 +1993,9 @@ where
             }
             ShellAction::SetSidebarWidth { window_id, width } => {
                 self.apply_sidebar_width(window_id, width, true)
+            }
+            ShellAction::ResetSidebarWidth { window_id } => {
+                self.apply_sidebar_width(window_id, DEFAULT_SIDEBAR_WIDTH, true)
             }
             ShellAction::SetSidebarVisible { window_id, visible } => {
                 if let Some(win) = self.workspace.window(window_id)

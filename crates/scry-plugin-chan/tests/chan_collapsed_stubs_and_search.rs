@@ -299,6 +299,7 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
             viewport_y: 144.0,
             viewport_width: 1200.0,
             viewport_height: 800.0,
+            grid_inner_width: None,
             content_height: 2000.0,
             suppress_focus_clamp: true,
             clamped_focused_idx: None,

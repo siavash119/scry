@@ -29,8 +29,7 @@ mod dockable_panels;
 mod effects;
 mod input;
 
-pub const MIN_SIDEBAR_WIDTH: f32 = 140.0;
-pub const MAX_SIDEBAR_WIDTH: f32 = 700.0;
+pub use scry_runtime::{MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
 
 /// Per-window transient sidebar, search bar, rename, and focus chrome state.
 pub type EguiWindowChrome = scry_runtime::RuntimeWindowChrome;

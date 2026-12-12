@@ -43,6 +43,7 @@ pub struct StreamViewport {
     pub viewport_y: f32,
     pub viewport_width: f32,
     pub viewport_height: f32,
+    pub grid_inner_width: Option<f32>,
     pub content_height: f32,
     pub suppress_focus_clamp: bool,
     pub clamped_focused_idx: Option<usize>,

@@ -755,6 +755,7 @@ pub fn ui_post_stream(
                 viewport_y: actual_vp_rect.min.y,
                 viewport_width: actual_vp_rect.width(),
                 viewport_height: actual_vp_rect.height(),
+                grid_inner_width: None,
                 content_height: actual_content_h,
                 suppress_focus_clamp,
                 clamped_focused_idx,
@@ -936,16 +937,20 @@ fn render_gallery_mode_body(
     let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
     let prev_gallery_y = tab_cache.gallery_scroll_y;
     tab_cache.gallery_scroll_y = actual_scroll_y;
-    let effective_vp_w =
-        rendered_avail_w.map_or(actual_vp.width(), |w| w + 2.0 * GRID_VIEWPORT_PADDING);
+    let grid_inner_changed = match (session.grid_inner_width(), rendered_avail_w) {
+        (Some(prev), Some(cur)) => (prev - cur).abs() >= 1.0,
+        (None, Some(_)) => true,
+        _ => false,
+    };
     let _ = vp_h;
 
     if deferred_scroll_issued {
         // Request one settle frame after scroll_with_delta_animation adjusts ScrollArea offset
         ui.ctx().request_repaint();
-    } else if (prev_gallery_y - actual_scroll_y).abs() >= 1.0
+    } else if grid_inner_changed
+        || (prev_gallery_y - actual_scroll_y).abs() >= 1.0
         || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
-        || (session.viewport_width() - effective_vp_w).abs() >= 1.0
+        || (session.viewport_width() - actual_vp.width()).abs() >= 1.0
         || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
     {
         let suppress_focus_clamp = std::mem::take(&mut tab_cache.gallery_suppress_next_clamp);
@@ -969,8 +974,9 @@ fn render_gallery_mode_body(
             StreamViewport {
                 scroll_y: actual_scroll_y,
                 viewport_y: actual_vp.min.y,
-                viewport_width: effective_vp_w,
+                viewport_width: actual_vp.width(),
                 viewport_height: actual_vp.height(),
+                grid_inner_width: rendered_avail_w,
                 content_height: actual_content_h,
                 suppress_focus_clamp,
                 clamped_focused_idx,

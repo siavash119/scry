@@ -60,6 +60,7 @@ impl From<iced::widget::scrollable::Viewport> for StreamViewport {
             viewport_y: vp.bounds.y,
             viewport_width: vp.bounds.width,
             viewport_height: vp.bounds.height,
+            grid_inner_width: None,
             content_height: vp.content.height,
             suppress_focus_clamp: false,
             clamped_focused_idx: None,

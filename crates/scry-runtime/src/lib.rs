@@ -166,20 +166,18 @@ pub use settings_spec::{
 };
 pub use shell_core::{
     ActiveModal, ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, ArchivePluginEntry,
-    DesktopNotificationRecord,
-    HostCapabilities, HostEffects, KeybindCheatSheetAction, KeybindCheatSheetEntry,
-    KeybindCheatSheetGroup, KeybindCheatSheetPluginSource, KeybindCheatSheetSectionKind,
-    KeybindCheatSheetState, LightboxOriginalFetcher, LogicalPanelId, LogicalPanelState,
-    LogicalPanelUiAction, MediaBytesFetcher, MediaLightboxAction, MediaLightboxItem,
-    MediaLightboxRequest, MediaLightboxState, MediaLightboxZoom, PanelFrame, PendingArchiveDelete,
-    QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome, SavedMediaExportRequest,
-    SettingsWindowFrame, ShellAction,
-    ShellAsyncFuture, ShellBoot, ShellCore, ShellFocusRequest,
-    ShellFrame, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
-    apply_settings_tab_section_update, archive_entry_display_title,
-    balance_keybind_groups_into_columns, build_keybind_cheat_sheet_groups,
-    format_archive_entry_metadata,
-    format_archive_entry_scope,
+    DEFAULT_SIDEBAR_WIDTH, DesktopNotificationRecord, HostCapabilities, HostEffects,
+    KeybindCheatSheetAction, KeybindCheatSheetEntry, KeybindCheatSheetGroup,
+    KeybindCheatSheetPluginSource, KeybindCheatSheetSectionKind, KeybindCheatSheetState,
+    LightboxOriginalFetcher, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
+    MAX_SIDEBAR_WIDTH, MIN_CONTENT_HEIGHT, MIN_CONTENT_WIDTH, MIN_SIDEBAR_WIDTH, MediaBytesFetcher,
+    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
+    MediaLightboxZoom, PanelFrame, PendingArchiveDelete, QuickSwitcherAction, QuickSwitcherState,
+    RuntimeWindowChrome, SavedMediaExportRequest, SettingsWindowFrame, ShellAction,
+    ShellAsyncFuture, ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ViewLifecycleStep,
+    WindowFrame, apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
+    archive_entry_display_title, balance_keybind_groups_into_columns,
+    build_keybind_cheat_sheet_groups, format_archive_entry_metadata, format_archive_entry_scope,
     resolve_container_view_mode, resolve_target_window,
 };
 pub use text_matcher::{
@@ -3230,6 +3228,7 @@ mod tests {
             native_file_dialogs: false,
             image_clipboard: false,
             offscreen_capture: false,
+            ..HostCapabilities::desktop()
         };
         let (_sandbox2, mut restricted) = ShellCore::sandboxed_with_capabilities(
             "shell_core_restricted_caps",
