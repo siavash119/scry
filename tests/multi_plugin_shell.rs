@@ -3747,7 +3747,7 @@ fn test_notes_sidebar_header_action_and_real_utc_scratchpad_timestamp() {
         .sidebar_header_actions(shell.plugin_header_context(NOTES_PLUGIN_ID));
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].action_id, "quick_note");
-    assert_eq!(actions[0].icon, "📝");
+    assert_eq!(actions[0].icon, "");
     assert_eq!(actions[0].label, "Quick Note");
     assert!(!actions[0].is_active);
 

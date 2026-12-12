@@ -79,7 +79,7 @@ pub fn ui_board_view(
                 ui_toolbar_pill(left_ui, &refreshed_lbl, &p);
             }
 
-            if ui_toolbar_button(left_ui, "📋 Catalog", &p).clicked() {
+            if ui_toolbar_button(left_ui, "Catalog", &p).clicked() {
                 out_messages.push(Message::Board(BoardMessage::OpenCatalog(
                     board_code.to_string(),
                 )));

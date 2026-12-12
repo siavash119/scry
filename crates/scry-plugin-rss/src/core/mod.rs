@@ -865,7 +865,7 @@ impl PluginCore for RssCore {
     fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         vec![PluginHeaderAction {
             action_id: "open_subscriptions".to_string(),
-            icon: "📰".to_string(),
+            icon: String::new(),
             label: "RSS".to_string(),
             is_active: false,
         }]

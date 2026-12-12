@@ -494,7 +494,7 @@ impl CatalogView {
             toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
         }
         let toolbar = toolbar_builder
-            .push_left(toolbar_button("📌 Index", palette, CatalogMessage::BackToBoard))
+            .push_left(toolbar_button("Index", palette, CatalogMessage::BackToBoard))
             .push_left(new_thread_btn)
             .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
             .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
@@ -588,7 +588,7 @@ impl CatalogView {
         }
         let toolbar = toolbar_builder
             .push_left(toolbar_button(
-                "📌 Index",
+                "Index",
                 palette,
                 cat_ev(CatalogMessage::BackToBoard),
             ))

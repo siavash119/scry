@@ -650,7 +650,7 @@ impl PluginCore for ChanCore {
         );
         vec![PluginHeaderAction {
             action_id: "open_archives".to_string(),
-            icon: "🗄".to_string(),
+            icon: String::new(),
             label: "Archives".to_string(),
             is_active: is_archive_active,
         }]

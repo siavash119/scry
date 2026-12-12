@@ -1961,7 +1961,7 @@ impl PluginCore for RedditCore {
     fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         vec![PluginHeaderAction {
             action_id: "open_popular".to_string(),
-            icon: "🔴".to_string(),
+            icon: String::new(),
             label: "r/popular".to_string(),
             is_active: false,
         }]
