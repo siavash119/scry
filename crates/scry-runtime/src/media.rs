@@ -203,6 +203,84 @@ pub fn cap_rgba_buffer(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Dec
     })
 }
 
+/// Canonical width/height (in cells) of the downsampled sensitive-media blur grid shared across
+/// `scry-iced`, `scry-egui`, and offscreen screenshots.
+pub const SENSITIVE_BLUR_DIM: u32 = 16;
+
+/// Downsamples `buf` into a `cols × rows` RGBA box-averaged blur grid blended 50/50 against
+/// `bg_surface_rgb`. Returns an empty `Vec` if `buf.rgba` is truncated or `cols`/`rows` is `0`.
+pub fn blur_rgba_box_grid(
+    buf: &DecodedRgbaBuffer,
+    cols: u32,
+    rows: u32,
+    bg_surface_rgb: [u8; 3],
+) -> Vec<u8> {
+    if cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+    let sw = buf.width.max(1);
+    let sh = buf.height.max(1);
+    let src = buf.rgba.as_ref();
+    let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
+    if src.len() < expected {
+        return Vec::new();
+    }
+    let [sr, sg, sb] = bg_surface_rgb;
+    let out_len = (cols as usize)
+        .saturating_mul(rows as usize)
+        .saturating_mul(4);
+    let mut out = vec![0u8; out_len];
+    for by in 0..rows {
+        let y0 = (by.saturating_mul(sh) / rows).min(sh.saturating_sub(1));
+        let y1 = ((by.saturating_add(1).saturating_mul(sh) / rows).max(y0.saturating_add(1)))
+            .min(sh);
+        for bx in 0..cols {
+            let x0 = (bx.saturating_mul(sw) / cols).min(sw.saturating_sub(1));
+            let x1 = ((bx.saturating_add(1).saturating_mul(sw) / cols).max(x0.saturating_add(1)))
+                .min(sw);
+            let step_x = (x1.saturating_sub(x0) / 4).max(1);
+            let step_y = (y1.saturating_sub(y0) / 4).max(1);
+            let mut r_acc = 0u32;
+            let mut g_acc = 0u32;
+            let mut b_acc = 0u32;
+            let mut count = 0u32;
+            let mut sy = y0;
+            while sy < y1 {
+                let mut sx = x0;
+                while sx < x1 {
+                    let idx = (sy as usize)
+                        .saturating_mul(sw as usize)
+                        .saturating_add(sx as usize)
+                        .saturating_mul(4);
+                    if let Some(px) = src.get(idx..idx.saturating_add(4)) {
+                        r_acc = r_acc.saturating_add(u32::from(px[0]));
+                        g_acc = g_acc.saturating_add(u32::from(px[1]));
+                        b_acc = b_acc.saturating_add(u32::from(px[2]));
+                        count = count.saturating_add(1);
+                    }
+                    sx = sx.saturating_add(step_x);
+                }
+                sy = sy.saturating_add(step_y);
+            }
+            let denom = count.max(1);
+            let dst = (by.saturating_mul(cols).saturating_add(bx) as usize).saturating_mul(4);
+            if let Some(dst_px) = out.get_mut(dst..dst.saturating_add(4)) {
+                dst_px[0] = (((r_acc / denom) as u8) / 2).saturating_add(sr / 2);
+                dst_px[1] = (((g_acc / denom) as u8) / 2).saturating_add(sg / 2);
+                dst_px[2] = (((b_acc / denom) as u8) / 2).saturating_add(sb / 2);
+                dst_px[3] = 255;
+            }
+        }
+    }
+    out
+}
+
+/// Downsamples `buf` into the canonical `16×16` RGBA box-blurred buffer blended 50/50 against
+/// `bg_surface_rgb`.
+pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgb: [u8; 3]) -> Vec<u8> {
+    blur_rgba_box_grid(buf, SENSITIVE_BLUR_DIM, SENSITIVE_BLUR_DIM, bg_surface_rgb)
+}
+
 /// Decodes encoded image bytes (`PNG`, `JPEG`, `GIF`, `WebP`) in memory into a capped [`DecodedRgbaBuffer`].
 pub fn load_capped_rgba_from_bytes(bytes: &[u8]) -> Option<DecodedRgbaBuffer> {
     let dyn_img = image::load_from_memory(bytes).ok()?;
@@ -4086,5 +4164,29 @@ mod tests {
             overwrite_evicted.contains(&orig_k),
             "overwriting an existing ephemeral key must emit adapter eviction so egui drops stale texture"
         );
+    }
+
+    #[test]
+    fn test_blur_rgba_box_blends_surface_and_rejects_truncated_buffers() {
+        let truncated = DecodedRgbaBuffer {
+            width: 4,
+            height: 4,
+            rgba: std::sync::Arc::from(vec![0u8; 8]),
+        };
+        assert!(blur_rgba_box(&truncated, [100, 120, 140]).is_empty());
+        assert!(blur_rgba_box_grid(&truncated, 0, 4, [100, 120, 140]).is_empty());
+
+        let solid = DecodedRgbaBuffer {
+            width: 4,
+            height: 4,
+            rgba: std::sync::Arc::from([200u8, 100, 40, 255].repeat(16)),
+        };
+        let blurred = blur_rgba_box(&solid, [60, 80, 100]);
+        assert_eq!(
+            blurred.len(),
+            (SENSITIVE_BLUR_DIM * SENSITIVE_BLUR_DIM * 4) as usize
+        );
+        // 50/50 blend: (200/2 + 60/2, 100/2 + 80/2, 40/2 + 100/2, 255) = (130, 90, 70, 255)
+        assert_eq!(&blurred[0..4], &[130, 90, 70, 255]);
     }
 }
