@@ -69,7 +69,7 @@ pub use saved_media::{MediaBytesFetcher, SavedMediaExportRequest};
 #[cfg(test)]
 mod tests;
 
-pub use dockable_panels::{LogicalPanelId, LogicalPanelState, LogicalPanelUiAction};
+pub use dockable_panels::{LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelBounds};
 pub use outcomes::{apply_plugin_outcome_core_mutations, apply_settings_tab_section_update};
 pub use workspace::{resolve_container_view_mode, resolve_target_window};
 

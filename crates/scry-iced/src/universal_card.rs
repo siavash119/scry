@@ -123,6 +123,52 @@ pub fn compute_universal_card_geometry(
     (width_len, card_outer_w, outer_h)
 }
 
+/// Resolves the `(Length, outer_width_px)` pair for a mounted stream card under `mode`, reusing
+/// `cached_exact` in [`CardWidthMode::Tight`] and only calling `spec_for_item` on a cache miss.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_stream_card_width<'s>(
+    mode: CardWidthMode,
+    max_card_width: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    horizontal_stream_padding: f32,
+    cached_exact: Option<(f32, f32)>,
+    spec_for_item: impl FnOnce() -> UniversalCardSpec<'s>,
+) -> (Length, f32) {
+    match mode {
+        CardWidthMode::Expand => (
+            Length::Fill,
+            (viewport_width - horizontal_stream_padding).max(200.0),
+        ),
+        CardWidthMode::Fixed => {
+            let avail = (viewport_width - horizontal_stream_padding).max(200.0);
+            let fw = if max_card_width > 0.0 {
+                avail.min(max_card_width.max(220.0))
+            } else {
+                avail
+            };
+            (Length::Fixed(fw), fw)
+        }
+        CardWidthMode::Tight => {
+            if let Some((w, _)) = cached_exact.filter(|&(w, _)| w > 0.0) {
+                (Length::Fixed(w), w)
+            } else {
+                let spec = spec_for_item();
+                let (len_v, w, _) = compute_universal_card_geometry(
+                    &spec,
+                    mode,
+                    max_card_width,
+                    viewport_width,
+                    viewport_height,
+                    horizontal_stream_padding,
+                    true,
+                );
+                (len_v, w)
+            }
+        }
+    }
+}
+
 /// Renders a standard themed pill badge inside a [`UniversalCard`] header.
 pub fn universal_card_pill<'a, Message: 'a>(
     label: impl Into<String>,

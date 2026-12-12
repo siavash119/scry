@@ -183,10 +183,8 @@ impl DockablePanelState {
         let (x, y) = scry_runtime::LogicalPanelState::clamp_docked_pos(
             self.position.map(|p| (p.x, p.y)),
             self.effective_width(),
-            0.0,
-            0.0,
-            win_w,
-            win_h,
+            actual_h,
+            scry_runtime::PanelBounds::from_size(win_w, win_h),
             actual_h,
         );
         Point::new(x, y)

@@ -812,6 +812,10 @@ impl PluginView<RssCore> for RssEguiView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        if let Some(tab) = self.tabs.get_mut(tab_id) {
+            tab.article_scroll.cancel_autoscroll();
+            tab.article_scroll.clear_pending_ops();
+        }
         self.tabs.stash(tab_id, is_private);
     }
 

@@ -198,10 +198,12 @@ pub fn show_docked_panel_window(
     state.min_width = meta.min_width.max(160.0);
     state.min_height = meta.min_height.max(80.0);
     let (init_x, init_y) = state.resolved_docked_pos(
-        constrain_rect.min.x,
-        constrain_rect.min.y,
-        constrain_rect.max.x,
-        constrain_rect.max.y,
+        scry_runtime::PanelBounds::new(
+            constrain_rect.min.x,
+            constrain_rect.min.y,
+            constrain_rect.max.x,
+            constrain_rect.max.y,
+        ),
         42.0,
     );
     let init_pos = Pos2::new(init_x, init_y);

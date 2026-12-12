@@ -169,7 +169,7 @@ pub use shell_core::{
     DEFAULT_SIDEBAR_WIDTH, DesktopNotificationRecord, HostCapabilities, HostEffects,
     KeybindCheatSheetAction, KeybindCheatSheetEntry, KeybindCheatSheetGroup,
     KeybindCheatSheetPluginSource, KeybindCheatSheetSectionKind, KeybindCheatSheetState,
-    LightboxOriginalFetcher, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
+    LightboxOriginalFetcher, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelBounds,
     MAX_SIDEBAR_WIDTH, MIN_CONTENT_HEIGHT, MIN_CONTENT_WIDTH, MIN_SIDEBAR_WIDTH, MediaBytesFetcher,
     MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
     MediaLightboxZoom, PanelFrame, PendingArchiveDelete, QuickSwitcherAction, QuickSwitcherState,

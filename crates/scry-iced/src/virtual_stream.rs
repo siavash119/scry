@@ -2614,35 +2614,15 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 (outer_w, outer_h)
             },
             |idx, cached_exact| {
-                let (width_len, outer_w) = match width_mode {
-                    CardWidthMode::Expand => (Length::Fill, (vp_w - h_stream_pad).max(200.0)),
-                    CardWidthMode::Fixed => {
-                        let avail = (vp_w - h_stream_pad).max(200.0);
-                        let fw = if max_card_width > 0.0 {
-                            avail.min(max_card_width.max(220.0))
-                        } else {
-                            avail
-                        };
-                        (Length::Fixed(fw), fw)
-                    }
-                    CardWidthMode::Tight => {
-                        if let Some((w, _)) = cached_exact.filter(|&(w, _)| w > 0.0) {
-                            (Length::Fixed(w), w)
-                        } else {
-                            let spec = spec_for_item(idx);
-                            let (len_v, w, _) = compute_universal_card_geometry(
-                                &spec,
-                                width_mode,
-                                max_card_width,
-                                vp_w,
-                                vp_h,
-                                h_stream_pad,
-                                true,
-                            );
-                            (len_v, w)
-                        }
-                    }
-                };
+                let (width_len, outer_w) = crate::universal_card::resolve_stream_card_width(
+                    width_mode,
+                    max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    cached_exact,
+                    || spec_for_item(idx),
+                );
                 render_card(idx, width_len, outer_w)
             },
         );

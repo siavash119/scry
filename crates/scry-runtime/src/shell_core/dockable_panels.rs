@@ -81,6 +81,30 @@ pub enum LogicalPanelUiAction {
     SetDetachedPosition { x: f32, y: f32 },
 }
 
+/// Axis-aligned host viewport bounds used when clamping a docked floating panel's origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelBounds {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+impl PanelBounds {
+    pub const fn new(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Self {
+        Self {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    pub const fn from_size(width: f32, height: f32) -> Self {
+        Self::new(0.0, 0.0, width, height)
+    }
+}
+
 /// Toolkit-free docking, pinning, collapse, position, and size state for a [`LogicalPanelId`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogicalPanelState {
@@ -138,45 +162,36 @@ impl LogicalPanelState {
         self.height.max(self.min_height).max(80.0)
     }
 
-    /// Pure 2D clamping helper for a docked floating panel's top-left `(x, y)` inside
-    /// `[min_x..max_x, min_y..max_y]`, defaulting to bottom-right with `20px` padding when
-    /// `docked_pos` is `None`.
+    /// Pure 2D clamping helper for a docked floating panel's top-left `(x, y)` inside `bounds`,
+    /// defaulting to bottom-right using `default_height` with `20px` padding when `docked_pos` is
+    /// `None`, and clamping the vertical ceiling against `clamp_height` with `8px` margin.
     pub fn clamp_docked_pos(
         docked_pos: Option<(f32, f32)>,
         width: f32,
-        min_x: f32,
-        min_y: f32,
-        max_x: f32,
-        max_y: f32,
+        default_height: f32,
+        bounds: PanelBounds,
         clamp_height: f32,
     ) -> (f32, f32) {
-        let h = clamp_height.max(0.0);
-        let default_pos = (max_x - width - 20.0, max_y - h - 20.0);
+        let def_h = default_height.max(0.0);
+        let clamp_h = clamp_height.max(0.0);
+        let default_pos = (bounds.max_x - width - 20.0, bounds.max_y - def_h - 20.0);
         let (raw_x, raw_y) = docked_pos.unwrap_or(default_pos);
-        let lo_x = min_x + 8.0;
-        let lo_y = min_y + 8.0;
-        let hi_x = (max_x - width - 8.0).max(lo_x);
-        let hi_y = (max_y - h - 8.0).max(lo_y);
+        let lo_x = bounds.min_x + 8.0;
+        let lo_y = bounds.min_y + 8.0;
+        let hi_x = (bounds.max_x - width - 8.0).max(lo_x);
+        let hi_y = (bounds.max_y - clamp_h - 8.0).max(lo_y);
         (raw_x.clamp(lo_x, hi_x), raw_y.clamp(lo_y, hi_y))
     }
 
-    /// Resolves and clamps the docked panel top-left `(x, y)` inside `[min_x..max_x, min_y..max_y]`,
-    /// defaulting to the bottom-right corner with `20px` padding when `docked_pos` is unset.
-    pub fn resolved_docked_pos(
-        &self,
-        min_x: f32,
-        min_y: f32,
-        max_x: f32,
-        max_y: f32,
-        clamp_height: f32,
-    ) -> (f32, f32) {
+    /// Resolves and clamps the docked panel top-left `(x, y)` inside `bounds`, defaulting to the
+    /// bottom-right corner using `effective_height()` with `20px` padding when `docked_pos` is
+    /// unset, while clamping the maximum Y against `clamp_height`.
+    pub fn resolved_docked_pos(&self, bounds: PanelBounds, clamp_height: f32) -> (f32, f32) {
         Self::clamp_docked_pos(
             self.docked_pos,
             self.effective_width(),
-            min_x,
-            min_y,
-            max_x,
-            max_y,
+            self.effective_height(),
+            bounds,
             clamp_height,
         )
     }
@@ -826,5 +841,26 @@ where
         }
         fx
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::{LogicalPanelState, PanelBounds};
+
+    #[test]
+    fn resolved_docked_pos_uses_effective_height_for_default_and_clamp_height_for_ceiling() {
+        let mut st = LogicalPanelState::default(); // 420x380
+        let bounds = PanelBounds::from_size(1280.0, 800.0);
+
+        // Unpositioned panel opens cleanly above bottom edge using effective_height (380), not clamp_height (42).
+        let (x, y) = st.resolved_docked_pos(bounds, 42.0);
+        assert!((x - (1280.0 - 420.0 - 20.0)).abs() < 0.01, "x={x}");
+        assert!((y - (800.0 - 380.0 - 20.0)).abs() < 0.01, "y={y}");
+
+        // User-dragged panel near the bottom still clamps against clamp_height (42) + 8px margin.
+        st.docked_pos = Some((900.0, 790.0));
+        let (cx, cy) = st.resolved_docked_pos(bounds, 42.0);
+        assert!((cx - (1280.0 - 420.0 - 8.0)).abs() < 0.01, "cx={cx}");
+        assert!((cy - (800.0 - 42.0 - 8.0)).abs() < 0.01, "cy={cy}");
+    }
 }
