@@ -71,7 +71,7 @@ readme.workspace = true
 description = "Multi-window Tree Style Tab desktop browser and archiver"
 
 [features]
-default = ["iced", "chan", "notes", "x", "reddit", "rss"]
+default = ["iced", "chan", "x", "reddit", "rss"]
 iced = [
     "dep:scry-iced",
     "dep:iced",
