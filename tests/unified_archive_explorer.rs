@@ -802,6 +802,77 @@ async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
     assert_eq!(core.archive_explorer().site_filter, None);
     assert_eq!(core.archive_explorer().container_filter, None);
 
+    // 3b-ii. Interactive filters persist across tab switches away from & back to `scry://archive`.
+    let archive_tab_id = core
+        .workspace()
+        .focused_window()
+        .and_then(|w| w.active_tab_id())
+        .expect("archive tab should be active");
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetSiteFilter(Some("notes".to_string())),
+    });
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetContainerFilter(Some("workspace".to_string())),
+    });
+    let _ = core.settle().await;
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(core.archive_explorer().focused_idx(), 1);
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("note:alpha-new".to_string()),
+    });
+    let _ = core.settle().await;
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: None,
+        tab_id: archive_tab_id,
+    });
+    let _ = core.settle().await;
+    assert_eq!(core.archive_explorer().plugin_filter.as_deref(), Some("notes"));
+    assert_eq!(core.archive_explorer().site_filter.as_deref(), Some("notes"));
+    assert_eq!(
+        core.archive_explorer().container_filter.as_deref(),
+        Some("workspace")
+    );
+    assert_eq!(core.archive_explorer().focused_idx(), 1);
+
+    // 3b-iii. Router passes `scry://archive` & `scry://archive/chan` active route to `chan` sidebar header actions.
+    #[cfg(feature = "chan")]
+    {
+        let chan_router = RuntimeRouter::new().with_plugin(scry_plugin_chan::ChanCore::new());
+        let chan_archive_route =
+            scry_runtime::PluginRoute::archive_filtered(Some("chan"), None, None);
+        let notes_archive_route =
+            scry_runtime::PluginRoute::archive_filtered(Some("notes"), None, None);
+        let all_archive_route = scry_runtime::PluginRoute::archive(None);
+        assert!(
+            chan_router
+                .sidebar_header_actions(Some(&chan_archive_route), core.settings(), true)
+                .iter()
+                .any(|(pid, a)| pid == "chan" && a.action_id == "open_archives" && a.is_active),
+            "chan Archives sidebar header action must be active on scry://archive/chan"
+        );
+        assert!(
+            chan_router
+                .sidebar_header_actions(Some(&all_archive_route), core.settings(), true)
+                .iter()
+                .any(|(pid, a)| pid == "chan" && a.action_id == "open_archives" && a.is_active),
+            "chan Archives sidebar header action must be active on unfiltered scry://archive"
+        );
+        assert!(
+            !chan_router
+                .sidebar_header_actions(Some(&notes_archive_route), core.settings(), true)
+                .iter()
+                .any(|(pid, a)| pid == "chan" && a.action_id == "open_archives" && a.is_active),
+            "chan Archives sidebar header action must NOT be active on scry://archive/notes"
+        );
+    }
+
     // 3c. Synced toolkit viewport_height and scroll_y drive PageDown and JumpBack (`Ctrl+o`).
     core.archive_explorer_mut()
         .sync_viewport_from_toolkit(0, 420.0, 900.0);

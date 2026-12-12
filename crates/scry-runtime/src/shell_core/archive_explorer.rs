@@ -923,6 +923,7 @@ where
                 self.archive_explorer.set_focused_idx(0);
                 self.archive_explorer.pending_delete = None;
                 self.archive_explorer.status_message = None;
+                self.sync_active_archive_tab_route(window_id);
                 self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::SetSiteFilter(site) => {
@@ -933,6 +934,7 @@ where
                 self.archive_explorer.available_containers.clear();
                 self.archive_explorer.set_focused_idx(0);
                 self.archive_explorer.pending_delete = None;
+                self.sync_active_archive_tab_route(window_id);
                 self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::SetContainerFilter(container) => {
@@ -941,6 +943,7 @@ where
                     .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
                 self.archive_explorer.set_focused_idx(0);
                 self.archive_explorer.pending_delete = None;
+                self.sync_active_archive_tab_route(window_id);
                 self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::SetSortOrder(order) => {
@@ -1084,6 +1087,39 @@ where
                 }));
                 fx
             }
+        }
+    }
+
+    fn sync_active_archive_tab_route(&mut self, window_id: Option<RuntimeWindowId>) {
+        let Some((wid, Some(tid))) = self.resolve_archive_target_window_and_tab(window_id) else {
+            return;
+        };
+        let is_archive_tab = self
+            .workspace
+            .get_tab(tid)
+            .is_some_and(|n| matches!(&n.kind, scry_core::ShellTabKind::View(r) if r.is_archive()));
+        if !is_archive_tab {
+            return;
+        }
+        let new_route = PluginRoute::archive_filtered(
+            self.archive_explorer.plugin_filter.as_deref(),
+            self.archive_explorer.site_filter.as_deref(),
+            self.archive_explorer.container_filter.as_deref(),
+        );
+        let _ = self.workspace.modify_tab(
+            wid,
+            scry_core::TabModifyOp::UpdateRouteInPlace {
+                tab_id: tid,
+                title: None,
+                kind: scry_core::ShellTabKind::View(new_route),
+                record_history: false,
+            },
+        );
+        if let Some(win) = self.workspace.window(wid) {
+            self.chrome
+                .entry(wid)
+                .or_default()
+                .sync_url_from_tree(win.tab_tree());
         }
     }
 }
