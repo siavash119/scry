@@ -400,20 +400,14 @@ pub fn universal_card_select_checkbox_toggled(
     palette: &AppPalette,
 ) -> bool {
     let p = *palette;
-    let chk_fg = if is_selected {
-        crate::theme::contrast_text_on_color(&p, p.accent)
-    } else {
-        p.text_secondary
-    };
     let font_id = egui::FontId::proportional(font_size.max(8.0));
-    let (galley, fixed_text_size) = ui.fonts_mut(|f| {
-        let g_box = f.layout_no_wrap("☐".to_string(), font_id.clone(), chk_fg);
-        let g_chk = f.layout_no_wrap("✓".to_string(), font_id, chk_fg);
-        let max_sz = g_box.size().max(g_chk.size());
-        let active = if is_selected { g_chk } else { g_box };
-        (active, max_sz)
+    let fixed_text_size = ui.fonts_mut(|f| {
+        let g_box = f.layout_no_wrap("☐".to_string(), font_id.clone(), p.text_secondary);
+        let g_chk = f.layout_no_wrap("✓".to_string(), font_id.clone(), p.text_secondary);
+        g_box.size().max(g_chk.size())
     });
-    let pad = egui::vec2(2.0, 2.0);
+    let pad_px = (2.0 * (font_size / 11.0)).round().max(1.0);
+    let pad = egui::vec2(pad_px, pad_px);
     let desired_size = (fixed_text_size + pad * 2.0).ceil();
     let (chk_rect, resp) = ui.allocate_exact_size(desired_size, Sense::click());
     let hit_rect = chk_rect.expand2(egui::vec2(3.0, 3.0));
@@ -463,12 +457,25 @@ pub fn universal_card_select_checkbox_toggled(
 
     if ui.is_rect_visible(chk_rect) {
         let fill = if is_selected {
-            p.accent
+            if pointer_in_hit {
+                p.accent_hover
+            } else {
+                p.accent
+            }
         } else if pointer_in_hit {
             p.bg_card_hover
         } else {
             egui::Color32::TRANSPARENT
         };
+        let chk_fg = if is_selected {
+            crate::theme::contrast_text_on_color(&p, fill)
+        } else if pointer_in_hit {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let glyph = if is_selected { "✓" } else { "☐" };
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(glyph.to_string(), font_id, chk_fg));
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(
                 chk_rect,
