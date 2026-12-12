@@ -972,6 +972,7 @@ pub fn ui_board_view(
     let is_animating_board = now_time < tab_cache.board_animating_until;
     if !is_animating_board
         && ((session.scroll_y() - actual_scroll_y).abs() >= 1.0
+            || (session.viewport_width() - actual_vp.width()).abs() >= 1.0
             || (session.viewport_height() - actual_vp.height()).abs() >= 1.0)
     {
         out_messages.push(Message::Board(BoardMessage::Scrolled(StreamViewport {

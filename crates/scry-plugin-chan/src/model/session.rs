@@ -3340,8 +3340,17 @@ impl TabSession {
             };
             let vis = self.stream_visibility(default_board, filters);
             if self.view_mode == ThreadViewMode::Gallery {
-                let cols =
-                    (((self.stream.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
+                use crate::core::geometry::{
+                    GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
+                };
+                let avail_w = (self.stream.viewport_width - 2.0 * GRID_VIEWPORT_PADDING)
+                    .max(GALLERY_CARD_OUTER_WIDTH);
+                let cols = scry_core::compute_uniform_grid_columns(
+                    avail_w,
+                    GALLERY_CARD_OUTER_WIDTH,
+                    GRID_CARD_GAP,
+                )
+                .max(1);
                 let tiles = self.visible_gallery_tiles(&stream, default_board, filters);
                 for (tile_i, tile) in tiles.iter().enumerate() {
                     let row_idx = tile_i / cols;

@@ -337,10 +337,14 @@ impl BrowserShell {
                 });
             actual_sidebar_w = resp.response.rect.width();
             let clamped = actual_sidebar_w.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
-            let width_changed = (clamped - self.core.settings().sidebar_width).abs() > 1.0;
-            if width_changed {
+            let reset_inside_sidebar =
+                (self.core.settings().sidebar_width - configured_sb_w).abs() > 1.0;
+            if reset_inside_sidebar {
+                self.sidebar_width_dirty = false;
+            } else if (clamped - configured_sb_w).abs() > 1.0 {
                 if primary_down {
-                    self.core.settings_mut().set_sidebar_width(clamped, false);
+                    let fx = self.core.set_sidebar_width_live(wid, clamped);
+                    self.apply_host_effects(fx);
                     self.sidebar_width_dirty = true;
                 } else {
                     let _ = self.dispatch_shell(ShellAction::SetSidebarWidth {

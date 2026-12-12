@@ -382,6 +382,7 @@ where
                 if let Some(wid) = eff_wid {
                     let ws_fx = self.workspace.toggle_sidebar(wid);
                     fx.merge(self.commit_workspace_effects(ws_fx));
+                    fx.merge(self.notify_window_content_resized(wid));
                 }
             }
             ShellCommand::FocusUrlInput => {

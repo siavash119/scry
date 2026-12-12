@@ -832,6 +832,7 @@ fn render_gallery_mode_body(
     }
 
     let mut rendered_gallery_cards: Vec<(usize, egui::Rect)> = Vec::new();
+    let mut rendered_avail_w: Option<f32> = None;
     let mut content_origin_y = 0.0_f32;
     let mut deferred_scroll_issued = false;
     let stream_opt = session.post_stream_with_board(variant.default_board());
@@ -863,6 +864,7 @@ fn render_gallery_mode_body(
             };
 
             let avail_w = ui.available_width();
+            rendered_avail_w = Some((avail_w - 4.0).max(GALLERY_CARD_OUTER_WIDTH));
             let gallery_layout_mode = core.settings.gallery_layout_mode;
             let grid_layout = scry_core::UniformGridLayout::from_item_heights(
                 gallery_tiles.len(),
@@ -934,6 +936,8 @@ fn render_gallery_mode_body(
     let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
     let prev_gallery_y = tab_cache.gallery_scroll_y;
     tab_cache.gallery_scroll_y = actual_scroll_y;
+    let effective_vp_w =
+        rendered_avail_w.map_or(actual_vp.width(), |w| w + 2.0 * GRID_VIEWPORT_PADDING);
     let _ = vp_h;
 
     if deferred_scroll_issued {
@@ -941,6 +945,7 @@ fn render_gallery_mode_body(
         ui.ctx().request_repaint();
     } else if (prev_gallery_y - actual_scroll_y).abs() >= 1.0
         || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
+        || (session.viewport_width() - effective_vp_w).abs() >= 1.0
         || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
     {
         let suppress_focus_clamp = std::mem::take(&mut tab_cache.gallery_suppress_next_clamp);
@@ -964,7 +969,7 @@ fn render_gallery_mode_body(
             StreamViewport {
                 scroll_y: actual_scroll_y,
                 viewport_y: actual_vp.min.y,
-                viewport_width: actual_vp.width(),
+                viewport_width: effective_vp_w,
                 viewport_height: actual_vp.height(),
                 content_height: actual_content_h,
                 suppress_focus_clamp,

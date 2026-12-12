@@ -1585,6 +1585,18 @@ impl PluginCore for RssCore {
     ) -> PluginOutcome<Self::Route, Self::Message> {
         let mut out = PluginOutcome::none();
         match event {
+            PluginEvent::WindowResized {
+                content_width,
+                content_height,
+                ..
+            } => {
+                let vp_w = content_width.max(320.0);
+                let vp_h = content_height.max(240.0);
+                for (_, tab) in state.tabs.iter_live_mut() {
+                    tab.stream.viewport_width = vp_w;
+                    tab.stream.viewport_height = vp_h;
+                }
+            }
             PluginEvent::TabActivated {
                 tab_id,
                 route,
