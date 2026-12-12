@@ -180,6 +180,15 @@ fn render_rss_entry_card<'a>(
         pal.text_secondary
     };
 
+    let is_selected = !for_screenshot && !full_article && sess.stream.is_card_selected(entry.key);
+    let search_highlight_on = ctx
+        .search
+        .is_some_and(|s| s.highlight_enabled && !s.query.trim().is_empty());
+    let is_matched = !for_screenshot
+        && !full_article
+        && search_highlight_on
+        && sess.search_matches.binary_search(&vis_idx).is_ok();
+
     let mut card = UniversalCard::new(vis_idx, &pal)
         .padding(card_padding_to_iced(RSS_CARD_PADDING))
         .width(if width_mode == CardWidthMode::Expand || full_article {
@@ -189,21 +198,18 @@ fn render_rss_entry_card<'a>(
         })
         .font_scale(font_scale)
         .for_screenshot(for_screenshot)
-        .semantic_border(if entry.is_read {
-            Some((pal.border_subtle, 1.0))
-        } else {
-            Some((pal.border_color, 1.0))
-        });
+        .semantic_border((entry.is_read && !is_selected).then_some((pal.border_subtle, 1.0)));
 
     if !for_screenshot {
         card = card
             .id(rss_card_id(tab_id, entry.key))
-            .focused(is_focused && !full_article);
+            .focused(is_focused && !full_article)
+            .matched(is_matched);
         if !full_article {
             card = card
                 .modifiers(ctx.modifiers)
                 .selectable(
-                    sess.stream.is_card_selected(entry.key),
+                    is_selected,
                     ViewEvent::Core(RssMessage::ToggleEntrySelection {
                         tab_id,
                         entry_key: entry.key,
@@ -242,7 +248,17 @@ fn render_rss_entry_card<'a>(
 
     // Body: title + summary/full content
     let mut body_col: iced::widget::Column<Element<'a, ViewEvent<RssMessage, RssIcedViewMsg>>> =
-        column![text(entry.title.clone()).size(title_pt).color(title_color).boxed()].spacing(6);
+        column![
+            text(entry.title.clone())
+                .size(title_pt)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                })
+                .color(title_color)
+                .boxed()
+        ]
+        .spacing(6);
 
     let body_text = model.body_text;
     if !body_text.trim().is_empty() {
