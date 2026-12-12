@@ -1119,7 +1119,12 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
     }
 
     fn sidebar_header_actions(&self, active_route: Option<&PluginRoute>) -> Vec<PluginHeaderAction> {
-        let filtered = active_route.filter(|r| r.plugin_id == self.core.id());
+        let filtered = active_route.filter(|r| {
+            r.plugin_id == self.core.id()
+                || (r.is_archive()
+                    && r.archive_plugin_filter()
+                        .is_none_or(|p| p == self.core.id()))
+        });
         self.core
             .sidebar_header_actions(PluginHeaderContext::new(&self.open_panels_cache, filtered))
     }
