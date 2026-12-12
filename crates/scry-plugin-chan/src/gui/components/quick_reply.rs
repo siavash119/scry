@@ -547,9 +547,7 @@ fn iced_lynxchan_image_captcha_body<'a>(
         challenge.width,
         challenge.height,
         None,
-        crate::model::draft::CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
-        45.0,
-        110.0,
+        crate::model::draft::CaptchaDisplayBounds::IMAGE_TEXT,
     );
     let handle = composer_cache.get_or_build_image_captcha_handle(challenge);
     let img_card = container(
@@ -1579,9 +1577,7 @@ impl QuickReplyPanel {
                         challenge.img_width,
                         challenge.img_height,
                         None,
-                        crate::model::draft::CAPTCHA_SLIDER_MAX_WIDTH,
-                        40.0,
-                        120.0,
+                        crate::model::draft::CaptchaDisplayBounds::SLIDER,
                     );
                     let max_slide = (challenge.bg_width.saturating_sub(challenge.img_width) as f32)
                         .max(50.0);

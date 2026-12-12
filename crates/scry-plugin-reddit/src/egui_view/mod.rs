@@ -917,10 +917,11 @@ impl PluginView<RedditCore> for RedditEguiView {
                         }
                         let thread_mode = sess.effective_thread_view_mode(&core.settings);
                         let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
-                        if scry_egui::ui_toolbar_toggle_button(
+                        if scry_egui::ui_toolbar_toggle_button_sized(
                             ui,
                             if is_flat { "≡ Flat" } else { "↳ Threaded" },
                             is_flat,
+                            92.0,
                             &p,
                         )
                         .clicked()

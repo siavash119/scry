@@ -69,7 +69,8 @@ pub fn ui_composer_panel(
     let active_tab = target_tab.or(snap.active_tab);
     let lane = core.composer_lane(is_priv);
     let draft = &lane.draft;
-    let chip_label = draft.target.chip_label();
+    let spec = crate::core::view_models::build_x_composer_view_spec(core, is_priv);
+    let chip_label = spec.chip_label;
 
     // 1. Target chip + Long-Form toggle
     ui.horizontal_wrapped(|ui| {
@@ -86,7 +87,7 @@ pub fn ui_composer_panel(
                         .color(p.text_primary),
                 );
             });
-        if is_priv {
+        if let Some(priv_badge) = spec.private_badge {
             Frame::NONE
                 .fill(p.bg_input)
                 .stroke(Stroke::new(1.0, p.border_subtle))
@@ -94,13 +95,13 @@ pub fn ui_composer_panel(
                 .inner_margin(Margin::symmetric(6, 3))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("🕶️ Private RAM")
+                        RichText::new(priv_badge)
                             .size(11.0)
                             .color(p.text_secondary),
                     );
                 });
         }
-        if draft.target != XDraftTarget::NewPost && ui.small_button("↺ New Post").clicked() {
+        if spec.can_reset_target && ui.small_button("↺ New Post").clicked() {
             emit(XMessage::ResetComposerTargetToNew {
                 is_private: is_priv,
             });

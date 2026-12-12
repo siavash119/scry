@@ -222,6 +222,19 @@ pub fn ui_toolbar_toggle_button(
     active: bool,
     palette: &AppPalette,
 ) -> egui::Response {
+    ui_toolbar_toggle_button_sized(ui, label, active, 0.0, palette)
+}
+
+/// Renders a themed toolbar toggle button with an optional fixed `min_width` (for Zero-Shift
+/// Control Sizing on label-swapping toggles such as `"≡ Flat"` ↔ `"↳ Threaded"`) and records its
+/// width when inside a toolbar.
+pub fn ui_toolbar_toggle_button_sized(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    min_width: f32,
+    palette: &AppPalette,
+) -> egui::Response {
     let p = *palette;
     let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let (fill, fg, border) = if active {
@@ -229,11 +242,14 @@ pub fn ui_toolbar_toggle_button(
     } else {
         (p.bg_input, p.text_secondary, p.border_color)
     };
-    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
+    let mut btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
         .wrap_mode(egui::TextWrapMode::Extend)
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(4));
+    if min_width > 0.0 {
+        btn = btn.min_size(Vec2::new(min_width, 0.0));
+    }
     let resp = ui.add(btn);
     record_toolbar_item_width(ui, resp.rect.width());
     resp

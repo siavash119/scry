@@ -189,4 +189,59 @@ mod tests {
         assert!(picker.summary_text.contains("locations"));
         assert!(picker.chips.iter().any(|c| c.woeid == 9999999 && c.is_active && c.label == "WOEID 9999999"));
     }
+
+    #[test]
+    fn composer_view_spec_and_panel_privacy_reflect_lane_state() {
+        let mut core = XCore::new();
+        let normal = build_x_composer_view_spec(&core, false);
+        assert_eq!(normal.panel_title, "✍ Compose X Post");
+        assert_eq!(normal.private_badge, None);
+        assert!(!normal.can_reset_target);
+
+        core.composer_lane_mut(true).draft.target = XDraftTarget::Reply {
+            status_id: 12345,
+            author_handle: "rustlang".to_string(),
+        };
+        let private_reply = build_x_composer_view_spec(&core, true);
+        assert_eq!(private_reply.private_badge, Some("🕶️ Private RAM"));
+        assert!(private_reply.can_reset_target);
+        assert!(private_reply.chip_label.contains("rustlang"));
+
+        let mut ws = scry_runtime::ShellWorkspace::new();
+        let mut pub_tree = scry_core::TabTree::new();
+        let pub_id = pub_tree.add_tab(None, "Home".to_string(), scry_core::ShellTabKind::Blank);
+        let _ = ws.open_window(
+            scry_runtime::RuntimeWindowId(1),
+            pub_tree,
+            scry_core::WindowGeometry::default(),
+            true,
+        );
+        let mut priv_tree = scry_core::TabTree::new();
+        priv_tree.is_private_window = true;
+        let _ = priv_tree.add_tab(
+            None,
+            "Private Home".to_string(),
+            scry_core::ShellTabKind::Blank,
+        );
+        let _ = ws.open_window(
+            scry_runtime::RuntimeWindowId(2),
+            priv_tree,
+            scry_core::WindowGeometry::default(),
+            false,
+        );
+        let priv_id = ws
+            .window(scry_runtime::RuntimeWindowId(2))
+            .and_then(|w| w.tab_tree().get_active_tab())
+            .map(|t| t.id)
+            .expect("private tab remapped");
+        let store = scry_core::PluginTabStore::<XTabSession>::new();
+        let snap = scry_runtime::PluginSnapshot {
+            tabs: &store,
+            topology: scry_runtime::PluginTopology::<XRoute>::new(&ws, "x", Some(pub_id), &[]),
+            media: &(),
+        };
+        assert!(!is_x_panel_private(Some(pub_id), &snap));
+        assert!(is_x_panel_private(Some(priv_id), &snap));
+        assert!(!is_x_panel_private(None, &snap));
+    }
 }

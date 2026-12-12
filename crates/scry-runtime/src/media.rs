@@ -209,7 +209,7 @@ pub const SENSITIVE_BLUR_DIM: u32 = 16;
 
 /// Downsamples `buf` into a `cols × rows` RGBA box-averaged blur grid blended 50/50 against
 /// `bg_surface_rgb`. Returns an empty `Vec` if `buf.rgba` is truncated or `cols`/`rows` is `0`.
-pub fn blur_rgba_box_grid(
+fn blur_rgba_box_grid(
     buf: &DecodedRgbaBuffer,
     cols: u32,
     rows: u32,

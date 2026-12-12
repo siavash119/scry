@@ -928,7 +928,7 @@ fn render_unified_feed(
     let p = view_ctx.palette;
     let is_private = view_ctx.is_private;
     let timestamp_display_mode = view_ctx.timestamp_display_mode;
-    let (body_pt, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+    let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     let ui_font_scale = body_pt / 13.0;
     let post_font_scale = scry_core::post_font_scale(view_ctx.post_font_size);
 
@@ -947,70 +947,66 @@ fn render_unified_feed(
         format!("📁 {folder_title}")
     };
     let refresh_wave = shell.core.unified_feed_refresh_wave(container_id);
-    Frame::NONE
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .inner_margin(Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(title_str)
-                        .size(title_pt + 1.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                universal_card_pill(ui, &format!("{} items", feed_items.len()), &p);
-                if ui.selectable_label(media_only, "🖼 Media Only").clicked() {
-                    toggle_media_only = true;
-                }
-                if selected_count > 0 || selected_only {
-                    if ui
-                        .selectable_label(selected_only, format!("☑ Selected ({selected_count})"))
-                        .clicked()
-                    {
-                        toggle_selected_only = true;
-                    }
-                    if ui.small_button("✕ Clear").clicked() {
-                        clear_selected = true;
-                    }
-                }
-                let sort_label = if newest_first {
-                    "Sort: Newest"
-                } else {
-                    "Sort: Oldest"
-                };
-                if ui
-                    .add(
-                        egui::Button::new(sort_label)
-                            .small()
-                            .min_size(egui::vec2(92.0, 0.0)),
-                    )
-                    .clicked()
+    let items_pill = format!("{} items", feed_items.len());
+    crate::toolbar::ui_responsive_toolbar_titled(
+        ui,
+        ("scry_uf_toolbar", container_id),
+        &title_str,
+        &[items_pill.as_str()],
+        &p,
+        |ui, _| {
+            if crate::toolbar::ui_toolbar_toggle_button(ui, "🖼 Media Only", media_only, &p)
+                .clicked()
+            {
+                toggle_media_only = true;
+            }
+            if selected_count > 0 || selected_only {
+                if crate::toolbar::ui_toolbar_toggle_button(
+                    ui,
+                    &format!("☑ Selected ({selected_count})"),
+                    selected_only,
+                    &p,
+                )
+                .clicked()
                 {
-                    toggle_sort = true;
+                    toggle_selected_only = true;
                 }
-                if ui_toolbar_refresh_button(ui, refresh_wave, &p).clicked() {
-                    refresh_clicked = true;
+                if crate::toolbar::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                    clear_selected = true;
                 }
-                let flt_resp = ui.add(
-                    egui::TextEdit::singleline(&mut filter_buf)
-                        .id(egui::Id::unique(("scry_uf_filter", container_id)))
-                        .hint_text("Filter (/regex/i)…")
-                        .desired_width(160.0),
-                );
-                if shell.pending_focus_unified_feed_filter == Some(container_id) {
-                    shell.pending_focus_unified_feed_filter = None;
-                    flt_resp.request_focus();
-                }
-                if flt_resp.changed() {
-                    filter_changed = Some(filter_buf);
-                }
-                if ui.small_button("+ New Child Tab").clicked() {
-                    add_child = true;
-                }
-            });
-        });
+            }
+            let sort_label = if newest_first {
+                "Sort: Newest"
+            } else {
+                "Sort: Oldest"
+            };
+            if crate::toolbar::ui_toolbar_toggle_button_sized(ui, sort_label, false, 92.0, &p)
+                .clicked()
+            {
+                toggle_sort = true;
+            }
+            if ui_toolbar_refresh_button(ui, refresh_wave, &p).clicked() {
+                refresh_clicked = true;
+            }
+            let flt_resp = ui.add(
+                egui::TextEdit::singleline(&mut filter_buf)
+                    .id(egui::Id::unique(("scry_uf_filter", container_id)))
+                    .hint_text("Filter (/regex/i)…")
+                    .desired_width(160.0),
+            );
+            crate::toolbar::record_toolbar_item_width(ui, flt_resp.rect.width());
+            if shell.pending_focus_unified_feed_filter == Some(container_id) {
+                shell.pending_focus_unified_feed_filter = None;
+                flt_resp.request_focus();
+            }
+            if flt_resp.changed() {
+                filter_changed = Some(filter_buf.clone());
+            }
+            if crate::toolbar::ui_toolbar_button(ui, "+ New Child Tab", &p).clicked() {
+                add_child = true;
+            }
+        },
+    );
 
     if let Some(new_filter) = filter_changed {
         let _ = shell.dispatch_shell(ShellAction::SetUnifiedFeedFilterQuery {

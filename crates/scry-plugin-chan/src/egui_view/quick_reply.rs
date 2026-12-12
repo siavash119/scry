@@ -1414,9 +1414,7 @@ fn render_lynxchan_image_captcha_body(
         challenge.width,
         challenge.height,
         Some(ui.available_width()),
-        crate::model::draft::CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
-        45.0,
-        110.0,
+        crate::model::draft::CaptchaDisplayBounds::IMAGE_TEXT,
     );
 
     if let Some(tex) = get_or_build_image_captcha_texture(ui.ctx(), tab_cache, tid, challenge) {
@@ -1945,9 +1943,7 @@ fn render_auth_and_captcha_section(
                     challenge.img_width,
                     challenge.img_height,
                     Some(ui.available_width()),
-                    crate::model::draft::CAPTCHA_SLIDER_MAX_WIDTH,
-                    40.0,
-                    120.0,
+                    crate::model::draft::CaptchaDisplayBounds::SLIDER,
                 );
                 let max_slide =
                     (challenge.bg_width.saturating_sub(challenge.img_width) as f32).max(50.0);
