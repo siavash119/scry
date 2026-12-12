@@ -23,6 +23,7 @@ use crate::router::RuntimeRouter;
 /// Resolved plugin identity, isolated [`PluginContext`], and stateless [`PluginAgentOps`] handle
 /// ready for synchronous or off-thread execution.
 pub(crate) struct PlannedPluginOps {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub plugin_id: String,
     pub ctx: PluginContext,
     pub ops: Arc<dyn PluginAgentOps>,
@@ -319,19 +320,16 @@ pub(crate) fn execute_list_archives_candidates(
         base_limit
     };
     for candidate in candidates {
-        let per_plugin_opts = AgentArchiveListOptions {
-            plugin: Some(candidate.plugin_id.clone()),
-            site: opts.site.clone(),
-            container: opts.container.clone(),
+        let scan_opts = crate::agent_bridge::PluginArchiveScanOptions {
             query: opts.query.clone(),
             full_media_only: opts.full_media_only,
-            sort: opts.sort,
-            limit: per_plugin_limit,
-            offset: 0,
+            site_hint: opts.site.clone(),
+            container_hint: opts.container.clone(),
+            max_rows: per_plugin_limit,
         };
         if let Ok(entries) = candidate
             .ops
-            .agent_list_archives(&candidate.ctx, &per_plugin_opts)
+            .agent_list_archives(&candidate.ctx, &scan_opts)
         {
             all_entries.extend(entries);
         }
@@ -444,9 +442,9 @@ mod tests {
         fn agent_list_archives(
             &self,
             _ctx: &PluginContext,
-            opts: &AgentArchiveListOptions,
+            opts: &crate::agent_bridge::PluginArchiveScanOptions,
         ) -> Result<Vec<AgentArchiveEntry>, String> {
-            self.last_list_limit.store(opts.limit, Ordering::SeqCst);
+            self.last_list_limit.store(opts.max_rows, Ordering::SeqCst);
             Ok(self.archive_entries.clone())
         }
     }
@@ -838,7 +836,7 @@ mod tests {
             fn agent_list_archives(
                 &self,
                 _ctx: &PluginContext,
-                _opts: &AgentArchiveListOptions,
+                _opts: &crate::agent_bridge::PluginArchiveScanOptions,
             ) -> Result<Vec<AgentArchiveEntry>, String> {
                 Ok(vec![sample_archive_entry("alpha", "a1", 100)])
             }
@@ -870,7 +868,7 @@ mod tests {
             fn agent_list_archives(
                 &self,
                 _ctx: &PluginContext,
-                _opts: &AgentArchiveListOptions,
+                _opts: &crate::agent_bridge::PluginArchiveScanOptions,
             ) -> Result<Vec<AgentArchiveEntry>, String> {
                 Ok(vec![sample_archive_entry("beta", "b1", 200)])
             }

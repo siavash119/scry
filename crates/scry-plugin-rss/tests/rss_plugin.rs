@@ -19,7 +19,7 @@ use scry_plugin_rss::{
     RssStore, RssTabSession, compute_entry_key, parse_opml,
 };
 use scry_runtime::{
-    AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, MediaStore, PluginAgentOps,
+    AgentFetchOptions, AgentSearchOptions, MediaStore, PluginAgentOps,
     PluginCore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext, RuntimeRouter,
     ScrollAlignMode, ScrollOp, SettingsStatus, ShellProfile, ShellWorkspace,
 };
@@ -556,7 +556,7 @@ fn test_two_tier_archiving_agent_ops_and_private_tab_zero_disk_write() {
     assert_eq!(archived.replies_count, 2);
 
     let list = agent
-        .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+        .agent_list_archives(&ctx, &scry_runtime::PluginArchiveScanOptions::default())
         .expect("agent_list_archives");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].url, pub_url);
@@ -598,7 +598,7 @@ fn test_two_tier_archiving_agent_ops_and_private_tab_zero_disk_write() {
         .delete_archive_entry(&ctx, "rss", "public.example.test", pub_url)
         .expect("delete_archive_entry");
     let after_delete = agent
-        .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+        .agent_list_archives(&ctx, &scry_runtime::PluginArchiveScanOptions::default())
         .expect("list after delete");
     assert!(after_delete.is_empty());
 }

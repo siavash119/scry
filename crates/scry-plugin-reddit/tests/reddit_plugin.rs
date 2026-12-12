@@ -3725,7 +3725,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
         RedditComment, RedditCommentNode, RedditInlineMedia,
     };
     use scry_runtime::{
-        AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
+        AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
         ShellProfile, sha256_hex,
     };
 
@@ -3910,10 +3910,10 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
         )
         .expect("persist comment media");
 
-    // 2. agent_list_archives: newest-first, excludes rolling, honors query / full_media_only / pagination
+    // 2. agent_list_archives: newest-first, excludes rolling, honors query / full_media_only / max_rows
     let ops = core.agent_ops().expect("reddit agent_ops");
     let all_arch = ops
-        .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+        .agent_list_archives(&ctx, &scry_runtime::PluginArchiveScanOptions::default())
         .expect("list archives");
     assert_eq!(all_arch.len(), 2);
     assert_eq!(all_arch[0].thread_id, "arch_new");
@@ -3926,7 +3926,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     let full_only = ops
         .agent_list_archives(
             &ctx,
-            &AgentArchiveListOptions {
+            &scry_runtime::PluginArchiveScanOptions {
                 full_media_only: true,
                 ..Default::default()
             },
@@ -3938,7 +3938,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     let queried = ops
         .agent_list_archives(
             &ctx,
-            &AgentArchiveListOptions {
+            &scry_runtime::PluginArchiveScanOptions {
                 query: Some("memory safety".to_string()),
                 ..Default::default()
             },
@@ -3947,18 +3947,17 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(queried.len(), 1);
     assert_eq!(queried[0].thread_id, "arch_old");
 
-    let paged = ops
+    let capped = ops
         .agent_list_archives(
             &ctx,
-            &AgentArchiveListOptions {
-                limit: 1,
-                offset: 1,
+            &scry_runtime::PluginArchiveScanOptions {
+                max_rows: 1,
                 ..Default::default()
             },
         )
-        .expect("list paged");
-    assert_eq!(paged.len(), 1);
-    assert_eq!(paged[0].thread_id, "arch_old");
+        .expect("list capped");
+    assert_eq!(capped.len(), 1);
+    assert_eq!(capped[0].thread_id, "arch_new");
 
     // 3. agent_search(Archive)
     let search_hits = ops

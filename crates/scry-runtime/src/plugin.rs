@@ -2370,7 +2370,7 @@ pub trait PluginAgentOps: Send + Sync + 'static {
     fn agent_list_archives(
         &self,
         _ctx: &PluginContext,
-        _opts: &crate::agent_bridge::AgentArchiveListOptions,
+        _opts: &crate::agent_bridge::PluginArchiveScanOptions,
     ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
         Ok(Vec::new())
     }

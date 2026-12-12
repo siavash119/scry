@@ -2777,7 +2777,7 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
 fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_store() {
     use scry_plugin_x::{XCore, X_PLUGIN_ID};
     use scry_runtime::{
-        AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
+        AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
         PluginCore, ShellProfile, sha256_hex,
     };
 
@@ -2842,9 +2842,9 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     let core = XCore::new();
     let ops = core.agent_ops().expect("x agent_ops");
 
-    // 2. agent_list_archives: newest-first, excludes unpinned rolling thread, supports filters & pagination
+    // 2. agent_list_archives: newest-first, excludes unpinned rolling thread, supports filters
     let all_archives = ops
-        .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+        .agent_list_archives(&ctx, &scry_runtime::PluginArchiveScanOptions::default())
         .expect("agent_list_archives");
     assert_eq!(all_archives.len(), 2);
     assert_eq!(all_archives[0].thread_id, "8200");
@@ -2860,7 +2860,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     let full_media_only = ops
         .agent_list_archives(
             &ctx,
-            &AgentArchiveListOptions {
+            &scry_runtime::PluginArchiveScanOptions {
                 full_media_only: true,
                 ..Default::default()
             },
@@ -2872,7 +2872,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     let filtered = ops
         .agent_list_archives(
             &ctx,
-            &AgentArchiveListOptions {
+            &scry_runtime::PluginArchiveScanOptions {
                 query: Some("async".to_string()),
                 ..Default::default()
             },

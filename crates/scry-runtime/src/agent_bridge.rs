@@ -418,6 +418,32 @@ impl ArchiveSortOrder {
     }
 }
 
+/// Narrow read-only scan options passed across the [`crate::PluginAgentOps`] seam.
+///
+/// Global `sort`, `offset`, `limit` slicing, and cross-plugin `site`/`container` filtering
+/// are owned centrally by `agent_queries.rs` so plugin adapters cannot introduce double-offset
+/// or ignored-sort regressions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginArchiveScanOptions {
+    pub query: Option<String>,
+    pub full_media_only: bool,
+    pub site_hint: Option<String>,
+    pub container_hint: Option<String>,
+    pub max_rows: usize,
+}
+
+impl Default for PluginArchiveScanOptions {
+    fn default() -> Self {
+        Self {
+            query: None,
+            full_media_only: false,
+            site_hint: None,
+            container_hint: None,
+            max_rows: default_archive_limit(),
+        }
+    }
+}
+
 /// Query options for `scry archive list` / MCP `scry_archive_list` / `scry://archive`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentArchiveListOptions {

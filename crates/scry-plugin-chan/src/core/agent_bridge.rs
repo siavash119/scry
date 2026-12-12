@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use scry_runtime::{
-    AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
+    AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, CompiledTextMatcher,
     PluginContext, sanitize_saved_media_filename, sha256_hex, verify_attachment_payload,
     write_saved_media_to_path, write_saved_media_unique,
@@ -281,10 +281,10 @@ fn catalog_thread_to_agent_post(
     }
 }
 
-/// Implements `PluginCore::agent_list_archives` for `ChanCore`.
+/// Implements `PluginAgentOps::agent_list_archives` for `ChanCore`.
 pub(crate) fn agent_list_archives(
     ctx: &PluginContext,
-    opts: &AgentArchiveListOptions,
+    opts: &scry_runtime::PluginArchiveScanOptions,
 ) -> Result<Vec<AgentArchiveEntry>, String> {
     let settings = load_agent_settings(ctx);
     let store = build_archive_store(&settings, settings.site_registry.default_site.clone());
@@ -301,12 +301,12 @@ pub(crate) fn agent_list_archives(
         .map(str::trim)
         .filter(|q| !q.is_empty());
     let site_filter = opts
-        .site
+        .site_hint
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let board_filter = opts
-        .container
+        .container_hint
         .as_deref()
         .map(|b| b.trim().trim_matches('/'))
         .filter(|b| !b.is_empty());
@@ -323,26 +323,24 @@ pub(crate) fn agent_list_archives(
         )
         .map_err(|e| format!("Failed to list Chan archive database: {e}"))?
     } else {
-        db.list_threads_filtered(site_filter, board_filter, Some(opts.limit), Some(opts.offset))
+        db.list_threads_filtered(site_filter, board_filter, Some(opts.max_rows), Some(0))
             .map_err(|e| format!("Failed to list Chan archive database: {e}"))?
     };
 
-    let iter = records.into_iter().filter(|rec| {
-        (!opts.full_media_only || rec.is_fully_archived)
-            && site_filter
-                .is_none_or(|want| rec.effective_site().eq_ignore_ascii_case(want))
-            && board_filter.is_none_or(|want| {
-                rec.board
-                    .trim_matches('/')
-                    .eq_ignore_ascii_case(want)
-            })
-    });
-
-    let sliced: Vec<ArchivedThreadRecord> = if query.is_some() || opts.full_media_only {
-        iter.skip(opts.offset).take(opts.limit).collect()
-    } else {
-        iter.collect()
-    };
+    let sliced: Vec<ArchivedThreadRecord> = records
+        .into_iter()
+        .filter(|rec| {
+            (!opts.full_media_only || rec.is_fully_archived)
+                && site_filter
+                    .is_none_or(|want| rec.effective_site().eq_ignore_ascii_case(want))
+                && board_filter.is_none_or(|want| {
+                    rec.board
+                        .trim_matches('/')
+                        .eq_ignore_ascii_case(want)
+                })
+        })
+        .take(opts.max_rows)
+        .collect();
 
     let entries = sliced
         .into_iter()
@@ -916,7 +914,7 @@ pub(crate) fn rescan_archive(ctx: &PluginContext, clean_rebuild: bool) -> Result
 mod tests {
     use scry_core::TestSandbox;
     use scry_runtime::{
-        AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
+        AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
         PluginCore, ShellProfile,
     };
 
@@ -1030,7 +1028,7 @@ mod tests {
 
         // All archives
         let all = ops
-            .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+            .agent_list_archives(&ctx, &scry_runtime::PluginArchiveScanOptions::default())
             .expect("list all archives");
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].plugin_id, "chan");
@@ -1047,7 +1045,7 @@ mod tests {
         let full_only = ops
             .agent_list_archives(
                 &ctx,
-                &AgentArchiveListOptions {
+                &scry_runtime::PluginArchiveScanOptions {
                     full_media_only: true,
                     ..Default::default()
                 },
@@ -1060,7 +1058,7 @@ mod tests {
         let queried = ops
             .agent_list_archives(
                 &ctx,
-                &AgentArchiveListOptions {
+                &scry_runtime::PluginArchiveScanOptions {
                     query: Some("handheld".to_string()),
                     ..Default::default()
                 },
@@ -1070,18 +1068,17 @@ mod tests {
         assert_eq!(queried[0].container, "v");
         assert_eq!(queried[0].thread_id, "7001");
 
-        // offset + limit pagination
-        let paged = ops
+        // max_rows cap
+        let capped = ops
             .agent_list_archives(
                 &ctx,
-                &AgentArchiveListOptions {
-                    limit: 1,
-                    offset: 1,
+                &scry_runtime::PluginArchiveScanOptions {
+                    max_rows: 1,
                     ..Default::default()
                 },
             )
-            .expect("paged archives");
-        assert_eq!(paged.len(), 1);
+            .expect("capped archives");
+        assert_eq!(capped.len(), 1);
     }
 
     #[test]

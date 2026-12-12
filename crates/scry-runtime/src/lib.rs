@@ -79,6 +79,7 @@ pub use agent_bridge::{
     ARCHIVE_EXPLORER_EMPTY_FILTERED, ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
     ARCHIVE_EXPLORER_EXPORT_MD_LABEL, ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL, AgentArchiveEntry,
     AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentIpcOpenResponse,
+    PluginArchiveScanOptions,
     ArchiveSortOrder,
     AgentIpcTabsResponse, AgentMediaItem, AgentPost, AgentSaveMediaResult, AgentSearchHit,
     AgentSearchOptions, AgentSearchScope, AgentTabInfo, ArchiveExportFormat, IpcRpcRequest,
