@@ -321,6 +321,42 @@ fn render_egui_reddit_body_spans(
     }
 }
 
+fn egui_scaled_card_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    pad: egui::Vec2,
+    p: &AppPalette,
+) -> egui::Response {
+    let prev_widgets = ui.visuals().widgets.clone();
+    let prev_pad = ui.spacing().button_padding;
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.bg_card;
+        w.inactive.bg_fill = p.bg_card;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+        w.inactive.fg_stroke.color = p.text_primary;
+        w.hovered.weak_bg_fill = p.bg_card_hover;
+        w.hovered.bg_fill = p.bg_card_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+        w.hovered.fg_stroke.color = p.text_primary;
+        w.hovered.expansion = 0.0;
+        w.active.weak_bg_fill = p.bg_card_hover;
+        w.active.bg_fill = p.bg_card_hover;
+        w.active.bg_stroke = Stroke::new(1.0, p.accent);
+        w.active.fg_stroke.color = p.text_primary;
+        w.active.expansion = 0.0;
+    }
+    ui.spacing_mut().button_padding = pad;
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(font_size))
+            .corner_radius(CornerRadius::same(4)),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    ui.spacing_mut().button_padding = prev_pad;
+    resp
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_egui_reddit_footer(
     ui: &mut egui::Ui,
@@ -331,7 +367,6 @@ fn render_egui_reddit_footer(
     badge_pt: f32,
     quote_meta_pt: f32,
     quote_body_pt: f32,
-    compact_buttons: bool,
     for_screenshot: bool,
     p: &AppPalette,
     pending_msgs: &RefCell<Vec<RedditMessage>>,
@@ -361,35 +396,61 @@ fn render_egui_reddit_footer(
             .fill(p.bg_surface)
             .stroke(Stroke::new(1.0, p.border_subtle))
             .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::symmetric(10, 6))
+            .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        quote.author_label, quote.timestamp_label
-                    ))
-                    .size(quote_meta_pt)
-                    .color(p.text_muted),
-                );
-                for span in &quote.body_spans {
-                    if let Some(target) = span.link.clone() {
-                        let rt = RichText::new(&span.text)
-                            .size(quote_body_pt)
-                            .color(p.accent);
-                        if for_screenshot {
-                            ui.label(rt);
-                        } else if ui.link(rt).clicked()
-                            && let Ok(mut q) = pending_msgs.try_borrow_mut()
-                        {
-                            q.push(RedditMessage::OpenLink { tab_id, target });
-                        }
-                    } else {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(&quote.author_label)
+                            .size(quote_meta_pt)
+                            .color(p.accent),
+                    );
+                    if !quote.timestamp_label.is_empty() {
                         ui.label(
-                            RichText::new(&span.text)
-                                .size(quote_body_pt)
-                                .color(p.text_secondary),
+                            RichText::new(&quote.timestamp_label)
+                                .size(quote_meta_pt)
+                                .color(p.text_muted),
                         );
                     }
+                });
+                if !quote.body_spans.is_empty()
+                    && let Some(scry_egui::RichTextInteraction::PrimaryClick(target)) =
+                        scry_egui::show_selectable_rich_text::<
+                            u64,
+                            crate::core::card_spec::RedditLinkTarget,
+                        >(
+                            ui,
+                            egui::Id::unique(("reddit_rich_quote", tab_id, item_key)),
+                            None,
+                            None,
+                            item_key,
+                            0,
+                            quote_body_pt,
+                            p,
+                            !for_screenshot,
+                            false,
+                            for_screenshot,
+                            |wrap_w, eff_pt| {
+                                scry_egui::build_rich_text_layout_job(
+                                    &quote.body_spans,
+                                    wrap_w,
+                                    eff_pt,
+                                    p.text_secondary,
+                                    p,
+                                )
+                            },
+                        )
+                    && let Ok(mut q) = pending_msgs.try_borrow_mut()
+                {
+                    q.push(RedditMessage::OpenLink { tab_id, target });
+                }
+                if let Some(meta) = &quote.meta_label {
+                    ui.label(
+                        RichText::new(meta)
+                            .size(quote_meta_pt)
+                            .color(p.text_muted),
+                    );
                 }
             });
         if !spec.footer_pills.is_empty() || save_media_action.is_some() {
@@ -403,42 +464,44 @@ fn render_egui_reddit_footer(
                 if let Some(target) = &pill.action
                     && !for_screenshot
                 {
-                    let clicked = if compact_buttons {
-                        ui.small_button(RichText::new(&pill.label).size(badge_pt))
-                            .clicked()
-                    } else {
-                        ui.button(RichText::new(&pill.label).size(badge_pt))
-                            .clicked()
-                    };
-                    if clicked && let Ok(mut q) = pending_msgs.try_borrow_mut() {
+                    if egui_scaled_card_button(
+                        ui,
+                        &pill.label,
+                        badge_pt,
+                        egui::vec2(8.0, 4.0),
+                        p,
+                    )
+                    .clicked()
+                        && let Ok(mut q) = pending_msgs.try_borrow_mut()
+                    {
                         q.push(RedditMessage::OpenLink {
                             tab_id,
                             target: target.clone(),
                         });
                     }
                 } else {
-                    let color = if compact_buttons {
-                        tone_color(pill.tone, p)
-                    } else {
-                        p.text_secondary
-                    };
-                    ui.label(RichText::new(&pill.label).size(badge_pt).color(color));
+                    let _ = scry_egui::universal_card_colored_pill(
+                        ui,
+                        &pill.label,
+                        badge_pt,
+                        egui::vec2(8.0, 4.0),
+                        4,
+                        p.bg_input,
+                        Stroke::new(1.0, p.border_color),
+                        p.text_secondary,
+                    );
                 }
             }
-            if let Some((url, suggested_name)) = save_media_action {
-                let clicked = if compact_buttons {
-                    ui.small_button(RichText::new("💾").size(badge_pt)).clicked()
-                } else {
-                    ui.button(RichText::new("💾").size(badge_pt)).clicked()
-                };
-                if clicked && let Ok(mut q) = pending_msgs.try_borrow_mut() {
-                    q.push(RedditMessage::SaveMedia {
-                        tab_id,
-                        url,
-                        suggested_name,
-                        save_as: true,
-                    });
-                }
+            if let Some((url, suggested_name)) = save_media_action
+                && egui_scaled_card_button(ui, "💾", badge_pt, egui::vec2(8.0, 4.0), p).clicked()
+                && let Ok(mut q) = pending_msgs.try_borrow_mut()
+            {
+                q.push(RedditMessage::SaveMedia {
+                    tab_id,
+                    url,
+                    suggested_name,
+                    save_as: true,
+                });
             }
         });
     }
@@ -480,7 +543,6 @@ fn render_egui_reddit_card(
         .font_scale(font_scale)
         .focused(spec.is_focused)
         .for_screenshot(for_screenshot)
-        .background_override(Some(p.bg_card))
         .semantic_border(semantic_border);
 
     if !spec.header_items.is_empty() {
@@ -541,7 +603,6 @@ fn render_egui_reddit_card(
                 badge_pt,
                 quote_meta_pt,
                 quote_body_pt,
-                false,
                 for_screenshot,
                 p,
                 pending_ref,
@@ -725,7 +786,6 @@ fn render_egui_nested_node(
                 badge_pt,
                 quote_meta_pt,
                 quote_body_pt,
-                true,
                 for_screenshot,
                 p,
                 pending_ref,
@@ -857,7 +917,7 @@ impl PluginView<RedditCore> for RedditEguiView {
             ("reddit_toolbar", tab_id),
             &p,
             &mut toolbar_msgs,
-            |ui, _| {
+            |ui, msgs| {
                 ui.label(
                     RichText::new(format!("Reddit · {}", route.default_title()))
                         .size(14.0)
@@ -870,8 +930,9 @@ impl PluginView<RedditCore> for RedditEguiView {
                 if let Some(ref refreshed) = refreshed_pill {
                     let _ = scry_egui::ui_toolbar_pill(ui, refreshed, &p);
                 }
-            },
-            |ui, msgs| {
+                if let Some(ref shot_status) = sess.screenshot_status {
+                    let _ = scry_egui::ui_toolbar_pill(ui, shot_status, &p);
+                }
                 match route {
                     RedditRoute::Subreddit { sort, time, .. } => {
                         for s in RedditListingSort::ALL {
@@ -908,35 +969,6 @@ impl PluginView<RedditCore> for RedditEguiView {
                                 .clicked()
                             {
                                 msgs.push(RedditMessage::SelectCommentSort { tab_id, sort: s });
-                            }
-                        }
-                        let thread_mode = sess.effective_thread_view_mode(&core.settings);
-                        let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
-                        if scry_egui::ui_toolbar_toggle_button_sized(
-                            ui,
-                            if is_flat { "≡ Flat" } else { "↳ Threaded" },
-                            is_flat,
-                            92.0,
-                            &p,
-                        )
-                        .clicked()
-                        {
-                            msgs.push(RedditMessage::ToggleThreadViewMode(tab_id));
-                        }
-                        if let Some(action) = scry_egui::ui_archive_toolbar_controls(
-                            ui,
-                            sess.archive_state,
-                            is_priv,
-                            sess.has_missing_archive_media(),
-                            &p,
-                        ) {
-                            match action {
-                                scry_egui::ArchiveToolbarAction::ToggleArchive => {
-                                    msgs.push(RedditMessage::ToggleArchiveThread(tab_id));
-                                }
-                                scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
-                                    msgs.push(RedditMessage::ArchiveThreadFullMedia(tab_id));
-                                }
                             }
                         }
                     }
@@ -988,6 +1020,39 @@ impl PluginView<RedditCore> for RedditEguiView {
                         }
                     }
                 }
+            },
+            |ui, msgs| {
+                if matches!(route, RedditRoute::Thread { .. }) {
+                    let thread_mode = sess.effective_thread_view_mode(&core.settings);
+                    let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
+                    if scry_egui::ui_toolbar_toggle_button_sized(
+                        ui,
+                        if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                        is_flat,
+                        92.0,
+                        &p,
+                    )
+                    .clicked()
+                    {
+                        msgs.push(RedditMessage::ToggleThreadViewMode(tab_id));
+                    }
+                    if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                        ui,
+                        sess.archive_state,
+                        is_priv,
+                        sess.has_missing_archive_media(),
+                        &p,
+                    ) {
+                        match action {
+                            scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                msgs.push(RedditMessage::ToggleArchiveThread(tab_id));
+                            }
+                            scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                msgs.push(RedditMessage::ArchiveThreadFullMedia(tab_id));
+                            }
+                        }
+                    }
+                }
 
                 if let Some(query) = scry_egui::ui_toolbar_filter_input(
                     ui,
@@ -1026,9 +1091,6 @@ impl PluginView<RedditCore> for RedditEguiView {
                         msgs.push(RedditMessage::ScreenshotSelected(tab_id));
                     }
                 }
-                if let Some(ref shot_status) = sess.screenshot_status {
-                    let _ = scry_egui::ui_toolbar_pill(ui, shot_status, &p);
-                }
             },
         );
         for msg in toolbar_msgs {
@@ -1057,7 +1119,11 @@ impl PluginView<RedditCore> for RedditEguiView {
                         }
                     }
                     if let Some(ref err) = sess.error_message {
-                        ui.label(RichText::new(err).color(p.danger));
+                        ui.label(
+                            RichText::new(err)
+                                .size(scaled_pt(12.0, font_scale))
+                                .color(p.danger),
+                        );
                     }
                 });
         }
@@ -1270,7 +1336,13 @@ impl PluginView<RedditCore> for RedditEguiView {
                             } else {
                                 "Load more"
                             };
-                            let btn_resp = ui.button(lbl);
+                            let btn_resp = egui_scaled_card_button(
+                                ui,
+                                lbl,
+                                scaled_pt(12.0, font_scale),
+                                egui::vec2(16.0, 8.0),
+                                &p,
+                            );
                             if btn_resp.clicked() {
                                 emit(RedditMessage::LoadMoreListing(tab_id));
                             }
