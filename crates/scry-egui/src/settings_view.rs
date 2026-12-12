@@ -177,19 +177,38 @@ pub fn ui_settings_toggle_button(
     ui.add(btn)
 }
 
-/// Renders a destructive/danger action button styled with `palette.danger`.
+/// Renders a destructive/danger action button styled with `palette.danger` / `palette.danger_hover`.
 pub fn ui_settings_danger_button(
     ui: &mut egui::Ui,
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
     let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
-    let fg = contrast_text_on_color(palette, palette.danger);
-    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
-        .fill(palette.danger)
-        .stroke(Stroke::new(1.0, palette.danger_hover))
-        .corner_radius(CornerRadius::same(4));
-    ui.add(btn)
+    let prev_widgets = ui.visuals().widgets.clone();
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        let idle_fg = contrast_text_on_color(palette, palette.danger);
+        let hover_fg = contrast_text_on_color(palette, palette.danger_hover);
+        w.inactive.weak_bg_fill = palette.danger;
+        w.inactive.bg_fill = palette.danger;
+        w.inactive.bg_stroke = Stroke::new(1.0, palette.danger);
+        w.inactive.fg_stroke.color = idle_fg;
+        w.hovered.weak_bg_fill = palette.danger_hover;
+        w.hovered.bg_fill = palette.danger_hover;
+        w.hovered.bg_stroke = Stroke::new(1.0, palette.danger_hover);
+        w.hovered.fg_stroke.color = hover_fg;
+        w.active.weak_bg_fill = palette.danger_hover;
+        w.active.bg_fill = palette.danger_hover;
+        w.active.bg_stroke = Stroke::new(1.0, palette.danger_hover);
+        w.active.fg_stroke.color = hover_fg;
+    }
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(ctrl_pt))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .corner_radius(CornerRadius::same(4)),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    resp
 }
 
 /// Renders a compact subtle reset chip button.
@@ -2353,17 +2372,48 @@ fn ui_section_nav_btn(
     p: &AppPalette,
 ) -> egui::Response {
     let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
-    let (fill, fg, stroke_c) = if is_active {
-        (p.accent, contrast_text_on_color(p, p.accent), p.accent)
-    } else {
-        (Color32::TRANSPARENT, p.text_primary, Color32::TRANSPARENT)
-    };
-    let btn = egui::Button::new(RichText::new(label).size(body_pt).color(fg))
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke_c))
-        .corner_radius(CornerRadius::same(5))
-        .min_size(Vec2::new(ui.available_width(), (body_pt + 15.0).max(26.0)));
-    ui.add(btn)
+    let prev_widgets = ui.visuals().widgets.clone();
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        w.hovered.expansion = 0.0;
+        w.active.expansion = 0.0;
+        if is_active {
+            let idle_fg = contrast_text_on_color(p, p.accent);
+            let hover_fg = contrast_text_on_color(p, p.accent_hover);
+            w.inactive.weak_bg_fill = p.accent;
+            w.inactive.bg_fill = p.accent;
+            w.inactive.bg_stroke = Stroke::new(1.0, p.accent);
+            w.inactive.fg_stroke.color = idle_fg;
+            w.hovered.weak_bg_fill = p.accent_hover;
+            w.hovered.bg_fill = p.accent_hover;
+            w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
+            w.hovered.fg_stroke.color = hover_fg;
+            w.active.weak_bg_fill = p.accent_hover;
+            w.active.bg_fill = p.accent_hover;
+            w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+            w.active.fg_stroke.color = hover_fg;
+        } else {
+            w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            w.inactive.bg_fill = Color32::TRANSPARENT;
+            w.inactive.bg_stroke = Stroke::NONE;
+            w.inactive.fg_stroke.color = p.text_primary;
+            w.hovered.weak_bg_fill = p.bg_card_hover;
+            w.hovered.bg_fill = p.bg_card_hover;
+            w.hovered.bg_stroke = Stroke::NONE;
+            w.hovered.fg_stroke.color = p.text_primary;
+            w.active.weak_bg_fill = p.bg_card_hover;
+            w.active.bg_fill = p.bg_card_hover;
+            w.active.bg_stroke = Stroke::NONE;
+            w.active.fg_stroke.color = p.text_primary;
+        }
+    }
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(body_pt))
+            .corner_radius(CornerRadius::same(5))
+            .min_size(Vec2::new(ui.available_width(), (body_pt + 15.0).max(26.0))),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    resp
 }
 
 fn ui_left_rail_nav(
@@ -2427,7 +2477,7 @@ fn ui_top_nav_bar(
             ("media", "Media & Playback", true),
             ("screenshots", "Screenshots", true),
             ("keybindings", "Keybindings", true),
-            ("privacy", "Privacy", true),
+            ("privacy", "Session & Privacy", true),
             ("plugins", "Plugins", !is_standalone),
             ("backup", "Backup & Reset", true),
         ];

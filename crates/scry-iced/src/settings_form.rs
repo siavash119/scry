@@ -497,33 +497,30 @@ pub fn settings_danger_button<'a, M: Clone + 'a>(
     on_press: M,
 ) -> Element<'a, M> {
     let p = *palette;
-    let danger_fg = crate::theme::contrast_text_on_color(&p, p.danger);
-    button(
-        text(label.into())
-            .size(12)
-            .wrapping(Wrapping::None)
-            .color(danger_fg),
-    )
-    .padding([4, 10])
-    .style(move |_theme, status| {
-        let bg = if matches!(status, iced::widget::button::Status::Hovered) {
-            p.danger_hover
-        } else {
-            p.danger
-        };
-        iced::widget::button::Style {
-            background: Some(bg.into()),
-            border: Border {
-                color: p.danger,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            text_color: crate::theme::contrast_text_on_color(&p, bg),
-            ..Default::default()
-        }
-    })
-    .on_press(on_press)
-    .boxed()
+    button(text(label.into()).size(12).wrapping(Wrapping::None))
+        .padding([4, 10])
+        .style(move |_theme, status| {
+            let bg = if matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            ) {
+                p.danger_hover
+            } else {
+                p.danger
+            };
+            iced::widget::button::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: bg,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                text_color: crate::theme::contrast_text_on_color(&p, bg),
+                ..Default::default()
+            }
+        })
+        .on_press(on_press)
+        .boxed()
 }
 
 /// Renders a subtle reset chip button styled with `palette.bg_input` / `palette.text_muted`.

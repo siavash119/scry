@@ -584,7 +584,7 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
         ("media", "Media & Playback", true),
         ("screenshots", "Screenshots", true),
         ("keybindings", "Keybindings", true),
-        ("privacy", "Privacy", true),
+        ("privacy", "Session & Privacy", true),
         ("plugins", "Plugins", !is_standalone),
         ("backup", "Backup & Reset", true),
     ];
@@ -668,32 +668,36 @@ fn section_nav_btn<'a, M: Clone + 'static>(
     p: AppPalette,
     on_press: M,
 ) -> Element<'a, M> {
-    let fg = if is_active {
-        crate::theme::contrast_text_on_color(&p, p.accent)
-    } else {
-        p.text_primary
-    };
-    button(text(label.into()).size(font_size).color(fg))
+    button(text(label.into()).size(font_size))
         .width(Length::Fill)
         .padding([7, 10])
-        .style(move |_theme, status| iced::widget::button::Style {
-            background: Some(
-                if is_active {
-                    p.accent
-                } else if matches!(status, iced::widget::button::Status::Hovered) {
-                    p.bg_card_hover
-                } else {
-                    p.bg_surface
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: if is_active { p.accent } else { p.bg_surface },
-                width: 1.0,
-                radius: 5.0.into(),
-            },
-            text_color: fg,
-            ..Default::default()
+        .style(move |_theme, status| {
+            let hovered = matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            );
+            let bg = if is_active {
+                if hovered { p.accent_hover } else { p.accent }
+            } else if hovered {
+                p.bg_card_hover
+            } else {
+                p.bg_surface
+            };
+            let fg = if is_active {
+                crate::theme::contrast_text_on_color(&p, bg)
+            } else {
+                p.text_primary
+            };
+            iced::widget::button::Style {
+                background: Some(bg.into()),
+                border: iced::Border {
+                    color: bg,
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                text_color: fg,
+                ..Default::default()
+            }
         })
         .on_press(on_press)
         .boxed()
