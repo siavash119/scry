@@ -991,7 +991,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         ) {
             let side_pad = badge.horizontal_padding * 0.5;
             let (fg, bg, border_col, border_w) = match badge.kind {
-                PostBadgeKind::You => (
+                PostBadgeKind::You | PostBadgeKind::Archive => (
                     contrast_text_on_color(&p, p.accent_green),
                     p.accent_green,
                     iced::Color::TRANSPARENT,
@@ -1015,7 +1015,6 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     iced::Color::TRANSPARENT,
                     0.0,
                 ),
-                PostBadgeKind::Archive => (p.accent, p.bg_card_hover, p.accent, 1.0),
                 PostBadgeKind::Deleted => (
                     contrast_text_on_color(&p, p.danger),
                     p.danger,

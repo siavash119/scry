@@ -378,7 +378,7 @@ impl BoardView {
                         quotes_you,
                         is_matched,
                         show_op_badge: false,
-                        show_sticky_badge: false,
+                        show_sticky_badge: true,
                         show_deleted_badge: false,
                         timestamp_display_mode: ctx.timestamp_display_mode,
                         leading_header_items: &leading_items,
@@ -443,6 +443,7 @@ impl BoardView {
                         .matched(is_matched)
                         .is_you(is_you)
                         .quotes_you(quotes_you)
+                        .show_badges(false, true, false)
                         .highlighted_by_filter(is_highlighted_by_filter)
                         .expanded_filter_stub_maybe(
                             is_stub_rule.then(|| board_event(BoardMessage::ToggleFilterStub(op.no))),
@@ -676,7 +677,6 @@ impl BoardView {
             .focused(is_reply_focused)
             .font_scale(ctx.font_scale)
             .number_prefix("↳ #")
-            .number_color(p.accent)
             .padding(8.0)
             .background(p.bg_input)
             .file_infos(reply_file_infos)

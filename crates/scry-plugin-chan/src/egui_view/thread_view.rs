@@ -1096,7 +1096,7 @@ pub(crate) fn render_single_gallery_tile(
                         let num_col = if is_focused {
                             p.accent
                         } else {
-                            p.text_secondary
+                            p.text_muted
                         };
                         render_elided_in_rect(
                             ui,
@@ -1119,7 +1119,7 @@ pub(crate) fn render_single_gallery_tile(
                                 .color(if is_focused {
                                     p.accent
                                 } else {
-                                    p.text_secondary
+                                    p.text_muted
                                 }),
                         );
                         let rem_w = ui.available_width().max(1.0);

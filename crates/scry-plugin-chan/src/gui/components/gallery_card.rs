@@ -158,7 +158,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         };
         let post_num_label = text(num_display)
             .size((11.0 * scale).round())
-            .color(if self.is_focused { p.accent } else { p.text_secondary });
+            .color(if self.is_focused { p.accent } else { p.text_muted });
 
         let select_btn_opt: Option<Element<'a, Message>> = self.on_toggle_select.map(|msg| {
             scry_iced::universal_card_selection_checkbox(self.is_selected, 10.0 / 11.0, msg, &p)

@@ -434,7 +434,6 @@ fn render_projected_nested_nodes<'a>(
                     .card_width(nested_card_len)
                     .font_scale(ctx.font_scale)
                     .number_prefix(info.number_prefix.clone())
-                    .number_color(p.accent)
                     .focused(is_nested_focused)
                     .is_you(info.is_you)
                     .quotes_you(info.quotes_you)
