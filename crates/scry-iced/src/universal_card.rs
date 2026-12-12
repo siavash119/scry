@@ -253,12 +253,28 @@ pub fn universal_card_action_button<'a, Message: Clone + 'a>(
     )
     .padding([4, 8])
     .style(move |_theme, status| {
-        let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+        let is_disabled = matches!(status, iced::widget::button::Status::Disabled);
+        let is_hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
         iced::widget::button::Style {
             background: Some(if is_hovered { p.bg_card_hover } else { p.bg_input }.into()),
-            text_color: if is_hovered { p.accent } else { p.text_primary },
+            text_color: if is_disabled {
+                p.text_muted
+            } else if is_hovered {
+                p.accent
+            } else {
+                p.text_primary
+            },
             border: iced::Border {
-                color: if is_hovered { p.accent } else { p.border_color },
+                color: if is_disabled {
+                    p.border_subtle
+                } else if is_hovered {
+                    p.accent
+                } else {
+                    p.border_color
+                },
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -282,7 +298,6 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
-    let sel_fg = crate::theme::contrast_text_on_color(&p, p.accent);
     let glyph_size = (11.0 * scale).round();
     let pad = (2.0 * scale).round();
     let glyph_slot_w = (glyph_size + 2.0).ceil();
@@ -290,32 +305,34 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
         container(
             text(if is_selected { "✓" } else { "☐" })
                 .size(glyph_size)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .color(if is_selected {
-                    sel_fg
-                } else {
-                    p.text_secondary
-                }),
+                .wrapping(iced::widget::text::Wrapping::None),
         )
         .width(Length::Fixed(glyph_slot_w))
         .center_x(Length::Fixed(glyph_slot_w)),
     )
     .padding([pad, pad])
     .style(move |_theme, status| {
-        let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+        let is_hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        let bg = if is_selected {
+            Some(if is_hovered { p.accent_hover } else { p.accent })
+        } else if is_hovered {
+            Some(p.bg_card_hover)
+        } else {
+            None
+        };
+        let fg = if let Some(fill) = bg.filter(|_| is_selected) {
+            crate::theme::contrast_text_on_color(&p, fill)
+        } else if is_hovered {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
         iced::widget::button::Style {
-            background: if is_selected {
-                Some(p.accent.into())
-            } else if is_hovered {
-                Some(p.bg_card_hover.into())
-            } else {
-                None
-            },
-            text_color: if is_selected {
-                sel_fg
-            } else {
-                p.text_secondary
-            },
+            background: bg.map(Into::into),
+            text_color: fg,
             border: iced::Border {
                 color: iced::Color::TRANSPARENT,
                 width: 0.0,

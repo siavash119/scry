@@ -531,7 +531,7 @@ fn render_egui_reddit_card(
     let semantic_border = if spec.is_selected && !for_screenshot {
         Some((p.accent_green, 1.0))
     } else {
-        Some((p.border_subtle, 1.0))
+        None
     };
 
     let pending_msgs: RefCell<Vec<RedditMessage>> = RefCell::new(Vec::new());
@@ -639,6 +639,7 @@ fn render_egui_reddit_card(
 fn render_egui_nested_node(
     ui: &mut egui::Ui,
     tab_id: TabId,
+    row_idx: usize,
     node: &RedditNestedCardNode,
     width_tree: Option<&NestedCardWidthTree>,
     sess: &RedditTabSession,
@@ -680,12 +681,12 @@ fn render_egui_nested_node(
     } else {
         ROOT_CARD_PADDING
     };
-    let bg_color = if !is_nested {
-        p.bg_card
+    let bg_override = if !is_nested {
+        None
     } else if visual_depth.is_multiple_of(2) {
-        p.bg_input_alt
+        Some(p.bg_input_alt)
     } else {
-        p.bg_input
+        Some(p.bg_input)
     };
     let depth_border_col = match node.raw_depth % 4 {
         1 => p.accent,
@@ -698,7 +699,7 @@ fn render_egui_nested_node(
     } else if is_nested {
         Some((depth_border_col, 1.0))
     } else {
-        Some((p.border_subtle, 1.0))
+        None
     };
 
     let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
@@ -711,13 +712,13 @@ fn render_egui_nested_node(
     let child_slots: RefCell<Vec<(u64, CardSlotRects)>> = RefCell::new(Vec::new());
     let child_slots_ref = &child_slots;
 
-    let mut card = UniversalCard::new(node.item_key as usize, p)
+    let mut card = UniversalCard::new(row_idx, p)
         .outer_width(Some(outer_w))
         .padding(padding)
         .font_scale(font_scale)
         .focused(node.spec.is_focused)
         .for_screenshot(for_screenshot)
-        .background_override(Some(bg_color))
+        .background_override(bg_override)
         .semantic_border(semantic_border);
 
     if !node.spec.header_items.is_empty() {
@@ -816,6 +817,7 @@ fn render_egui_nested_node(
                         render_egui_nested_node(
                             ui,
                             tab_id,
+                            child.item_key as usize,
                             child,
                             child_wt,
                             sess,
@@ -863,6 +865,7 @@ fn render_egui_nested_node(
             let child_slots = render_egui_nested_node(
                 ui,
                 tab_id,
+                child.item_key as usize,
                 child,
                 None,
                 sess,
@@ -1243,6 +1246,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                         let slots = render_egui_nested_node(
                             ui,
                             tab_id,
+                            idx,
                             root_node,
                             None,
                             sess,

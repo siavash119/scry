@@ -297,12 +297,20 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                 .padding([3, 8])
                 .on_press(cb(AuthRecoveryAction::BrowseCustomSourceDir))
                 .style(move |_theme, status| {
-                    let hovered = matches!(status, iced::widget::button::Status::Hovered);
+                    let hovered = matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed
+                    );
                     iced::widget::button::Style {
                         background: Some(
                             (if hovered { p.bg_card_hover } else { p.bg_input }).into(),
                         ),
-                        text_color: p.text_secondary,
+                        text_color: if hovered {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
                         border: iced::Border {
                             color: if hovered { p.accent } else { p.border_subtle },
                             width: 1.0,

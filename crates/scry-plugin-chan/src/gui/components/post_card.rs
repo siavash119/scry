@@ -357,7 +357,8 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                 layout,
             },
             att_idx,
-        );
+        )
+        .for_screenshot(for_screenshot);
         let built = card_media.build(ctx.media, ctx.palette);
         let is_active =
             !for_screenshot && att_count >= 2 && is_card_focused && active_idx == att_idx;
@@ -509,6 +510,7 @@ pub fn build_post_all_media_items<'a, Message: 'a + Clone>(
             .natural_dims(natural_dims)
             .kind(kind)
             .expansion_mode(expansion_mode)
+            .for_screenshot(for_screenshot)
             .max_thumbnail_box(ctx.max_thumbnail_size)
             .layout_bounds(
                 layout_cfg.max_inner_width.max(160.0),

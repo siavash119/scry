@@ -1995,6 +1995,7 @@ pub struct CardMedia<Message> {
     image_scaling_mode: ImageScalingMode,
     scale_factor: f32,
     smooth_wheel_scrolling: bool,
+    for_screenshot: bool,
     modifiers: iced::keyboard::Modifiers,
     on_toggle: Option<Message>,
     on_toggle_zoom: Option<Message>,
@@ -2028,6 +2029,7 @@ impl<Message> CardMedia<Message> {
             image_scaling_mode: ImageScalingMode::TiledCpu,
             scale_factor: 1.0,
             smooth_wheel_scrolling: false,
+            for_screenshot: false,
             modifiers: iced::keyboard::Modifiers::empty(),
             on_toggle: None,
             on_toggle_zoom: None,
@@ -2212,6 +2214,11 @@ impl<Message> CardMedia<Message> {
         self
     }
 
+    pub fn for_screenshot(mut self, for_screenshot: bool) -> Self {
+        self.for_screenshot = for_screenshot;
+        self
+    }
+
     /// Applies `image_scaling_mode`, HiDPI `scale_factor`, `smooth_wheel_scrolling`, and keyboard
     /// `modifiers` from [`crate::plugin::PluginViewContext`].
     pub fn view_context(self, ctx: &crate::plugin::PluginViewContext<'_>) -> Self {
@@ -2369,22 +2376,41 @@ impl<Message> CardMedia<Message> {
         let avail_h = self.max_expanded_height.max(120.0);
         let mut is_full_res_active = false;
 
+        let build_placeholder = |w: f32, h: f32, label: &'static str| -> iced::Element<'a, Message> {
+            container(text(label).size(11).color(p.text_muted))
+                .width(Length::Fixed(w))
+                .height(Length::Fixed(h))
+                .center_x(Length::Fixed(w))
+                .center_y(Length::Fixed(h))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        color: p.border_subtle,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed()
+        };
+
         let media_inner: iced::Element<'a, Message> = match &self.kind {
             CardMediaKind::Video { badge_label } => {
-                let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key {
+                let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key
+                {
                     let handle = cache.resolve_handle_nonblocking(tk.clone());
-                    image(handle)
-                        .width(Length::Fixed(thumb_px_w))
-                        .height(Length::Fixed(thumb_px_h))
-                        .content_fit(iced::ContentFit::Contain)
-                        .boxed()
+                    if handle_pixel_dimensions(&handle).is_some() {
+                        image(handle)
+                            .width(Length::Fixed(thumb_px_w))
+                            .height(Length::Fixed(thumb_px_h))
+                            .content_fit(iced::ContentFit::Contain)
+                            .border_radius(4.0)
+                            .boxed()
+                    } else {
+                        build_placeholder(thumb_px_w, thumb_px_h, "▶ Video")
+                    }
                 } else {
-                    container(text("▶ Video").size(12).color(p.text_muted))
-                        .width(Length::Fixed(thumb_px_w))
-                        .height(Length::Fixed(thumb_px_h))
-                        .center_x(Length::Fixed(thumb_px_w))
-                        .center_y(Length::Fixed(thumb_px_h))
-                        .boxed()
+                    build_placeholder(thumb_px_w, thumb_px_h, "▶ Video")
                 };
                 let lbl = if badge_label.is_empty() {
                     "▶ VIDEO".to_string()
@@ -2461,7 +2487,7 @@ impl<Message> CardMedia<Message> {
                         scale_factor: self.scale_factor,
                         smooth_wheel_scrolling: self.smooth_wheel_scrolling,
                         initial_modifiers: initial_mods,
-                        for_screenshot: false,
+                        for_screenshot: self.for_screenshot,
                         sync_small_thumbnail_preview: true,
                         on_press: self.on_toggle,
                         on_toggle_zoom: self.on_toggle_zoom,
@@ -2494,12 +2520,7 @@ impl<Message> CardMedia<Message> {
                             self.on_secondary_press,
                         )
                     } else {
-                        let loading = container(text("📷 Loading...").size(11).color(p.text_muted))
-                            .width(Length::Fixed(thumb_px_w))
-                            .height(Length::Fixed(thumb_px_h))
-                            .center_x(Length::Fixed(thumb_px_w))
-                            .center_y(Length::Fixed(thumb_px_h))
-                            .boxed();
+                        let loading = build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...");
                         wrap_interactive(
                             loading,
                             initial_mods,
@@ -2510,12 +2531,7 @@ impl<Message> CardMedia<Message> {
                         )
                     }
                 } else {
-                    let loading = container(text("📷 Loading...").size(11).color(p.text_muted))
-                        .width(Length::Fixed(thumb_px_w))
-                        .height(Length::Fixed(thumb_px_h))
-                        .center_x(Length::Fixed(thumb_px_w))
-                        .center_y(Length::Fixed(thumb_px_h))
-                        .boxed();
+                    let loading = build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...");
                     wrap_interactive(
                         loading,
                         initial_mods,

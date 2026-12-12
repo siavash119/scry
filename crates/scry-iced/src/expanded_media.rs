@@ -376,7 +376,10 @@ pub(crate) fn build_expanded_media<'a, Message: Clone + 'a>(
         )
         .padding([3, 7])
         .style(move |_theme, status| {
-            let hovered = matches!(status, iced::widget::button::Status::Hovered);
+            let hovered = matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            );
             iced::widget::button::Style {
                 background: Some(if hovered { pal.accent } else { pal.bg_surface }.into()),
                 text_color: if hovered {
