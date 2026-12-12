@@ -178,6 +178,7 @@ fn scaled_pt(base: f32, font_scale: f32) -> f32 {
 fn scaled_card_pill<'a, Message: 'a>(
     label: impl Into<String>,
     font_size: f32,
+    fg: iced::Color,
     p: &AppPalette,
 ) -> Element<'a, Message> {
     let pal = *p;
@@ -185,7 +186,7 @@ fn scaled_card_pill<'a, Message: 'a>(
         text(label.into())
             .size(font_size)
             .wrapping(iced::widget::text::Wrapping::None)
-            .color(pal.text_secondary),
+            .color(fg),
     )
     .padding([4, 8])
     .style(move |_theme| container::Style {
@@ -339,8 +340,13 @@ fn build_reddit_universal_card<'a>(
 
     for item in spec.header_items {
         match item {
-            RedditHeaderItem::Badge { label, .. } => {
-                card = card.push_header_item(scaled_card_pill(label, badge_pt, &pal));
+            RedditHeaderItem::Badge { label, tone } => {
+                card = card.push_header_item(scaled_card_pill(
+                    label,
+                    badge_pt,
+                    tone_color(tone, &pal),
+                    &pal,
+                ));
             }
             RedditHeaderItem::Text { text: txt, tone, .. } => {
                 card = card.push_header_item(
@@ -455,7 +461,12 @@ fn build_reddit_universal_card<'a>(
                     ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
                 ));
             } else {
-                ftr = ftr.push(scaled_card_pill(pill.label, badge_pt, &pal));
+                ftr = ftr.push(scaled_card_pill(
+                    pill.label,
+                    badge_pt,
+                    pal.text_secondary,
+                    &pal,
+                ));
             }
         }
         if let Some((url, suggested_name)) = save_media_action {
@@ -1072,8 +1083,9 @@ impl PluginView<RedditCore> for RedditIcedView {
                 "Load more"
             };
             list_col = list_col.push(
-                button(text(lbl).size(12).color(p.text_primary))
+                button(text(lbl).size(12))
                     .padding([8, 16])
+                    .style(move |_theme, status| toolbar_button_style(&p, status))
                     .on_press(ViewEvent::Core(RedditMessage::LoadMoreListing(tab_id)))
                     .boxed(),
             );
