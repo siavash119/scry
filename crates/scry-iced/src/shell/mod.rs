@@ -1434,7 +1434,7 @@ impl BrowserShell {
 
         self.archive_stream
             .set_scroll_prefs(self.core.settings().scroll_prefs());
-        self.archive_stream.stream.focused_idx = self.core.archive_explorer().focused_idx;
+        self.archive_stream.stream.focused_idx = self.core.archive_explorer().focused_idx();
         for op in fx.archive_scroll_ops {
             tasks.push(self.execute_archive_scroll_op(op));
         }
@@ -2332,6 +2332,10 @@ impl BrowserShell {
                     },
                     ShellMessage::ArchiveExplorerStream,
                 );
+                let clamped_focus = self.archive_stream.focused_idx();
+                if clamped_focus != self.core.archive_explorer().focused_idx() {
+                    self.core.archive_explorer_mut().set_focused_idx(clamped_focus);
+                }
                 task
             }
             ShellMessage::QuickSwitcher(wid, action) => {

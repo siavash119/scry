@@ -27,7 +27,6 @@ pub fn show_archive_explorer_with_focus(
     focus_search: bool,
 ) -> Option<ArchiveExplorerAction> {
     let mut ephemeral = EguiVirtualStreamState::new();
-    ephemeral.stream.focused_idx = state.focused_idx;
     show_archive_explorer_with_stream(ui, state, &mut ephemeral, palette, focus_search)
 }
 
@@ -43,6 +42,8 @@ pub fn show_archive_explorer_with_stream(
 ) -> Option<ArchiveExplorerAction> {
     let p = *palette;
     let mut action: Option<ArchiveExplorerAction> = None;
+    let focused_idx = state.focused_idx();
+    stream.stream.focused_idx = focused_idx;
 
     Frame::NONE
         .fill(p.bg_base)
@@ -157,7 +158,7 @@ pub fn show_archive_explorer_with_stream(
                                         ui_body_hit_card(
                                             ui,
                                             hit,
-                                            idx == state.focused_idx,
+                                            idx == focused_idx,
                                             &p,
                                             &mut action,
                                         );
@@ -207,7 +208,7 @@ pub fn show_archive_explorer_with_stream(
                                     ui_archive_entry_card(
                                         ui,
                                         entry,
-                                        idx == state.focused_idx,
+                                        idx == focused_idx,
                                         &p,
                                         &mut action,
                                     );
@@ -737,7 +738,6 @@ mod tests {
             query: "rust".to_string(),
             full_media_only: true,
             entries: vec![sample_entry()],
-            focused_idx: 0,
             available_plugins: vec![
                 scry_runtime::ArchivePluginEntry {
                     id: "chan".to_string(),
@@ -825,7 +825,6 @@ mod tests {
                     is_full_media_archived: false,
                 },
             ],
-            focused_idx: 0,
             ..Default::default()
         };
         let mut out = ctx.run_ui(

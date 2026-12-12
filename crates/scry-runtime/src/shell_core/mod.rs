@@ -1016,6 +1016,10 @@ where
         &self.archive_explorer
     }
 
+    pub fn archive_explorer_mut(&mut self) -> &mut ArchiveExplorerState {
+        &mut self.archive_explorer
+    }
+
     pub fn capabilities(&self) -> HostCapabilities {
         self.capabilities
     }
@@ -2257,4 +2261,47 @@ where
         }
     }
 
+}
+
+/// Translates a [`scry_core::StreamCommandResult`] into a toolkit-agnostic [`ScrollOp`].
+pub(super) fn stream_command_result_to_scroll_op<SubKey>(
+    res: &scry_core::StreamCommandResult<SubKey>,
+    item_keys: &[u64],
+) -> Option<ScrollOp> {
+    if let Some(y) = res.scroll_to_y {
+        return Some(ScrollOp::ScrollToY(y));
+    }
+    if let Some(dy) = res.scroll_delta {
+        return Some(ScrollOp::ScrollBy(dy));
+    }
+    let target = res.scroll_target.as_ref()?;
+    let op = match *target {
+        scry_core::StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
+        scry_core::StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
+        scry_core::StreamScrollTarget::FocusStep { index, is_down, .. }
+        | scry_core::StreamScrollTarget::FocusBody { index, is_down, .. } => {
+            let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
+            ScrollOp::AlignItem {
+                item_key,
+                sub_path: None,
+                slot: crate::ScrollSlot::Card,
+                mode: crate::ScrollAlignMode::FocusStep { is_down },
+            }
+        }
+        scry_core::StreamScrollTarget::AlignEdge {
+            index, align_top, ..
+        }
+        | scry_core::StreamScrollTarget::AlignBody {
+            index, align_top, ..
+        } => {
+            let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
+            ScrollOp::AlignItem {
+                item_key,
+                sub_path: None,
+                slot: crate::ScrollSlot::Card,
+                mode: crate::ScrollAlignMode::AlignEdge { align_top },
+            }
+        }
+    };
+    Some(op)
 }

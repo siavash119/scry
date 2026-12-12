@@ -146,26 +146,40 @@ async fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_st
     assert_eq!(core.archive_explorer().plugin_filter, None);
 
     // 3b. Mouseless keyboard navigation (`j` / `k` / `D`) inside `scry://archive`.
-    assert_eq!(core.archive_explorer().focused_idx, 0);
+    assert_eq!(core.archive_explorer().focused_idx(), 0);
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
         is_input_focused: false,
     });
-    assert_eq!(core.archive_explorer().focused_idx, 1);
+    assert_eq!(core.archive_explorer().focused_idx(), 1);
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("k", DomainKeyCode::KeyK),
         is_input_focused: false,
     });
-    assert_eq!(core.archive_explorer().focused_idx, 0);
+    assert_eq!(core.archive_explorer().focused_idx(), 0);
 
     // 3c. Headless Iced & egui view smoke checks over the live ArchiveExplorerState.
     #[cfg(feature = "iced")]
     {
+        #[derive(Clone)]
+        #[allow(dead_code)]
+        enum SmokeMsg {
+            Action(ArchiveExplorerAction),
+            Stream(scry_iced::VirtualStreamMessage<()>),
+        }
+        let ctrl = scry_iced::VirtualStreamController::new();
+        let cache = scry_iced::MediaCache::new();
         let _el = scry_iced::view_archive_explorer(
             core.archive_explorer(),
+            &ctrl,
+            &cache,
             scry_iced::DARK_PALETTE,
+            800.0,
+            false,
+            SmokeMsg::Action,
+            SmokeMsg::Stream,
         );
     }
     #[cfg(feature = "egui")]
@@ -658,7 +672,7 @@ async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
         input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
         is_input_focused: false,
     });
-    assert_eq!(core.archive_explorer().focused_idx, 1);
+    assert_eq!(core.archive_explorer().focused_idx(), 1);
     assert!(fx_j.archive_scroll_ops.iter().any(|op| matches!(
         op,
         ScrollOp::AlignItem {
@@ -672,7 +686,7 @@ async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
         input: KeyPressInput::char("k", DomainKeyCode::KeyK),
         is_input_focused: false,
     });
-    assert_eq!(core.archive_explorer().focused_idx, 0);
+    assert_eq!(core.archive_explorer().focused_idx(), 0);
     assert!(fx_k.archive_scroll_ops.iter().any(|op| matches!(
         op,
         ScrollOp::AlignItem {
