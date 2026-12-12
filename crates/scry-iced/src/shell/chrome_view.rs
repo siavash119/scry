@@ -340,7 +340,7 @@ impl BrowserShell {
                                 ShellMessage::Plugin,
                             )
                         } else if route.is_archive() {
-                            crate::archive_explorer::view_archive_explorer_virtualized(
+                            crate::archive_explorer::view_archive_explorer(
                                 self.core.archive_explorer(),
                                 &self.archive_stream,
                                 &self.media_cache,

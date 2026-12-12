@@ -33,65 +33,10 @@ pub fn archive_explorer_card_id(idx: usize) -> iced::widget::Id {
     iced::widget::Id::from(format!("scry_archive_card_{idx}"))
 }
 
-/// Renders the unified `scry://archive` Explorer view for the Iced frontend (standalone/test entry).
-pub fn view_archive_explorer<'a>(
-    state: &'a ArchiveExplorerState,
-    palette: AppPalette,
-) -> Element<'a, ArchiveExplorerAction> {
-    let header = build_header_bar(state, &palette);
-    let sort_bar = build_sort_and_options_bar(state, &palette);
-    let facet_bar = build_facet_filter_bar(state, &palette);
-    let search_bar = build_search_bar(state, &palette);
-
-    let mut page = column![header, sort_bar]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    if let Some(facets) = facet_bar {
-        page = page.push(facets);
-    }
-    page = page.push(search_bar);
-
-    if let Some(status) = state
-        .status_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        page = page.push(build_status_banner(status, &palette));
-    }
-
-    if let Some(prompt) = state.delete_confirmation_prompt() {
-        page = page.push(build_delete_confirmation_banner(prompt, &palette));
-    }
-
-    let body = if state.is_body_search_active() {
-        if state.body_hits.is_empty() {
-            build_body_hits_empty_state(state, &palette)
-        } else {
-            build_body_hits_list(&state.body_hits, state.focused_idx, &palette)
-        }
-    } else if state.entries.is_empty() {
-        build_empty_state(state, &palette)
-    } else {
-        build_entries_list(&state.entries, state.focused_idx, None, &palette)
-    };
-    page = page.push(body);
-
-    container(page)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_theme| container::Style {
-            background: Some(palette.bg_base.into()),
-            ..Default::default()
-        })
-        .boxed()
-}
-
 /// Renders the unified `scry://archive` Explorer backed by [`VirtualStreamController`] and
 /// [`MediaCache`] for full virtualization, OP thumbnails, and `FocusScrollAlignment` scrolling.
 #[allow(clippy::too_many_arguments)]
-pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
+pub fn view_archive_explorer<'a, Message: 'static + Clone>(
     state: &'a ArchiveExplorerState,
     stream_ctrl: &'a VirtualStreamController<()>,
     media_cache: &'a MediaCache,
@@ -155,7 +100,7 @@ pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
                 cache: &measured_cache,
                 geometry_key,
                 len: total_items,
-                focused_vis_idx: Some(state.focused_idx.min(total_items.saturating_sub(1))),
+                focused_vis_idx: Some(state.focused_idx().min(total_items.saturating_sub(1))),
                 spacing: 10.0,
                 unvirtualized: total_items <= 20,
                 skip_premeasure_below_threshold: false,
@@ -164,7 +109,7 @@ pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
             |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
             |idx, _exact| (800.0, state.estimated_card_height(idx)),
             |idx, _| {
-                let is_focused = idx == state.focused_idx;
+                let is_focused = idx == state.focused_idx();
                 let card_el = if body_active {
                     state
                         .body_hits
@@ -543,39 +488,6 @@ fn build_empty_state<'a>(
     .boxed()
 }
 
-fn build_entries_list<'a>(
-    entries: &'a [AgentArchiveEntry],
-    focused_idx: usize,
-    media_cache: Option<&'a MediaCache>,
-    palette: &AppPalette,
-) -> Element<'a, ArchiveExplorerAction> {
-    let mut list = column![]
-        .spacing(10)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 4.0,
-            right: 16.0,
-            bottom: 16.0,
-            left: 16.0,
-        });
-    for (idx, entry) in entries.iter().enumerate() {
-        list = list.push(build_entry_card(
-            entry,
-            idx,
-            idx == focused_idx,
-            media_cache,
-            palette,
-        ));
-    }
-
-    scrollable(list)
-        .id(archive_explorer_scroller_id())
-        .auto_scroll(true)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed()
-}
-
 fn build_full_media_badge<'a>(palette: &AppPalette) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     container(
@@ -791,32 +703,6 @@ fn build_body_hits_empty_state<'a>(
     .boxed()
 }
 
-fn build_body_hits_list<'a>(
-    hits: &'a [AgentSearchHit],
-    focused_idx: usize,
-    palette: &AppPalette,
-) -> Element<'a, ArchiveExplorerAction> {
-    let mut list = column![]
-        .spacing(10)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 4.0,
-            right: 16.0,
-            bottom: 16.0,
-            left: 16.0,
-        });
-    for (idx, hit) in hits.iter().enumerate() {
-        list = list.push(build_body_hit_card(hit, idx, idx == focused_idx, palette));
-    }
-
-    scrollable(list)
-        .id(archive_explorer_scroller_id())
-        .auto_scroll(true)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed()
-}
-
 fn build_body_hit_card<'a>(
     hit: &'a AgentSearchHit,
     idx: usize,
@@ -936,15 +822,33 @@ mod tests {
 
     #[test]
     fn view_archive_explorer_builds_for_empty_and_populated_states() {
+        #[derive(Clone)]
+        #[allow(dead_code)]
+        enum Msg {
+            Action(ArchiveExplorerAction),
+            Stream(VirtualStreamMessage<()>),
+        }
+
+        let ctrl = VirtualStreamController::new();
+        let cache = MediaCache::new();
+
         let empty = ArchiveExplorerState::default();
-        let _ = view_archive_explorer(&empty, DARK_PALETTE);
+        let _ = view_archive_explorer(
+            &empty,
+            &ctrl,
+            &cache,
+            DARK_PALETTE,
+            800.0,
+            false,
+            Msg::Action,
+            Msg::Stream,
+        );
 
         let populated = ArchiveExplorerState {
             plugin_filter: Some("chan".to_string()),
             query: "rust".to_string(),
             full_media_only: true,
             entries: vec![sample_entry(true, true), sample_entry(false, false)],
-            focused_idx: 0,
             available_plugins: vec![
                 scry_runtime::ArchivePluginEntry {
                     id: "chan".to_string(),
@@ -968,7 +872,16 @@ mod tests {
             loaded_once: true,
             ..Default::default()
         };
-        let _ = view_archive_explorer(&populated, DARK_PALETTE);
+        let _ = view_archive_explorer(
+            &populated,
+            &ctrl,
+            &cache,
+            DARK_PALETTE,
+            800.0,
+            false,
+            Msg::Action,
+            Msg::Stream,
+        );
 
         // Body-search mode: empty (loading & non-loading) and populated hits.
         let body_empty = ArchiveExplorerState {
@@ -977,7 +890,16 @@ mod tests {
             is_loading: true,
             ..Default::default()
         };
-        let _ = view_archive_explorer(&body_empty, DARK_PALETTE);
+        let _ = view_archive_explorer(
+            &body_empty,
+            &ctrl,
+            &cache,
+            DARK_PALETTE,
+            800.0,
+            false,
+            Msg::Action,
+            Msg::Stream,
+        );
 
         let body_hits_state = ArchiveExplorerState {
             search_bodies: true,
@@ -1008,9 +930,17 @@ mod tests {
                     is_full_media_archived: false,
                 },
             ],
-            focused_idx: 0,
             ..Default::default()
         };
-        let _ = view_archive_explorer(&body_hits_state, DARK_PALETTE);
+        let _ = view_archive_explorer(
+            &body_hits_state,
+            &ctrl,
+            &cache,
+            DARK_PALETTE,
+            800.0,
+            false,
+            Msg::Action,
+            Msg::Stream,
+        );
     }
 }

@@ -289,7 +289,7 @@ impl BrowserShell {
             } => {
                 let index = (0..len)
                     .find(|&idx| self.core.archive_explorer().item_key_at(idx) == Some(item_key))
-                    .unwrap_or_else(|| self.core.archive_explorer().focused_idx.min(len - 1));
+                    .unwrap_or_else(|| self.core.archive_explorer().focused_idx().min(len - 1));
                 let target = match mode {
                     ScrollAlignMode::AlignEdge { align_top } => StreamScrollTarget::AlignEdge {
                         index,

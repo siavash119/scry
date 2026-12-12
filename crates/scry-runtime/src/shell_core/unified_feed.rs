@@ -500,41 +500,7 @@ where
             let item_keys: Vec<u64> = feed_items.iter().map(FeedItem::stable_u64_key).collect();
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             let res = uf.execute_command_with_count(stream_cmd, count, &item_keys, 80.0);
-            if let Some(y) = res.scroll_to_y {
-                fx.unified_feed_scroll_ops
-                    .push((container_id, ScrollOp::ScrollToY(y)));
-            } else if let Some(dy) = res.scroll_delta {
-                fx.unified_feed_scroll_ops
-                    .push((container_id, ScrollOp::ScrollBy(dy)));
-            } else if let Some(target) = res.scroll_target {
-                let op = match target {
-                    scry_core::StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
-                    scry_core::StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
-                    scry_core::StreamScrollTarget::FocusStep { index, is_down, .. }
-                    | scry_core::StreamScrollTarget::FocusBody { index, is_down, .. } => {
-                        let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
-                        ScrollOp::AlignItem {
-                            item_key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::FocusStep { is_down },
-                        }
-                    }
-                    scry_core::StreamScrollTarget::AlignEdge {
-                        index, align_top, ..
-                    }
-                    | scry_core::StreamScrollTarget::AlignBody {
-                        index, align_top, ..
-                    } => {
-                        let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
-                        ScrollOp::AlignItem {
-                            item_key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::AlignEdge { align_top },
-                        }
-                    }
-                };
+            if let Some(op) = super::stream_command_result_to_scroll_op(&res, &item_keys) {
                 fx.unified_feed_scroll_ops.push((container_id, op));
             }
             return fx;
