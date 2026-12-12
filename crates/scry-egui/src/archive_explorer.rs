@@ -82,6 +82,7 @@ pub fn show_archive_explorer_with_stream(
                 }
 
                 // Inline status banner.
+                let (body_pt, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
                 if let Some(status) = state.status_message.as_deref()
                     && !status.is_empty()
                 {
@@ -92,7 +93,7 @@ pub fn show_archive_explorer_with_stream(
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(status).size(12.5).color(p.text_primary));
+                            ui.label(RichText::new(status).size(ctrl_pt).color(p.text_primary));
                         });
                 }
 
@@ -108,7 +109,7 @@ pub fn show_archive_explorer_with_stream(
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new(prompt)
-                                        .size(12.5)
+                                        .size(body_pt)
                                         .strong()
                                         .color(p.text_primary),
                                 );
@@ -251,7 +252,12 @@ fn ui_header_bar(
         p,
         action,
         |left_ui, action| {
-            left_ui.label(RichText::new("Archives").size(18.0).color(p.text_primary));
+            let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(left_ui);
+            left_ui.label(
+                RichText::new("Archives")
+                    .size(body_pt + 5.0)
+                    .color(p.text_primary),
+            );
             crate::toolbar::ui_toolbar_pill(left_ui, &count_pill, p);
 
             let all_active = state.plugin_filter.is_none();
@@ -301,9 +307,10 @@ fn ui_sort_and_options_bar(
     action: &mut Option<ArchiveExplorerAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
+        let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
-        ui.label(RichText::new("Sort:").size(11.5).color(p.text_muted));
+        ui.label(RichText::new("Sort:").size(small_pt).color(p.text_muted));
         for order in ArchiveSortOrder::ALL {
             let active = state.sort_order == order;
             if toggle_pill_button(ui, order.label(), active, p).clicked() && action.is_none() {
@@ -346,10 +353,11 @@ fn ui_facet_filter_bar(
     }
 
     ui.horizontal_wrapped(|ui| {
+        let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
         if show_sites {
-            ui.label(RichText::new("Site:").size(11.5).color(p.text_muted));
+            ui.label(RichText::new("Site:").size(small_pt).color(p.text_muted));
             let all_sites = state.site_filter.is_none();
             if toggle_pill_button(ui, "All Sites", all_sites, p).clicked() && action.is_none() {
                 *action = Some(ArchiveExplorerAction::SetSiteFilter(None));
@@ -371,7 +379,7 @@ fn ui_facet_filter_bar(
         if show_containers {
             ui.label(
                 RichText::new(state.container_facet_label())
-                    .size(11.5)
+                    .size(small_pt)
                     .color(p.text_muted),
             );
             let all_containers = state.container_filter.is_none();
@@ -407,7 +415,12 @@ fn ui_empty_scroll_box(ui: &mut Ui, id_salt: &str, message: &str, p: &AppPalette
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(message).size(13.5).color(p.text_secondary));
+                        let (_, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+                        ui.label(
+                            RichText::new(message)
+                                .size(title_pt)
+                                .color(p.text_secondary),
+                        );
                     });
                 });
         });
@@ -479,16 +492,23 @@ fn ui_archive_entry_card(
                         .stroke(Stroke::new(1.0, p.border_subtle))
                         .corner_radius(CornerRadius::same(4))
                         .show(ui, |ui| {
-                            ui.add(
-                                egui::Image::new(uri)
-                                    .fit_to_exact_size(egui::vec2(96.0, 72.0))
-                                    .corner_radius(CornerRadius::same(4)),
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(96.0, 72.0),
+                                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                                |ui| {
+                                    ui.add(
+                                        egui::Image::new(uri)
+                                            .fit_to_exact_size(egui::vec2(96.0, 72.0))
+                                            .corner_radius(CornerRadius::same(4)),
+                                    );
+                                },
                             );
                         });
                     ui.add_space(6.0);
                 }
 
                 ui.vertical(|ui| {
+                    let (_, ctrl_pt, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
 
                     // Top badge row: plugin/site/container pill + optional Full Media badge.
@@ -511,14 +531,14 @@ fn ui_archive_entry_card(
                     let title_text = archive_entry_display_title(entry);
                     ui.label(
                         RichText::new(title_text)
-                            .size(14.5)
+                            .size(title_pt)
                             .strong()
                             .color(p.text_primary),
                     );
 
                     // Author + reply count metadata.
                     let meta_text = scry_runtime::format_archive_entry_metadata(entry);
-                    ui.label(RichText::new(meta_text).size(12.0).color(p.text_secondary));
+                    ui.label(RichText::new(meta_text).size(ctrl_pt).color(p.text_secondary));
 
                     // Action buttons row.
                     ui.horizontal_wrapped(|ui| {
@@ -582,10 +602,11 @@ fn ui_body_hit_card(
             });
 
             // Hit title.
+            let (body_pt, ctrl_pt, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
             let title_text = ArchiveExplorerState::body_hit_display_title(hit);
             ui.label(
                 RichText::new(title_text)
-                    .size(14.5)
+                    .size(title_pt)
                     .strong()
                     .color(p.text_primary),
             );
@@ -597,13 +618,13 @@ fn ui_body_hit_card(
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
             {
-                ui.label(RichText::new(author).size(12.0).color(p.text_secondary));
+                ui.label(RichText::new(author).size(ctrl_pt).color(p.text_secondary));
             }
 
             // Matched snippet.
             let snippet = hit.snippet.trim();
             if !snippet.is_empty() {
-                ui.label(RichText::new(snippet).size(12.5).color(p.text_secondary));
+                ui.label(RichText::new(snippet).size(body_pt).color(p.text_secondary));
             }
 
             // Action buttons row.
@@ -626,7 +647,8 @@ fn ui_pill(
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.5).color(fg));
+            let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+            ui.label(RichText::new(label).size(small_pt).color(fg));
         });
 }
 
@@ -635,7 +657,8 @@ fn toggle_pill_button(ui: &mut Ui, label: &str, active: bool, p: &AppPalette) ->
 }
 
 fn accent_button(ui: &mut Ui, label: &str, p: &AppPalette) -> egui::Response {
-    crate::toolbar::ui_primary_button(ui, label, 12.0, 4, p)
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    crate::toolbar::ui_primary_button(ui, label, ctrl_pt, 4, p)
 }
 
 fn secondary_button(ui: &mut Ui, label: &str, p: &AppPalette) -> egui::Response {
