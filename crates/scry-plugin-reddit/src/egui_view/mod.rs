@@ -257,19 +257,21 @@ fn render_egui_reddit_header_items(
     header_items: &[RedditHeaderItem],
     badge_pt: f32,
     header_pt: f32,
-    strong_badges: bool,
     p: &AppPalette,
 ) {
     for item in header_items {
         match item {
             RedditHeaderItem::Badge { label, tone } => {
-                let mut rt = RichText::new(format!("[{label}]"))
-                    .size(badge_pt)
-                    .color(tone_color(*tone, p));
-                if strong_badges {
-                    rt = rt.strong();
-                }
-                ui.label(rt);
+                scry_egui::universal_card_colored_pill(
+                    ui,
+                    label,
+                    badge_pt,
+                    egui::vec2(8.0, 4.0),
+                    4,
+                    p.bg_input,
+                    Stroke::new(1.0, p.border_color),
+                    tone_color(*tone, p),
+                );
             }
             RedditHeaderItem::Text { text, tone, bold } => {
                 let mut rt = RichText::new(text)
@@ -284,50 +286,39 @@ fn render_egui_reddit_header_items(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_egui_reddit_body_spans(
     ui: &mut egui::Ui,
     tab_id: TabId,
+    item_key: u64,
     spans: &[scry_core::RichTextSpan<crate::core::card_spec::RedditLinkTarget>],
     body_pt: f32,
     for_screenshot: bool,
     p: &AppPalette,
     pending_msgs: &RefCell<Vec<RedditMessage>>,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        for span in spans {
-            let mut rt = RichText::new(&span.text).size(body_pt);
-            if span.bold {
-                rt = rt.strong();
-            }
-            if span.link.is_some() {
-                rt = rt.color(p.accent);
-                if for_screenshot {
-                    ui.label(rt);
-                } else if ui.link(rt).clicked()
-                    && let Some(target) = span.link.clone()
-                    && let Ok(mut q) = pending_msgs.try_borrow_mut()
-                {
-                    q.push(RedditMessage::OpenLink { tab_id, target });
-                }
-            } else {
-                let styled = match span.style {
-                    scry_core::RichTextStyle::Quote => rt.color(p.accent_green),
-                    scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode => {
-                        rt.monospace()
-                            .background_color(p.bg_surface)
-                            .color(p.text_primary)
-                    }
-                    scry_core::RichTextStyle::Spoiler { revealed: false } => {
-                        rt.background_color(p.text_muted).color(p.text_muted)
-                    }
-                    scry_core::RichTextStyle::Muted => rt.color(p.text_muted),
-                    scry_core::RichTextStyle::Accent => rt.color(p.accent),
-                    _ => rt.color(p.text_primary),
-                };
-                ui.label(styled);
-            }
-        }
-    });
+    let widget_id = egui::Id::unique(("reddit_rich_body", tab_id, item_key));
+    if let Some(scry_egui::RichTextInteraction::PrimaryClick(target)) =
+        scry_egui::show_selectable_rich_text::<u64, crate::core::card_spec::RedditLinkTarget>(
+            ui,
+            widget_id,
+            None,
+            None,
+            item_key,
+            0,
+            body_pt,
+            p,
+            !for_screenshot,
+            false,
+            for_screenshot,
+            |wrap_w, eff_pt| {
+                scry_egui::build_rich_text_layout_job(spans, wrap_w, eff_pt, p.text_primary, p)
+            },
+        )
+        && let Ok(mut q) = pending_msgs.try_borrow_mut()
+    {
+        q.push(RedditMessage::OpenLink { tab_id, target });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -495,7 +486,7 @@ fn render_egui_reddit_card(
     if !spec.header_items.is_empty() {
         let header_items = &spec.header_items;
         card = card.header_left(move |ui| {
-            render_egui_reddit_header_items(ui, header_items, badge_pt, header_pt, true, p);
+            render_egui_reddit_header_items(ui, header_items, badge_pt, header_pt, p);
         });
     }
 
@@ -505,6 +496,7 @@ fn render_egui_reddit_card(
             render_egui_reddit_body_spans(
                 ui,
                 tab_id,
+                item_key,
                 body_spans,
                 body_pt,
                 for_screenshot,
@@ -670,16 +662,18 @@ fn render_egui_nested_node(
     if !node.spec.header_items.is_empty() {
         let header_items = &node.spec.header_items;
         card = card.header_left(move |ui| {
-            render_egui_reddit_header_items(ui, header_items, badge_pt, header_pt, false, p);
+            render_egui_reddit_header_items(ui, header_items, badge_pt, header_pt, p);
         });
     }
 
     if !node.spec.body_spans.is_empty() {
         let body_spans = &node.spec.body_spans;
+        let body_item_key = node.item_key;
         card = card.body(move |ui| {
             render_egui_reddit_body_spans(
                 ui,
                 tab_id,
+                body_item_key,
                 body_spans,
                 body_pt,
                 for_screenshot,
