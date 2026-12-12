@@ -75,8 +75,7 @@ impl BrowserShell {
         }
         self.panel_ui_dirty = false;
         for (pid, ui_st) in &self.panel_ui {
-            let logical_id = pid.to_logical();
-            let entry = self.core.dockable_panels_mut().entry(logical_id).or_default();
+            let entry = self.core.dockable_panels_mut().entry(pid.clone()).or_default();
             ui_st.sync_to_logical(entry);
         }
     }
@@ -90,8 +89,7 @@ impl BrowserShell {
 
         let existing_keys: Vec<DockablePanelId> = self.panel_ui.keys().cloned().collect();
         for pid in existing_keys {
-            let logical_id = pid.to_logical();
-            if !self.core.dockable_panels().contains_key(&logical_id)
+            if !self.core.dockable_panels().contains_key(&pid)
                 && let Some(mut removed) = self.panel_ui.remove(&pid)
                 && let Some(wid) = removed.detached_window_id.take()
             {
@@ -100,12 +98,11 @@ impl BrowserShell {
         }
 
         let core_ids: Vec<LogicalPanelId> = self.core.dockable_panels().keys().cloned().collect();
-        for logical_id in core_ids {
-            let Some(logical_st) = self.core.dockable_panels().get(&logical_id).cloned() else {
+        for pid in core_ids {
+            let Some(logical_st) = self.core.dockable_panels().get(&pid).cloned() else {
                 continue;
             };
-            let focus_existing = opened_auxiliary_panels.contains(&logical_id);
-            let pid = DockablePanelId::from_logical(&logical_id);
+            let focus_existing = opened_auxiliary_panels.contains(&pid);
             let ui_st = self
                 .panel_ui
                 .entry(pid.clone())
@@ -184,8 +181,7 @@ impl BrowserShell {
                     pt = iced::Point::new(pt.x + 28.0, pt.y + 28.0);
                 }
                 st.detached_position = Some(pt);
-                if let Some(slot) = self.core.dockable_panels_mut().get_mut(&panel_id.to_logical())
-                {
+                if let Some(slot) = self.core.dockable_panels_mut().get_mut(panel_id) {
                     slot.detached_pos = Some((pt.x, pt.y));
                 }
             }
@@ -281,7 +277,7 @@ impl BrowserShell {
                     self.focus_app_window(wid);
                 }
                 self.dispatch_core(ShellAction::PanelUi {
-                    panel_id: panel_id.to_logical(),
+                    panel_id,
                     action: LogicalPanelUiAction::TogglePin,
                 })
             }
@@ -290,7 +286,7 @@ impl BrowserShell {
                     st.end_pointer_interaction();
                 }
                 self.dispatch_core(ShellAction::PanelUi {
-                    panel_id: panel_id.to_logical(),
+                    panel_id,
                     action: LogicalPanelUiAction::ToggleCollapse,
                 })
             }
@@ -300,7 +296,7 @@ impl BrowserShell {
                     .get(&panel_id)
                     .and_then(|st| st.detached_window_id);
                 let task = self.dispatch_core(ShellAction::PanelUi {
-                    panel_id: panel_id.to_logical(),
+                    panel_id: panel_id.clone(),
                     action: LogicalPanelUiAction::ToggleAlwaysOnTop,
                 });
                 let always_on_top = self
@@ -322,7 +318,7 @@ impl BrowserShell {
                     st.end_pointer_interaction();
                 }
                 self.dispatch_core(ShellAction::PanelUi {
-                    panel_id: panel_id.to_logical(),
+                    panel_id,
                     action: LogicalPanelUiAction::ToggleDetach,
                 })
             }
@@ -335,7 +331,7 @@ impl BrowserShell {
                     self.pending_panel_interaction = None;
                 }
                 self.dispatch_core(ShellAction::PanelUi {
-                    panel_id: panel_id.to_logical(),
+                    panel_id,
                     action: LogicalPanelUiAction::Close,
                 })
             }
@@ -380,14 +376,14 @@ impl BrowserShell {
         };
 
         if let Some(st) = self.panel_ui.get(&panel_id)
-            && let Some(logical) = self.core.dockable_panels_mut().get_mut(&panel_id.to_logical())
+            && let Some(logical) = self.core.dockable_panels_mut().get_mut(&panel_id)
         {
             st.sync_to_logical(logical);
         }
 
         if matches!(outcome, DockableDragOutcome::AutoDetach) && self.can_detach_panels() {
             return self.dispatch_core(ShellAction::PanelUi {
-                panel_id: panel_id.to_logical(),
+                panel_id,
                 action: LogicalPanelUiAction::ToggleDetach,
             });
         }
@@ -403,15 +399,14 @@ impl BrowserShell {
             }
         }
         for (id, pos_opt, w, h) in interacted_ids {
-            let logical_id = id.to_logical();
             if let Some(pos) = pos_opt {
                 let _ = self.core.dispatch(ShellAction::PanelUi {
-                    panel_id: logical_id.clone(),
+                    panel_id: id.clone(),
                     action: LogicalPanelUiAction::SetDockedPosition { x: pos.x, y: pos.y },
                 });
             }
             let _ = self.core.dispatch(ShellAction::PanelUi {
-                panel_id: logical_id,
+                panel_id: id,
                 action: LogicalPanelUiAction::Resize {
                     width: w,
                     height: h,
