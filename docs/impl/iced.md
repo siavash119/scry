@@ -15,7 +15,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 ## 2. Stream, Grid & Layout Caches
 
-- **Vertical Streams (`VirtualStream`):** Mount every multi-item vertical stream through `KeyedVirtualColumn` + `VirtualStreamController` (never unvirtualized `scrollable(column(...))`).
+- **Vertical Streams (`VirtualStream`):** Mount every multi-item vertical stream through `KeyedVirtualColumn` + `mount_virtual_stream_slice` (never unvirtualized `scrollable(column(...))`). First-party `PluginView`s (`ChanIcedView`, `XIcedView`, `RedditIcedView`, `RssIcedView`) read directly from their `PluginCore`'s authoritative `tab.stream: VirtualStream<SubKey>` with a per-tab `RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>` and dispatch `ScrollIntent`s via `execute_scroll_intents_with_scroll_prefs`; `VirtualStreamController` is reserved for shell-owned surfaces (`UnifiedFeed`, `ArchiveExplorer`) and standalone examples that do not own a separate `PluginCore` tab stream.
 - **Multi-Column Grids (`VirtualGrid`):** Mount catalogs and galleries through `scry_iced::view_virtual_grid` backed by `scry_core::UniformGridLayout` (never `row(...).wrap()`).
 - **`MeasuredLayoutCache` Locking Discipline:** Never hold a `MeasuredLayoutCache` `RwLock` guard across child widget construction, `view()`, or `layout()`. Snapshot needed dimensions inside a short scoped read lock and drop the guard first.
 - **Rich Text & Click Yielding:** Use `scry_iced::rich_text::build_iced_rich_text_spans` + `link_yielding_click_area` so inner `@mention`/`#hashtag`/URL links yield cleanly ahead of outer card click handlers.

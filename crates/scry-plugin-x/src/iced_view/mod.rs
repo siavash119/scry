@@ -2,30 +2,32 @@ pub mod composer;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, RwLock};
 
 use scry_core::{
     CardWidthMode, MIN_NESTED_CARD_WIDTH_PX, NESTED_CARD_RAIL_INDENT_PX,
-    NESTED_CARD_RAIL_OVERHEAD_PX, NestedCardWidthTree, PluginTabStore, TabId, TabViewCache,
+    NESTED_CARD_RAIL_OVERHEAD_PX, NestedCardWidthTree, PluginTabStore, TabId,
     TimestampDisplayMode, child_nested_avail_width, clamp_stream_item_key,
     nested_card_rail_overhead, resolve_nested_tree_outer_widths,
 };
 use scry_iced::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CustomColorsExt,
-    DockablePanelContent, IntoRegisteredPlugin, MediaCache, OffscreenScreenshotRenderer,
-    PageLayout, PluginInputRole, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
-    PluginViewUpdateResult, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
-    Toolbar, UniversalCard, ViewEvent, VirtualStreamConfig, VirtualStreamController,
-    VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
-    build_iced_rich_text_spans, compute_universal_card_geometry,
+    DockablePanelContent, IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache,
+    MediaCache, OffscreenScreenshotRenderer, PageLayout, PluginInputRole, PluginSnapshot,
+    PluginStateRef, PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle,
+    RenderedScreenshot, RwLockTabViewCache, SharedPrivateBytes, StreamScrollFilter, Toolbar,
+    UniversalCard, VIRTUAL_STREAM_CARD_SPACING, ViewEvent, VirtualSliceMountSpec,
+    build_iced_rich_text_spans, compute_stream_geometry_key, compute_universal_card_geometry,
     execute_scroll_intents_with_scroll_prefs, link_yielding_click_area,
-    render_element_to_rendered_screenshot, render_rich_text_spans, stream_media_tile_id,
-    text_input_style, toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
+    mount_virtual_stream_slice, render_element_to_rendered_screenshot, render_rich_text_spans,
+    should_emit_stream_scroll, stream_media_tile_id, text_input_style,
+    toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
     wrap_screenshot_card_column,
 };
 use scry_runtime::{CompiledTextMatcher, PluginUpdateContext, ScrollIntent};
 use iced::widget::{
-    Id, Space, button, column, container, image, rich_text, row, span, text, text_editor,
-    text_input,
+    Id, Space, button, column, container, image, rich_text, row, scrollable, span, text,
+    text_editor, text_input,
 };
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
@@ -58,7 +60,17 @@ use self::composer::{
 
 #[derive(Debug, Clone)]
 pub enum XIcedViewMsg {
-    Stream(TabId, VirtualStreamMessage<XSubKey>),
+    SyncViewport {
+        tab_id: TabId,
+        scroll_y: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+        content_height: f32,
+    },
+    FocusItem {
+        tab_id: TabId,
+        index: usize,
+    },
     ComposerEditorAction {
         is_private: bool,
         action: text_editor::Action,
@@ -142,12 +154,9 @@ fn x_nested_media_tile_hscroll_id(tab_id: TabId, path_slice: &[u64], tile_idx: u
 
 #[derive(Debug, Default)]
 pub struct XIcedView {
-    controllers: TabViewCache<VirtualStreamController<XSubKey>>,
+    layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
     composer_buffers: XIcedComposerBuffers,
     scroll_prefs: scry_core::ScrollPrefs,
-    last_post_font_size: std::cell::Cell<Option<u16>>,
-    last_timestamp_display_mode: std::cell::Cell<TimestampDisplayMode>,
-    last_active_highlight_query: std::cell::RefCell<Option<String>>,
 }
 
 impl XIcedView {
@@ -156,23 +165,27 @@ impl XIcedView {
     }
 
     pub fn has_stashed_tab(&self, tab_id: TabId) -> bool {
-        self.controllers.has_stashed(tab_id)
+        self.layout_caches.has_stashed(tab_id)
     }
 
     pub fn has_live_tab(&self, tab_id: TabId) -> bool {
-        self.controllers.has_live(tab_id)
+        self.layout_caches.has_live(tab_id)
     }
 
-    pub fn controller(&self, tab_id: TabId) -> Option<&VirtualStreamController<XSubKey>> {
-        self.controllers.get(tab_id)
+    /// Returns the per-tab [`MeasuredLayoutCache`] if this tab has been viewed.
+    pub fn layout_cache(&self, tab_id: TabId) -> Option<Arc<RwLock<MeasuredLayoutCache>>> {
+        self.layout_caches.get_cloned(tab_id)
     }
 
-    fn ensure_controller_mut(
-        &mut self,
+    fn layout_cache_for_tab(
+        &self,
         tab_id: TabId,
         is_private: bool,
-    ) -> &mut VirtualStreamController<XSubKey> {
-        self.controllers.get_or_default(tab_id, is_private)
+    ) -> Arc<RwLock<MeasuredLayoutCache>> {
+        self.layout_caches
+            .get_cloned_or_insert_with(tab_id, is_private, || {
+                Arc::new(RwLock::new(MeasuredLayoutCache::default()))
+            })
     }
 
     fn resolve_projection(core: &XCore, tab: &XTabSession) -> XStreamProjection {
@@ -191,7 +204,6 @@ impl XIcedView {
         mut outer_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>>,
     ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
         let p = ctx.palette;
-        self.last_post_font_size.set(Some(ctx.post_font_size));
         let scale = scry_core::post_font_scale(ctx.post_font_size);
 
         if let Some(tab) = tab_opt
@@ -279,71 +291,123 @@ impl XIcedView {
             HashSet::new()
         };
 
-        let fallback_ctrl = VirtualStreamController::<XSubKey>::new();
-        let ctrl = self.controllers.get(tab_id).unwrap_or(&fallback_ctrl);
         let focused_idx = tab.stream.focused_idx.min(items.len() - 1);
-
-        let mut config = VirtualStreamConfig::new(x_scroller_id(tab_id)).focused(Some(focused_idx));
-        config.width_mode = core.settings.card_width_mode;
-        config.max_card_width = core.settings.max_card_width as f32;
-        config.font_scale = scale;
+        let width_mode = core.settings.card_width_mode;
+        let max_card_width = core.settings.max_card_width as f32;
         let timestamp_display_mode = ctx.timestamp_display_mode;
-        self.last_timestamp_display_mode.set(timestamp_display_mode);
-        if let Ok(mut guard) = self.last_active_highlight_query.try_borrow_mut() {
-            let next_q = active_highlight_q.map(str::to_string);
-            if *guard != next_q {
-                *guard = next_q;
-            }
-        }
-        config.state_hash = Self::compute_state_hash_with_search(
+        let state_hash = Self::compute_state_hash_with_search(
             core,
             tab,
             active_highlight_q,
             timestamp_display_mode,
             ctx.post_font_size,
         );
-        config.cache_item_layouts = true;
-
-        let items_for_keys = std::sync::Arc::clone(&items);
-        let items_for_specs = std::sync::Arc::clone(&items);
-        let match_rc = std::sync::Arc::new(match_set);
-        let match_for_specs = std::sync::Arc::clone(&match_rc);
+        let vp_w = tab.stream.viewport_width.max(320.0);
+        let vp_h = tab.stream.viewport_height.max(240.0);
+        let stream_padding: Padding = 16.0.into();
+        let h_stream_pad = (stream_padding.left + stream_padding.right).max(0.0);
+        let geometry_key = compute_stream_geometry_key(
+            vp_w,
+            vp_h,
+            scale,
+            width_mode,
+            max_card_width,
+            state_hash,
+            false,
+        );
         let media_cache = snap.media;
         let is_priv = ctx.is_private;
-        let by_id_for_specs = std::sync::Arc::clone(&by_id_rc);
-        let backlinks_for_specs = std::sync::Arc::clone(&backlinks_rc);
+        let measured_cache = self.layout_cache_for_tab(tab_id, is_priv);
         let mut own_ids = HashSet::new();
         if let Some(twid) = core.cookie_store.logged_in_twid(is_priv) {
             own_ids.insert(twid);
         }
-        let own_ids_rc = std::sync::Arc::new(own_ids);
-        let own_for_specs = std::sync::Arc::clone(&own_ids_rc);
+        let own_ids_rc = Arc::new(own_ids);
+        let match_rc = Arc::new(match_set);
 
-        let stream_el = ctrl.view_cards_with_keys(
-            items.len(),
-            config,
-            move |idx| items_for_keys[idx].stream_key(),
-            move |idx| {
-                let is_hit = match_for_specs.contains(&idx);
-                build_stream_item_card_spec_with_index(
-                    &items_for_specs[idx],
-                    tab,
-                    &core.settings,
-                    scale,
-                    is_hit,
-                    timestamp_display_mode,
-                    &by_id_for_specs,
-                    &backlinks_for_specs,
-                    &own_for_specs,
-                    is_priv,
-                    &|mid| {
-                        tab.media_origs
-                            .get(mid)
-                            .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
-                    },
-                )
+        let build_spec = |idx: usize| {
+            let is_hit = match_rc.contains(&idx);
+            build_stream_item_card_spec_with_index(
+                &items[idx],
+                tab,
+                &core.settings,
+                scale,
+                is_hit,
+                timestamp_display_mode,
+                &by_id_rc,
+                &backlinks_rc,
+                &own_ids_rc,
+                is_priv,
+                &|mid| {
+                    tab.media_origs
+                        .get(mid)
+                        .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
+                },
+            )
+        };
+
+        let mut col = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+            .spacing(VIRTUAL_STREAM_CARD_SPACING)
+            .padding(stream_padding)
+            .cache_item_layouts(true);
+
+        let _ = mount_virtual_stream_slice(
+            &mut col,
+            VirtualSliceMountSpec {
+                stream: &tab.stream,
+                cache: &measured_cache,
+                geometry_key,
+                len: items.len(),
+                focused_vis_idx: Some(focused_idx),
+                spacing: VIRTUAL_STREAM_CARD_SPACING,
+                unvirtualized: false,
+                skip_premeasure_below_threshold: false,
+                viewport_height_override: None,
             },
-            |idx, width_len, outer_w| {
+            |idx| items[idx].stream_key(),
+            |idx, exact| {
+                let spec = build_spec(idx);
+                let (_, outer_w, outer_h) = compute_universal_card_geometry(
+                    &spec,
+                    width_mode,
+                    max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    exact,
+                );
+                (outer_w, outer_h)
+            },
+            |idx, cached_exact| {
+                let (width_len, outer_w) = match width_mode {
+                    CardWidthMode::Expand => (Length::Fill, (vp_w - h_stream_pad).max(200.0)),
+                    CardWidthMode::Fixed => {
+                        let avail = (vp_w - h_stream_pad).max(200.0);
+                        let fw = if max_card_width > 0.0 {
+                            avail.min(max_card_width.max(220.0))
+                        } else {
+                            avail
+                        };
+                        (Length::Fixed(fw), fw)
+                    }
+                    CardWidthMode::Tight => {
+                        if let Some((w, _)) = cached_exact.filter(|&(w, _)| w > 0.0) {
+                            (Length::Fixed(w), w)
+                        } else {
+                            let spec = build_spec(idx);
+                            let (len_v, w, _) = compute_universal_card_geometry(
+                                &spec,
+                                width_mode,
+                                max_card_width,
+                                vp_w,
+                                vp_h,
+                                h_stream_pad,
+                                true,
+                            );
+                            (len_v, w)
+                        }
+                    }
+                };
                 let item = &items[idx];
                 let item_key = item.stream_key();
                 let is_focused = idx == focused_idx;
@@ -508,7 +572,26 @@ impl XIcedView {
                     }
                 }
             },
-            move |vs_msg| ViewEvent::View(XIcedViewMsg::Stream(tab_id, vs_msg)),
+        );
+
+        let scroll_filter = StreamScrollFilter::from_stream(&tab.stream);
+        let stream_el = scry_iced::scroll_ops::autoscroll_scrollable(
+            scrollable(col.into_element())
+                .id(x_scroller_id(tab_id))
+                .smooth_scroll(self.scroll_prefs.smooth_wheel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on_scroll(move |vp| {
+                    should_emit_stream_scroll(scroll_filter, vp).then_some(ViewEvent::View(
+                        XIcedViewMsg::SyncViewport {
+                            tab_id,
+                            scroll_y: vp.viewport.absolute_offset().y,
+                            viewport_width: vp.viewport.bounds.width,
+                            viewport_height: vp.viewport.bounds.height,
+                            content_height: vp.viewport.content.height,
+                        },
+                    ))
+                }),
         );
 
         if outer_col.is_empty() {
@@ -1041,13 +1124,10 @@ fn render_iced_post_card<'a>(
                     status_id: post.status_id,
                 })
             }))
-            .on_press(ViewEvent::View(XIcedViewMsg::Stream(
+            .on_press(ViewEvent::View(XIcedViewMsg::FocusItem {
                 tab_id,
-                VirtualStreamMessage::FocusItem {
-                    index: idx,
-                    sub_key: None,
-                },
-            )));
+                index: idx,
+            }));
     }
 
     if is_focal {
@@ -2069,22 +2149,10 @@ impl PluginView<XCore> for XIcedView {
     fn sync_before_view(
         &mut self,
         core: &XCore,
-        tabs: &PluginTabStore<XTabSession>,
+        _tabs: &PluginTabStore<XTabSession>,
         _media: &mut MediaCache,
     ) {
         self.composer_buffers.sync_from_core(core);
-        let sp = self.scroll_prefs;
-        for (tid, tstate) in tabs.iter_live() {
-            let ctrl = self.ensure_controller_mut(tid, tabs.is_tab_private(tid));
-            ctrl.set_scroll_prefs(sp);
-            ctrl.stream.focused_idx = tstate.stream.focused_idx;
-            ctrl.stream.sub_focus = tstate.stream.sub_focus;
-            ctrl.stream.expanded_media = tstate.stream.expanded_media.clone();
-            ctrl.stream.zoomed_media = tstate.stream.zoomed_media.clone();
-            ctrl.stream.expanded_bodies = tstate.stream.expanded_bodies.clone();
-            ctrl.stream.revealed_sensitive_media = tstate.stream.revealed_sensitive_media.clone();
-            ctrl.stream.selection = tstate.stream.selection.clone();
-        }
     }
 
     fn view<'a>(
@@ -2096,7 +2164,6 @@ impl PluginView<XCore> for XIcedView {
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, ViewEvent<XMessage, Self::ViewMessage>> {
         let p = ctx.palette;
-        self.last_post_font_size.set(Some(ctx.post_font_size));
         let scale = scry_core::post_font_scale(ctx.post_font_size);
         let tab_opt = snap.tab(tab_id);
         let mode = tab_opt
@@ -2454,154 +2521,32 @@ impl PluginView<XCore> for XIcedView {
                 }
                 (None, Task::none())
             }
-            XIcedViewMsg::Stream(tab_id, vs_msg) => {
-                let post_font_size = self
-                    .last_post_font_size
-                    .get()
-                    .unwrap_or(scry_core::DEFAULT_POST_FONT_SIZE_PT);
-                let font_scale = scry_core::post_font_scale(post_font_size);
-                let (items, by_id, backlinks, width_mode, max_card_width, last_ts_mode, state_hash) = {
-                    let Some(tab) = state.tab(tab_id) else {
-                        return (None, Task::none());
-                    };
-                    let XStreamProjection {
-                        items,
-                        by_id,
-                        backlinks,
-                        ..
-                    } = Self::resolve_projection(core, tab);
-                    if items.is_empty() {
-                        return (None, Task::none());
-                    }
-                    let last_ts_mode = self.last_timestamp_display_mode.get();
-                    let last_hl_q = self
-                        .last_active_highlight_query
-                        .try_borrow()
-                        .ok()
-                        .and_then(|g| g.clone());
-                    (
-                        items,
-                        by_id,
-                        backlinks,
-                        core.settings.card_width_mode,
-                        core.settings.max_card_width as f32,
-                        last_ts_mode,
-                        Self::compute_state_hash_with_search(
-                            core,
-                            tab,
-                            last_hl_q.as_deref(),
-                            last_ts_mode,
-                            post_font_size,
-                        ),
-                    )
-                };
-                let scroller_id = x_scroller_id(tab_id);
-                let is_priv = state.is_tab_private(tab_id);
-                let est_heights = {
-                    let ctrl = self.controllers.get_or_default(tab_id, is_priv);
-                    let Some(tab) = state.tab(tab_id) else {
-                        return (None, Task::none());
-                    };
-                    let mut cfg = VirtualStreamConfig::new(scroller_id.clone());
-                    cfg.width_mode = width_mode;
-                    cfg.max_card_width = max_card_width;
-                    cfg.font_scale = font_scale;
-                    cfg.state_hash = state_hash;
-                    let own_cell: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
-                    ctrl.estimate_card_heights_with_keys(
-                        items.len(),
-                        &cfg,
-                        |idx| items[idx].stream_key(),
-                        |idx| {
-                            let own_ids = own_cell.get_or_init(|| {
-                                let mut s = HashSet::new();
-                                if let Some(twid) = core.cookie_store.logged_in_twid(is_priv) {
-                                    s.insert(twid);
-                                }
-                                s
-                            });
-                            build_stream_item_card_spec_with_index(
-                                &items[idx],
-                                tab,
-                                &core.settings,
-                                font_scale,
-                                false,
-                                last_ts_mode,
-                                &by_id,
-                                &backlinks,
-                                own_ids,
-                                is_priv,
-                                &|mid| {
-                                    tab.media_origs
-                                        .get(mid)
-                                        .is_some_and(|fk| state.media.is_media_available(fk.clone()))
-                                },
-                            )
-                        },
-                    )
-                };
-                let ctrl = self.ensure_controller_mut(tab_id, is_priv);
-                let resolve_card = |idx: usize, sub: Option<&XSubKey>| {
-                    if let Some(XSubKey::NestedPost { path, .. }) = sub
-                        && path.len >= 2
-                    {
-                        return x_nested_card_id(tab_id, path.as_slice());
-                    }
-                    let k = items.get(idx).map_or(0, XStreamItem::stream_key);
-                    x_card_id(tab_id, k)
-                };
-                let resolve_body = |idx: usize, sub: Option<&XSubKey>| {
-                    if let Some(XSubKey::NestedPost { path, .. }) = sub
-                        && path.len >= 2
-                    {
-                        return x_nested_body_id(tab_id, path.as_slice());
-                    }
-                    let k = items.get(idx).map_or(0, XStreamItem::stream_key);
-                    x_card_body_id(tab_id, k)
-                };
-                let resolve_media = |_idx: usize, item_key: u64, sub: Option<&XSubKey>| match sub {
-                    Some(XSubKey::NestedPost { path, media_tile }) if path.len >= 2 => {
-                        x_nested_media_tile_id(
-                            tab_id,
-                            path.as_slice(),
-                            usize::from(media_tile.unwrap_or(0)),
-                        )
-                    }
-                    Some(XSubKey::MediaTile(i)) => stream_media_tile_id(item_key, usize::from(*i)),
-                    _ => stream_media_tile_id(item_key, 0),
-                };
-                let params = VirtualStreamUpdateParams::new(
-                    scroller_id,
-                    &est_heights,
-                    &resolve_card,
-                )
-                .with_body_id(&resolve_body)
-                .with_media_id(&resolve_media);
-
-                let (outcome, task) = ctrl.update(vs_msg, params, move |m| {
-                    ViewEvent::View(XIcedViewMsg::Stream(tab_id, m))
-                });
-
+            XIcedViewMsg::SyncViewport {
+                tab_id,
+                scroll_y,
+                viewport_width,
+                viewport_height,
+                content_height,
+            } => {
                 if let Some(tstate) = state.tab_mut(tab_id) {
-                    tstate.stream.focused_idx = ctrl.stream.focused_idx;
-                    tstate.stream.sub_focus = ctrl.stream.sub_focus;
-                    tstate.stream.scroll_y = ctrl.stream.scroll_y;
-                    tstate.stream.viewport_width = ctrl.stream.viewport_width;
-                    tstate.stream.viewport_height = ctrl.stream.viewport_height;
-                    tstate.stream.content_height = ctrl.stream.content_height;
+                    tstate.stream.scroll_y = scroll_y.max(0.0);
+                    if viewport_width > 0.0 {
+                        tstate.stream.viewport_width = viewport_width;
+                    }
+                    if viewport_height > 0.0 {
+                        tstate.stream.viewport_height = viewport_height;
+                    }
+                    if content_height >= 0.0 {
+                        tstate.stream.content_height = content_height;
+                    }
                 }
-
-                let core_outcome = match outcome {
-                    VirtualStreamOutcome::LinkClicked(url) => Some(
-                        scry_runtime::PluginOutcome::none().with_cross_url(
-                            Some(tab_id),
-                            url,
-                            scry_runtime::CrossUrlMode::OpenChild,
-                        ),
-                    ),
-                    _ => None,
-                };
-                (core_outcome, task)
+                (None, Task::none())
+            }
+            XIcedViewMsg::FocusItem { tab_id, index } => {
+                if let Some(tstate) = state.tab_mut(tab_id) {
+                    let _ = tstate.stream.set_focus(index, None);
+                }
+                (None, Task::none())
             }
         }
     }
@@ -2612,194 +2557,52 @@ impl PluginView<XCore> for XIcedView {
 
     fn on_core_outcome(
         &mut self,
-        core: &XCore,
+        _core: &XCore,
         _ctx: PluginUpdateContext,
-        state: PluginStateRef<'_, XRoute, XTabSession>,
+        _state: PluginStateRef<'_, XRoute, XTabSession>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
         if scroll_intents.is_empty() {
             return Task::none();
         }
-        let mut tasks = Vec::new();
-        let mut fallback_intents = Vec::new();
-        let scroll_prefs = self.scroll_prefs;
-
-        for intent in scroll_intents {
-            let tid = intent.tab_id;
-            let Some(tab) = state.tab(tid) else {
-                fallback_intents.push(intent.clone());
-                continue;
-            };
-            let items = core.projected_items_for_tab(tab);
-            let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
-            let ctrl = self.ensure_controller_mut(tid, state.is_tab_private(tid));
-            let is_scroll_by = matches!(intent.op, scry_runtime::ScrollOp::ScrollBy(_));
-            ctrl.set_scroll_prefs(scroll_prefs);
-            ctrl.stream.focused_idx = tab.stream.focused_idx;
-            ctrl.stream.sub_focus = tab.stream.sub_focus;
-            ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
-            ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
-            ctrl.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
-            ctrl.stream.reply_tree = tab.stream.reply_tree.clone();
-            ctrl.stream.active_attachments = tab.stream.active_attachments.clone();
-            ctrl.stream.selection = tab.stream.selection.clone();
-            ctrl.stream.suppress_next_scroll_focus_clamp = !is_scroll_by;
-
-            let target_opt: Option<scry_core::StreamScrollTarget<XSubKey>> = match &intent.op {
-                scry_runtime::ScrollOp::SnapTop => Some(scry_core::StreamScrollTarget::SnapStart),
-                scry_runtime::ScrollOp::SnapBottom => {
-                    Some(scry_core::StreamScrollTarget::SnapEnd)
-                }
-                scry_runtime::ScrollOp::ScrollBy(_) => {
-                    ctrl.stream.pending_scroll_realign = None;
-                    None
-                }
-                scry_runtime::ScrollOp::AlignItem {
-                    item_key,
-                    sub_path,
-                    slot: slot @ (scry_runtime::ScrollSlot::Card | scry_runtime::ScrollSlot::Body),
-                    mode,
-                } => {
-                    let index = item_keys
-                        .iter()
-                        .position(|&k| k == *item_key)
-                        .unwrap_or_else(|| tab.stream.focused_idx.min(items.len().saturating_sub(1)));
-                    let sub_key = sub_path
-                        .as_deref()
-                        .filter(|p| p.len() >= 2)
-                        .and_then(XNestedPath::from_slice)
-                        .map(|path| XSubKey::NestedPost {
-                            path,
-                            media_tile: None,
-                        });
-                    let is_body = matches!(slot, scry_runtime::ScrollSlot::Body);
-                    match mode {
-                        scry_runtime::ScrollAlignMode::FocusStep { is_down } => {
-                            if is_body {
-                                Some(scry_core::StreamScrollTarget::FocusBody {
-                                    index,
-                                    sub_key,
-                                    is_down: *is_down,
-                                })
-                            } else {
-                                Some(scry_core::StreamScrollTarget::FocusStep {
-                                    index,
-                                    sub_key,
-                                    is_down: *is_down,
-                                })
-                            }
-                        }
-                        scry_runtime::ScrollAlignMode::AlignEdge { align_top } => {
-                            if is_body {
-                                Some(scry_core::StreamScrollTarget::AlignBody {
-                                    index,
-                                    sub_key,
-                                    align_top: *align_top,
-                                })
-                            } else {
-                                Some(scry_core::StreamScrollTarget::AlignEdge {
-                                    index,
-                                    sub_key,
-                                    align_top: *align_top,
-                                })
-                            }
-                        }
-                        _ => None,
+        execute_scroll_intents_with_scroll_prefs(
+            scroll_intents,
+            self.scroll_prefs,
+            |tid, _| x_scroller_id(tid),
+            |tid, item_key, sub_path, slot| match slot {
+                slot @ (scry_runtime::ScrollSlot::Media
+                | scry_runtime::ScrollSlot::MediaAttachment(_)) => {
+                    let slot_idx = slot.media_attachment_index();
+                    let tile = if slot_idx > 0 {
+                        slot_idx
+                    } else {
+                        sub_path
+                            .filter(|p| p.len() == 1)
+                            .and_then(|p| p.first().copied())
+                            .unwrap_or(0) as usize
+                    };
+                    if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                        x_nested_media_tile_id(tid, p, tile)
+                    } else {
+                        stream_media_tile_id(item_key, tile)
                     }
                 }
-                scry_runtime::ScrollOp::ScrollToY(y) => {
-                    let clamped_y = y.max(0.0);
-                    ctrl.stream.scroll_y = clamped_y;
-                    ctrl.stream.pending_scroll_realign = None;
-                    ctrl.stream.suppress_next_scroll_focus_clamp = true;
-                    tasks.push(iced::widget::operation::scrollable::scroll_to(
-                        x_scroller_id(tid),
-                        iced::widget::operation::scrollable::AbsoluteOffset {
-                            x: None,
-                            y: Some(clamped_y),
-                        },
-                        scry_iced::scroll_ops::scroll_animation(false),
-                    ));
-                    continue;
+                scry_runtime::ScrollSlot::Body => {
+                    if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                        x_nested_body_id(tid, p)
+                    } else {
+                        x_card_body_id(tid, item_key)
+                    }
                 }
-                _ => None,
-            };
-
-            if let Some(target) = target_opt
-                && !items.is_empty()
-            {
-                let resolve_card = |idx: usize, sub: Option<&XSubKey>| {
-                    if let Some(XSubKey::NestedPost { path, .. }) = sub
-                        && path.len >= 2
-                    {
-                        return x_nested_card_id(tid, path.as_slice());
+                scry_runtime::ScrollSlot::Card => {
+                    if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                        x_nested_card_id(tid, p)
+                    } else {
+                        x_card_id(tid, item_key)
                     }
-                    let k = item_keys.get(idx).copied().unwrap_or(0);
-                    x_card_id(tid, k)
-                };
-                let resolve_body = |idx: usize, sub: Option<&XSubKey>| {
-                    if let Some(XSubKey::NestedPost { path, .. }) = sub
-                        && path.len >= 2
-                    {
-                        return x_nested_body_id(tid, path.as_slice());
-                    }
-                    let k = item_keys.get(idx).copied().unwrap_or(0);
-                    x_card_body_id(tid, k)
-                };
-                tasks.push(ctrl.scroll_to_target_with_body_id(
-                    target,
-                    x_scroller_id(tid),
-                    resolve_card,
-                    resolve_body,
-                    move |m| ViewEvent::View(XIcedViewMsg::Stream(tid, m)),
-                ));
-            } else {
-                fallback_intents.push(intent.clone());
-            }
-        }
-
-        if !fallback_intents.is_empty() {
-            tasks.push(execute_scroll_intents_with_scroll_prefs(
-                &fallback_intents,
-                scroll_prefs,
-                |tid, _| x_scroller_id(tid),
-                |tid, item_key, sub_path, slot| match slot {
-                    slot @ (scry_runtime::ScrollSlot::Media
-                    | scry_runtime::ScrollSlot::MediaAttachment(_)) => {
-                        let slot_idx = slot.media_attachment_index();
-                        let tile = if slot_idx > 0 {
-                            slot_idx
-                        } else {
-                            sub_path
-                                .filter(|p| p.len() == 1)
-                                .and_then(|p| p.first().copied())
-                                .unwrap_or(0) as usize
-                        };
-                        if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
-                            x_nested_media_tile_id(tid, p, tile)
-                        } else {
-                            stream_media_tile_id(item_key, tile)
-                        }
-                    }
-                    scry_runtime::ScrollSlot::Body => {
-                        if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
-                            x_nested_body_id(tid, p)
-                        } else {
-                            x_card_body_id(tid, item_key)
-                        }
-                    }
-                    scry_runtime::ScrollSlot::Card => {
-                        if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
-                            x_nested_card_id(tid, p)
-                        } else {
-                            x_card_id(tid, item_key)
-                        }
-                    }
-                },
-            ));
-        }
-
-        Task::batch(tasks)
+                }
+            },
+        )
     }
 
     fn on_core_event(
@@ -2812,28 +2615,10 @@ impl PluginView<XCore> for XIcedView {
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
         if let scry_iced::PluginEvent::TabRestored {
             tab_id, is_private, ..
-        }
-        | scry_iced::PluginEvent::TabActivated {
-            tab_id, is_private, ..
         } = event
         {
             let eff_priv = *is_private || state.is_tab_private(*tab_id);
-            let ctrl = self.ensure_controller_mut(*tab_id, eff_priv);
-            if let Some(tab) = state.tab(*tab_id) {
-                ctrl.stream.focused_idx = tab.stream.focused_idx;
-                ctrl.stream.sub_focus = tab.stream.sub_focus;
-                ctrl.stream.scroll_y = tab.stream.scroll_y;
-                if tab.stream.scroll_y > 0.0 {
-                    ctrl.stream.suppress_next_scroll_focus_clamp = true;
-                }
-                ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
-                ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
-                ctrl.stream.revealed_sensitive_media =
-                    tab.stream.revealed_sensitive_media.clone();
-                ctrl.stream.reply_tree = tab.stream.reply_tree.clone();
-                ctrl.stream.active_attachments = tab.stream.active_attachments.clone();
-                ctrl.stream.selection = tab.stream.selection.clone();
-            }
+            let _ = self.layout_cache_for_tab(*tab_id, eff_priv);
         }
         self.on_core_outcome(core, ctx, state, scroll_intents)
     }
@@ -2850,23 +2635,23 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        self.controllers.stash(tab_id, is_private);
+        self.layout_caches.stash(tab_id, is_private);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.controllers.remove(tab_id);
+        self.layout_caches.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.controllers.reset(tab_id);
+        self.layout_caches.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.controllers.prune_closed(retained_ids);
+        self.layout_caches.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        self.controllers.purge_all_private();
+        self.layout_caches.purge_all_private();
         self.composer_buffers.private_content = text_editor::Content::new();
         self.composer_buffers.private_synced.clear();
     }
