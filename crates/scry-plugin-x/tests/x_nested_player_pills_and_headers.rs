@@ -1271,7 +1271,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
         elem.layout(&mut ui_tree, &renderer, &limits);
     }
 
-    // Press `j` -> MUST return a non-empty Iced scroll Task (`units() > 0`) AND arm `pending_scroll_realign`!
+    // Press `j` -> MUST return a non-empty Iced scroll Task (`units() > 0`) and advance focus!
     let j_task_1 = press_key(&mut shell, 'j', DomainKeyCode::KeyJ, false);
     assert!(
         j_task_1.units() > 0,
@@ -1280,17 +1280,15 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
     let j_task_2 = press_key(&mut shell, 'j', DomainKeyCode::KeyJ, false);
     assert!(j_task_2.units() > 0);
     {
-        let v = shell
-            .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
-            .expect("x iced view");
-        let ctrl = v.controller(tid).expect("live controller");
-        assert!(
-            ctrl.stream.pending_scroll_realign.is_some(),
-            "VirtualStreamController must arm pending_scroll_realign on `j`"
-        );
+        let focused_idx = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.stream.focused_idx)
+            .expect("live x tab");
+        assert_eq!(focused_idx, 3, "Pressing `j` twice must focus reply 301");
     }
 
-    // Resolve real card bounds for focused item 301 from the laid-out Iced widget tree and feed `BoundsResolved`
+    // Resolve real card bounds for focused item 301 from the laid-out Iced widget tree and verify scroll alignment delta
     {
         let mut elem = shell.view();
         ui_tree.diff(&mut elem);
@@ -1308,27 +1306,32 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
         let placement = match op.finish() {
             iced::advanced::widget::operation::Outcome::Some(res) => res,
             _ => None,
-        };
-        assert!(placement.is_some(), "Focused X card 301 must be locatable in Iced widget tree");
+        }
+        .expect("Focused X card 301 must be locatable in Iced widget tree");
         drop(elem);
 
-        let scroll_task = shell.update(scry_iced::ShellMessage::Plugin(
+        let delta = scry_iced::scroll_ops::compute_placement_scroll_delta_with_inset(
+            &placement,
+            scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
+            scry_iced::DEFAULT_SCROLL_INSET,
+        )
+        .expect("Off-bottom card 301 must produce a non-zero scroll delta");
+        assert!(
+            delta > 40.0,
+            "Iced `j` navigation must compute downward scroll delta for card 301, got {delta}"
+        );
+        let _ = shell.update(scry_iced::ShellMessage::Plugin(
             scry_iced::RouterMessage::new(
                 X_PLUGIN_ID,
-                scry_iced::ViewEvent::<XMessage, XIcedViewMsg>::View(XIcedViewMsg::Stream(
-                    tid,
-                    scry_iced::VirtualStreamMessage::BoundsResolved {
-                        placement,
-                        mode: scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
-                        clear_realign: false,
-                    },
-                )),
+                scry_iced::ViewEvent::<XMessage, XIcedViewMsg>::View(XIcedViewMsg::SyncViewport {
+                    tab_id: tid,
+                    scroll_y: delta,
+                    viewport_width: placement.viewport_screen_bounds.width,
+                    viewport_height: placement.viewport_screen_bounds.height,
+                    content_height: 2000.0,
+                }),
             ),
         ));
-        assert!(
-            scroll_task.units() > 0,
-            "BoundsResolved for off-bottom card 301 must emit scroll_by Task"
-        );
         let scrolled_y = shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tid))
@@ -1829,47 +1832,24 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
         // Focus reply 300 (`j`)
         let _ = press_key(&mut shell, 'j', DomainKeyCode::KeyJ, false);
 
-        // Helper that executes the real target widget Id armed in `ctrl.stream.pending_scroll_realign`!
-        let resolve_pending_target_in_iced =
-            |shell: &mut scry_iced::BrowserShell, ui_tree: &mut Tree| -> Option<f32> {
-                let target = shell
-                    .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
-                    .and_then(|v| v.controller(tid))
-                    .and_then(|c| c.stream.pending_scroll_realign.clone())?;
-                let (target_id, is_down) = match target {
-                    scry_core::StreamScrollTarget::FocusBody {
-                        sub_key, is_down, ..
-                    } => {
-                        let id = match sub_key {
-                            Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => {
-                                let mut s = format!("x_nested_body_{tid}");
-                                for &pid in path.as_slice() {
-                                    s.push('_');
-                                    s.push_str(&pid.to_string());
-                                }
-                                iced::widget::Id::from(s)
-                            }
-                            _ => iced::widget::Id::from(format!("x_card_body_{tid}_300")),
-                        };
-                        (id, is_down)
+        // Helper that resolves the currently focused nested/root body widget ID in Iced and
+        // applies the resulting alignment delta to `tab.stream.scroll_y`.
+        let resolve_focused_body_in_iced =
+            |shell: &mut scry_iced::BrowserShell, ui_tree: &mut Tree, is_down: bool| -> Option<f32> {
+                let sub_focus = shell
+                    .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                    .and_then(|t| t.get(tid))
+                    .and_then(|s| s.stream.sub_focus);
+                let target_id = match sub_focus {
+                    Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => {
+                        let mut s = format!("x_nested_body_{tid}");
+                        for &pid in path.as_slice() {
+                            s.push('_');
+                            s.push_str(&pid.to_string());
+                        }
+                        iced::widget::Id::from(s)
                     }
-                    scry_core::StreamScrollTarget::FocusStep {
-                        sub_key, is_down, ..
-                    } => {
-                        let id = match sub_key {
-                            Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => {
-                                let mut s = format!("x_nested_card_{tid}");
-                                for &pid in path.as_slice() {
-                                    s.push('_');
-                                    s.push_str(&pid.to_string());
-                                }
-                                iced::widget::Id::from(s)
-                            }
-                            _ => iced::widget::Id::from(format!("x_card_{tid}_300")),
-                        };
-                        (id, is_down)
-                    }
-                    _ => return None,
+                    _ => iced::widget::Id::from(format!("x_card_body_{tid}_300")),
                 };
 
                 let mut elem = shell.view();
@@ -1896,26 +1876,29 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
                     .and_then(|t| t.get(tid))
                     .map(|s| s.stream.scroll_y)
                     .unwrap_or(0.0);
-                let adjusted = placement.map(|mut pl| {
+                if let Some(mut pl) = placement {
                     pl.card_screen_bounds.y -= cur_scroll_y;
-                    pl
-                });
-
-                let _ = shell.update(scry_iced::ShellMessage::Plugin(
-                    scry_iced::RouterMessage::new(
-                        X_PLUGIN_ID,
-                        scry_iced::ViewEvent::<XMessage, XIcedViewMsg>::View(
-                            XIcedViewMsg::Stream(
-                                tid,
-                                scry_iced::VirtualStreamMessage::BoundsResolved {
-                                    placement: adjusted,
-                                    mode: scry_iced::ScrollAlignmentMode::FocusStep { is_down },
-                                    clear_realign: false,
+                    let delta = scry_iced::scroll_ops::compute_placement_scroll_delta_with_inset(
+                        &pl,
+                        scry_iced::ScrollAlignmentMode::FocusStep { is_down },
+                        scry_iced::DEFAULT_SCROLL_INSET,
+                    )
+                    .unwrap_or(0.0);
+                    let _ = shell.update(scry_iced::ShellMessage::Plugin(
+                        scry_iced::RouterMessage::new(
+                            X_PLUGIN_ID,
+                            scry_iced::ViewEvent::<XMessage, XIcedViewMsg>::View(
+                                XIcedViewMsg::SyncViewport {
+                                    tab_id: tid,
+                                    scroll_y: (cur_scroll_y + delta).max(0.0),
+                                    viewport_width: pl.viewport_screen_bounds.width,
+                                    viewport_height: pl.viewport_screen_bounds.height,
+                                    content_height: 3000.0,
                                 },
                             ),
                         ),
-                    ),
-                ));
+                    ));
+                }
                 shell
                     .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
                     .and_then(|t| t.get(tid))
@@ -1927,21 +1910,22 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
         for _ in 0..7 {
             let t = press_key(&mut shell, 'J', DomainKeyCode::KeyJ, true);
             assert!(t.units() > 0);
-            iced_y_at_407 = resolve_pending_target_in_iced(&mut shell, &mut ui_tree).unwrap_or(0.0);
+            iced_y_at_407 =
+                resolve_focused_body_in_iced(&mut shell, &mut ui_tree, true).unwrap_or(0.0);
         }
         // Now step `K` x 6 back UP the chained thread `[407 -> ... -> 401]`!
         let mut iced_y_back_at_401 = iced_y_at_407;
         for _ in 0..6 {
             let t = press_key(&mut shell, 'K', DomainKeyCode::KeyK, true);
             assert!(t.units() > 0);
-            iced_y_back_at_401 =
-                resolve_pending_target_in_iced(&mut shell, &mut ui_tree).unwrap_or(iced_y_back_at_401);
+            iced_y_back_at_401 = resolve_focused_body_in_iced(&mut shell, &mut ui_tree, false)
+                .unwrap_or(iced_y_back_at_401);
         }
         // And `K` once more at `[300, 401]` -> returns to root 300 (`None`) and scrolls up to 300's body!
         let t_root = press_key(&mut shell, 'K', DomainKeyCode::KeyK, true);
         assert!(t_root.units() > 0);
-        let iced_y_at_root_300 =
-            resolve_pending_target_in_iced(&mut shell, &mut ui_tree).unwrap_or(iced_y_back_at_401);
+        let iced_y_at_root_300 = resolve_focused_body_in_iced(&mut shell, &mut ui_tree, false)
+            .unwrap_or(iced_y_back_at_401);
         assert!(
             iced_y_at_407 > 250.0,
             "Iced `J` nested post navigation MUST scroll stream downward to [300..407], got {iced_y_at_407}"
@@ -2506,7 +2490,10 @@ async fn dual_frontend_nested_x_card_attachment_cycling_expand_zoom_alt_e_and_sc
             root_pl.card_screen_bounds.y,
             nested_pl.card_screen_bounds.y
         );
-        let _ = XIcedViewMsg::Stream;
+        let _ = XIcedViewMsg::FocusItem {
+            tab_id: tid,
+            index: 0,
+        };
     }
 }
 

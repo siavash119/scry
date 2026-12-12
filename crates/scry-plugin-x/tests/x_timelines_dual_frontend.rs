@@ -822,7 +822,7 @@ async fn iced_x_home_following_hold_j_never_blocks_ui_thread_on_sync_media_decod
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
-    use iced::{Rectangle, Size};
+    use iced::Size;
     use std::time::{Duration, Instant};
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1010,7 +1010,7 @@ async fn iced_x_home_following_hold_j_never_blocks_ui_thread_on_sync_media_decod
     .expect("headless renderer");
 
     let win_size = Size::new(1440.0, 960.0);
-    let viewport = Rectangle::with_size(win_size);
+    let viewport = iced::Rectangle::with_size(win_size);
     let limits = Limits::new(Size::ZERO, win_size);
     let theme = iced::Theme::TokyoNight;
     let style = renderer::Style {
@@ -1079,18 +1079,23 @@ async fn iced_x_home_following_hold_j_never_blocks_ui_thread_on_sync_media_decod
                 .map(|s| s.stream.scroll_y)
                 .unwrap_or(0.0);
             placement.card_screen_bounds.y -= cur_scroll_y;
+            let delta = scry_iced::scroll_ops::compute_placement_scroll_delta_with_inset(
+                &placement,
+                scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
+                scry_iced::DEFAULT_SCROLL_INSET,
+            )
+            .unwrap_or(0.0);
             let _ = shell.update(scry_iced::ShellMessage::Plugin(
                 scry_iced::RouterMessage::new(
                     X_PLUGIN_ID,
                     scry_iced::ViewEvent::<XMessage, scry_plugin_x::XIcedViewMsg>::View(
-                        scry_plugin_x::XIcedViewMsg::Stream(
-                            home_tid,
-                            scry_iced::VirtualStreamMessage::BoundsResolved {
-                                placement: Some(placement),
-                                mode: scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
-                                clear_realign: false,
-                            },
-                        ),
+                        scry_plugin_x::XIcedViewMsg::SyncViewport {
+                            tab_id: home_tid,
+                            scroll_y: (cur_scroll_y + delta).max(0.0),
+                            viewport_width: placement.viewport_screen_bounds.width,
+                            viewport_height: placement.viewport_screen_bounds.height,
+                            content_height: 5000.0,
+                        },
                     ),
                 ),
             ));
@@ -1112,7 +1117,7 @@ async fn iced_x_home_preserves_scroll_on_tab_switch_and_never_thrashes_layout_ca
     use iced::advanced::layout::Limits;
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::{Layout, Widget};
-    use iced::{Rectangle, Size};
+    use iced::Size;
     use scry_core::TimestampDisplayMode;
 
     let base = spawn_ticket03_mock_server().await;
@@ -1167,45 +1172,41 @@ async fn iced_x_home_preserves_scroll_on_tab_switch_and_never_thrashes_layout_ca
 
     let geom_key_before = shell
         .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
-        .and_then(|v| v.controller(home_tid))
-        .map(|c| c.measured_cache.read().unwrap().geometry_key)
+        .and_then(|v| v.layout_cache(home_tid))
+        .map(|c| c.read().unwrap().geometry_key)
         .unwrap_or(0);
 
-    // Simulate BoundsResolved (from j navigation) + a thumbnail finishing download
+    let (cur_vp_w, cur_vp_h) = shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(home_tid))
+        .map(|s| (s.stream.viewport_width, s.stream.viewport_height))
+        .unwrap_or((1100.0, 900.0));
+
+    // Simulate viewport scroll (from j navigation) + a thumbnail finishing download
     let _ = shell.update(scry_iced::ShellMessage::Plugin(
         scry_iced::RouterMessage::new(
             X_PLUGIN_ID,
             scry_iced::ViewEvent::<XMessage, scry_plugin_x::XIcedViewMsg>::View(
-                scry_plugin_x::XIcedViewMsg::Stream(
-                    home_tid,
-                    scry_iced::VirtualStreamMessage::BoundsResolved {
-                        placement: Some(scry_iced::WidgetPlacement {
-                            card_screen_bounds: Rectangle::new(
-                                iced::Point::new(0.0, 1200.0),
-                                Size::new(800.0, 260.0),
-                            ),
-                            viewport_screen_bounds: Rectangle::new(
-                                iced::Point::new(0.0, 48.0),
-                                Size::new(1100.0, 900.0),
-                            ),
-                        }),
-                        mode: scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
-                        clear_realign: false,
-                    },
-                ),
+                scry_plugin_x::XIcedViewMsg::SyncViewport {
+                    tab_id: home_tid,
+                    scroll_y: 420.0,
+                    viewport_width: cur_vp_w,
+                    viewport_height: cur_vp_h,
+                    content_height: 5000.0,
+                },
             ),
         ),
     ));
 
-    // Check geometry_key immediately after BoundsResolved (before view() flips it back!)
+    // Check geometry_key immediately after SyncViewport (before view() runs)
     let geom_key_after_bounds = shell
         .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
-        .and_then(|v| v.controller(home_tid))
-        .map(|c| c.measured_cache.read().unwrap().geometry_key)
+        .and_then(|v| v.layout_cache(home_tid))
+        .map(|c| c.read().unwrap().geometry_key)
         .unwrap_or(0);
     assert_eq!(
         geom_key_after_bounds, geom_key_before,
-        "handle_view_message(BoundsResolved) must not change MeasuredLayoutCache geometry_key under Relative timestamps"
+        "handle_view_message(SyncViewport) must not change MeasuredLayoutCache geometry_key under Relative timestamps"
     );
 
     // Re-render view() under Relative timestamps
@@ -1231,8 +1232,8 @@ async fn iced_x_home_preserves_scroll_on_tab_switch_and_never_thrashes_layout_ca
 
     let geom_key_after_thumb = shell
         .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
-        .and_then(|v| v.controller(home_tid))
-        .map(|c| c.measured_cache.read().unwrap().geometry_key)
+        .and_then(|v| v.layout_cache(home_tid))
+        .map(|c| c.read().unwrap().geometry_key)
         .unwrap_or(0);
     assert_eq!(
         geom_key_after_thumb, geom_key_before,
