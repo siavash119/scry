@@ -687,7 +687,6 @@ pub enum StreamScrollerKind {
     Catalog,
     Thread,
     Container,
-    Archive,
     Custom(String),
 }
 

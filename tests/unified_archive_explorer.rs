@@ -782,6 +782,63 @@ async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
     let _ = core.settle().await;
     assert_eq!(core.archive_explorer().entries.len(), initial_ids.len());
 
+    // 3b. Re-entering unfiltered `scry://archive/notes` after a filtered route clears stale site/container.
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("scry://archive/notes?site=notes&container=workspace".to_string()),
+    });
+    let _ = core.settle().await;
+    assert_eq!(core.archive_explorer().site_filter.as_deref(), Some("notes"));
+    assert_eq!(
+        core.archive_explorer().container_filter.as_deref(),
+        Some("workspace")
+    );
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("scry://archive/notes".to_string()),
+    });
+    let _ = core.settle().await;
+    assert_eq!(core.archive_explorer().plugin_filter.as_deref(), Some("notes"));
+    assert_eq!(core.archive_explorer().site_filter, None);
+    assert_eq!(core.archive_explorer().container_filter, None);
+
+    // 3c. Synced toolkit viewport_height and scroll_y drive PageDown and JumpBack (`Ctrl+o`).
+    core.archive_explorer_mut()
+        .sync_viewport_from_toolkit(0, 420.0, 900.0);
+    let fx_pgdn = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::named(scry_core::DomainNamedKey::PageDown, DomainKeyCode::PageDown),
+        is_input_focused: false,
+    });
+    assert!(
+        fx_pgdn
+            .archive_scroll_ops
+            .iter()
+            .any(|op| matches!(op, ScrollOp::ScrollBy(dy) if (*dy - 720.0).abs() < 1.0)),
+        "PageDown must scale by synced viewport_height (900 * 0.8 = 720px), got: {:?}",
+        fx_pgdn.archive_scroll_ops
+    );
+    core.archive_explorer_mut()
+        .sync_viewport_from_toolkit(0, 420.0, 900.0);
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("G", DomainKeyCode::KeyG).with_shift(),
+        is_input_focused: false,
+    });
+    let fx_back = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert!(
+        fx_back
+            .archive_scroll_ops
+            .iter()
+            .any(|op| matches!(op, ScrollOp::ScrollToY(y) if (*y - 420.0).abs() < 1.0)),
+        "Ctrl+o JumpBack must restore synced scroll_y (420px), got: {:?}",
+        fx_back.archive_scroll_ops
+    );
+
     // 4. Alt+r skips non-rescan plugins cleanly (NotesPlugin does not support rescan)
     let fx_alt_r = core.dispatch(ShellAction::KeyPressed {
         window_id: None,

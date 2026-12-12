@@ -23,8 +23,6 @@ use crate::router::RuntimeRouter;
 /// Resolved plugin identity, isolated [`PluginContext`], and stateless [`PluginAgentOps`] handle
 /// ready for synchronous or off-thread execution.
 pub(crate) struct PlannedPluginOps {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub plugin_id: String,
     pub ctx: PluginContext,
     pub ops: Arc<dyn PluginAgentOps>,
 }
@@ -70,11 +68,7 @@ pub(crate) fn plan_enabled_agent_ops(
             continue;
         };
         let ctx = profile.plugin_context_for(&pid, shell_settings);
-        planned.push(PlannedPluginOps {
-            plugin_id: pid,
-            ctx,
-            ops,
-        });
+        planned.push(PlannedPluginOps { ctx, ops });
     }
     planned
 }
@@ -117,11 +111,7 @@ pub(crate) fn plan_url_fetch_candidates(
                 Some(ops) => Ok(PlannedUrlFetch {
                     expanded_url: expanded,
                     claimed: true,
-                    candidates: vec![PlannedPluginOps {
-                        plugin_id: pid,
-                        ctx,
-                        ops,
-                    }],
+                    candidates: vec![PlannedPluginOps { ctx, ops }],
                 }),
                 None => Err(format!(
                     "Plugin '{pid}' does not support agent {action_label}"
@@ -129,11 +119,7 @@ pub(crate) fn plan_url_fetch_candidates(
             };
         }
         if let Some(ops) = router.plugin_agent_ops(&pid) {
-            fallback_candidates.push(PlannedPluginOps {
-                plugin_id: pid,
-                ctx,
-                ops,
-            });
+            fallback_candidates.push(PlannedPluginOps { ctx, ops });
         }
     }
     Ok(PlannedUrlFetch {
@@ -166,14 +152,7 @@ pub(crate) fn plan_strict_url_owner(
         let ctx = profile.plugin_context_for(&pid, shell_settings);
         if router.plugin_claims_cli_url(&pid, &ctx, &expanded) {
             return match router.plugin_agent_ops(&pid) {
-                Some(ops) => Ok((
-                    expanded,
-                    PlannedPluginOps {
-                        plugin_id: pid,
-                        ctx,
-                        ops,
-                    },
-                )),
+                Some(ops) => Ok((expanded, PlannedPluginOps { ctx, ops })),
                 None => Err(format!(
                     "Plugin '{pid}' does not support agent {action_label}"
                 )),
@@ -203,11 +182,7 @@ pub(crate) fn plan_plugin_ops_by_id(
         ));
     };
     let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-    Ok(PlannedPluginOps {
-        plugin_id: plugin_id.to_string(),
-        ctx,
-        ops,
-    })
+    Ok(PlannedPluginOps { ctx, ops })
 }
 
 /// Fetches `plan.expanded_url` across planned candidates, returning the first successful document.
@@ -492,7 +467,6 @@ mod tests {
         let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let ctx = profile.plugin_context_for(&pid, &ShellSettings::default());
         PlannedPluginOps {
-            plugin_id: pid,
             ctx,
             ops: Arc::new(ops),
         }
@@ -940,7 +914,7 @@ mod tests {
         .expect("claimed plan should succeed");
         assert!(claimed_plan.claimed);
         assert_eq!(claimed_plan.candidates.len(), 1);
-        assert_eq!(claimed_plan.candidates[0].plugin_id, "alpha");
+        assert_eq!(claimed_plan.candidates[0].ctx.plugin_id, "alpha");
 
         let no_ops_err = plan_url_fetch_candidates(
             &router,

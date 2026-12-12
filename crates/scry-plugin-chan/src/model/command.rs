@@ -1260,4 +1260,16 @@ mod tests {
         }
         assert_eq!(seen.len(), expected_unique.len());
     }
+
+    #[test]
+    fn test_legacy_archive_cycle_board_alias_maps_to_scroll_post_body_bottom() {
+        assert_eq!(
+            ChanCommand::from_action_name("archive_cycle_board"),
+            Some(ChanCommand::ScrollPostBodyBottom)
+        );
+        assert_eq!(
+            ChanCommand::from_action_name("scroll_post_body_bottom"),
+            Some(ChanCommand::ScrollPostBodyBottom)
+        );
+    }
 }

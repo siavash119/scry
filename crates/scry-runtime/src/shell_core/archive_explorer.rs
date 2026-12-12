@@ -228,6 +228,19 @@ impl ArchiveExplorerState {
         self.stream.focused_idx = idx;
     }
 
+    /// Mirrors toolkit-measured scroll position, viewport height, and scroll-clamped focus back
+    /// into `ArchiveExplorerState::stream` so `PageUp`/`PageDown` and `JumpBack` (`Ctrl+O`) use
+    /// real viewport geometry.
+    pub fn sync_viewport_from_toolkit(&mut self, focused_idx: usize, scroll_y: f32, viewport_height: f32) {
+        self.stream.focused_idx = focused_idx;
+        if scroll_y.is_finite() {
+            self.stream.scroll_y = scroll_y.max(0.0);
+        }
+        if viewport_height.is_finite() && viewport_height > 0.0 {
+            self.stream.viewport_height = viewport_height;
+        }
+    }
+
     pub fn active_item_keys(&self) -> Vec<u64> {
         (0..self.active_item_count())
             .filter_map(|idx| self.item_key_at(idx))
@@ -307,7 +320,7 @@ impl ArchiveExplorerState {
         } else {
             (cur + options.len() - 1) % options.len()
         };
-        Some(options[next].clone())
+        options.into_iter().nth(next)
     }
 
     pub fn cycle_plugin_filter(&self, forward: bool) -> Option<Option<String>> {
@@ -348,7 +361,7 @@ impl ArchiveExplorerState {
             || self
                 .site_filter
                 .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("4chan") || s.contains("chan"))
+                .is_some_and(|s| s.to_ascii_lowercase().contains("chan"))
     }
 
     pub fn container_facet_label(&self) -> &'static str {
@@ -1072,5 +1085,107 @@ where
                 fx
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_system_archive_url_handles_full_http_legacy_site_and_shorthands() {
+        let r = RuntimeRouter::parse_system_archive_url("scry://archive/chan?site=4chan&container=g")
+            .expect("filtered scry://archive URL");
+        assert!(r.is_archive());
+        assert_eq!(r.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r.archive_site_filter(), Some("4chan"));
+        assert_eq!(r.archive_container_filter(), Some("g"));
+
+        let r_http_4 =
+            RuntimeRouter::parse_system_archive_url("https://boards.4chan.org/pol/archive")
+                .expect("4chan HTTPS archive URL");
+        assert_eq!(r_http_4.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r_http_4.archive_site_filter(), Some("4chan"));
+        assert_eq!(r_http_4.archive_container_filter(), Some("pol"));
+
+        let r_http_8 = RuntimeRouter::parse_system_archive_url("https://8chan.moe/v/archive")
+            .expect("8chan.moe HTTPS archive URL");
+        assert_eq!(r_http_8.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r_http_8.archive_site_filter(), Some("8chan.moe"));
+        assert_eq!(r_http_8.archive_container_filter(), Some("v"));
+
+        let r_legacy = RuntimeRouter::parse_system_archive_url("8chan.moe:/v/archive")
+            .expect("legacy site-prefixed archive URI");
+        assert_eq!(r_legacy.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r_legacy.archive_site_filter(), Some("8chan.moe"));
+        assert_eq!(r_legacy.archive_container_filter(), Some("v"));
+
+        let r_legacy_root = RuntimeRouter::parse_system_archive_url("8chan.moe:archive")
+            .expect("legacy site-only archive URI");
+        assert_eq!(r_legacy_root.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r_legacy_root.archive_site_filter(), Some("8chan.moe"));
+        assert_eq!(r_legacy_root.archive_container_filter(), None);
+
+        let r_mixed = RuntimeRouter::parse_system_archive_url("Chan://g/archives")
+            .expect("mixed-case plural chan:// archive shorthand");
+        assert_eq!(r_mixed.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r_mixed.archive_container_filter(), Some("g"));
+
+        let r_bare = RuntimeRouter::parse_system_archive_url("/g/archives")
+            .expect("bare plural board archive shorthand");
+        assert_eq!(r_bare.archive_plugin_filter(), Some("chan"));
+        assert_eq!(r_bare.archive_container_filter(), Some("g"));
+    }
+
+    #[test]
+    fn facet_cycling_rescan_targets_and_viewport_sync_helpers() {
+        let mut st = ArchiveExplorerState {
+            available_plugins: vec![
+                ArchivePluginEntry {
+                    id: "chan".to_string(),
+                    display_name: "Chan".to_string(),
+                    can_rescan: true,
+                },
+                ArchivePluginEntry {
+                    id: "notes".to_string(),
+                    display_name: "Notes".to_string(),
+                    can_rescan: false,
+                },
+            ],
+            available_sites: vec!["4chan".to_string(), "8chan.moe".to_string()],
+            available_containers: vec!["g".to_string(), "v".to_string()],
+            ..Default::default()
+        };
+
+        assert_eq!(st.cycle_plugin_filter(true), Some(Some("chan".to_string())));
+        st.plugin_filter = Some("chan".to_string());
+        assert_eq!(
+            st.cycle_plugin_filter(true),
+            Some(Some("notes".to_string()))
+        );
+        assert_eq!(st.cycle_plugin_filter(false), Some(None));
+        assert_eq!(st.rescan_target_plugins(), vec!["chan".to_string()]);
+        st.plugin_filter = Some("notes".to_string());
+        assert!(st.rescan_target_plugins().is_empty());
+
+        st.plugin_filter = None;
+        st.site_filter = Some("8CHAN.MOE".to_string());
+        assert!(st.is_chan_board_context());
+        assert_eq!(st.container_facet_label(), "Board:");
+        assert_eq!(st.format_container_pill_label("g"), "/g/");
+
+        assert_eq!(
+            st.cycle_site_filter(true),
+            Some(None)
+        );
+        assert_eq!(
+            st.cycle_container_filter(true),
+            Some(Some("g".to_string()))
+        );
+
+        st.sync_viewport_from_toolkit(3, 420.0, 900.0);
+        assert_eq!(st.focused_idx(), 3);
+        assert!((st.stream.scroll_y - 420.0).abs() < 0.01);
+        assert!((st.stream.viewport_height - 900.0).abs() < 0.01);
     }
 }

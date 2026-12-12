@@ -221,9 +221,9 @@ impl ChanIcedView {
 
     pub fn scroller_id_for_scroller_kind(scroller: &StreamScrollerKind) -> Id {
         match scroller {
-            StreamScrollerKind::Thread
-            | StreamScrollerKind::Primary
-            | StreamScrollerKind::Archive => Id::new(THREAD_SCROLLABLE_ID),
+            StreamScrollerKind::Thread | StreamScrollerKind::Primary => {
+                Id::new(THREAD_SCROLLABLE_ID)
+            }
             StreamScrollerKind::Board => Id::new(BOARD_SCROLLABLE_ID),
             StreamScrollerKind::Catalog => Id::new(CATALOG_SCROLLABLE_ID),
             StreamScrollerKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),

@@ -621,12 +621,14 @@ impl PluginCore for ChanCore {
         )]
     }
 
-    fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
+    fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         vec![PluginHeaderAction {
             action_id: "open_archives".to_string(),
             icon: String::new(),
             label: "Archives".to_string(),
-            is_active: false,
+            is_active: ctx
+                .active_route
+                .is_some_and(scry_runtime::PluginRoute::is_archive),
         }]
     }
 
