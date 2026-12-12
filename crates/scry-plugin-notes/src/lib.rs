@@ -1159,7 +1159,7 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::AgentArchiveListOptions,
+        opts: &scry_runtime::PluginArchiveScanOptions,
     ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
         let mut scratch = NotesCore::new();
         scratch.load_notes_from_disk(&ctx.plugin_data_dir);
@@ -1194,11 +1194,7 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
             })
             .collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
-        Ok(entries
-            .into_iter()
-            .skip(opts.offset)
-            .take(opts.limit)
-            .collect())
+        Ok(entries.into_iter().take(opts.max_rows).collect())
     }
 
     fn delete_archive_entry(

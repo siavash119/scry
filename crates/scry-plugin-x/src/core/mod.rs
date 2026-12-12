@@ -7416,7 +7416,7 @@ impl scry_runtime::PluginAgentOps for XAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::AgentArchiveListOptions,
+        opts: &scry_runtime::PluginArchiveScanOptions,
     ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
         agent_bridge::agent_list_archives(ctx, opts)
     }

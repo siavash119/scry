@@ -1968,7 +1968,7 @@ impl scry_runtime::PluginAgentOps for ChanAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::AgentArchiveListOptions,
+        opts: &scry_runtime::PluginArchiveScanOptions,
     ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
         crate::core::agent_bridge::agent_list_archives(ctx, opts)
     }

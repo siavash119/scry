@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::Path;
 
 use scry_runtime::{
-    AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
+    AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
     EndpointRateLimiter, PluginContext, RequestPriority, sanitize_saved_media_filename, sha256_hex,
     sniff_media_extension, write_saved_media_to_path, write_saved_media_unique,
@@ -309,16 +309,11 @@ fn find_post_in_thread(thread: &ConversationThreadData, status_id: u64) -> Optio
 
 pub(crate) fn agent_list_archives(
     ctx: &PluginContext,
-    opts: &AgentArchiveListOptions,
+    opts: &scry_runtime::PluginArchiveScanOptions,
 ) -> Result<Vec<AgentArchiveEntry>, String> {
     let settings = load_agent_settings(ctx);
     let store = open_agent_store(ctx, &settings);
-    Ok(store.list_archived_threads(
-        opts.query.as_deref(),
-        opts.full_media_only,
-        opts.limit,
-        opts.offset,
-    ))
+    Ok(store.list_archived_threads(opts.query.as_deref(), opts.full_media_only, opts.max_rows, 0))
 }
 
 pub(crate) fn agent_search(

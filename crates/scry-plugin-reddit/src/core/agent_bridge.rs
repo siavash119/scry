@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::{
-    AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
+    AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
     PluginAgentOps, PluginContext, sha256_hex, write_saved_media_to_path, write_saved_media_unique,
 };
@@ -70,15 +70,15 @@ impl PluginAgentOps for RedditAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &AgentArchiveListOptions,
+        opts: &scry_runtime::PluginArchiveScanOptions,
     ) -> Result<Vec<AgentArchiveEntry>, String> {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);
         Ok(store.list_archived_threads(
             opts.query.as_deref(),
             opts.full_media_only,
-            opts.limit,
-            opts.offset,
+            opts.max_rows,
+            0,
         ))
     }
 

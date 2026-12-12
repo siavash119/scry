@@ -1,7 +1,7 @@
 //! Headless `AgentBridge` and off-thread `ArchiveExplorer` operations for [`super::RssCore`].
 
 use scry_runtime::{
-    AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
+    AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSearchHit, AgentSearchOptions, PluginAgentOps, PluginContext,
     run_agent_async_blocking, sanitize_saved_media_filename, truncate_agent_snippet,
 };
@@ -77,16 +77,11 @@ impl PluginAgentOps for RssAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &AgentArchiveListOptions,
+        opts: &scry_runtime::PluginArchiveScanOptions,
     ) -> Result<Vec<AgentArchiveEntry>, String> {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);
-        store.list_archived_feeds(
-            opts.query.as_deref(),
-            opts.full_media_only,
-            opts.limit,
-            opts.offset,
-        )
+        store.list_archived_feeds(opts.query.as_deref(), opts.full_media_only, opts.max_rows, 0)
     }
 
     fn agent_search(
