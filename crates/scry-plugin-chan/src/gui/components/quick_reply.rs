@@ -1774,23 +1774,23 @@ impl QuickReplyPanel {
                 .style(move |_t, _s| toolbar_disabled_button_style(&p))
                 .boxed()
         } else {
-            let submit_fg = scry_iced::theme::contrast_text_on_color(&p, p.accent);
-            button(
-                text(submit_label)
-                    .size(12)
-                    .color(submit_fg)
-                    .wrapping(Wrapping::None),
-            )
-            .padding([6, 14])
-            .style(move |_t, status| {
-                let mut st = toolbar_button_style(&p, status);
-                st.background = Some(p.accent.into());
-                st.text_color = submit_fg;
-                st.border.color = p.accent_hover;
-                st
-            })
-            .on_press(qr(QuickReplyMessage::Submit))
-            .boxed()
+            button(text(submit_label).size(12).wrapping(Wrapping::None))
+                .padding([6, 14])
+                .style(move |_t, status| {
+                    let is_hovered = matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed
+                    );
+                    let bg = if is_hovered { p.accent_hover } else { p.accent };
+                    let mut st = toolbar_button_style(&p, status);
+                    st.background = Some(bg.into());
+                    st.text_color = scry_iced::theme::contrast_text_on_color(&p, bg);
+                    st.border.color = bg;
+                    st
+                })
+                .on_press(qr(QuickReplyMessage::Submit))
+                .boxed()
         };
 
         let footer_row = row![

@@ -985,18 +985,10 @@ pub(crate) fn render_quick_reply_panel(
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
                 if !spec.submit_enabled {
                     ui_toolbar_disabled_button(ui, &spec.submit_button_label, &p);
-                } else {
-                    let btn = egui::Button::new(
-                        RichText::new(&spec.submit_button_label)
-                            .size(12.0)
-                            .color(scry_egui::contrast_text_on_color(&p, p.accent)),
-                    )
-                    .fill(p.accent)
-                    .stroke(Stroke::new(1.0, p.accent_hover))
-                    .corner_radius(CornerRadius::same(4));
-                    if ui.add(btn).clicked() {
-                        emit_qr(out_messages, tid, QuickReplyMessage::Submit);
-                    }
+                } else if scry_egui::ui_primary_button(ui, &spec.submit_button_label, 12.0, 4, &p)
+                    .clicked()
+                {
+                    emit_qr(out_messages, tid, QuickReplyMessage::Submit);
                 }
                 ui.label(
                     RichText::new("Ctrl+Enter to submit")
