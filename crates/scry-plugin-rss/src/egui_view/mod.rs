@@ -351,37 +351,34 @@ impl PluginView<RssCore> for RssEguiView {
                 }
             },
             |ui, msgs| {
-                match route {
-                    RssRoute::Subscriptions => {
+                if matches!(route, RssRoute::Subscriptions | RssRoute::Feed { .. }) {
+                    if scry_egui::ui_toolbar_toggle_button(ui, "Unread Only", sess.unread_only, &p)
+                        .clicked()
+                    {
+                        msgs.push(RssMessage::ToggleUnreadOnly(tab_id));
+                    }
+                    if scry_egui::ui_toolbar_button(ui, "Mark All Read", &p).clicked() {
+                        msgs.push(RssMessage::MarkFeedAllRead(tab_id));
+                    }
+                    if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                        let sel_n = sess.stream.selected_count();
                         if scry_egui::ui_toolbar_toggle_button(
                             ui,
-                            "Unread Only",
-                            sess.unread_only,
+                            &format!("☑ Selected ({sel_n})"),
+                            sess.stream.is_selected_only(),
                             &p,
                         )
                         .clicked()
                         {
-                            msgs.push(RssMessage::ToggleUnreadOnly(tab_id));
+                            msgs.push(RssMessage::ToggleSelectedOnly(tab_id));
                         }
-                        if scry_egui::ui_toolbar_button(ui, "Mark All Read", &p).clicked() {
-                            msgs.push(RssMessage::MarkFeedAllRead(tab_id));
+                        if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                            msgs.push(RssMessage::ClearEntrySelection(tab_id));
                         }
-                        if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
-                            let sel_n = sess.stream.selected_count();
-                            if scry_egui::ui_toolbar_toggle_button(
-                                ui,
-                                &format!("☑ Selected ({sel_n})"),
-                                sess.stream.is_selected_only(),
-                                &p,
-                            )
-                            .clicked()
-                            {
-                                msgs.push(RssMessage::ToggleSelectedOnly(tab_id));
-                            }
-                            if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
-                                msgs.push(RssMessage::ClearEntrySelection(tab_id));
-                            }
-                        }
+                    }
+                }
+                match route {
+                    RssRoute::Subscriptions => {
                         if !is_priv {
                             if scry_egui::ui_toolbar_button(ui, "Import OPML", &p).clicked() {
                                 msgs.push(RssMessage::RequestImportOpmlDialog);
@@ -392,35 +389,6 @@ impl PluginView<RssCore> for RssEguiView {
                         }
                     }
                     RssRoute::Feed { .. } => {
-                        if scry_egui::ui_toolbar_toggle_button(
-                            ui,
-                            "Unread Only",
-                            sess.unread_only,
-                            &p,
-                        )
-                        .clicked()
-                        {
-                            msgs.push(RssMessage::ToggleUnreadOnly(tab_id));
-                        }
-                        if scry_egui::ui_toolbar_button(ui, "Mark All Read", &p).clicked() {
-                            msgs.push(RssMessage::MarkFeedAllRead(tab_id));
-                        }
-                        if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
-                            let sel_n = sess.stream.selected_count();
-                            if scry_egui::ui_toolbar_toggle_button(
-                                ui,
-                                &format!("☑ Selected ({sel_n})"),
-                                sess.stream.is_selected_only(),
-                                &p,
-                            )
-                            .clicked()
-                            {
-                                msgs.push(RssMessage::ToggleSelectedOnly(tab_id));
-                            }
-                            if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
-                                msgs.push(RssMessage::ClearEntrySelection(tab_id));
-                            }
-                        }
                         if !is_priv
                             && sess.feed.is_some()
                             && scry_egui::ui_toolbar_button(ui, "Subscribe", &p).clicked()

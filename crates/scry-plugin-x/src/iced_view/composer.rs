@@ -124,7 +124,7 @@ pub fn view_composer_panel<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    if draft.target != XDraftTarget::NewPost {
+    if spec.can_reset_target {
         target_row = target_row.push(toolbar_button(
             "↺ New Post",
             &p,

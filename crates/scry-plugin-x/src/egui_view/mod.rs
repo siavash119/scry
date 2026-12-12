@@ -2651,7 +2651,6 @@ impl PluginView<XCore> for XEguiView {
                     XTabSession::effective_manual_refresh_wave,
                 );
                 let r_ref = scry_egui::ui_toolbar_refresh_button(ui, manual_wave, &p);
-                record_w(&r_ref);
                 if r_ref.clicked() {
                     emit(XMessage::RefreshTab(tab_id));
                 }
@@ -2776,7 +2775,6 @@ impl PluginView<XCore> for XEguiView {
                     XTabSession::effective_manual_refresh_wave,
                 );
                 let r_ref = scry_egui::ui_toolbar_refresh_button(ui, manual_wave, &p);
-                record_w(&r_ref);
                 if r_ref.clicked() {
                     emit(XMessage::RefreshTab(container_id));
                 }

@@ -62,7 +62,9 @@ pub fn ui_archive_toolbar_controls(
     .fill(archive_fill)
     .stroke(archive_stroke)
     .corner_radius(CornerRadius::same(4));
-    if ui.add(archive_btn).clicked() {
+    let archive_resp = ui.add(archive_btn);
+    crate::toolbar::record_toolbar_item_width(ui, archive_resp.rect.width());
+    if archive_resp.clicked() {
         action = Some(ArchiveToolbarAction::ToggleArchive);
     }
 
@@ -81,7 +83,9 @@ pub fn ui_archive_toolbar_controls(
         .fill(p.bg_card)
         .stroke(full_stroke)
         .corner_radius(CornerRadius::same(4));
-    if ui.add_enabled(full_state.is_enabled(), full_btn).clicked() {
+    let full_resp = ui.add_enabled(full_state.is_enabled(), full_btn);
+    crate::toolbar::record_toolbar_item_width(ui, full_resp.rect.width());
+    if full_resp.clicked() {
         action = Some(ArchiveToolbarAction::ArchiveFullMedia);
     }
 
