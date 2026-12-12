@@ -268,8 +268,11 @@ pub fn default_tracing_filter(profile: &ShellProfile) -> String {
     }
 }
 
-/// Initializes the global `tracing_subscriber` formatter using `RUST_LOG` if present or
-/// [`default_tracing_filter`] (plus any frontend-specific `extra_directives`) otherwise.
+/// Initializes the global `tracing_subscriber` formatter writing to `stderr` using `RUST_LOG` if
+/// present or [`default_tracing_filter`] (plus any frontend-specific `extra_directives`) otherwise.
+///
+/// Writing diagnostics to `stderr` keeps `stdout` strictly machine-readable for `scry mcp`
+/// JSON-RPC and `--json` CLI subcommands.
 pub fn init_shell_tracing(profile: &ShellProfile, extra_directives: &[&str]) {
     let mut default_filter = default_tracing_filter(profile);
     for directive in extra_directives {
@@ -280,6 +283,7 @@ pub fn init_shell_tracing(profile: &ShellProfile, extra_directives: &[&str]) {
         }
     }
     let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
