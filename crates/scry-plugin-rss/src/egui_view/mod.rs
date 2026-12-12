@@ -24,6 +24,7 @@ use crate::model::{RssEntry, RssRoute};
 #[derive(Default)]
 struct RssEguiTabCache {
     stream: EguiVirtualStreamState<String>,
+    article_scroll: scry_egui::EguiScrollSurface,
     last_viewport: Option<(f32, f32)>,
 }
 
@@ -619,34 +620,16 @@ impl PluginView<RssCore> for RssEguiView {
 
         if matches!(route, RssRoute::Article { .. }) {
             let tab_cache = self.ensure_tab_mut(tab_id, is_priv);
-            let pending_ops = tab_cache.stream.drain_pending_scroll_ops();
-            let smooth_kb = ctx.smooth_keyboard_scrolling;
-            let scroll_id_salt = ("rss_egui_article", tab_id);
-            let scroll_id = ui.make_persistent_id(scroll_id_salt);
-            let known_max_y = scry_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
-            let cur_y = tab_cache.stream.stream.scroll_y;
-            let mut scroll_plan = scry_egui::NonVirtualScrollPlan::new(cur_y, known_max_y, None);
-            scroll_plan.focus_scroll_alignment = ctx.scroll.focus_alignment;
-            for op in &pending_ops {
-                scroll_plan.apply_op(op, smooth_kb);
+            for op in tab_cache.stream.drain_pending_scroll_ops() {
+                tab_cache.article_scroll.push_op(op);
             }
-            let mut scroll_area = egui::ScrollArea::vertical()
-                .id_salt(scroll_id_salt)
-                .animated(smooth_kb)
-                .auto_shrink([false, false]);
-            if let Some(y) = scroll_plan.override_y {
-                scroll_area = scroll_area.vertical_scroll_offset(y);
-            }
-            let scroll_y = &mut tab_cache.stream.stream.scroll_y;
-            let autoscroll = &mut tab_cache.stream.autoscroll;
-            let sa_out = autoscroll.show_scroll_area(
+            let out = tab_cache.article_scroll.show(
                 ui,
-                scroll_area,
-                !pending_ops.is_empty(),
-                scroll_y,
+                ("rss_egui_article", tab_id),
+                ctx.smooth_keyboard_scrolling,
+                ctx.scroll.focus_alignment,
                 &p,
-                |ui| {
-                    scroll_plan.begin_content(ui);
+                |ui, _plan| {
                     Frame::NONE
                         .inner_margin(Margin::same(16))
                         .show(ui, |ui| {
@@ -677,17 +660,10 @@ impl PluginView<RssCore> for RssEguiView {
                                 );
                             }
                         });
-                    scroll_plan.end_content(ui, smooth_kb);
                 },
             );
-            let _ = scry_egui::store_known_max_scroll_y(
-                ui.ctx(),
-                scroll_id,
-                sa_out.content_size.y,
-                sa_out.inner_rect.height(),
-            );
-            let new_y = sa_out.state.clamped_offset().y.max(0.0);
-            let new_vp_h = sa_out.inner_rect.height().max(1.0);
+            let new_y = out.scroll_y;
+            let new_vp_h = out.viewport_rect.height().max(1.0);
             tab_cache.stream.stream.scroll_y = new_y;
             tab_cache.stream.stream.viewport_height = new_vp_h;
             let prev = tab_cache

@@ -105,11 +105,11 @@ pub use screenshot::{
     render_unified_feed_screenshot,
 };
 pub use scroll_ops::{
-    DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, NonVirtualScrollPlan, ScrollAlignmentMode,
-    WidgetPlacement, apply_non_virtual_scroll_op, compute_expanded_media_scroll_delta,
-    compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
-    compute_placement_scroll_delta_with_inset, compute_placement_scroll_delta_with_options,
-    is_rect_substantially_visible_in_viewport,
+    DEFAULT_SCROLL_INSET, EguiScrollSurface, EguiScrollSurfaceOutput, ExpandedMediaPlacement,
+    NonVirtualScrollPlan, ScrollAlignmentMode, WidgetPlacement,
+    compute_expanded_media_scroll_delta, compute_expanded_media_scroll_delta_with_inset,
+    compute_placement_scroll_delta, compute_placement_scroll_delta_with_inset,
+    compute_placement_scroll_delta_with_options, is_rect_substantially_visible_in_viewport,
     load_known_max_scroll_y, resolve_clamped_focus_by_rects, show_virtual_uniform_grid_rows,
     store_known_max_scroll_y,
 };
@@ -155,6 +155,7 @@ pub use universal_card::{
 };
 pub use virtual_stream::{
     CardSlotRects, EguiVirtualStreamState, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
+    has_physical_wheel_event,
 };
 
 #[cfg(test)]
