@@ -13,7 +13,9 @@ use scry_runtime::{
     project_sidebar_rows, project_tab_context_menu,
 };
 use crate::theme::{AppPalette, contrast_text_on_color, text_input_style};
-use crate::toolbar::{toolbar_button_style, toolbar_disabled_button_style};
+use crate::toolbar::{
+    toolbar_button_style, toolbar_disabled_button_style, toolbar_toggle_button_style,
+};
 
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
@@ -508,14 +510,24 @@ impl Sidebar {
         let go_btn = button(text("→").size(12))
             .on_press(SidebarMessage::UrlSubmitted)
             .padding([4, 8])
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: Some(p.accent.into()),
-                text_color: crate::theme::contrast_text_on_color(&p, p.accent),
-                border: iced::Border {
-                    radius: 4.0.into(),
+            .style(move |_theme, status| {
+                let bg = if matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                ) {
+                    p.accent_hover
+                } else {
+                    p.accent
+                };
+                iced::widget::button::Style {
+                    background: Some(bg.into()),
+                    text_color: contrast_text_on_color(&p, bg),
+                    border: iced::Border {
+                        radius: 4.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
+                }
             });
 
         let nav_box = row![back_btn, fwd_btn, input_widget, go_btn]
@@ -557,28 +569,11 @@ impl Sidebar {
                         .align_y(Alignment::Center)
                     };
                     let btn = button(btn_content)
-                    .on_press(SidebarMessage::HeaderAction(btn_spec.action.clone()))
-                    .padding([4, 6])
-                    .style(move |_theme, status| iced::widget::button::Style {
-                        background: if is_active {
-                            Some(p.accent.into())
-                        } else if matches!(status, iced::widget::button::Status::Hovered) {
-                            Some(p.bg_input.into())
-                        } else {
-                            Some(p.bg_card.into())
-                        },
-                        text_color: if is_active {
-                            crate::theme::contrast_text_on_color(&p, p.accent)
-                        } else {
-                            p.text_primary
-                        },
-                        border: iced::Border {
-                            color: if is_active { p.accent } else { p.border_color },
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..Default::default()
-                    });
+                        .on_press(SidebarMessage::HeaderAction(btn_spec.action.clone()))
+                        .padding([4, 6])
+                        .style(move |_theme, status| {
+                            toolbar_toggle_button_style(&p, is_active, status)
+                        });
                     top_actions = top_actions.push(btn.boxed());
                 }
                 SidebarHeaderButton::HistoryToggle => {
@@ -596,29 +591,8 @@ impl Sidebar {
                     )
                     .on_press(SidebarMessage::ToggleHistory)
                     .padding([4, 6])
-                    .style(move |_theme, status| iced::widget::button::Style {
-                        background: if is_history_open {
-                            Some(p.accent.into())
-                        } else if matches!(status, iced::widget::button::Status::Hovered) {
-                            Some(p.bg_input.into())
-                        } else {
-                            Some(p.bg_card.into())
-                        },
-                        text_color: if is_history_open {
-                            crate::theme::contrast_text_on_color(&p, p.accent)
-                        } else {
-                            p.text_primary
-                        },
-                        border: iced::Border {
-                            color: if is_history_open {
-                                p.accent
-                            } else {
-                                p.border_color
-                            },
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..Default::default()
+                    .style(move |_theme, status| {
+                        toolbar_toggle_button_style(&p, is_history_open, status)
                     });
                     top_actions = top_actions.push(history_btn.boxed());
                 }
@@ -683,7 +657,7 @@ impl Sidebar {
             let tab_text_color = if is_active {
                 p.text_primary
             } else if is_blinking {
-                p.accent
+                p.match_highlight
             } else if is_drag_child {
                 p.text_muted
             } else {
@@ -790,7 +764,7 @@ impl Sidebar {
                 .style(move |_theme, status| {
                     let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
                     let bg = if is_blinking {
-                        Some(iced::Color { a: 0.22, ..p.accent }.into())
+                        Some(iced::Color { a: 0.22, ..p.match_highlight }.into())
                     } else if is_drag_root {
                         Some(p.bg_input.into())
                     } else if is_target_into {
@@ -818,7 +792,13 @@ impl Sidebar {
                         }
                     };
 
-                    let border = if is_blinking || is_target_before || is_target_after {
+                    let border = if is_blinking {
+                        iced::Border {
+                            color: p.match_highlight,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        }
+                    } else if is_target_before || is_target_after {
                         iced::Border {
                             color: p.accent,
                             width: 1.0,

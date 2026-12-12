@@ -110,11 +110,33 @@ pub fn ui_sidebar_for_window(
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui
-                    .button(RichText::new("→").size(tab_pt))
-                    .on_hover_text("Go")
-                    .clicked()
+                let prev_widgets = ui.visuals().widgets.clone();
                 {
+                    let w = &mut ui.visuals_mut().widgets;
+                    let idle_fg = contrast_text_on_color(&p, p.accent);
+                    let hover_fg = contrast_text_on_color(&p, p.accent_hover);
+                    w.inactive.weak_bg_fill = p.accent;
+                    w.inactive.bg_fill = p.accent;
+                    w.inactive.bg_stroke = Stroke::NONE;
+                    w.inactive.fg_stroke.color = idle_fg;
+                    w.hovered.weak_bg_fill = p.accent_hover;
+                    w.hovered.bg_fill = p.accent_hover;
+                    w.hovered.bg_stroke = Stroke::NONE;
+                    w.hovered.fg_stroke.color = hover_fg;
+                    w.active.weak_bg_fill = p.accent_hover;
+                    w.active.bg_fill = p.accent_hover;
+                    w.active.bg_stroke = Stroke::NONE;
+                    w.active.fg_stroke.color = hover_fg;
+                }
+                let go_clicked = ui
+                    .add(
+                        egui::Button::new(RichText::new("→").size(tab_pt))
+                            .corner_radius(CornerRadius::same(4)),
+                    )
+                    .on_hover_text("Go")
+                    .clicked();
+                ui.visuals_mut().widgets = prev_widgets;
+                if go_clicked {
                     ops.push(DeferredSidebarOp::SubmitUrl);
                 }
                 let avail = ui.available_width().max(40.0);
@@ -959,20 +981,46 @@ fn render_header_action_button(
     is_active: bool,
     p: &AppPalette,
 ) -> egui::Response {
-    let fg = if is_active {
-        contrast_text_on_color(p, p.accent)
-    } else {
-        p.text_primary
-    };
-    let fill = if is_active { p.accent } else { p.bg_card };
-    let border = if is_active { p.accent } else { p.border_color };
-    ui.add(
-        egui::Button::new(RichText::new(label).size(font_size).color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(1.0, border))
+    let prev_widgets = ui.visuals().widgets.clone();
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        if is_active {
+            let idle_fg = contrast_text_on_color(p, p.accent);
+            let hover_fg = contrast_text_on_color(p, p.accent_hover);
+            w.inactive.weak_bg_fill = p.accent;
+            w.inactive.bg_fill = p.accent;
+            w.inactive.bg_stroke = Stroke::new(1.0, p.accent);
+            w.inactive.fg_stroke.color = idle_fg;
+            w.hovered.weak_bg_fill = p.accent_hover;
+            w.hovered.bg_fill = p.accent_hover;
+            w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
+            w.hovered.fg_stroke.color = hover_fg;
+            w.active.weak_bg_fill = p.accent_hover;
+            w.active.bg_fill = p.accent_hover;
+            w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+            w.active.fg_stroke.color = hover_fg;
+        } else {
+            w.inactive.weak_bg_fill = p.bg_card;
+            w.inactive.bg_fill = p.bg_card;
+            w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+            w.inactive.fg_stroke.color = p.text_secondary;
+            w.hovered.weak_bg_fill = p.bg_card_hover;
+            w.hovered.bg_fill = p.bg_card_hover;
+            w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+            w.hovered.fg_stroke.color = p.text_primary;
+            w.active.weak_bg_fill = p.bg_card_hover;
+            w.active.bg_fill = p.bg_card_hover;
+            w.active.bg_stroke = Stroke::new(1.0, p.accent);
+            w.active.fg_stroke.color = p.text_primary;
+        }
+    }
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(font_size))
             .corner_radius(CornerRadius::same(4))
             .wrap_mode(egui::TextWrapMode::Extend),
-    )
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    resp
 }
 
 fn paint_badge_pill_right(
