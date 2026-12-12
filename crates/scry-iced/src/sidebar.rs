@@ -720,7 +720,7 @@ impl Sidebar {
                     let (font_sz, badge_bg) = match badge.kind {
                         SidebarBadgeKind::Alert => (9, p.danger),
                         SidebarBadgeKind::Highlight => (10, p.accent_orange),
-                        SidebarBadgeKind::Unread => (10, p.accent),
+                        SidebarBadgeKind::Unread => (10, p.accent_green),
                     };
                     let badge_fg = crate::theme::contrast_text_on_color(&p, badge_bg);
                     container(text(badge.label.clone()).size(font_sz).color(badge_fg))
@@ -879,25 +879,45 @@ impl Sidebar {
 
                 let save_btn = button(text("✓").size(11).color(p.accent_green))
                     .padding([2, 5])
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(p.bg_input.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
+                    .style(move |_theme, status| {
+                        let hov = matches!(
+                            status,
+                            iced::widget::button::Status::Hovered
+                                | iced::widget::button::Status::Pressed
+                        );
+                        iced::widget::button::Style {
+                            background: Some(
+                                if hov { p.bg_card_hover } else { p.bg_card }.into(),
+                            ),
+                            border: iced::Border {
+                                color: if hov { p.accent } else { p.border_color },
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
+                        }
                     })
                     .on_press(SidebarMessage::RenameSubmitted);
 
                 let cancel_btn = button(text("✕").size(10).color(p.danger))
                     .padding([2, 5])
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(p.bg_input.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
+                    .style(move |_theme, status| {
+                        let hov = matches!(
+                            status,
+                            iced::widget::button::Status::Hovered
+                                | iced::widget::button::Status::Pressed
+                        );
+                        iced::widget::button::Style {
+                            background: Some(
+                                if hov { p.bg_card_hover } else { p.bg_card }.into(),
+                            ),
+                            border: iced::Border {
+                                color: if hov { p.accent } else { p.border_color },
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
+                        }
                     })
                     .on_press(SidebarMessage::CancelRename);
 
@@ -1160,13 +1180,23 @@ impl Sidebar {
             if !hist.is_empty() {
                 let clear_all_btn = button(text("Clear All").size(10).color(p.danger))
                     .padding([1, 5])
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(p.bg_input.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
+                    .style(move |_theme, status| {
+                        let hov = matches!(
+                            status,
+                            iced::widget::button::Status::Hovered
+                                | iced::widget::button::Status::Pressed
+                        );
+                        iced::widget::button::Style {
+                            background: Some(
+                                if hov { p.bg_card_hover } else { p.bg_card }.into(),
+                            ),
+                            border: iced::Border {
+                                color: p.border_color,
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
+                        }
                     })
                     .on_press(SidebarMessage::ClearAllHistory);
                 header_row = header_row.push(clear_all_btn.boxed());
@@ -1193,13 +1223,23 @@ impl Sidebar {
                 if !hist.windows.is_empty() {
                     let clear_win_btn = button(text("Clear").size(9).color(p.text_muted))
                         .padding([1, 4])
-                        .style(move |_theme, _status| iced::widget::button::Style {
-                            background: Some(p.bg_input.into()),
-                            border: iced::Border {
-                                radius: 2.0.into(),
+                        .style(move |_theme, status| {
+                            let hov = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            iced::widget::button::Style {
+                                background: Some(
+                                    if hov { p.bg_card_hover } else { p.bg_card }.into(),
+                                ),
+                                border: iced::Border {
+                                    color: p.border_color,
+                                    width: 1.0,
+                                    radius: 2.0.into(),
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
+                            }
                         })
                         .on_press(SidebarMessage::ClearClosedWindows);
                     hist_col = hist_col.push(
@@ -1224,8 +1264,12 @@ impl Sidebar {
                         .width(Length::Fill)
                         .padding([3, 6])
                         .style(move |_theme, status| iced::widget::button::Style {
-                            background: if matches!(status, iced::widget::button::Status::Hovered) {
-                                Some(p.bg_input.into())
+                            background: if matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            ) {
+                                Some(p.bg_card_hover.into())
                             } else {
                                 None
                             },
@@ -1257,13 +1301,23 @@ impl Sidebar {
                 if !hist.tabs.is_empty() {
                     let clear_tabs_btn = button(text("Clear").size(9).color(p.text_muted))
                         .padding([1, 4])
-                        .style(move |_theme, _status| iced::widget::button::Style {
-                            background: Some(p.bg_input.into()),
-                            border: iced::Border {
-                                radius: 2.0.into(),
+                        .style(move |_theme, status| {
+                            let hov = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            iced::widget::button::Style {
+                                background: Some(
+                                    if hov { p.bg_card_hover } else { p.bg_card }.into(),
+                                ),
+                                border: iced::Border {
+                                    color: p.border_color,
+                                    width: 1.0,
+                                    radius: 2.0.into(),
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
+                            }
                         })
                         .on_press(SidebarMessage::ClearClosedTabs);
                     hist_col = hist_col.push(
@@ -1288,8 +1342,12 @@ impl Sidebar {
                         .width(Length::Fill)
                         .padding([3, 6])
                         .style(move |_theme, status| iced::widget::button::Style {
-                            background: if matches!(status, iced::widget::button::Status::Hovered) {
-                                Some(p.bg_input.into())
+                            background: if matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            ) {
+                                Some(p.bg_card_hover.into())
                             } else {
                                 None
                             },
@@ -1330,7 +1388,7 @@ impl Sidebar {
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_card.into()),
                 border: iced::Border {
-                    color: p.accent,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -1420,9 +1478,12 @@ fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
         .padding([0, 5])
         .height(Length::Fixed(TABS_HEADER_HEIGHT))
         .style(move |_theme, status| {
-            let hovered = matches!(status, iced::widget::button::Status::Hovered);
+            let hovered = matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            );
             iced::widget::button::Style {
-                background: Some(if hovered { p.bg_input } else { p.bg_card }.into()),
+                background: Some(if hovered { p.bg_card_hover } else { p.bg_card }.into()),
                 text_color: if hovered { p.text_primary } else { p.text_secondary },
                 border: iced::Border {
                     color: if hovered { p.border_color } else { p.border_subtle },
@@ -1481,8 +1542,13 @@ fn build_tab_context_menu_popup<'a, A: Clone + 'a>(
         .width(Length::Fill)
         .padding([5, 10])
         .style(move |_theme, status| iced::widget::button::Style {
-            background: if enabled && matches!(status, iced::widget::button::Status::Hovered) {
-                Some(p.bg_input.into())
+            background: if enabled
+                && matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                )
+            {
+                Some(p.bg_card_hover.into())
             } else {
                 None
             },
