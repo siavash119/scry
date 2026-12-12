@@ -1,9 +1,13 @@
+use std::borrow::Cow;
+
 use iced::Widget;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
 use iced::{Element, Length};
+use scry_core::{CardPadding, HeaderItemSpec, MediaExpansionMode};
 
 use crate::gui::components::post_card::{
-    HeaderItemSpec, PostCard, PostCardWidthSpec, PostMediaLayoutConfig, resolve_post_card_width,
+    PostCard, PostCardSpecParams, PostMediaLayoutConfig, build_post_universal_card_spec,
+    post_media_spec_from_metadata, resolve_universal_post_card_width,
 };
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
@@ -330,55 +334,76 @@ impl BoardView {
                         .as_ref()
                         .map(|b| {
                             vec![HeaderItemSpec {
-                                label: b.label.as_ref(),
+                                label: Cow::Borrowed(b.label.as_ref()),
                                 font_size: b.font_size,
                                 horizontal_padding: b.horizontal_padding,
                             }]
                         })
                         .unwrap_or_default();
                     let trailing_items = [HeaderItemSpec {
-                        label: &stats_label,
+                        label: Cow::Borrowed(stats_label.as_str()),
                         font_size: 11.0,
                         horizontal_padding: 0.0,
                     }];
                     let right_items = [HeaderItemSpec {
-                        label: "Open Thread →",
+                        label: Cow::Borrowed("Open Thread →"),
                         font_size: 12.0,
                         horizontal_padding: 16.0,
                     }];
-                    let (op_card_len, _) = resolve_post_card_width(
+                    let op_media = post_media_spec_from_metadata(
+                        op,
+                        175.0,
+                        max_op_exp_h,
+                        if is_media_expanded {
+                            MediaExpansionMode::Fit
+                        } else {
+                            MediaExpansionMode::Thumbnail
+                        },
+                    );
+                    let op_spec = build_post_universal_card_spec(PostCardSpecParams {
+                        post: op,
+                        font_scale: ctx.font_scale,
+                        is_compact: false,
+                        padding: CardPadding {
+                            top: 8.0,
+                            right: 12.0,
+                            bottom: 8.0,
+                            left: 12.0,
+                        },
+                        number_prefix: "#",
+                        has_number_button: true,
+                        has_select_button: false,
+                        has_delete_button: true,
+                        is_you,
+                        quotes_you,
+                        is_matched,
+                        show_op_badge: false,
+                        show_sticky_badge: false,
+                        show_deleted_badge: false,
+                        timestamp_display_mode: ctx.timestamp_display_mode,
+                        leading_header_items: &leading_items,
+                        trailing_header_items: &trailing_items,
+                        right_header_items: &right_items,
+                        show_file_info: op.has_file(),
+                        file_info_override: None,
+                        has_delete_bar: false,
+                        media: op_media,
+                        show_subject_when_compact: false,
+                        replies_count: 0,
+                        sample_reply_label: None,
+                        clean_comment: None,
+                        body_max_collapsed_height: None,
+                        is_body_expanded: false,
+                        footer_min_width: 0.0,
+                        extra_children_height: 0.0,
+                        min_inner_width: max_reply_row_w,
+                    });
+                    let (op_card_len, _) = resolve_universal_post_card_width(
                         ctx,
                         available_stream_w,
-                        &PostCardWidthSpec {
-                            post: op,
-                            font_scale: ctx.font_scale,
-                            is_compact: false,
-                            horizontal_padding: 24.0,
-                            max_outer_width: max_op_outer_w,
-                            max_stream_width: available_stream_w,
-                            max_expanded_height: max_op_exp_h,
-                            max_thumb_box: 175.0,
-                            is_expanded_media: is_media_expanded,
-                            show_file_info: true,
-                            replies_count: 0,
-                            clean_comment: None,
-                            number_prefix: "#",
-                            has_number_button: true,
-                            has_select_button: false,
-                            has_delete_button: true,
-                            is_you,
-                            quotes_you,
-                            is_matched,
-                            show_op_badge: false,
-                            show_sticky_badge: false,
-                            show_deleted_badge: false,
-                            timestamp_display_mode: ctx.timestamp_display_mode,
-                            leading_header_items: &leading_items,
-                            trailing_header_items: &trailing_items,
-                            right_header_items: &right_items,
-                            min_inner_width: max_reply_row_w,
-                            body_footer_min_width: 0.0,
-                        },
+                        &op_spec,
+                        max_op_outer_w,
+                        available_stream_w,
                     );
                     let comment_element: Option<Element<'a, ChanIcedEvent>> =
                         op.com.as_ref().map(|com| {
@@ -530,39 +555,60 @@ impl BoardView {
         let reply_path = vec![reply.no];
         let is_media_expanded = ctx.tab_state.is_media_path_expanded(&reply_path);
         let max_reply_exp_h = (available_h - 140.0).max(200.0);
-        let (reply_card_len, reply_outer_w) = resolve_post_card_width(
+        let reply_media = post_media_spec_from_metadata(
+            reply,
+            90.0,
+            max_reply_exp_h,
+            if is_media_expanded {
+                MediaExpansionMode::Fit
+            } else {
+                MediaExpansionMode::Thumbnail
+            },
+        );
+        let reply_spec = build_post_universal_card_spec(PostCardSpecParams {
+            post: reply,
+            font_scale: ctx.font_scale,
+            is_compact: true,
+            padding: CardPadding {
+                top: 6.0,
+                right: 8.0,
+                bottom: 6.0,
+                left: 8.0,
+            },
+            number_prefix: "↳ #",
+            has_number_button: true,
+            has_select_button: false,
+            has_delete_button: false,
+            is_you: false,
+            quotes_you: false,
+            is_matched: false,
+            show_op_badge: false,
+            show_sticky_badge: false,
+            show_deleted_badge: false,
+            timestamp_display_mode: ctx.timestamp_display_mode,
+            leading_header_items: &[],
+            trailing_header_items: &[],
+            right_header_items: &[],
+            show_file_info: reply.has_file(),
+            file_info_override: None,
+            has_delete_bar: false,
+            media: reply_media,
+            show_subject_when_compact: false,
+            replies_count: 0,
+            sample_reply_label: None,
+            clean_comment: None,
+            body_max_collapsed_height: None,
+            is_body_expanded: false,
+            footer_min_width: 0.0,
+            extra_children_height: 0.0,
+            min_inner_width: 0.0,
+        });
+        let (reply_card_len, reply_outer_w) = resolve_universal_post_card_width(
             reply_ctx,
             nested_available_w,
-            &PostCardWidthSpec {
-                post: reply,
-                font_scale: ctx.font_scale,
-                is_compact: true,
-                horizontal_padding: 16.0,
-                max_outer_width: max_reply_body_outer_w,
-                max_stream_width: nested_available_w,
-                max_expanded_height: max_reply_exp_h,
-                max_thumb_box: 90.0,
-                is_expanded_media: is_media_expanded,
-                show_file_info: true,
-                replies_count: 0,
-                clean_comment: None,
-                number_prefix: "↳ #",
-                has_number_button: true,
-                has_select_button: false,
-                has_delete_button: false,
-                is_you: false,
-                quotes_you: false,
-                is_matched: false,
-                show_op_badge: false,
-                show_sticky_badge: false,
-                show_deleted_badge: false,
-                timestamp_display_mode: ctx.timestamp_display_mode,
-                leading_header_items: &[],
-                trailing_header_items: &[],
-                right_header_items: &[],
-                min_inner_width: 0.0,
-                body_footer_min_width: 0.0,
-            },
+            &reply_spec,
+            max_reply_body_outer_w,
+            nested_available_w,
         );
 
         let (reply_file_infos, reply_media_items) =

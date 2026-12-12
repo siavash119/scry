@@ -1544,6 +1544,37 @@ impl PostDraft {
     }
 }
 
+/// Minimum display width (px) for rendered CAPTCHA challenge images across Iced and egui.
+pub const CAPTCHA_IMAGE_MIN_WIDTH: f32 = 140.0;
+/// Maximum display width (px) for LynxChan image-text CAPTCHAs across Iced and egui.
+pub const CAPTCHA_IMAGE_TEXT_MAX_WIDTH: f32 = 310.0;
+/// Maximum display width (px) for 4chan two-layer slider CAPTCHAs across Iced and egui.
+pub const CAPTCHA_SLIDER_MAX_WIDTH: f32 = 320.0;
+
+/// Clamps a CAPTCHA challenge's natural `(width, height)` into a bounded display size
+/// `(display_w, display_h)` shared identically by Iced and egui Quick Reply views.
+///
+/// When `available_width` is `Some(avail)`, the upper width cap shrinks to `(avail - 12.0)`
+/// (floored at [`CAPTCHA_IMAGE_MIN_WIDTH`]) so narrow panels never clip or overflow the frame.
+pub fn clamp_captcha_display_size(
+    natural_width: u32,
+    natural_height: u32,
+    available_width: Option<f32>,
+    max_width_cap: f32,
+    min_height: f32,
+    max_height: f32,
+) -> (f32, f32) {
+    let min_w = CAPTCHA_IMAGE_MIN_WIDTH;
+    let max_w_cap = max_width_cap.max(min_w);
+    let effective_max_w = match available_width {
+        Some(avail) if avail.is_finite() => (avail - 12.0).clamp(min_w, max_w_cap),
+        _ => max_w_cap,
+    };
+    let w = (natural_width as f32).clamp(min_w, effective_max_w);
+    let h = (natural_height as f32).clamp(min_height, max_height.max(min_height));
+    (w, h)
+}
+
 /// Per-tab inline post deletion confirmation state (`mode=usrdel` / `contentActions.js`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeleteConfirmationState {
@@ -1644,6 +1675,58 @@ mod tests {
             Some(PostDestination::NewThread {
                 board_code: "a".to_string()
             })
+        );
+    }
+
+    #[test]
+    fn test_clamp_captcha_display_size_handles_available_width_and_bounds() {
+        // Without available_width, clamps to [CAPTCHA_IMAGE_MIN_WIDTH, max_width_cap].
+        assert_eq!(
+            clamp_captcha_display_size(300, 100, None, CAPTCHA_IMAGE_TEXT_MAX_WIDTH, 45.0, 110.0),
+            (300.0, 100.0)
+        );
+        assert_eq!(
+            clamp_captcha_display_size(50, 10, None, CAPTCHA_IMAGE_TEXT_MAX_WIDTH, 45.0, 110.0),
+            (CAPTCHA_IMAGE_MIN_WIDTH, 45.0)
+        );
+        assert_eq!(
+            clamp_captcha_display_size(800, 400, None, CAPTCHA_SLIDER_MAX_WIDTH, 40.0, 120.0),
+            (CAPTCHA_SLIDER_MAX_WIDTH, 120.0)
+        );
+
+        // With narrow available_width, shrinks upper cap cleanly without panicking.
+        assert_eq!(
+            clamp_captcha_display_size(
+                300,
+                80,
+                Some(212.0),
+                CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
+                45.0,
+                110.0
+            ),
+            (200.0, 80.0)
+        );
+        assert_eq!(
+            clamp_captcha_display_size(
+                300,
+                80,
+                Some(100.0),
+                CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
+                45.0,
+                110.0
+            ),
+            (CAPTCHA_IMAGE_MIN_WIDTH, 80.0)
+        );
+        assert_eq!(
+            clamp_captcha_display_size(
+                300,
+                80,
+                Some(f32::NAN),
+                CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
+                45.0,
+                110.0
+            ),
+            (300.0, 80.0)
         );
     }
 }

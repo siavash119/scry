@@ -543,8 +543,14 @@ fn iced_lynxchan_image_captcha_body<'a>(
 ) -> Element<'a, ChanIcedEvent> {
     let p = *palette;
     let qr = move |m: QuickReplyMessage| quick_reply_event(tab_id, m);
-    let img_w = (challenge.width.max(150) as f32).clamp(150.0, 310.0);
-    let img_h = (challenge.height.max(50) as f32).clamp(45.0, 110.0);
+    let (img_w, img_h) = crate::model::draft::clamp_captcha_display_size(
+        challenge.width,
+        challenge.height,
+        None,
+        crate::model::draft::CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
+        45.0,
+        110.0,
+    );
     let handle = composer_cache.get_or_build_image_captcha_handle(challenge);
     let img_card = container(
         iced_image(handle)
@@ -1569,8 +1575,14 @@ impl QuickReplyPanel {
                     }
                 } else {
                     let cached = composer_cache.get_or_build_captcha_handles(challenge);
-                    let img_h = (challenge.img_height as f32).clamp(40.0, 120.0);
-                    let img_w = (challenge.img_width as f32).clamp(150.0, 310.0);
+                    let (img_w, img_h) = crate::model::draft::clamp_captcha_display_size(
+                        challenge.img_width,
+                        challenge.img_height,
+                        None,
+                        crate::model::draft::CAPTCHA_SLIDER_MAX_WIDTH,
+                        40.0,
+                        120.0,
+                    );
                     let max_slide = (challenge.bg_width.saturating_sub(challenge.img_width) as f32)
                         .max(50.0);
 

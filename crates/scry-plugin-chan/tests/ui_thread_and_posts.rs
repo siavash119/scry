@@ -6093,13 +6093,14 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use scry_core::CardWidthMode;
+    use std::borrow::Cow;
+    use scry_core::{CardPadding, CardWidthMode, HeaderItemSpec, MediaExpansionMode};
     use scry_iced::scroll_ops::find_bounds;
     use scry_iced::{compute_universal_card_geometry, compute_universal_card_width};
     use scry_plugin_chan::gui::components::post_card::{
-        HeaderItemSpec, PostCardWidthSpec, StreamPostGeometryParams,
-        build_stream_post_universal_card_spec, compute_natural_post_card_width,
-        compute_stream_post_card_geometry,
+        PostCardSpecParams, StreamPostGeometryParams, build_post_universal_card_spec,
+        build_stream_post_universal_card_spec, compute_stream_post_card_geometry,
+        post_media_spec_from_metadata,
     };
     use scry_plugin_chan::gui::components::thread_view::post_card_id;
     use scry_plugin_chan::model::api::Thread;
@@ -6145,20 +6146,17 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         ..Default::default()
     };
 
-    // 1. PostCardWidthSpec::to_universal_card_spec delegates Tight natural width directly to UniversalCardSpec
-    let width_spec = PostCardWidthSpec {
+    // 1. build_post_universal_card_spec projects a UniversalCardSpec with a valid Tight natural width
+    let u_spec = build_post_universal_card_spec(PostCardSpecParams {
         post: &op,
         font_scale: 1.0,
         is_compact: false,
-        horizontal_padding: 16.0,
-        max_outer_width: 800.0,
-        max_stream_width: 1200.0,
-        max_expanded_height: 700.0,
-        max_thumb_box: 200.0,
-        is_expanded_media: false,
-        show_file_info: true,
-        replies_count: 1,
-        clean_comment: None,
+        padding: CardPadding {
+            top: 8.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        },
         number_prefix: "#",
         has_number_button: true,
         has_select_button: true,
@@ -6171,21 +6169,30 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         show_deleted_badge: true,
         timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         leading_header_items: &[HeaderItemSpec {
-            label: "/g/#950000",
+            label: Cow::Borrowed("/g/#950000"),
             font_size: 11.0,
             horizontal_padding: 8.0,
         }],
         trailing_header_items: &[],
         right_header_items: &[],
+        show_file_info: true,
+        file_info_override: None,
+        has_delete_bar: false,
+        media: post_media_spec_from_metadata(&op, 200.0, 700.0, MediaExpansionMode::Thumbnail),
+        show_subject_when_compact: false,
+        replies_count: 1,
+        sample_reply_label: None,
+        clean_comment: None,
+        body_max_collapsed_height: None,
+        is_body_expanded: false,
+        footer_min_width: 0.0,
+        extra_children_height: 0.0,
         min_inner_width: 0.0,
-        body_footer_min_width: 0.0,
-    };
-    let u_spec = width_spec.to_universal_card_spec();
-    let nat_w_post = compute_natural_post_card_width(&width_spec);
+    });
     let nat_w_univ = compute_universal_card_width(&u_spec, 1200.0, 800.0);
     assert!(
-        (nat_w_post - nat_w_univ).abs() < 1.0,
-        "PostCard Tight natural width ({nat_w_post}) must delegate to UniversalCardSpec ({nat_w_univ})"
+        (200.0..=800.0).contains(&nat_w_univ),
+        "UniversalCardSpec Tight natural width ({nat_w_univ}) must stay within bounds"
     );
 
     // 2. Stream PostCard geometry and actual laid-out BrowserShell PostCard bounds match UniversalCardSpec

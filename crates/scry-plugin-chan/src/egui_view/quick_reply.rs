@@ -1410,9 +1410,14 @@ fn render_lynxchan_image_captcha_body(
     p: &AppPalette,
     out_messages: &mut Vec<Message>,
 ) {
-    let max_w = (ui.available_width() - 12.0).clamp(140.0, 320.0);
-    let img_w = (challenge.width.max(150) as f32).clamp(140.0, max_w);
-    let img_h = (challenge.height.max(50) as f32).clamp(45.0, 110.0);
+    let (img_w, img_h) = crate::model::draft::clamp_captcha_display_size(
+        challenge.width,
+        challenge.height,
+        Some(ui.available_width()),
+        crate::model::draft::CAPTCHA_IMAGE_TEXT_MAX_WIDTH,
+        45.0,
+        110.0,
+    );
 
     if let Some(tex) = get_or_build_image_captcha_texture(ui.ctx(), tab_cache, tid, challenge) {
         Frame::NONE
@@ -1936,9 +1941,14 @@ fn render_auth_and_captcha_section(
                 }
             } else {
                 // Two-layer (`bg + fg`) interactive CAPTCHA puzzle slider + answer input
-                let max_puzzle_w = (ui.available_width() - 12.0).clamp(140.0, 340.0);
-                let img_w = (challenge.img_width as f32).clamp(140.0, max_puzzle_w);
-                let img_h = (challenge.img_height as f32).clamp(40.0, 120.0);
+                let (img_w, img_h) = crate::model::draft::clamp_captcha_display_size(
+                    challenge.img_width,
+                    challenge.img_height,
+                    Some(ui.available_width()),
+                    crate::model::draft::CAPTCHA_SLIDER_MAX_WIDTH,
+                    40.0,
+                    120.0,
+                );
                 let max_slide =
                     (challenge.bg_width.saturating_sub(challenge.img_width) as f32).max(50.0);
                 let uv_full = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
