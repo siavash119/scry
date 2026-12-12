@@ -223,6 +223,7 @@ impl BrowserShell {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
             let _ = self.dispatch_shell(ShellAction::CloseWindow(sec_wid));
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
@@ -230,6 +231,7 @@ impl BrowserShell {
         if !self.core.workspace().contains_window(sec_wid) {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
@@ -247,6 +249,7 @@ impl BrowserShell {
         if !self.core.workspace().contains_window(sec_wid) {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
@@ -731,6 +734,7 @@ impl BrowserShell {
         if !self.core.settings().is_window_open() {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
@@ -783,6 +787,7 @@ impl BrowserShell {
         if !self.core.settings().is_window_open() {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
         }

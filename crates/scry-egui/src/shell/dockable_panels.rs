@@ -374,6 +374,7 @@ impl BrowserShell {
         if !is_still_detached {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
@@ -487,6 +488,7 @@ impl BrowserShell {
         if !still_detached_after {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
