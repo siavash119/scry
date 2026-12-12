@@ -625,10 +625,12 @@ fn build_entry_card<'a>(
     ));
     let actions_row = iced::widget::Row::with_children(action_btns)
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(6);
 
     let text_col = column![
-        badge_row,
+        badge_row.wrap().vertical_spacing(4),
         text(title_str)
             .size(14)
             .wrapping(Wrapping::WordOrGlyph)
@@ -647,13 +649,14 @@ fn build_entry_card<'a>(
     {
         let thumb_built = CardMedia::new()
             .thumbnail(MediaKey::disk(thumb_path))
-            .max_thumbnail_box(96.0)
+            .max_thumbnail_box(70.0)
             .build(cache, &p);
         let thumb_box = container(thumb_built.element)
             .width(Length::Fixed(96.0))
             .height(Length::Fixed(72.0))
             .center_x(Length::Fixed(96.0))
             .center_y(Length::Fixed(72.0))
+            .clip(true)
             .style(move |_theme| container::Style {
                 background: Some(p.bg_surface.into()),
                 border: Border {
@@ -723,7 +726,7 @@ fn build_body_hit_card<'a>(
     }
 
     let mut card_content = column![
-        badge_row,
+        badge_row.wrap().vertical_spacing(4),
         text(title_str)
             .size(14)
             .wrapping(Wrapping::WordOrGlyph)
@@ -762,7 +765,9 @@ fn build_body_hit_card<'a>(
         &hit.url, title_str, &p,
     ))
     .spacing(6)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(6);
     card_content = card_content.push(actions_row.boxed());
 
     wrap_archive_card(card_content.boxed(), idx, is_focused, &p)
