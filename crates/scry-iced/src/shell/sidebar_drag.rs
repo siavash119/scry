@@ -433,8 +433,12 @@ impl BrowserShell {
                 if (is_mapped_cross_window || switched_window || self.drop_target.is_none())
                     && let Some(target_tree) = self.tab_tree_for_window(target_win_id)
                 {
-                    self.drop_target =
-                        Sidebar::hit_test_drop_target(target_tree, dragged_id, local_pos.y);
+                    self.drop_target = Sidebar::hit_test_drop_target(
+                        target_tree,
+                        dragged_id,
+                        local_pos.y,
+                        self.core.settings().tab_font_size,
+                    );
                 }
             } else {
                 let target_has_screen_pos = self

@@ -245,14 +245,17 @@ pub fn ui_sidebar_for_window(
                         let idx = entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui.small_button("✕").clicked() {
+                            if ui
+                                .small_button(RichText::new("✕").color(p.danger))
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::DeleteClosedTab(idx));
                             }
                             let avail = ui.available_width().max(24.0);
                             if ui
                                 .add_sized(
                                     [avail, 20.0],
-                                    egui::Button::new(format!("↩ {}", entry.display_label))
+                                    egui::Button::new(&entry.display_label)
                                         .small()
                                         .truncate(),
                                 )
@@ -266,7 +269,10 @@ pub fn ui_sidebar_for_window(
                         let idx = win_entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui.small_button("✕").clicked() {
+                            if ui
+                                .small_button(RichText::new("✕").color(p.danger))
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::DeleteClosedWindow(idx));
                             }
                             let avail = ui.available_width().max(24.0);

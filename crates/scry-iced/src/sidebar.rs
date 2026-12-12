@@ -64,18 +64,22 @@ const TABS_HEADER_HEIGHT: f32 = 18.0;
 const DRAG_TAB_BAR_HEIGHT: f32 = 2.0;
 const DRAG_TAB_ROW_HEIGHT: f32 = 26.0;
 const TAB_LIST_SPACING: f32 = 3.0;
-const DRAG_TAB_STRIDE: f32 = DRAG_TAB_BAR_HEIGHT * 2.0 + DRAG_TAB_ROW_HEIGHT + TAB_LIST_SPACING;
-const DRAG_BEFORE_CUTOFF: f32 = 9.0;
-const DRAG_AFTER_CUTOFF: f32 = 21.0;
-const DRAG_TABS_START_Y: f32 = 8.0
-    + NAV_BOX_HEIGHT
-    + 6.0
-    + TOP_ACTIONS_HEIGHT
-    + 6.0
-    + TABS_HEADER_SPACE_TOP
-    + 6.0
-    + TABS_HEADER_HEIGHT
-    + 6.0;
+
+fn scaled_sidebar_metrics(tab_font_size: u16) -> (f32, f32, f32) {
+    let tab_pt = f32::from(scry_core::normalize_tab_font_size(tab_font_size));
+    let tab_row_h = (tab_pt + 12.0).max(DRAG_TAB_ROW_HEIGHT);
+    let nav_box_h = (tab_pt + 16.0).max(NAV_BOX_HEIGHT);
+    let tabs_start_y = 8.0
+        + nav_box_h
+        + 6.0
+        + TOP_ACTIONS_HEIGHT
+        + 6.0
+        + TABS_HEADER_SPACE_TOP
+        + 6.0
+        + TABS_HEADER_HEIGHT
+        + 6.0;
+    (tab_row_h, nav_box_h, tabs_start_y)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
@@ -283,6 +287,7 @@ impl Sidebar {
         tab_tree: &TabTree<R>,
         dragged_id: TabId,
         cursor_y: f32,
+        tab_font_size: u16,
     ) -> Option<DropTarget> {
         let visible = tab_tree.flatten_visible();
         let valid_targets: Vec<TabId> = visible
@@ -301,31 +306,37 @@ impl Sidebar {
             };
         }
 
-        if cursor_y < DRAG_TABS_START_Y {
+        let (tab_row_h, _nav_box_h, tabs_start_y) = scaled_sidebar_metrics(tab_font_size);
+        let item_h = DRAG_TAB_BAR_HEIGHT * 2.0 + tab_row_h;
+        let stride = item_h + TAB_LIST_SPACING;
+        let before_cutoff = item_h * 0.28;
+        let after_cutoff = item_h * 0.72;
+
+        if cursor_y < tabs_start_y {
             return Some(DropTarget {
                 target_id: valid_targets[0],
                 position: DropPosition::Before,
             });
         }
 
-        let total_tabs_h = (visible.len() as f32) * DRAG_TAB_STRIDE;
-        if cursor_y >= DRAG_TABS_START_Y + total_tabs_h {
+        let total_tabs_h = (visible.len() as f32) * stride;
+        if cursor_y >= tabs_start_y + total_tabs_h {
             return Some(DropTarget {
                 target_id: dragged_id,
                 position: DropPosition::RootEnd,
             });
         }
 
-        let rel_y = (cursor_y - DRAG_TABS_START_Y).max(0.0);
-        let idx = ((rel_y / DRAG_TAB_STRIDE).floor() as usize).min(visible.len().saturating_sub(1));
+        let rel_y = (cursor_y - tabs_start_y).max(0.0);
+        let idx = ((rel_y / stride).floor() as usize).min(visible.len().saturating_sub(1));
         let tab = &visible[idx];
         if tab.id == dragged_id {
             return None;
         }
-        let in_row_y = rel_y - (idx as f32) * DRAG_TAB_STRIDE;
-        let position = if in_row_y < DRAG_BEFORE_CUTOFF {
+        let in_row_y = rel_y - (idx as f32) * stride;
+        let position = if in_row_y < before_cutoff {
             DropPosition::Before
-        } else if in_row_y > DRAG_AFTER_CUTOFF {
+        } else if in_row_y > after_cutoff {
             DropPosition::After
         } else {
             DropPosition::Into
@@ -468,7 +479,13 @@ impl Sidebar {
         let can_go_back = spec.can_go_back;
         let can_go_forward = spec.can_go_forward;
 
-        let back_btn_base = button(text("◀").size(10))
+        let tab_icon_pt = (tab_pt - 1.0).max(9.0);
+        let (tab_row_h, nav_box_h, _) = scaled_sidebar_metrics(spec.tab_font_size);
+        let drag_item_h = DRAG_TAB_BAR_HEIGHT * 2.0 + tab_row_h;
+        let drag_before_cutoff = drag_item_h * 0.28;
+        let drag_after_cutoff = drag_item_h * 0.72;
+
+        let back_btn_base = button(text("◀").size(tab_icon_pt))
             .padding([4, 6])
             .style(move |_theme, status| {
                 if can_go_back {
@@ -483,7 +500,7 @@ impl Sidebar {
             back_btn_base
         };
 
-        let fwd_btn_base = button(text("▶").size(10))
+        let fwd_btn_base = button(text("▶").size(tab_icon_pt))
             .padding([4, 6])
             .style(move |_theme, status| {
                 if can_go_forward {
@@ -503,11 +520,11 @@ impl Sidebar {
             .on_input(SidebarMessage::UrlInputChanged)
             .on_submit(SidebarMessage::UrlSubmitted)
             .padding([5, 8])
-            .size(12)
+            .size(tab_pt)
             .width(Length::Fill)
             .style(move |_theme, status| text_input_style(&p, status));
 
-        let go_btn = button(text("→").size(12))
+        let go_btn = button(text("→").size(tab_pt))
             .on_press(SidebarMessage::UrlSubmitted)
             .padding([4, 8])
             .style(move |_theme, status| {
@@ -532,7 +549,7 @@ impl Sidebar {
 
         let nav_box = row![back_btn, fwd_btn, input_widget, go_btn]
             .spacing(4)
-            .height(Length::Fixed(NAV_BOX_HEIGHT))
+            .height(Length::Fixed(nav_box_h))
             .align_y(Alignment::Center);
 
         let default_buttons = [SidebarHeaderButton::HistoryToggle];
@@ -859,7 +876,7 @@ impl Sidebar {
 
             let mut tab_entry: iced::widget::Row<Element<'_, SidebarMessage<A>>> = row![]
                 .spacing(2)
-                .height(Length::Fixed(DRAG_TAB_ROW_HEIGHT))
+                .height(Length::Fixed(tab_row_h))
                 .align_y(Alignment::Center);
 
             if tab.depth > 0 {
@@ -1057,9 +1074,9 @@ impl Sidebar {
                 mouse_area(item_col)
                     .interaction(iced::mouse::Interaction::Grabbing)
                     .on_move(move |point| {
-                        let pos = if point.y < DRAG_BEFORE_CUTOFF {
+                        let pos = if point.y < drag_before_cutoff {
                             DropPosition::Before
-                        } else if point.y > DRAG_AFTER_CUTOFF {
+                        } else if point.y > drag_after_cutoff {
                             DropPosition::After
                         } else {
                             DropPosition::Into
@@ -1171,7 +1188,7 @@ impl Sidebar {
                 column![].spacing(4);
 
             let mut header_row = row![
-                text(hist.header_label).size(10).color(p.accent),
+                text(hist.header_label).size(10).color(p.text_secondary),
                 Space::new().width(Length::Fill),
             ]
             .spacing(4)
@@ -1204,8 +1221,20 @@ impl Sidebar {
 
             let close_hist_btn = button(text("✕").size(10).color(p.text_muted))
                 .padding([1, 5])
-                .style(move |_theme, _status| iced::widget::button::Style {
-                    background: None,
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed
+                    ) {
+                        Some(p.bg_card_hover.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 })
                 .on_press(SidebarMessage::ToggleHistory);
@@ -1283,8 +1312,20 @@ impl Sidebar {
 
                         let del_btn = button(text("✕").size(10).color(p.danger))
                             .padding([2, 5])
-                            .style(move |_theme, _status| iced::widget::button::Style {
-                                background: None,
+                            .style(move |_theme, status| iced::widget::button::Style {
+                                background: if matches!(
+                                    status,
+                                    iced::widget::button::Status::Hovered
+                                        | iced::widget::button::Status::Pressed
+                                ) {
+                                    Some(p.bg_card_hover.into())
+                                } else {
+                                    None
+                                },
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
                             })
                             .on_press(SidebarMessage::DeleteClosedWindow(idx));
@@ -1361,8 +1402,20 @@ impl Sidebar {
 
                         let del_btn = button(text("✕").size(10).color(p.danger))
                             .padding([2, 5])
-                            .style(move |_theme, _status| iced::widget::button::Style {
-                                background: None,
+                            .style(move |_theme, status| iced::widget::button::Style {
+                                background: if matches!(
+                                    status,
+                                    iced::widget::button::Status::Hovered
+                                        | iced::widget::button::Status::Pressed
+                                ) {
+                                    Some(p.bg_card_hover.into())
+                                } else {
+                                    None
+                                },
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
                             })
                             .on_press(SidebarMessage::DeleteClosedTab(idx));
