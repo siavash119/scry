@@ -6,7 +6,7 @@ use scry_runtime::{LogicalPanelUiAction, RuntimeWindowId, ShellAction};
 
 use crate::dockable_panel::{
     DockablePanelId, DockablePanelState, DockablePanelUiAction, panel_viewport_id,
-    render_panel_chrome_bar, show_docked_panel_window,
+    render_panel_header_bar, show_docked_panel_window,
 };
 use crate::plugin::EguiPanelMeta;
 use crate::theme::{AppPalette, CustomColorsExt, palette_to_visuals};
@@ -381,13 +381,15 @@ impl BrowserShell {
             .show(vp_ui, |ui| {
                 ui.set_style(style);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let hdr_resp = Frame::NONE
-                    .fill(p.bg_card)
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        render_panel_chrome_bar(ui, panel_id, st, meta, p, &mut actions);
-                    });
-                let hr = hdr_resp.response.rect;
+                let (hr, _) = render_panel_header_bar(
+                    ui,
+                    panel_id,
+                    st,
+                    meta,
+                    p,
+                    egui::CornerRadius::ZERO,
+                    &mut actions,
+                );
                 ui.painter().line_segment(
                     [egui::pos2(hr.min.x, hr.max.y), egui::pos2(hr.max.x, hr.max.y)],
                     egui::Stroke::new(1.0, p.border_color),

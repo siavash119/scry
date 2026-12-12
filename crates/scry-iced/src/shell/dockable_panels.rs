@@ -258,6 +258,12 @@ impl BrowserShell {
             DockablePanelAction::StartDrag => {
                 if let Some(st) = self.panel_ui.get_mut(&panel_id) {
                     st.resizing_origin = None;
+                    if st.is_detached {
+                        if let Some(detached_wid) = st.detached_window_id.or(window_id) {
+                            return iced::window::drag(detached_wid);
+                        }
+                        return Task::none();
+                    }
                 }
                 self.pending_panel_interaction = Some((panel_id, false));
                 Task::none()

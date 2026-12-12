@@ -33,61 +33,180 @@ pub fn panel_viewport_id(panel_id: &DockablePanelId) -> egui::ViewportId {
     ))
 }
 
+const PANEL_HEADER_ROW_HEIGHT: f32 = 22.0;
+const PANEL_HEADER_MARGIN_X: i8 = 10;
+const PANEL_HEADER_MARGIN_Y: i8 = 5;
+
+#[derive(Clone, Default)]
+struct CachedHeaderGeometry {
+    bar_rect: Option<Rect>,
+    button_rects: Vec<Rect>,
+}
+
+/// Renders the full-width top header bar (background frame + drag surface + controls) for a
+/// docked or detached `DockablePanel`. The entire non-button top bar is draggable while header
+/// buttons remain cleanly clickable without triggering drag or OS window movement.
+pub fn render_panel_header_bar(
+    ui: &mut egui::Ui,
+    panel_id: &DockablePanelId,
+    state: &DockablePanelState,
+    meta: &EguiPanelMeta,
+    palette: &AppPalette,
+    corner_radius: CornerRadius,
+    out_actions: &mut Vec<DockablePanelUiAction>,
+) -> (Rect, Vec2) {
+    let p = *palette;
+    let drag_id = ui.scope_id().with(("scry_panel_chrome_drag", panel_id));
+    let cached: CachedHeaderGeometry = ui
+        .ctx()
+        .data(|d| d.get_temp(drag_id))
+        .unwrap_or_default();
+
+    let fallback_h = PANEL_HEADER_ROW_HEIGHT + f32::from(PANEL_HEADER_MARGIN_Y) * 2.0;
+    let full_w = ui.available_width().max(120.0 + f32::from(PANEL_HEADER_MARGIN_X) * 2.0);
+    let interact_rect = cached
+        .bar_rect
+        .filter(|r| (r.min.x - ui.cursor().min.x).abs() < 2.0 && (r.min.y - ui.cursor().min.y).abs() < 2.0)
+        .unwrap_or_else(|| Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, fallback_h)));
+
+    let pointer_in_cached_btn = ui.ctx().input(|i| {
+        let cur_in_btn = i
+            .pointer
+            .hover_pos()
+            .or_else(|| i.pointer.latest_pos())
+            .is_some_and(|pos| cached.button_rects.iter().any(|r| r.contains(pos)));
+        let origin_in_btn = i
+            .pointer
+            .press_origin()
+            .is_some_and(|pos| cached.button_rects.iter().any(|r| r.contains(pos)));
+        cur_in_btn || origin_in_btn
+    });
+
+    // Register the full-bar drag interaction *before* laying out the buttons (so buttons sit on top)
+    // and skip it whenever the pointer or press origin is over a header button so egui 0.38's
+    // Sense::drag() never hijacks button clicks or fires ViewportCommand::StartDrag on mouse-down.
+    let drag_resp = if !pointer_in_cached_btn {
+        Some(ui.interact(interact_rect, drag_id, egui::Sense::drag()))
+    } else {
+        None
+    };
+
+    let mut button_rects = Vec::with_capacity(4);
+    let hdr_resp = Frame::NONE
+        .fill(p.bg_card)
+        .corner_radius(corner_radius)
+        .inner_margin(Margin::symmetric(PANEL_HEADER_MARGIN_X, PANEL_HEADER_MARGIN_Y))
+        .show(ui, |ui| {
+            render_panel_chrome_bar(
+                ui,
+                panel_id,
+                state,
+                meta,
+                &p,
+                out_actions,
+                &mut button_rects,
+            );
+        });
+    let actual_bar_rect = hdr_resp.response.rect;
+
+    let pointer_in_actual_btn = ui.ctx().input(|i| {
+        let cur_in_btn = i
+            .pointer
+            .hover_pos()
+            .or_else(|| i.pointer.latest_pos())
+            .is_some_and(|pos| button_rects.iter().any(|r| r.contains(pos)));
+        let origin_in_btn = i
+            .pointer
+            .press_origin()
+            .is_some_and(|pos| button_rects.iter().any(|r| r.contains(pos)));
+        cur_in_btn || origin_in_btn
+    });
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            drag_id,
+            CachedHeaderGeometry {
+                bar_rect: Some(actual_bar_rect),
+                button_rects,
+            },
+        );
+    });
+
+    let mut drag_delta = Vec2::ZERO;
+    if let Some(drag_resp) = drag_resp
+        && !pointer_in_actual_btn
+    {
+        if drag_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if state.is_detached {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            } else {
+                drag_delta = drag_resp.drag_delta();
+            }
+        } else if drag_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+
+    (actual_bar_rect, drag_delta)
+}
+
 /// Renders the single-row Iced-style header control bar inside a docked or detached `DockablePanel`.
-pub fn render_panel_chrome_bar(
+fn render_panel_chrome_bar(
     ui: &mut egui::Ui,
     panel_id: &DockablePanelId,
     state: &DockablePanelState,
     meta: &EguiPanelMeta,
     palette: &AppPalette,
     out_actions: &mut Vec<DockablePanelUiAction>,
-) -> Vec2 {
+    out_button_rects: &mut Vec<Rect>,
+) {
     let p = *palette;
     let avail_w = ui.available_width().max(120.0);
-    let mut drag_delta = Vec2::ZERO;
     ui.allocate_ui_with_layout(
-        Vec2::new(avail_w, 22.0),
+        Vec2::new(avail_w, PANEL_HEADER_ROW_HEIGHT),
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.set_max_width(avail_w);
             ui.spacing_mut().item_spacing.x = 4.0;
             if !state.is_detached {
-                if ui
+                let r = ui
                     .small_button(RichText::new("✕").color(p.text_secondary))
-                    .on_hover_text("Close panel")
-                    .clicked()
-                {
+                    .on_hover_text("Close panel");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::Close);
                 }
                 let detach_lbl = if avail_w >= 280.0 { "↗ Detach" } else { "↗" };
-                if ui
+                let r = ui
                     .small_button(RichText::new(detach_lbl).color(p.text_primary))
-                    .on_hover_text("Detach into standalone window")
-                    .clicked()
-                {
+                    .on_hover_text("Detach into standalone window");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleDetach);
                 }
                 let collapse_lbl = if state.is_collapsed { "▢" } else { "—" };
-                if ui
+                let r = ui
                     .small_button(RichText::new(collapse_lbl).color(p.text_primary))
-                    .on_hover_text("Collapse / expand panel body")
-                    .clicked()
-                {
+                    .on_hover_text("Collapse / expand panel body");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleCollapse);
                 }
             } else {
-                if ui
+                let r = ui
                     .small_button(RichText::new("✕").color(p.text_secondary))
-                    .on_hover_text("Close panel")
-                    .clicked()
-                {
+                    .on_hover_text("Close panel");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::Close);
                 }
-                if ui
+                let r = ui
                     .small_button(RichText::new("↙ Dock").color(p.text_primary))
-                    .on_hover_text("Dock back into browser window")
-                    .clicked()
-                {
+                    .on_hover_text("Dock back into browser window");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleDetach);
                 }
                 let aot_color = if state.always_on_top {
@@ -95,11 +214,11 @@ pub fn render_panel_chrome_bar(
                 } else {
                     p.text_secondary
                 };
-                if ui
+                let r = ui
                     .small_button(RichText::new("⬆ Top").color(aot_color))
-                    .on_hover_text("Always on top")
-                    .clicked()
-                {
+                    .on_hover_text("Always on top");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleAlwaysOnTop);
                 }
             }
@@ -108,22 +227,22 @@ pub fn render_panel_chrome_bar(
                 let is_pinned = state.pinned_tab_id.is_some();
                 let pin_lbl = if is_pinned { "● Pinned" } else { "○ Pin" };
                 let pin_color = if is_pinned { p.accent } else { p.text_secondary };
-                if ui
+                let r = ui
                     .add(
                         egui::Button::new(RichText::new(pin_lbl).color(pin_color))
                             .small()
                             .min_size(Vec2::new(70.0, 0.0)),
                     )
-                    .on_hover_text("Pin panel to current tab")
-                    .clicked()
-                {
+                    .on_hover_text("Pin panel to current tab");
+                out_button_rects.push(r.rect);
+                if r.clicked() {
                     out_actions.push(DockablePanelUiAction::TogglePin);
                 }
             }
 
             let rem_left = ui.available_width().max(20.0);
-            let left_resp = ui.allocate_ui_with_layout(
-                Vec2::new(rem_left, 22.0),
+            ui.allocate_ui_with_layout(
+                Vec2::new(rem_left, PANEL_HEADER_ROW_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_max_width(rem_left);
@@ -161,22 +280,8 @@ pub fn render_panel_chrome_bar(
                     }
                 },
             );
-            let drag_id = ui.scope_id().with(("scry_panel_chrome_drag", panel_id));
-            let drag_resp = ui.interact(left_resp.response.rect, drag_id, egui::Sense::drag());
-            if drag_resp.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                if state.is_detached {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                } else {
-                    drag_delta = drag_resp.drag_delta();
-                }
-            } else if drag_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            }
         },
     );
-    drag_delta
 }
 
 /// Hosts a docked `DockablePanel` inside an `egui::Window` constrained to `constrain_rect`.
@@ -257,25 +362,27 @@ pub fn show_docked_panel_window(
     let inner = win.show(ctx, |ui| {
         ui.set_style(style);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let hdr_resp = Frame::NONE
-            .fill(p.bg_card)
-            .corner_radius(if state.is_collapsed {
-                CornerRadius::same(5)
-            } else {
-                CornerRadius {
-                    nw: 5,
-                    ne: 5,
-                    sw: 0,
-                    se: 0,
-                }
-            })
-            .inner_margin(Margin::symmetric(10, 5))
-            .show(ui, |ui| {
-                header_drag_delta =
-                    render_panel_chrome_bar(ui, panel_id, state, meta, &p, &mut actions);
-            });
+        let corner_radius = if state.is_collapsed {
+            CornerRadius::same(5)
+        } else {
+            CornerRadius {
+                nw: 5,
+                ne: 5,
+                sw: 0,
+                se: 0,
+            }
+        };
+        let (hr, drag_delta) = render_panel_header_bar(
+            ui,
+            panel_id,
+            state,
+            meta,
+            &p,
+            corner_radius,
+            &mut actions,
+        );
+        header_drag_delta = drag_delta;
         if !state.is_collapsed {
-            let hr = hdr_resp.response.rect;
             ui.painter().line_segment(
                 [egui::pos2(hr.min.x, hr.max.y), egui::pos2(hr.max.x, hr.max.y)],
                 Stroke::new(1.0, p.border_color),
@@ -311,4 +418,153 @@ pub fn show_docked_panel_window(
     }
 
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+
+    #[test]
+    fn detached_header_buttons_click_without_triggering_start_drag_while_top_bar_drags() {
+        let ctx = egui::Context::default();
+        let panel_id = DockablePanelId::workspace("chan", "quick_reply");
+        let mut state = DockablePanelState::new(420.0, 320.0, 280.0, 180.0);
+        state.is_open = true;
+        state.is_detached = true;
+        let meta = EguiPanelMeta::new("Reply to /g/12345").with_badge("4chan");
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 320.0));
+
+        // Frame 1: warm layout so header and button rects are measured & cached.
+        let mut bar_rect = Rect::NOTHING;
+        let mut warm = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut actions = Vec::new();
+                let (hr, _) = render_panel_header_bar(
+                    ui,
+                    &panel_id,
+                    &state,
+                    &meta,
+                    &DARK_PALETTE,
+                    CornerRadius::ZERO,
+                    &mut actions,
+                );
+                bar_rect = hr;
+            },
+        );
+        warm.textures_delta.clear();
+        assert!(bar_rect.height() >= 28.0 && bar_rect.width() >= 300.0);
+
+        // Locate the rightmost button (`✕` Close) near the right inner margin of the header bar.
+        let close_pos = Pos2::new(bar_rect.max.x - 16.0, bar_rect.center().y);
+
+        // Hover then press+release on `✕`: must fire Close and NEVER ViewportCommand::StartDrag.
+        let mut saw_start_drag_on_btn = false;
+        let mut saw_close = false;
+        for events in [
+            vec![egui::Event::PointerMoved(close_pos)],
+            vec![egui::Event::PointerButton {
+                pos: close_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: close_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut actions = Vec::new();
+                    let _ = render_panel_header_bar(
+                        ui,
+                        &panel_id,
+                        &state,
+                        &meta,
+                        &DARK_PALETTE,
+                        CornerRadius::ZERO,
+                        &mut actions,
+                    );
+                    if actions.contains(&DockablePanelUiAction::Close) {
+                        saw_close = true;
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            for vp in out.viewport_output.values() {
+                if vp
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::StartDrag))
+                {
+                    saw_start_drag_on_btn = true;
+                }
+            }
+        }
+        assert!(
+            !saw_start_drag_on_btn,
+            "Clicking detached header Close button must NOT trigger ViewportCommand::StartDrag"
+        );
+        assert!(saw_close, "Clicking detached header Close button must emit Close");
+
+        // Now drag on the top margin / title area of the top bar: MUST trigger StartDrag.
+        let title_pos = Pos2::new(bar_rect.min.x + 24.0, bar_rect.min.y + 3.0);
+        let mut saw_start_drag_on_bar = false;
+        for events in [
+            vec![egui::Event::PointerMoved(title_pos)],
+            vec![egui::Event::PointerButton {
+                pos: title_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(title_pos + Vec2::new(12.0, 4.0))],
+        ] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut actions = Vec::new();
+                    let _ = render_panel_header_bar(
+                        ui,
+                        &panel_id,
+                        &state,
+                        &meta,
+                        &DARK_PALETTE,
+                        CornerRadius::ZERO,
+                        &mut actions,
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            for vp in out.viewport_output.values() {
+                if vp
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::StartDrag))
+                {
+                    saw_start_drag_on_bar = true;
+                }
+            }
+        }
+        assert!(
+            saw_start_drag_on_bar,
+            "Dragging non-button top-bar margin/title must trigger ViewportCommand::StartDrag"
+        );
+    }
 }
