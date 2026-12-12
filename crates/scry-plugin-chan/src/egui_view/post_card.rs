@@ -872,18 +872,12 @@ fn render_projected_nested_replies(
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            ui.spacing_mut().button_padding =
-                                                egui::vec2(badge_h_pad * 0.5, 1.0);
-                                            let btn = egui::Button::new(
-                                                RichText::new("✕")
-                                                    .size(badge_font)
-                                                    .color(contrast_text_on_color(&p, p.danger)),
-                                            )
-                                            .small()
-                                            .fill(p.danger)
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(3));
-                                            let btn_resp = ui.add(btn);
+                                            let btn_resp = egui_nested_unnest_btn(
+                                                ui,
+                                                badge_font,
+                                                badge_h_pad * 0.5,
+                                                &p,
+                                            );
                                             note_inner_response_consumption(ui.ctx(), &btn_resp);
                                             if btn_resp.clicked() {
                                                 out_messages.push(Message::PostStream(
@@ -983,18 +977,12 @@ fn render_projected_nested_replies(
                         if !for_screenshot {
                             let unnest_parent = parent_path.to_vec();
                             card = card.header_right(move |ui| {
-                                ui.spacing_mut().button_padding =
-                                    egui::vec2(badge_h_pad * 0.5, 1.0);
-                                let btn = egui::Button::new(
-                                    RichText::new("✕")
-                                        .size(badge_font)
-                                        .color(contrast_text_on_color(&p, p.danger)),
-                                )
-                                .small()
-                                .fill(p.danger)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(3));
-                                let resp = ui.add(btn);
+                                let resp = egui_nested_unnest_btn(
+                                    ui,
+                                    badge_font,
+                                    badge_h_pad * 0.5,
+                                    &p,
+                                );
                                 note_inner_response_consumption(ui.ctx(), &resp);
                                 if resp.clicked()
                                     && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
@@ -1221,18 +1209,12 @@ fn render_projected_nested_replies(
                         if !for_screenshot {
                             let unnest_parent = parent_path.to_vec();
                             card = card.header_right(move |ui| {
-                                ui.spacing_mut().button_padding =
-                                    egui::vec2(badge_h_pad * 0.5, 1.0);
-                                let btn = egui::Button::new(
-                                    RichText::new("✕")
-                                        .size(badge_font)
-                                        .color(contrast_text_on_color(&p, p.danger)),
-                                )
-                                .small()
-                                .fill(p.danger)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(3));
-                                let resp = ui.add(btn);
+                                let resp = egui_nested_unnest_btn(
+                                    ui,
+                                    badge_font,
+                                    badge_h_pad * 0.5,
+                                    &p,
+                                );
                                 note_inner_response_consumption(ui.ctx(), &resp);
                                 if resp.clicked()
                                     && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
@@ -1527,7 +1509,7 @@ fn render_post_header_left(
     let num_color = if accent_number {
         p.accent
     } else {
-        p.text_primary
+        p.text_muted
     };
     let num_text = format!("{number_prefix}{}", post.display_no());
     if for_screenshot {
@@ -1611,12 +1593,13 @@ fn render_post_header_left(
             }
         } else {
             let (fill, fg) = match badge.kind {
-                PostBadgeKind::You | PostBadgeKind::Sticky => {
+                PostBadgeKind::You => {
                     (p.accent_green, contrast_text_on_color(&p, p.accent_green))
                 }
-                PostBadgeKind::QuotesYou => {
-                    (p.accent_orange, contrast_text_on_color(&p, p.accent_orange))
-                }
+                PostBadgeKind::QuotesYou | PostBadgeKind::Sticky => (
+                    p.accent_orange,
+                    contrast_text_on_color(&p, p.accent_orange),
+                ),
                 PostBadgeKind::Op | PostBadgeKind::SourceThread => {
                     (p.accent, contrast_text_on_color(&p, p.accent))
                 }
@@ -1753,4 +1736,40 @@ pub(crate) fn push_comment_interaction_message(
             ));
         }
     }
+}
+
+fn egui_nested_unnest_btn(
+    ui: &mut egui::Ui,
+    font_size: f32,
+    h_pad: f32,
+    p: &AppPalette,
+) -> egui::Response {
+    let prev_pad = ui.spacing().button_padding;
+    let prev_widgets = ui.visuals().widgets.clone();
+    ui.spacing_mut().button_padding = egui::vec2(h_pad, 1.0);
+    {
+        let w = &mut ui.visuals_mut().widgets;
+        let idle_fg = contrast_text_on_color(p, p.danger);
+        let hover_fg = contrast_text_on_color(p, p.danger_hover);
+        w.inactive.weak_bg_fill = p.danger;
+        w.inactive.bg_fill = p.danger;
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.inactive.fg_stroke.color = idle_fg;
+        w.hovered.weak_bg_fill = p.danger_hover;
+        w.hovered.bg_fill = p.danger_hover;
+        w.hovered.bg_stroke = Stroke::NONE;
+        w.hovered.fg_stroke.color = hover_fg;
+        w.active.weak_bg_fill = p.danger_hover;
+        w.active.bg_fill = p.danger_hover;
+        w.active.bg_stroke = Stroke::NONE;
+        w.active.fg_stroke.color = hover_fg;
+    }
+    let resp = ui.add(
+        egui::Button::new(RichText::new("✕").size(font_size))
+            .small()
+            .corner_radius(CornerRadius::same(3)),
+    );
+    ui.visuals_mut().widgets = prev_widgets;
+    ui.spacing_mut().button_padding = prev_pad;
+    resp
 }

@@ -2239,15 +2239,30 @@ pub(crate) fn render_delete_confirmation_bar(
                     } else {
                         "Delete Post"
                     };
-                    let del_btn = egui::Button::new(
-                        RichText::new(confirm_lbl)
-                            .size(11.0)
-                            .color(scry_egui::contrast_text_on_color(&p, p.danger)),
-                    )
-                    .fill(p.danger)
-                    .stroke(Stroke::new(1.0, p.danger_hover))
-                    .corner_radius(CornerRadius::same(4));
-                    if ui.add(del_btn).clicked() {
+                    let prev_widgets = ui.visuals().widgets.clone();
+                    {
+                        let w = &mut ui.visuals_mut().widgets;
+                        let idle_fg = scry_egui::contrast_text_on_color(&p, p.danger);
+                        let hover_fg = scry_egui::contrast_text_on_color(&p, p.danger_hover);
+                        w.inactive.weak_bg_fill = p.danger;
+                        w.inactive.bg_fill = p.danger;
+                        w.inactive.bg_stroke = Stroke::new(1.0, p.danger);
+                        w.inactive.fg_stroke.color = idle_fg;
+                        w.hovered.weak_bg_fill = p.danger_hover;
+                        w.hovered.bg_fill = p.danger_hover;
+                        w.hovered.bg_stroke = Stroke::new(1.0, p.danger_hover);
+                        w.hovered.fg_stroke.color = hover_fg;
+                        w.active.weak_bg_fill = p.danger_hover;
+                        w.active.bg_fill = p.danger_hover;
+                        w.active.bg_stroke = Stroke::new(1.0, p.danger_hover);
+                        w.active.fg_stroke.color = hover_fg;
+                    }
+                    let del_btn = egui::Button::new(RichText::new(confirm_lbl).size(11.0))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .corner_radius(CornerRadius::same(4));
+                    let del_clicked = ui.add(del_btn).clicked();
+                    ui.visuals_mut().widgets = prev_widgets;
+                    if del_clicked {
                         mark_card_pointer_consumed(ui.ctx());
                         out_messages.push(Message::QuickReply(QuickReplyMessage::ConfirmDelete {
                             image_only: confirm.has_file && image_only_checked,

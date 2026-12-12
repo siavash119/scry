@@ -1847,22 +1847,21 @@ impl QuickReplyPanel {
             .width(Length::Fixed(130.0))
             .style(move |_t, status| text_input_style(&p, status));
 
-        let del_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
-        let del_post_btn = button(
-            text("Delete Post")
-                .size(11)
-                .color(del_fg)
-                .wrapping(Wrapping::None),
-        )
-        .padding([3, 8])
-        .style(move |_t, status| {
-            let mut st = toolbar_button_style(&p, status);
-            st.background = Some(p.danger.into());
-            st.text_color = del_fg;
-            st.border.color = p.danger_hover;
-            st
-        })
-        .on_press(qr(QuickReplyMessage::ConfirmDelete { image_only: false }));
+        let del_post_btn = button(text("Delete Post").size(11).wrapping(Wrapping::None))
+            .padding([3, 8])
+            .style(move |_t, status| {
+                let hovered = matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                );
+                let bg = if hovered { p.danger_hover } else { p.danger };
+                let mut st = toolbar_button_style(&p, status);
+                st.background = Some(bg.into());
+                st.text_color = scry_iced::theme::contrast_text_on_color(&p, bg);
+                st.border.color = bg;
+                st
+            })
+            .on_press(qr(QuickReplyMessage::ConfirmDelete { image_only: false }));
 
         let mut bar_row = row![
             text(format!("Delete #{}?", confirm.post_no))
