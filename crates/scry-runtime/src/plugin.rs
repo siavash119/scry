@@ -736,6 +736,18 @@ pub enum ScrollAlignMode {
     ExpandedMedia { is_expanded: bool, is_selected: bool },
 }
 
+impl From<ScrollAlignMode> for scry_core::ScrollAlignmentMode {
+    fn from(value: ScrollAlignMode) -> Self {
+        match value {
+            ScrollAlignMode::FocusStep { is_down } => Self::FocusStep { is_down },
+            ScrollAlignMode::AlignEdge { align_top } => Self::AlignEdge { align_top },
+            ScrollAlignMode::ExpandedCard => Self::ExpandedCard,
+            ScrollAlignMode::CollapsedCard => Self::CollapsedCard,
+            ScrollAlignMode::ExpandedMedia { .. } => Self::ExpandedMedia,
+        }
+    }
+}
+
 /// Semantic scroll operation emitted by [`PluginCore`] without widget-tree IDs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScrollOp {

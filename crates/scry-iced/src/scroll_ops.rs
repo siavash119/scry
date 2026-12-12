@@ -4,9 +4,15 @@
 use iced::advanced::widget::{Id, Operation, operation};
 use iced::widget::operation::scrollable::{AbsoluteOffset, scroll_by};
 use iced::{Rectangle, Task, Vector};
+pub use scry_core::{DEFAULT_SCROLL_INSET, ScrollAlignmentMode};
+use scry_core::{
+    VerticalSpan, compute_expanded_media_vertical_scroll_delta, compute_vertical_scroll_delta,
+};
 
-/// Default vertical viewport padding inset (`12.0`px) used when clamping cards into view.
-pub const DEFAULT_SCROLL_INSET: f32 = 12.0;
+#[inline]
+fn rect_to_span(r: Rectangle) -> VerticalSpan {
+    VerticalSpan::from_top_height(r.y, r.height)
+}
 
 /// Marker trait mirroring `iced`'s desktop `Send` requirement for task output types.
 pub trait MaybeSend: Send {}
@@ -27,21 +33,6 @@ pub struct ExpandedMediaPlacement {
     pub post_screen_bounds: Option<Rectangle>,
     pub viewport_screen_bounds: Rectangle,
     pub content_height: Option<f32>,
-}
-
-/// Alignment rule applied when resolving a widget's screen bounds against the active scrollable viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScrollAlignmentMode {
-    /// Step-wise focus navigation (`is_down == true` when moving forward, `false` when moving backward).
-    FocusStep { is_down: bool },
-    /// Explicit edge alignment (`align_top == true` aligns top edge, `false` aligns bottom edge).
-    AlignEdge { align_top: bool },
-    /// Inline media expansion visibility check.
-    ExpandedMedia,
-    /// Card expansion visibility check (expanding overflow text or nested child cards).
-    ExpandedCard,
-    /// Card collapse visibility check (collapsing overflow text or nested child cards).
-    CollapsedCard,
 }
 
 /// Computes the vertical scroll adjustment needed to satisfy `mode` inside the scrollable
@@ -67,98 +58,13 @@ pub fn compute_placement_scroll_delta_with_options(
     inset: f32,
     focus_alignment: scry_core::FocusScrollAlignment,
 ) -> Option<f32> {
-    let eff_inset = inset.max(0.0);
-    let card_top = placement.card_screen_bounds.y;
-    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
-    let card_height = placement.card_screen_bounds.height;
-    let win_top = placement.viewport_screen_bounds.y + eff_inset;
-    let win_bottom =
-        placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - eff_inset;
-    let win_height = (win_bottom - win_top).max(0.0);
-
-    match mode {
-        ScrollAlignmentMode::FocusStep { is_down } => match focus_alignment {
-            scry_core::FocusScrollAlignment::AlwaysTop => {
-                let d = card_top - win_top;
-                (d.abs() > 1.0).then_some(d)
-            }
-            scry_core::FocusScrollAlignment::TopWhenScrolling => {
-                if card_height > win_height || card_top < win_top || card_bottom > win_bottom {
-                    let d = card_top - win_top;
-                    (d.abs() > 1.0).then_some(d)
-                } else {
-                    None
-                }
-            }
-            scry_core::FocusScrollAlignment::NearestEdge => {
-                if is_down {
-                    if card_height > win_height {
-                        let d = card_top - win_top;
-                        (d.abs() > 1.0).then_some(d)
-                    } else if card_bottom > win_bottom {
-                        Some(card_bottom - win_bottom)
-                    } else if card_top < win_top {
-                        Some(card_top - win_top)
-                    } else {
-                        None
-                    }
-                } else if card_height > win_height {
-                    let d = card_bottom - win_bottom;
-                    (d.abs() > 1.0).then_some(d)
-                } else if card_top < win_top {
-                    Some(card_top - win_top)
-                } else if card_bottom > win_bottom {
-                    Some(card_bottom - win_bottom)
-                } else {
-                    None
-                }
-            }
-        },
-        ScrollAlignmentMode::AlignEdge { align_top } => {
-            let d = if align_top {
-                card_top - win_top
-            } else {
-                card_bottom - win_bottom
-            };
-            (d.abs() > 0.5).then_some(d)
-        }
-        ScrollAlignmentMode::ExpandedMedia => {
-            let d = if card_height >= win_height || card_top < win_top {
-                card_top - win_top
-            } else if card_bottom > win_bottom {
-                card_bottom - win_bottom
-            } else {
-                0.0
-            };
-            (d.abs() > 1.0).then_some(d)
-        }
-        ScrollAlignmentMode::ExpandedCard => {
-            let d = if card_bottom > win_bottom {
-                if card_height <= win_height {
-                    card_bottom - win_bottom
-                } else {
-                    card_top - win_top
-                }
-            } else {
-                0.0
-            };
-            (d.abs() > 1.0).then_some(d)
-        }
-        ScrollAlignmentMode::CollapsedCard => {
-            let d = if card_top < win_top {
-                card_top - win_top
-            } else if card_bottom > win_bottom {
-                if card_height <= win_height {
-                    card_bottom - win_bottom
-                } else {
-                    card_top - win_top
-                }
-            } else {
-                0.0
-            };
-            (d.abs() > 1.0).then_some(d)
-        }
-    }
+    compute_vertical_scroll_delta(
+        rect_to_span(placement.card_screen_bounds),
+        rect_to_span(placement.viewport_screen_bounds),
+        mode,
+        inset,
+        focus_alignment,
+    )
 }
 
 /// Computes the vertical scroll adjustment needed to satisfy `mode` inside the scrollable
@@ -184,41 +90,14 @@ pub fn compute_expanded_media_scroll_delta_with_inset(
     is_selected_post: bool,
     inset: f32,
 ) -> Option<f32> {
-    let eff_inset = inset.max(0.0);
-    let media_top = placement.media_screen_bounds.y;
-    let media_bottom = media_top + placement.media_screen_bounds.height;
-    let media_height = placement.media_screen_bounds.height;
-    let win_top = placement.viewport_screen_bounds.y + eff_inset;
-    let win_bottom =
-        placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - eff_inset;
-    let win_height = (win_bottom - win_top).max(0.0);
-
-    if !is_expanded {
-        let top = placement
-            .post_screen_bounds
-            .map_or(media_top, |post_bounds| post_bounds.y.min(media_top));
-        let d = if top < win_top { top - win_top } else { 0.0 };
-        return (d.abs() > 1.0).then_some(d);
-    }
-
-    let d = if media_height >= win_height || media_top < win_top {
-        media_top - win_top
-    } else if is_selected_post
-        && let Some(post_bounds) = placement.post_screen_bounds
-        && (post_bounds.y + post_bounds.height) > win_bottom
-        && {
-            let post_delta = (post_bounds.y + post_bounds.height) - win_bottom;
-            (media_top - post_delta) >= win_top - 0.5
-                && (media_bottom - post_delta) <= win_bottom + 0.5
-        }
-    {
-        (post_bounds.y + post_bounds.height) - win_bottom
-    } else if media_bottom > win_bottom {
-        media_bottom - win_bottom
-    } else {
-        0.0
-    };
-    (d.abs() > 1.0).then_some(d)
+    compute_expanded_media_vertical_scroll_delta(
+        rect_to_span(placement.media_screen_bounds),
+        placement.post_screen_bounds.map(rect_to_span),
+        rect_to_span(placement.viewport_screen_bounds),
+        is_expanded,
+        is_selected_post,
+        inset,
+    )
 }
 
 /// Computes the vertical scroll adjustment after inline media expansion or collapse using
@@ -724,11 +603,12 @@ pub fn scroll_by_offset_op(target: impl Into<Id>, offset: AbsoluteOffset) -> imp
 
 /// Hold duration threshold (`220ms`) distinguishing a quick middle-click toggle from a
 /// press-and-hold middle-mouse auto-scroll gesture that clears on release.
-pub const AUTOSCROLL_HOLD_DURATION: std::time::Duration = std::time::Duration::from_millis(220);
+pub const AUTOSCROLL_HOLD_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(scry_core::AUTOSCROLL_HOLD_DURATION_MS);
 
 /// Pointer movement threshold (`6.0px`) while the middle mouse button is held that classifies the
 /// press as a hold-and-drag auto-scroll gesture (clearing on button release).
-pub const AUTOSCROLL_HOLD_DRAG_PX: f32 = 6.0;
+pub use scry_core::AUTOSCROLL_HOLD_DRAG_PX;
 
 const ICED_AUTOSCROLL_DEADZONE_PX: f32 = 20.0;
 

@@ -44,28 +44,7 @@ pub const PLACEHOLDER_KEY: u64 = u64::MAX - 4;
 
 const MAX_RECYCLED_WIDGET_TREES: usize = 256;
 
-/// Computes a `u64` geometry cache key incorporating viewport width, optional viewport height,
-/// font scale, [`CardWidthMode`], max card width, and caller-provided state hash.
-pub fn compute_stream_geometry_key(
-    viewport_width: f32,
-    viewport_height: f32,
-    font_scale: f32,
-    width_mode: CardWidthMode,
-    max_card_width: f32,
-    state_hash: u64,
-    include_viewport_height: bool,
-) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (viewport_width.max(1.0).round() as u32).hash(&mut hasher);
-    if include_viewport_height {
-        (viewport_height.max(1.0).round() as u32).hash(&mut hasher);
-    }
-    ((font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32).hash(&mut hasher);
-    width_mode.hash(&mut hasher);
-    (max_card_width.max(0.0).round() as u32).hash(&mut hasher);
-    state_hash.hash(&mut hasher);
-    hasher.finish()
-}
+pub use scry_core::compute_stream_geometry_key;
 
 /// Exact laid-out card widths, heights, Y offsets, and total scrollable height populated during
 /// [`KeyedVirtualColumn::layout`] and invalidated automatically when `geometry_key` changes.
