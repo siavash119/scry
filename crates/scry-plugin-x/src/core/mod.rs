@@ -6,6 +6,7 @@ mod keybinds;
 mod media_tasks;
 pub mod nested_replies;
 mod settings_spec;
+pub mod view_models;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
