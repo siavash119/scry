@@ -8450,23 +8450,24 @@ mod tests {
             bus.into_iter().collect()
         };
 
+        let [dr, dg, db, _] = DARK_PALETTE.bg_surface.into_rgba8();
         let blurred_dark = crate::media_grid::blur_rgba_box(
             &scry_runtime::DecodedRgbaBuffer {
                 width: 4,
                 height: 4,
                 rgba: std::sync::Arc::from(vec![0u8; 4 * 4 * 4]),
             },
-            DARK_PALETTE.bg_surface.into_rgba8(),
+            [dr, dg, db],
         );
+        let [lr, lg, lb, _] = crate::theme::LIGHT_PALETTE.bg_surface.into_rgba8();
         let blurred_light = crate::media_grid::blur_rgba_box(
             &scry_runtime::DecodedRgbaBuffer {
                 width: 4,
                 height: 4,
                 rgba: std::sync::Arc::from(vec![0u8; 4 * 4 * 4]),
             },
-            crate::theme::LIGHT_PALETTE.bg_surface.into_rgba8(),
+            [lr, lg, lb],
         );
-        let [lr, lg, lb, _] = crate::theme::LIGHT_PALETTE.bg_surface.into_rgba8();
         assert_eq!(
             &blurred_light[0..4],
             &[lr / 2, lg / 2, lb / 2, 255],

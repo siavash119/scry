@@ -96,6 +96,7 @@ pub use ipc::{
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
+    SENSITIVE_BLUR_DIM, blur_rgba_box, blur_rgba_box_grid,
     MediaCacheEpoch, MediaResidencyStats, MediaStore, RgbaTile, STREAMING_GIF_RING_FRAMES,
     SharedPrivateBytes, TiledRgbaImage, cap_rgba_buffer, load_capped_rgba_from_bytes,
     slice_rgba_into_sync_tiles, snapshot_shared_private_bytes, try_load_capped_rgba_from_path,

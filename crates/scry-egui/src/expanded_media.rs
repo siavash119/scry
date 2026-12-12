@@ -372,59 +372,7 @@ pub(crate) fn show_expanded_media(
     out
 }
 
-const BLUR_COLS: u32 = 8;
-const BLUR_ROWS: u32 = 6;
-
-/// Samples `buf` into an `8×6` RGBA coarse box-blurred grid blended 50/50 against `bg_surface_rgb`.
-pub fn blur_rgba_box(
-    buf: &scry_runtime::DecodedRgbaBuffer,
-    bg_surface_rgb: [u8; 3],
-) -> Vec<u8> {
-    let sw = buf.width.max(1);
-    let sh = buf.height.max(1);
-    let src = buf.rgba.as_ref();
-    let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
-    if src.len() < expected {
-        return Vec::new();
-    }
-    let [sr, sg, sb] = bg_surface_rgb;
-    let out_len = (BLUR_COLS as usize)
-        .saturating_mul(BLUR_ROWS as usize)
-        .saturating_mul(4);
-    let mut out = vec![0u8; out_len];
-    for ry in 0..BLUR_ROWS {
-        let sy = (ry
-            .saturating_mul(2)
-            .saturating_add(1)
-            .saturating_mul(sh)
-            / BLUR_ROWS.saturating_mul(2))
-        .min(sh.saturating_sub(1));
-        for cx in 0..BLUR_COLS {
-            let sx = (cx
-                .saturating_mul(2)
-                .saturating_add(1)
-                .saturating_mul(sw)
-                / BLUR_COLS.saturating_mul(2))
-            .min(sw.saturating_sub(1));
-            let idx = (sy as usize)
-                .saturating_mul(sw as usize)
-                .saturating_add(sx as usize)
-                .saturating_mul(4);
-            let dst =
-                (ry.saturating_mul(BLUR_COLS).saturating_add(cx) as usize).saturating_mul(4);
-            if let (Some(px), Some(dst_px)) = (
-                src.get(idx..idx.saturating_add(4)),
-                out.get_mut(dst..dst.saturating_add(4)),
-            ) {
-                dst_px[0] = (px[0] / 2).saturating_add(sr / 2);
-                dst_px[1] = (px[1] / 2).saturating_add(sg / 2);
-                dst_px[2] = (px[2] / 2).saturating_add(sb / 2);
-                dst_px[3] = 255;
-            }
-        }
-    }
-    out
-}
+pub use scry_runtime::blur_rgba_box;
 
 /// Paints a sensitive-blurred media cell with non-blocking preview lookup during live frames
 /// and synchronous fallback inside offscreen screenshot / ephemeral capture scopes.
@@ -454,16 +402,15 @@ pub(crate) fn paint_sensitive_blurred_cell(
             None
         };
         if let Some(buf) = preview_buf {
+            let dim = scry_runtime::SENSITIVE_BLUR_DIM;
             let grid_rgba = blur_rgba_box(&buf, [r, g, b]);
-            let expected_grid = (BLUR_COLS as usize)
-                .saturating_mul(BLUR_ROWS as usize)
-                .saturating_mul(4);
+            let expected_grid = (dim as usize).saturating_mul(dim as usize).saturating_mul(4);
             if grid_rgba.len() == expected_grid {
-                let cell_w = tile_rect.width() / (BLUR_COLS as f32);
-                let cell_h = tile_rect.height() / (BLUR_ROWS as f32);
-                for ry in 0..BLUR_ROWS {
-                    for cx in 0..BLUR_COLS {
-                        let dst = (ry.saturating_mul(BLUR_COLS).saturating_add(cx) as usize)
+                let cell_w = tile_rect.width() / (dim as f32);
+                let cell_h = tile_rect.height() / (dim as f32);
+                for ry in 0..dim {
+                    for cx in 0..dim {
+                        let dst = (ry.saturating_mul(dim).saturating_add(cx) as usize)
                             .saturating_mul(4);
                         if let Some(px) = grid_rgba.get(dst..dst.saturating_add(3)) {
                             let c = Color32::from_rgb(px[0], px[1], px[2]);
@@ -614,7 +561,8 @@ mod tests {
             .expect("write green png");
         let thumb_key = MediaKey::from(thumb_path.as_path());
         let bg_g = crate::DARK_PALETTE.bg_surface.to_srgba_unmultiplied()[1];
-        let expected_cells = (BLUR_COLS * BLUR_ROWS) as usize;
+        let expected_cells =
+            (scry_runtime::SENSITIVE_BLUR_DIM * scry_runtime::SENSITIVE_BLUR_DIM) as usize;
 
         // 1. Live cold frame: must NOT synchronously decode; instead enqueues onto MediaStore
         // worker and paints 0 green blur cells on the cold frame.
