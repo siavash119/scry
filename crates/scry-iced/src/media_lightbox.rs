@@ -8,7 +8,10 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, ContentFit, Element, Length, Padding, Shadow, Vector, Widget};
 use scry_core::CardMediaTileKind;
-use scry_runtime::{MediaLightboxAction, MediaLightboxItem, MediaLightboxState};
+use scry_runtime::{
+    LightboxRect, LightboxStatus, LightboxStatusTone, MediaLightboxAction, MediaLightboxItem,
+    MediaLightboxState, fit_contained_rect,
+};
 
 use crate::media::{MediaCache, handle_pixel_dimensions};
 use crate::shell::ShellMessage;
@@ -88,10 +91,8 @@ pub fn view_media_lightbox_with_modifiers<'a>(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    if let Some(status_msg) = state.status_message.as_deref()
-        && !status_msg.trim().is_empty()
-    {
-        layout_col = layout_col.push(opaque(build_status_bar(status_msg, &p)).boxed());
+    if let Some(status) = state.status.as_ref().filter(|s| !s.text.trim().is_empty()) {
+        layout_col = layout_col.push(opaque(build_status_bar(status, &p)).boxed());
     }
 
     let foreground = container(layout_col)
@@ -114,21 +115,12 @@ fn build_top_bar<'a>(
     let current = state.current_item();
 
     let mut left = row![].spacing(10).align_y(Alignment::Center);
-    if !state.is_empty() {
-        let counter = format!(
-            "{} / {}",
-            state.index.saturating_add(1).min(state.len()),
-            state.len()
-        );
+    if let Some(counter) = state.counter_label() {
         left = left.push(toolbar_pill(counter, &p));
     }
 
     if let Some(item) = current {
-        let display_title = if !item.title.trim().is_empty() {
-            item.title.as_str()
-        } else {
-            item.suggested_filename.as_str()
-        };
+        let display_title = item.display_title();
 
         let mut meta_col = column![].spacing(2).width(Length::Fill);
         if !display_title.is_empty() {
@@ -344,13 +336,7 @@ fn build_video_viewport<'a>(
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
-    let display_name = if !item.title.trim().is_empty() {
-        item.title.as_str()
-    } else if !item.suggested_filename.trim().is_empty() {
-        item.suggested_filename.as_str()
-    } else {
-        "Video"
-    };
+    let display_name = item.video_display_title();
 
     let mut card_col = column![
         text(display_name)
@@ -431,14 +417,16 @@ fn build_centered_card<'a>(
         .boxed()
 }
 
-fn build_status_bar<'a>(status_msg: &'a str, palette: &AppPalette) -> Element<'a, ShellMessage> {
+fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Element<'a, ShellMessage> {
     let p = *palette;
-    let lower = status_msg.to_ascii_lowercase();
-    let is_err = lower.contains("failed") || lower.contains("error") || lower.contains("unable");
-    let fg = if is_err { p.danger } else { p.accent_green };
+    let fg = match status.tone {
+        LightboxStatusTone::Error => p.danger,
+        LightboxStatusTone::Info => p.accent,
+        LightboxStatusTone::Success => p.accent_green,
+    };
 
     container(
-        text(status_msg)
+        text(status.text.as_str())
             .size(12)
             .wrapping(Wrapping::WordOrGlyph)
             .color(fg),
@@ -529,20 +517,22 @@ fn fit_contained_image_bounds(
     viewport_bounds: iced::Rectangle,
     natural_dims: (u32, u32),
 ) -> iced::Rectangle {
-    let avail_w = (viewport_bounds.width - 2.0 * FIT_VIEWPORT_PAD_X).max(1.0);
-    let avail_h = (viewport_bounds.height - 2.0 * FIT_VIEWPORT_PAD_Y).max(1.0);
-    let nat_w = natural_dims.0.max(1) as f32;
-    let nat_h = natural_dims.1.max(1) as f32;
-    let scale = (avail_w / nat_w).min(avail_h / nat_h);
-    let draw_w = nat_w * scale;
-    let draw_h = nat_h * scale;
-    let x = viewport_bounds.x + FIT_VIEWPORT_PAD_X + (avail_w - draw_w) * 0.5;
-    let y = viewport_bounds.y + FIT_VIEWPORT_PAD_Y + (avail_h - draw_h) * 0.5;
+    let fitted = fit_contained_rect(
+        LightboxRect::new(
+            viewport_bounds.x,
+            viewport_bounds.y,
+            viewport_bounds.width,
+            viewport_bounds.height,
+        ),
+        FIT_VIEWPORT_PAD_X,
+        FIT_VIEWPORT_PAD_Y,
+        natural_dims,
+    );
     iced::Rectangle {
-        x,
-        y,
-        width: draw_w,
-        height: draw_h,
+        x: fitted.x,
+        y: fitted.y,
+        width: fitted.width,
+        height: fitted.height,
     }
 }
 
@@ -759,7 +749,7 @@ mod tests {
                 index: 0,
                 zoom,
                 is_private: false,
-                status_message: Some("Saved to /tmp/sample.png".to_string()),
+                status: Some(LightboxStatus::success("Saved to /tmp/sample.png")),
                 ..Default::default()
             };
             let _ =
@@ -784,7 +774,7 @@ mod tests {
             index: 0,
             zoom: MediaLightboxZoom::Fit,
             is_private: false,
-            status_message: None,
+            status: None,
             ..Default::default()
         };
         let _ =

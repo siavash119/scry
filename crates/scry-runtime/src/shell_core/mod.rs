@@ -61,8 +61,9 @@ pub use keybind_help::{
 };
 pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
 pub use media_lightbox::{
-    LightboxOriginalFetcher, MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest,
-    MediaLightboxState, MediaLightboxZoom,
+    LightboxOriginalFetcher, LightboxRect, LightboxStatus, LightboxStatusTone,
+    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
+    MediaLightboxZoom, fit_contained_rect,
 };
 pub use saved_media::{MediaBytesFetcher, SavedMediaExportRequest};
 

@@ -152,7 +152,7 @@ where
     }
 
     /// Applies an off-thread `SavedMedia` export result to both the uniform 3-second tab status
-    /// toast and (when initiated from `MediaLightbox`) `MediaLightboxState::status_message`.
+    /// toast and (when initiated from `MediaLightbox`) `MediaLightboxState::status`.
     pub(super) fn handle_saved_media_export_finished(
         &mut self,
         tab_id: Option<TabId>,
@@ -168,7 +168,11 @@ where
             && lightbox_save_gen == self.media_lightbox.save_gen
             && self.media_lightbox.is_open
         {
-            self.media_lightbox.status_message = Some(msg.clone());
+            self.media_lightbox.status = Some(if is_ok {
+                crate::shell_core::LightboxStatus::success(msg.clone())
+            } else {
+                crate::shell_core::LightboxStatus::error(msg.clone())
+            });
         }
         if let Some(tid) = tab_id {
             let toast_msg = if is_ok {
@@ -230,7 +234,7 @@ where
 
         let lightbox_save_gen = if from_lightbox {
             self.media_lightbox.save_gen = self.media_lightbox.save_gen.wrapping_add(1);
-            self.media_lightbox.status_message = Some("Saving…".to_string());
+            self.media_lightbox.status = Some(crate::shell_core::LightboxStatus::info("Saving…"));
             self.media_lightbox.save_gen
         } else {
             0
