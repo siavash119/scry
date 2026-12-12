@@ -83,12 +83,17 @@ async fn persist_thumb_async(
     bytes: Vec<u8>,
     pinned: bool,
 ) -> Option<std::path::PathBuf> {
-    tokio::task::spawn_blocking(move || {
-        store.write_thumb_bytes(owner_sid, &media_id, ext, &bytes, pinned, now_unix_secs())
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
+    store
+        .write_thumb_bytes_async(
+            owner_sid,
+            media_id,
+            ext.to_string(),
+            bytes,
+            pinned,
+            now_unix_secs(),
+        )
+        .await
+        .ok()
 }
 
 async fn persist_orig_async(
@@ -99,12 +104,10 @@ async fn persist_orig_async(
     bytes: Vec<u8>,
     pinned: bool,
 ) -> Option<std::path::PathBuf> {
-    tokio::task::spawn_blocking(move || {
-        store.write_orig_bytes(owner_sid, &media_id, &suffix, &bytes, pinned, now_unix_secs())
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
+    store
+        .write_orig_bytes_async(owner_sid, media_id, suffix, bytes, pinned, now_unix_secs())
+        .await
+        .ok()
 }
 
 impl XCore {

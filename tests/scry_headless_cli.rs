@@ -416,3 +416,68 @@ fn test_scry_binary_top_level_and_plugin_prefixed_download_subcommand_routing() 
     );
     assert!(alt_dir.join("4chan/g/2024-03/100/1710000100555.png").is_file());
 }
+
+#[test]
+fn test_scry_mcp_binary_stdout_is_strictly_json_rpc() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let sandbox = TestSandbox::new("scry_mcp_pure_stdout");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scry"));
+    sandbox
+        .isolate_command(&mut cmd)
+        .env("RUST_LOG", "info")
+        .args(["--no-ipc", "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().expect("spawn scry mcp");
+    {
+        let mut stdin = child.stdin.take().expect("mcp stdin");
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"1.0"}}}}}}"#
+        )
+        .expect("write initialize");
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#
+        )
+        .expect("write tools/list");
+    }
+
+    let out = child.wait_with_output().expect("wait scry mcp");
+    assert!(
+        out.status.success(),
+        "scry mcp exited with {:?}:\nstderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected exactly 2 JSON-RPC responses on stdout, got:\n{stdout}"
+    );
+    for line in &lines {
+        let parsed: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| {
+            panic!("non-JSON line leaked onto `scry mcp` stdout ({e}): {line:?}")
+        });
+        assert_eq!(parsed["jsonrpc"], "2.0");
+    }
+    let init: serde_json::Value = serde_json::from_str(lines[0]).expect("init json");
+    assert_eq!(init["result"]["serverInfo"]["name"], "scry-mcp");
+    let tools: serde_json::Value = serde_json::from_str(lines[1]).expect("tools json");
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .is_some_and(|arr| arr.len() >= 7),
+        "expected >=7 MCP tools, got: {tools}"
+    );
+}

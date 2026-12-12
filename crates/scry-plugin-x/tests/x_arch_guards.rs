@@ -765,3 +765,14 @@ fn shared_keybind_single_rebind_propagates_across_x_and_peer_plugins_and_open_x_
         "Ctrl+Enter AnyOpenPanel SharedKeybind must reach XComposer submit validation over non-X tab"
     );
 }
+
+#[test]
+fn x_async_media_tasks_never_call_sync_store_writes_directly() {
+    let media_tasks_src = include_str!("../src/core/media_tasks.rs");
+    for banned in [".write_thumb_bytes(", ".write_orig_bytes("] {
+        assert!(
+            !media_tasks_src.contains(banned),
+            "crates/scry-plugin-x/src/core/media_tasks.rs must use `write_*_bytes_async` (spawn_blocking) instead of sync `{banned}`"
+        );
+    }
+}
