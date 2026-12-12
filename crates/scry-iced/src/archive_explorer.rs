@@ -8,7 +8,7 @@ use iced::{Alignment, Border, Element, Length, Padding, Widget};
 use scry_core::MediaKey;
 use scry_runtime::{
     AgentArchiveEntry, AgentSearchHit, ArchiveExplorerAction, ArchiveExplorerState,
-    ArchiveExportFormat, ArchiveSortOrder, PendingArchiveDelete, archive_entry_display_title,
+    ArchiveExportFormat, ArchiveSortOrder, archive_entry_display_title,
 };
 
 use crate::media::{CardMedia, MediaCache};
@@ -61,8 +61,8 @@ pub fn view_archive_explorer<'a>(
         page = page.push(build_status_banner(status, &palette));
     }
 
-    if let Some(pending) = state.pending_delete.as_ref() {
-        page = page.push(build_delete_confirmation_banner(pending, &palette));
+    if let Some(prompt) = state.delete_confirmation_prompt() {
+        page = page.push(build_delete_confirmation_banner(prompt, &palette));
     }
 
     let body = if state.is_body_search_active() {
@@ -123,9 +123,9 @@ pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
         page_children.push(build_status_banner(status, &palette).map(on_action).boxed());
     }
 
-    if let Some(pending) = state.pending_delete.as_ref() {
+    if let Some(prompt) = state.delete_confirmation_prompt() {
         page_children.push(
-            build_delete_confirmation_banner(pending, &palette)
+            build_delete_confirmation_banner(prompt, &palette)
                 .map(on_action)
                 .boxed(),
         );
@@ -227,11 +227,7 @@ fn build_header_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
-    let count_pill = if state.is_body_search_active() {
-        format!("{} matches", state.body_hits.len())
-    } else {
-        format!("{} archived", state.entries.len())
-    };
+    let count_pill = state.count_pill_label();
     let mut toolbar = Toolbar::new(palette)
         .title("Archives")
         .push_pill(count_pill)
@@ -339,9 +335,8 @@ fn build_facet_filter_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
 ) -> Option<Element<'a, ArchiveExplorerAction>> {
-    let show_sites = state.available_sites.len() > 1 || state.site_filter.is_some();
-    let show_containers =
-        state.available_containers.len() > 1 || state.container_filter.is_some();
+    let show_sites = state.show_site_facets();
+    let show_containers = state.show_container_facets();
     if !show_sites && !show_containers {
         return None;
     }
@@ -381,18 +376,8 @@ fn build_facet_filter_bar<'a>(
     }
 
     if show_containers {
-        let label = if state.plugin_filter.as_deref() == Some("chan")
-            || state
-                .site_filter
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("4chan"))
-        {
-            "Board:"
-        } else {
-            "Board / Container:"
-        };
         children.push(
-            text(label)
+            text(state.container_facet_label())
                 .size(11.5)
                 .wrapping(Wrapping::None)
                 .color(p.text_muted)
@@ -409,11 +394,7 @@ fn build_facet_filter_bar<'a>(
                 .container_filter
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case(container_code));
-            let display = if !container_code.contains('/') && !container_code.starts_with('@') {
-                format!("/{container_code}/")
-            } else {
-                container_code.clone()
-            };
+            let display = state.format_container_pill_label(container_code);
             children.push(toolbar_toggle_button(
                 display,
                 active,
@@ -455,11 +436,7 @@ fn build_search_bar<'a>(
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
-    let placeholder = if state.search_bodies {
-        "Search archived post and article bodies..."
-    } else {
-        "Search archived threads..."
-    };
+    let placeholder = state.search_placeholder();
     let input = text_input(placeholder, &state.query)
         .id(archive_search_input_id())
         .on_input(ArchiveExplorerAction::SetQuery)
@@ -503,19 +480,10 @@ fn build_status_banner<'a>(
 }
 
 fn build_delete_confirmation_banner<'a>(
-    pending: &'a PendingArchiveDelete,
+    prompt: String,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
-    let label_title = if pending.title.trim().is_empty() {
-        pending.thread_id.as_str()
-    } else {
-        pending.title.as_str()
-    };
-    let prompt = format!(
-        "Delete archived thread \"{label_title}\" ({}/{})?",
-        pending.site, pending.container
-    );
 
     let banner = container(
         row![
@@ -795,12 +763,7 @@ fn build_entry_card<'a>(
 }
 
 fn hit_display_title(hit: &AgentSearchHit) -> &str {
-    let trimmed = hit.title.trim();
-    if !trimmed.is_empty() {
-        trimmed
-    } else {
-        hit.url.trim()
-    }
+    ArchiveExplorerState::body_hit_display_title(hit)
 }
 
 fn build_body_hits_empty_state<'a>(
@@ -861,7 +824,7 @@ fn build_body_hit_card<'a>(
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
-    let source_pill = format!("{} · {}", hit.plugin_id, hit.source);
+    let source_pill = ArchiveExplorerState::body_hit_source_pill(hit);
     let title_str = hit_display_title(hit);
 
     let mut badge_row = row![toolbar_pill(source_pill, &p)]
@@ -994,7 +957,7 @@ mod tests {
                     can_rescan: false,
                 },
             ],
-            pending_delete: Some(PendingArchiveDelete {
+            pending_delete: Some(scry_runtime::PendingArchiveDelete {
                 plugin_id: "chan".to_string(),
                 site: "4chan".to_string(),
                 container: "g".to_string(),

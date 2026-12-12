@@ -62,11 +62,7 @@ pub fn show_archive_explorer_with_stream(
 
             // Search input row.
             let mut query_buf = state.query.clone();
-            let hint_text = if state.search_bodies {
-                "Search archived post and article bodies..."
-            } else {
-                "Search archives by title, author, site, board/container, or ID…"
-            };
+            let hint_text = state.search_placeholder();
             let search_resp = ui.add(
                 TextEdit::singleline(&mut query_buf)
                     .id(Id::unique("scry_archive_explorer_search"))
@@ -97,12 +93,7 @@ pub fn show_archive_explorer_with_stream(
             }
 
             // Two-step delete confirmation banner.
-            if let Some(pending) = &state.pending_delete {
-                let label_title = if pending.title.trim().is_empty() {
-                    pending.thread_id.as_str()
-                } else {
-                    pending.title.as_str()
-                };
+            if let Some(prompt) = state.delete_confirmation_prompt() {
                 Frame::NONE
                     .fill(p.bg_card)
                     .stroke(Stroke::new(1.5, p.danger))
@@ -112,13 +103,10 @@ pub fn show_archive_explorer_with_stream(
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "Delete archived thread \"{label_title}\" ({}/{})?",
-                                    pending.site, pending.container,
-                                ))
-                                .size(12.5)
-                                .strong()
-                                .color(p.text_primary),
+                                RichText::new(prompt)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(p.text_primary),
                             );
                             if danger_button(ui, "Confirm Delete", &p).clicked() && action.is_none()
                             {
@@ -259,11 +247,7 @@ fn ui_header_bar(
                 .color(p.text_primary),
         );
 
-        let count_pill = if state.is_body_search_active() {
-            format!("{} matches", state.body_hits.len())
-        } else {
-            format!("{} archived", state.entries.len())
-        };
+        let count_pill = state.count_pill_label();
         ui_pill(ui, &count_pill, p.bg_input, p.border_color, p.text_secondary);
 
         ui.add_space(4.0);
@@ -366,9 +350,8 @@ fn ui_facet_filter_bar(
     p: &AppPalette,
     action: &mut Option<ArchiveExplorerAction>,
 ) {
-    let show_sites = state.available_sites.len() > 1 || state.site_filter.is_some();
-    let show_containers =
-        state.available_containers.len() > 1 || state.container_filter.is_some();
+    let show_sites = state.show_site_facets();
+    let show_containers = state.show_container_facets();
     if !show_sites && !show_containers {
         return;
     }
@@ -397,17 +380,11 @@ fn ui_facet_filter_bar(
         }
 
         if show_containers {
-            let label = if state.plugin_filter.as_deref() == Some("chan")
-                || state
-                    .site_filter
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("4chan"))
-            {
-                "Board:"
-            } else {
-                "Board / Container:"
-            };
-            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
+            ui.label(
+                RichText::new(state.container_facet_label())
+                    .size(11.5)
+                    .color(p.text_muted),
+            );
             let all_containers = state.container_filter.is_none();
             if toggle_pill_button(ui, "All", all_containers, p).clicked() && action.is_none() {
                 *action = Some(ArchiveExplorerAction::SetContainerFilter(None));
@@ -417,11 +394,7 @@ fn ui_facet_filter_bar(
                     .container_filter
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(container));
-                let display = if !container.contains('/') && !container.starts_with('@') {
-                    format!("/{container}/")
-                } else {
-                    container.clone()
-                };
+                let display = state.format_container_pill_label(container);
                 if toggle_pill_button(ui, &display, active, p).clicked() && action.is_none() {
                     *action = Some(ArchiveExplorerAction::SetContainerFilter(Some(
                         container.clone(),
@@ -599,7 +572,7 @@ fn ui_body_hit_card(
 
             // Top badge row: plugin/source pill + optional Full Media badge.
             ui.horizontal_wrapped(|ui| {
-                let source_label = format!("{} · {}", hit.plugin_id, hit.source);
+                let source_label = ArchiveExplorerState::body_hit_source_pill(hit);
                 ui_pill(ui, &source_label, p.bg_input, p.border_subtle, p.text_secondary);
 
                 if hit.is_full_media_archived {
@@ -608,11 +581,7 @@ fn ui_body_hit_card(
             });
 
             // Hit title.
-            let title_text = if hit.title.trim().is_empty() {
-                hit.url.trim()
-            } else {
-                hit.title.trim()
-            };
+            let title_text = ArchiveExplorerState::body_hit_display_title(hit);
             ui.label(
                 RichText::new(title_text)
                     .size(14.5)

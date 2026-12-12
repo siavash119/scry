@@ -1354,149 +1354,60 @@ where
         if !is_input_focused && !has_modal {
             let mods = input.modifiers();
             if active_is_archive {
-                match (&input.key, mods.ctrl, mods.alt, mods.shift, mods.command()) {
-                    (DomainKey::Character(c), false, false, false, false)
-                        if c == "[" || c == "]" =>
-                    {
-                        let mut options: Vec<Option<String>> = vec![None];
-                        for p in &self.archive_explorer.available_plugins {
-                            options.push(Some(p.id.clone()));
-                        }
-                        if options.len() > 1 {
-                            let cur = options
-                                .iter()
-                                .position(|opt| opt == &self.archive_explorer.plugin_filter)
-                                .unwrap_or(0);
-                            let next = if c == "]" {
-                                (cur + 1) % options.len()
-                            } else {
-                                (cur + options.len() - 1) % options.len()
-                            };
-                            fx.merge(self.handle_archive_explorer_action(
-                                eff_wid,
-                                crate::ArchiveExplorerAction::SetPluginFilter(options[next].clone()),
-                            ));
-                            self.count_prefix.clear();
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                    }
-                    (DomainKey::Character(c), false, false, false, false) if c == "v" => {
-                        fx.merge(self.handle_archive_explorer_action(
-                            eff_wid,
-                            crate::ArchiveExplorerAction::ToggleSearchBodies,
-                        ));
-                        self.count_prefix.clear();
-                        fx.key_consumed = true;
-                        return fx;
-                    }
-                    (DomainKey::Character(c), false, false, false, false) if c == "s" => {
-                        fx.merge(self.handle_archive_explorer_action(
-                            eff_wid,
-                            crate::ArchiveExplorerAction::CycleSortOrder,
-                        ));
-                        self.count_prefix.clear();
-                        fx.key_consumed = true;
-                        return fx;
-                    }
-                    (DomainKey::Character(c), false, false, true, false)
-                        if c == "{" || c == "}" =>
-                    {
-                        let mut options: Vec<Option<String>> = vec![None];
-                        for site in &self.archive_explorer.available_sites {
-                            options.push(Some(site.clone()));
-                        }
-                        if options.len() > 1 {
-                            let cur = options
-                                .iter()
-                                .position(|opt| match (opt, &self.archive_explorer.site_filter) {
-                                    (None, None) => true,
-                                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                                    _ => false,
-                                })
-                                .unwrap_or(0);
-                            let next = if c == "}" {
-                                (cur + 1) % options.len()
-                            } else {
-                                (cur + options.len() - 1) % options.len()
-                            };
-                            fx.merge(self.handle_archive_explorer_action(
-                                eff_wid,
-                                crate::ArchiveExplorerAction::SetSiteFilter(options[next].clone()),
-                            ));
-                            self.count_prefix.clear();
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                    }
-                    (DomainKey::Character(c), false, true, false, false)
-                        if c == "[" || c == "]" =>
-                    {
-                        let mut options: Vec<Option<String>> = vec![None];
-                        for container in &self.archive_explorer.available_containers {
-                            options.push(Some(container.clone()));
-                        }
-                        if options.len() > 1 {
-                            let cur = options
-                                .iter()
-                                .position(|opt| {
-                                    match (opt, &self.archive_explorer.container_filter) {
-                                        (None, None) => true,
-                                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                                        _ => false,
-                                    }
-                                })
-                                .unwrap_or(0);
-                            let next = if c == "]" {
-                                (cur + 1) % options.len()
-                            } else {
-                                (cur + options.len() - 1) % options.len()
-                            };
-                            fx.merge(self.handle_archive_explorer_action(
-                                eff_wid,
-                                crate::ArchiveExplorerAction::SetContainerFilter(
-                                    options[next].clone(),
-                                ),
-                            ));
-                            self.count_prefix.clear();
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                    }
-                    (DomainKey::Character(c), false, true, false, false)
-                        if c.eq_ignore_ascii_case("r") =>
-                    {
-                        let targets: Vec<String> = if let Some(pid) =
-                            self.archive_explorer.plugin_filter.as_deref()
+                let archive_act: Option<Vec<crate::ArchiveExplorerAction>> =
+                    match (&input.key, mods.ctrl, mods.alt, mods.shift, mods.command()) {
+                        (DomainKey::Character(c), false, false, false, false)
+                            if c == "[" || c == "]" =>
                         {
                             self.archive_explorer
-                                .available_plugins
-                                .iter()
-                                .filter(|p| p.id == pid && p.can_rescan)
-                                .map(|p| p.id.clone())
-                                .collect()
-                        } else {
-                            self.archive_explorer
-                                .available_plugins
-                                .iter()
-                                .filter(|p| p.can_rescan)
-                                .map(|p| p.id.clone())
-                                .collect()
-                        };
-                        for pid in targets {
-                            fx.merge(self.handle_archive_explorer_action(
-                                eff_wid,
-                                crate::ArchiveExplorerAction::RescanPlugin {
-                                    plugin_id: pid,
-                                    clean_rebuild: false,
-                                },
-                            ));
+                                .cycle_plugin_filter(c == "]")
+                                .map(|next| vec![crate::ArchiveExplorerAction::SetPluginFilter(next)])
                         }
-                        self.count_prefix.clear();
-                        fx.key_consumed = true;
-                        return fx;
+                        (DomainKey::Character(c), false, false, false, false) if c == "v" => {
+                            Some(vec![crate::ArchiveExplorerAction::ToggleSearchBodies])
+                        }
+                        (DomainKey::Character(c), false, false, false, false) if c == "s" => {
+                            Some(vec![crate::ArchiveExplorerAction::CycleSortOrder])
+                        }
+                        (DomainKey::Character(c), false, false, true, false)
+                            if c == "{" || c == "}" =>
+                        {
+                            self.archive_explorer
+                                .cycle_site_filter(c == "}")
+                                .map(|next| vec![crate::ArchiveExplorerAction::SetSiteFilter(next)])
+                        }
+                        (DomainKey::Character(c), false, true, false, false)
+                            if c == "[" || c == "]" =>
+                        {
+                            self.archive_explorer
+                                .cycle_container_filter(c == "]")
+                                .map(|next| {
+                                    vec![crate::ArchiveExplorerAction::SetContainerFilter(next)]
+                                })
+                        }
+                        (DomainKey::Character(c), false, true, false, false)
+                            if c.eq_ignore_ascii_case("r") =>
+                        {
+                            Some(
+                                self.archive_explorer
+                                    .rescan_target_plugins()
+                                    .into_iter()
+                                    .map(|pid| crate::ArchiveExplorerAction::RescanPlugin {
+                                        plugin_id: pid,
+                                        clean_rebuild: false,
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        _ => None,
+                    };
+                if let Some(actions) = archive_act {
+                    for act in actions {
+                        fx.merge(self.handle_archive_explorer_action(eff_wid, act));
                     }
-                    _ => {}
+                    self.count_prefix.clear();
+                    fx.key_consumed = true;
+                    return fx;
                 }
             } else if let Some(wid) = eff_wid
                 && let Some((container_id, current_mode)) = self

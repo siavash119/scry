@@ -1438,20 +1438,9 @@ impl BrowserShell {
         for op in fx.archive_scroll_ops {
             tasks.push(self.execute_archive_scroll_op(op));
         }
-        if !self.core.archive_explorer().loaded_once && !self.core.archive_explorer().is_loading {
-            let has_active_archive = self.core.workspace().window_ids().iter().any(|wid| {
-                self.core
-                    .workspace()
-                    .window(*wid)
-                    .and_then(|w| w.active_tab())
-                    .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_archive()))
-            });
-            if has_active_archive {
-                tasks.push(self.dispatch_core(ShellAction::ArchiveExplorer {
-                    window_id: None,
-                    action: ArchiveExplorerAction::Refresh,
-                }));
-            }
+        let archive_load_fx = self.core.ensure_archive_explorer_loaded();
+        if !archive_load_fx.shell_tasks.is_empty() {
+            tasks.push(self.apply_host_effects(archive_load_fx));
         }
 
         // 7. Focus requests
