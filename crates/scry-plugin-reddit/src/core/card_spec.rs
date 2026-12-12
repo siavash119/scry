@@ -21,6 +21,8 @@ pub enum RedditLinkTarget {
     ExternalUrl(String),
     ExternalVideo(String),
     ToggleCollapse(String),
+    /// Toggle inline nested replies beneath a comment path (`[root_id, ...nested_ids]`) in Flat mode.
+    ToggleFlatReplies(Vec<String>),
     LoadMore {
         stub_id: String,
         parent_id: String,

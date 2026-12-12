@@ -85,14 +85,14 @@ When an upstream server returns an authentication or anti-bot challenge (`HTTP 4
 All outbound HTTP requests pass through a shared, async `EndpointRateLimiter` to protect upstream endpoints, prevent request storms across multi-tab containers, and prioritize interactive user actions.
 
 ### Priority Lanes
-- **`Interactive`:** User-triggered navigation, manual Refresh (`r`), posting, media lightbox/expansion. Always dequeued strictly before `Background`.
+- **`Interactive`:** User-triggered navigation, manual Refresh (`r`), posting, media lightbox/expansion, and leading visible-window thumbnail hydration (e.g. X's first `12` attachments in stream order). Always dequeued strictly before `Background`.
 - **`Background`:** Auto-refresh timers, rolling cache prefetch, thumbnail preloads, background archive catchup.
 - **Starvation / Reserve Guard:** `background_floor = 5` — background requests yield when fewer than 5 interactive tokens/slots remain available in a bucket.
 
 ### Bucket Resolution & Concurrency
 - Bucket keys use colon-delimited hierarchical prefixes (e.g., `"4chan:api"`, `"4chan:media"`, `"x:graphql:HomeTimeline"`, `"reddit:html"`, `"rss:feed"`).
 - Lookup matches the longest configured colon-prefix bucket, falling back to a default per-host bucket.
-- Media concurrency: `default_media_max_concurrent = 6` (`32` when rate-limiting is explicitly bypassed for local/sandbox mock servers).
+- Media concurrency: `default_media_max_concurrent = 6` (`32` when rate-limiting is explicitly bypassed for local/sandbox mock servers), with per-origin overrides (`media_concurrency_overrides`, e.g. X `"twimg": 16` for HTTP/2 CDN multiplexing).
 
 ### Backoff & `Retry-After`
 On `HTTP 429` or `HTTP 503`:

@@ -1429,3 +1429,276 @@ async fn logged_out_and_private_protected_user_profile_surfaces_missing_session_
         "Guest UserUnavailable Protected must surface MissingSession"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_x_timeline_media_prioritizes_visible_posts_and_uses_high_cdn_concurrency() {
+    use std::time::{Duration, Instant};
+
+    let sandbox = TestSandbox::new("repro_x_timeline_media_hydration_latency");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+
+    // Seed authenticated .x.com cookies so HomeTimeline fetches normally.
+    let x_data_dir = profile.plugin_context(X_PLUGIN_ID).plugin_data_dir;
+    std::fs::create_dir_all(&x_data_dir).expect("mkdir");
+    let cstore = scry_plugin_x::XCookieStore::load_from_path(x_data_dir.join("cookies.json"));
+    cstore.import_from_raw_str("Cookie: auth_token=tok; ct0=csrf; twid=u%3D1", false);
+    cstore.save().expect("save cookies");
+
+    // Tiny valid 1x1 PNG (67 bytes)
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let start = Instant::now();
+    let media_arrivals: Arc<Mutex<Vec<(u128, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let arrivals_cl = Arc::clone(&media_arrivals);
+    let html = signing_html();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let base = format!("http://{addr}");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = html.clone();
+            let tiny_png = tiny_png.clone();
+            let arrivals_cl = Arc::clone(&arrivals_cl);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let path_only = path.split('?').next().unwrap_or(&path);
+                let (status, ct, body): (u16, &str, Vec<u8>) = if path_only == "/"
+                    || path_only == "/i/embed"
+                {
+                    (200, "text/html", html.into_bytes())
+                } else if path_only == "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js"
+                {
+                    (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    )
+                } else if path_only.contains("HomeLatestTimeline")
+                    || path_only.contains("HomeTimeline")
+                {
+                    let mut entries = Vec::new();
+                    for i in 1..=40u64 {
+                        let id = 900_000 + i;
+                        entries.push(serde_json::json!({
+                            "entryId": format!("tweet-{id}"),
+                            "content": {
+                                "entryType": "TimelineTimelineItem",
+                                "itemContent": {
+                                    "itemType": "TimelineTweet",
+                                    "tweet_results": {
+                                        "result": {
+                                            "__typename": "Tweet",
+                                            "rest_id": id.to_string(),
+                                            "core": {
+                                                "user_results": {
+                                                    "result": {
+                                                        "rest_id": format!("u_{i}"),
+                                                        "legacy": {
+                                                            "name": format!("User {i}"),
+                                                            "screen_name": format!("user_{i}"),
+                                                            "profile_image_url_https": format!("https://pbs.twimg.com/profile_images/av_{i}_normal.png"),
+                                                            "description": ""
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            "legacy": {
+                                                "id_str": id.to_string(),
+                                                "full_text": format!("Post {i} with images"),
+                                                "created_at": "Sat Dec 12 10:00:00 +0000 2026",
+                                                "extended_entities": {
+                                                    "media": [
+                                                        {
+                                                            "id_str": format!("m_{i}_a"),
+                                                            "type": "photo",
+                                                            "media_url_https": format!("https://pbs.twimg.com/media/photo_{i}_a.png"),
+                                                            "original_info": { "width": 1600, "height": 1200 }
+                                                        },
+                                                        {
+                                                            "id_str": format!("m_{i}_b"),
+                                                            "type": "photo",
+                                                            "media_url_https": format!("https://pbs.twimg.com/media/photo_{i}_b.png"),
+                                                            "original_info": { "width": 1600, "height": 1200 }
+                                                        }
+                                                    ]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                    let payload = serde_json::json!({
+                        "data": {
+                            "home": {
+                                "home_timeline_urt": {
+                                    "instructions": [{
+                                        "type": "TimelineAddEntries",
+                                        "entries": entries
+                                    }]
+                                }
+                            }
+                        }
+                    });
+                    (200, "application/json", serde_json::to_vec(&payload).expect("json"))
+                } else if path_only.starts_with("/profile_images/")
+                    || path_only.starts_with("/media/")
+                {
+                    arrivals_cl
+                        .lock()
+                        .expect("lock")
+                        .push((start.elapsed().as_millis(), path.clone()));
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    (200, "image/png", tiny_png)
+                } else {
+                    (404, "text/plain", b"not found".to_vec())
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let mut h = CoreHarness::new(&profile, &base);
+    let route = XRoute::HomeTimeline {
+        mode: HomeTimelineMode::Following,
+    };
+    let pr = h.to_plugin_route(&route);
+    let fx = h.ws.modify_tab(
+        h.wid,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: route.default_title(),
+            kind: ShellTabKind::View(pr),
+            force_private: false,
+            select: true,
+        },
+    );
+    let tid = fx.affected_tab.expect("tab id");
+
+    let t0 = Instant::now();
+    let pending_tasks = {
+        let topo = PluginTopology::new(&h.ws, X_PLUGIN_ID, Some(tid), &[]);
+        let state = PluginStateRef {
+            tabs: &mut h.tabs,
+            topology: topo,
+            media: &mut h.media,
+        };
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tid),
+            is_private: false,
+            current_window: Some(h.wid),
+            ..Default::default()
+        };
+        h.plugin
+            .on_event(
+                ctx,
+                state,
+                PluginEvent::TabActivated {
+                    tab_id: tid,
+                    route,
+                    is_private: false,
+                },
+            )
+            .tasks
+    };
+
+    // Drive all PluginTasks CONCURRENTLY (matching BrowserShell's tokio::spawn execution).
+    let mut media_fetched_count = 0usize;
+    let mut top5_hydrated_ms: Option<u128> = None;
+    let top5_ids: std::collections::HashSet<String> = (1..=5)
+        .flat_map(|i| [format!("m_{i}_a"), format!("m_{i}_b")])
+        .collect();
+    let (mut pending_ready, mut pending_futs) = pending_tasks.into_parts();
+    for _round in 0..16 {
+        let ready = std::mem::take(&mut pending_ready);
+        let futs = std::mem::take(&mut pending_futs);
+        if ready.is_empty() && futs.is_empty() {
+            break;
+        }
+        let mut join_set = tokio::task::JoinSet::new();
+        for fut in futs {
+            join_set.spawn(fut);
+        }
+        for msg in ready {
+            let topo = PluginTopology::new(&h.ws, X_PLUGIN_ID, Some(tid), &[]);
+            let state = PluginStateRef {
+                tabs: &mut h.tabs,
+                topology: topo,
+                media: &mut h.media,
+            };
+            let ctx = PluginUpdateContext {
+                active_tab: Some(tid),
+                is_private: false,
+                current_window: Some(h.wid),
+                ..Default::default()
+            };
+            let out = h.plugin.update(ctx, state, msg);
+            let (r, f) = out.tasks.into_parts();
+            pending_ready.extend(r);
+            pending_futs.extend(f);
+        }
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(msg) = res {
+                if matches!(msg, XMessage::MediaFetched { .. }) {
+                    media_fetched_count += 1;
+                }
+                let topo = PluginTopology::new(&h.ws, X_PLUGIN_ID, Some(tid), &[]);
+                let state = PluginStateRef {
+                    tabs: &mut h.tabs,
+                    topology: topo,
+                    media: &mut h.media,
+                };
+                let ctx = PluginUpdateContext {
+                    active_tab: Some(tid),
+                    is_private: false,
+                    current_window: Some(h.wid),
+                    ..Default::default()
+                };
+                let out = h.plugin.update(ctx, state, msg);
+                let (r, f) = out.tasks.into_parts();
+                pending_ready.extend(r);
+                pending_futs.extend(f);
+                if top5_hydrated_ms.is_none()
+                    && let Some(tab) = h.tabs.get(tid)
+                    && top5_ids.iter().all(|id| tab.media_thumbs.contains_key(id))
+                {
+                    top5_hydrated_ms = Some(t0.elapsed().as_millis());
+                }
+            }
+        }
+    }
+
+    let elapsed = t0.elapsed();
+    let top5_ms = top5_hydrated_ms.unwrap_or(elapsed.as_millis());
+    assert!(
+        media_fetched_count >= 80,
+        "expected >=80 media items hydrated, got {media_fetched_count}"
+    );
+    assert!(
+        top5_ms < 450,
+        "Top 5 visible X posts' 10 thumbnails took {top5_ms} ms (expected < 450 ms at 120ms RTT)!"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1200),
+        "80 X thumbnails at 120ms RTT took {} ms (expected < 1200 ms)!",
+        elapsed.as_millis()
+    );
+}

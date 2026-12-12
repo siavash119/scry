@@ -25,6 +25,62 @@ use super::{
 };
 
 impl RedditCore {
+    /// Resolves an inline media toggle on the currently focused card.
+    /// Returns `Some(None)` if it revealed a sensitive/NSFW blur in-place,
+    /// `Some(Some(msg))` if it should dispatch [`RedditMessage::ActivateMediaTile`],
+    /// or `None` if the focused card has no media tiles.
+    fn resolve_focused_media_inline_action(
+        &self,
+        state: &mut PluginStateRef<'_, RedditRoute, RedditTabSession>,
+        tab_id: scry_core::TabId,
+        tile_count: Option<u32>,
+    ) -> Option<Option<RedditMessage>> {
+        let mut revealed_sub: Option<String> = None;
+        let media_target = state.tab_mut(tab_id).and_then(|sess| {
+            let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+            let focused_idx = sess.stream.focused_idx;
+            let (_, spec) = cards.get(focused_idx)?;
+            let grid = spec.media_grid.as_ref()?;
+            if grid.tiles.is_empty() {
+                return None;
+            }
+            if grid.sensitive_blurred && !grid.submission_id.is_empty() {
+                revealed_sub = Some(grid.submission_id.clone());
+                return None;
+            }
+            let tile_idx = if let Some(n) = tile_count {
+                let target = (n as usize)
+                    .saturating_sub(1)
+                    .min(grid.tiles.len().saturating_sub(1));
+                sess.stream
+                    .set_active_attachment_at_path(vec![focused_idx as u64], target);
+                target
+            } else {
+                sess.stream
+                    .active_root_attachment(focused_idx as u64, grid.tiles.len())
+            };
+            let tile = grid.tiles.get(tile_idx).or_else(|| grid.tiles.first())?;
+            let full_url = tile
+                .full_key
+                .clone()
+                .unwrap_or_else(|| tile.thumb_key.clone());
+            Some((focused_idx as u64, full_url, tile.is_video))
+        });
+        if let Some(sub_id) = revealed_sub {
+            if let Some(sess) = state.tab_mut(tab_id) {
+                sess.revealed_sensitive.insert(sub_id);
+            }
+            return Some(None);
+        }
+        let (item_key, full_url, is_video) = media_target?;
+        Some(Some(RedditMessage::ActivateMediaTile {
+            tab_id,
+            item_key,
+            full_url,
+            is_video,
+        }))
+    }
+
     pub(super) fn handle_keybind_action(
         &mut self,
         ctx: PluginUpdateContext,
@@ -229,57 +285,16 @@ impl RedditCore {
                 }
             }
             SharedStreamAction::ToggleInlineExpand | SharedStreamAction::TogglePostMediaExpand => {
-                let mut revealed_sub: Option<String> = None;
-                let media_target = state.tab_mut(tab_id).and_then(|sess| {
-                    let cards =
-                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-                    let focused_idx = sess.stream.focused_idx;
-                    let (_, spec) = cards.get(focused_idx)?;
-                    let grid = spec.media_grid.as_ref()?;
-                    if grid.tiles.is_empty() {
-                        return None;
-                    }
-                    if grid.sensitive_blurred && !grid.submission_id.is_empty() {
-                        revealed_sub = Some(grid.submission_id.clone());
-                        return None;
-                    }
-                    let tile_idx = if let Some(n) = count
-                        && action == SharedStreamAction::ToggleInlineExpand
-                    {
-                        let target = (n as usize)
-                            .saturating_sub(1)
-                            .min(grid.tiles.len().saturating_sub(1));
-                        sess.stream
-                            .set_active_attachment_at_path(vec![focused_idx as u64], target);
-                        target
-                    } else {
-                        sess.stream
-                            .active_root_attachment(focused_idx as u64, grid.tiles.len())
+                let tile_count = (action == SharedStreamAction::ToggleInlineExpand)
+                    .then_some(count)
+                    .flatten();
+                if let Some(msg_opt) =
+                    self.resolve_focused_media_inline_action(&mut state, tab_id, tile_count)
+                {
+                    return match msg_opt {
+                        Some(msg) => self.update(ctx, state, msg),
+                        None => out,
                     };
-                    let tile = grid.tiles.get(tile_idx).or_else(|| grid.tiles.first())?;
-                    let full_url = tile
-                        .full_key
-                        .clone()
-                        .unwrap_or_else(|| tile.thumb_key.clone());
-                    Some((focused_idx as u64, full_url, tile.is_video))
-                });
-                if let Some(sub_id) = revealed_sub {
-                    if let Some(sess) = state.tab_mut(tab_id) {
-                        sess.revealed_sensitive.insert(sub_id);
-                    }
-                    return out;
-                }
-                if let Some((item_key, full_url, is_video)) = media_target {
-                    return self.update(
-                        ctx,
-                        state,
-                        RedditMessage::ActivateMediaTile {
-                            tab_id,
-                            item_key,
-                            full_url,
-                            is_video,
-                        },
-                    );
                 }
             }
             SharedStreamAction::ToggleAllMediaExpand => {
@@ -615,6 +630,36 @@ impl RedditCore {
                 }
             }
             SharedStreamAction::Activate => {
+                // Inside a thread, activating the OP card when it is an inline-expandable image or
+                // gallery expands/collapses the media inline instead of opening `i.redd.it` in the
+                // external web browser. External link posts still open their link URL as before.
+                let is_thread_op_inline_media = state.tab(tab_id).is_some_and(|sess| {
+                    if !matches!(sess.route, RedditRoute::Thread { .. }) {
+                        return false;
+                    }
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_is_op = cards
+                        .get(sess.stream.focused_idx)
+                        .is_some_and(|(k, _)| k.starts_with("sub:"));
+                    focused_is_op
+                        && sess.thread.as_ref().is_some_and(|th| {
+                            matches!(
+                                th.submission.media,
+                                crate::model::submission::RedditMediaKind::Image { .. }
+                                    | crate::model::submission::RedditMediaKind::Gallery { .. }
+                            )
+                        })
+                });
+                if is_thread_op_inline_media
+                    && let Some(msg_opt) =
+                        self.resolve_focused_media_inline_action(&mut state, tab_id, count)
+                {
+                    return match msg_opt {
+                        Some(msg) => self.update(ctx, state, msg),
+                        None => out,
+                    };
+                }
                 let target_opt = state.tab(tab_id).and_then(|sess| {
                     let cur_thread_id = match &sess.route {
                         RedditRoute::Thread { submission_id, .. } => Some(submission_id.as_str()),
@@ -723,11 +768,76 @@ impl RedditCore {
                     .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id });
             }
             SharedStreamAction::TogglePostNesting | SharedStreamAction::ToggleRootNesting => {
-                // `c` (`TogglePostNesting`): on OP (0) toggle collapse of all top-level comments;
-                // on any comment toggle that currently focused comment.
-                // `C` (`ToggleRootNesting` / `Shift+c`): on OP (0) toggle collapse of all top-level
-                // comments; on any comment always toggle its top-level (`depth == 0`) root comment.
+                // Threaded mode:
+                //   `c` (`TogglePostNesting`): on OP (0) toggle collapse of all top-level comments;
+                //     on any comment toggle collapse of that focused comment.
+                //   `C` (`ToggleRootNesting` / `Shift+c`): on OP (0) toggle collapse of all
+                //     top-level comments; on any comment toggle its top-level (`depth == 0`) root.
+                // Flat mode (Chan/X-style inline reply nesting):
+                //   `c` (`TogglePostNesting`): on OP (0) toggle inline replies for all top-level
+                //     comments; on any comment (root or inline-nested) toggle its inline replies.
+                //   `C` (`ToggleRootNesting` / `Shift+c`): on OP (0) toggle all inline replies;
+                //     on any comment always toggle its root comment's inline replies.
                 let toggle_root = action == SharedStreamAction::ToggleRootNesting;
+                let is_flat = state.tab(tab_id).is_some_and(|sess| {
+                    sess.thread.is_some()
+                        && sess.effective_thread_view_mode(&self.settings)
+                            == RedditThreadViewMode::Flat
+                });
+                if is_flat {
+                    let flat_target = state.tab(tab_id).and_then(|sess| {
+                        sess.thread.as_ref()?;
+                        if sess.stream.is_selected_only() {
+                            return None;
+                        }
+                        let idx = sess.stream.focused_idx;
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let key = &cards.get(idx)?.0;
+                        if key.starts_with("sub:") {
+                            Some(None)
+                        } else {
+                            let path = RedditTabSession::parse_flat_comment_path(key)?;
+                            let target_path = if toggle_root {
+                                vec![path[0].clone()]
+                            } else {
+                                path
+                            };
+                            Some(Some(target_path))
+                        }
+                    });
+                    match flat_target {
+                        Some(None) => {
+                            if let Some(sess) = state.tab_mut(tab_id) {
+                                let expanded_all = sess.toggle_all_flat_replies(&self.settings);
+                                sess.stream.focused_idx = 0;
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: 0,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: if expanded_all {
+                                            ScrollAlignMode::ExpandedCard
+                                        } else {
+                                            ScrollAlignMode::CollapsedCard
+                                        },
+                                    },
+                                });
+                            }
+                        }
+                        Some(Some(path)) => {
+                            return self.update(
+                                ctx,
+                                state,
+                                RedditMessage::ToggleFlatReplies { tab_id, path },
+                            );
+                        }
+                        None => {}
+                    }
+                    return out;
+                }
                 let action_target = state.tab(tab_id).and_then(|sess| {
                     sess.thread.as_ref()?;
                     let idx = sess.stream.focused_idx;
@@ -779,10 +889,42 @@ impl RedditCore {
                 }
             }
             SharedStreamAction::CloseNested => {
-                // `d`: collapse focused comment and advance focus:
+                // Flat mode: dismiss the parent's inline expansion when focused inside an
+                // inline-nested reply (returning focus to the parent), or collapse a top-level
+                // comment's expanded inline replies.
+                let flat_close_path = state.tab(tab_id).and_then(|sess| {
+                    if sess.thread.is_none()
+                        || sess.effective_thread_view_mode(&self.settings)
+                            != RedditThreadViewMode::Flat
+                    {
+                        return None;
+                    }
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let path = RedditTabSession::parse_flat_comment_path(
+                        &cards.get(sess.stream.focused_idx)?.0,
+                    )?;
+                    if path.len() >= 2 {
+                        Some(path[..path.len() - 1].to_vec())
+                    } else if sess.flat_expanded_replies.contains(&path) {
+                        Some(path)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(path) = flat_close_path {
+                    return self.update(
+                        ctx,
+                        state,
+                        RedditMessage::ToggleFlatReplies { tab_id, path },
+                    );
+                }
+                // Threaded mode `d`: collapse focused comment and advance focus:
                 // next sibling -> prev sibling -> parent comment -> OP (0).
                 if let Some(sess) = state.tab_mut(tab_id)
                     && sess.thread.is_some()
+                    && sess.effective_thread_view_mode(&self.settings)
+                        == RedditThreadViewMode::Threaded
                 {
                     let cur_idx = sess.stream.focused_idx as u64;
                     if let Some((cid, target_opt)) =
@@ -827,7 +969,8 @@ impl RedditCore {
                     }
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-                    let cid = cards.get(idx)?.0.strip_prefix("c:")?;
+                    let path = RedditTabSession::parse_flat_comment_path(&cards.get(idx)?.0)?;
+                    let cid = path.last()?.as_str();
                     let comment = find_comment_in_nodes(&tree.roots, cid)?;
                     let permalink = comment.permalink.trim();
                     let url =
@@ -1024,10 +1167,42 @@ impl RedditCore {
                             NestedStreamOutcome::default()
                         };
 
-                        // Reddit-specific `l` fallback: uncollapse a collapsed comment and enter
-                        // its first child, or expand a focused `more` stub.
+                        // Reddit-specific `l` fallback:
+                        // - Flat mode: auto-expand direct replies inline and step into the first child.
+                        // - Threaded mode: uncollapse a collapsed comment and enter its first child,
+                        //   or expand a focused `more` stub.
                         if nested_cmd == NestedStreamCommand::NestChild && !res.handled {
-                            if let Some(cid) = nav_comment_id
+                            let is_flat_mode = sess.thread.is_some()
+                                && sess.effective_thread_view_mode(&self.settings)
+                                    == RedditThreadViewMode::Flat;
+                            if is_flat_mode
+                                && !sess.stream.is_selected_only()
+                                && let Some(card_key) = cards.get(cur_idx).map(|(k, _)| k.as_str())
+                                && let Some(path) =
+                                    RedditTabSession::parse_flat_comment_path(card_key)
+                                && !sess.flat_expanded_replies.contains(&path)
+                                && sess.toggle_flat_replies_at_path(path, &self.settings)
+                            {
+                                let next_cards = sess.project_cards(
+                                    &self.settings,
+                                    TimestampDisplayMode::SystemTime,
+                                );
+                                let next_keys: Vec<u64> = next_cards
+                                    .iter()
+                                    .map(|(k, _)| reddit_card_stream_key(k))
+                                    .collect();
+                                let (snap, _) = build_reddit_flat_tree_snapshot(
+                                    sess,
+                                    &self.settings,
+                                    next_keys.len(),
+                                );
+                                res = sess.stream.execute_flat_nested_command(
+                                    NestedStreamCommand::NestChild,
+                                    &next_keys,
+                                    &snap,
+                                    80.0,
+                                );
+                            } else if let Some(cid) = nav_comment_id
                                 && sess.collapsed_comments.remove(&cid)
                             {
                                 let next_cards = sess.project_cards(
@@ -1058,6 +1233,30 @@ impl RedditCore {
                                     })
                                 });
                             }
+                        }
+
+                        // Flat mode `h` fallback at depth 0: jump to chronological parent comment
+                        // via the existing `JumpToComment` path (which records jump-list history).
+                        if nested_cmd == NestedStreamCommand::NestParent
+                            && !res.handled
+                            && sess.thread.is_some()
+                            && sess.effective_thread_view_mode(&self.settings)
+                                == RedditThreadViewMode::Flat
+                            && let Some((card_key, _)) = cards.get(cur_idx)
+                            && let Some(path) = RedditTabSession::parse_flat_comment_path(card_key)
+                            && path.len() == 1
+                            && let Some(ref tree) = sess.thread
+                            && let Some(comment) = tree
+                                .flatten_chronological()
+                                .into_iter()
+                                .find(|c| c.id == path[0])
+                        {
+                            let parent_cid = comment
+                                .parent_id
+                                .strip_prefix("t1_")
+                                .unwrap_or("")
+                                .to_string();
+                            load_more_target = Some(RedditLinkTarget::JumpToComment(parent_cid));
                         }
 
                         if let Some(intent) = nested_stream_outcome_to_scroll_intent(

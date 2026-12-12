@@ -89,6 +89,7 @@ impl RedditIcedView {
             acc ^ ih.finish()
         });
         collapsed_xor.hash(&mut h);
+        sess.flat_expanded_replies_hash().hash(&mut h);
         sess.revealed_sensitive.len().hash(&mut h);
         sess.revealed_stubs.len().hash(&mut h);
         sess.stream.layout_geometry_hash().hash(&mut h);

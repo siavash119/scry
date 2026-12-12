@@ -70,6 +70,43 @@ pub(crate) fn suggested_saved_media_filename(
     sanitize_saved_media_filename(&format!("{handle}_{}_{attachment_idx}.{ext}", post.status_id))
 }
 
+/// Number of leading attachments in a newly loaded timeline/thread prioritized at
+/// [`RequestPriority::Interactive`] so on-screen posts hydrate ahead of off-screen tail media
+/// and background refreshes from other tabs.
+const VISIBLE_THUMB_PRIORITY_WINDOW: usize = 12;
+
+async fn persist_thumb_async(
+    store: crate::model::store::XStore,
+    owner_sid: u64,
+    media_id: String,
+    ext: &'static str,
+    bytes: Vec<u8>,
+    pinned: bool,
+) -> Option<std::path::PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        store.write_thumb_bytes(owner_sid, &media_id, ext, &bytes, pinned, now_unix_secs())
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
+async fn persist_orig_async(
+    store: crate::model::store::XStore,
+    owner_sid: u64,
+    media_id: String,
+    suffix: String,
+    bytes: Vec<u8>,
+    pinned: bool,
+) -> Option<std::path::PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        store.write_orig_bytes(owner_sid, &media_id, &suffix, &bytes, pinned, now_unix_secs())
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
 impl XCore {
     pub(crate) fn spawn_thumbnail_downloads_for_posts(
         &self,
@@ -140,6 +177,11 @@ impl XCore {
             {
                 continue;
             }
+            let priority = if tasks.len() < VISIBLE_THUMB_PRIORITY_WINDOW {
+                RequestPriority::Interactive
+            } else {
+                RequestPriority::Background
+            };
             let client = self.client.clone();
             let media_id = att.media_id.clone();
             let thumb_url = att.thumb_url.clone();
@@ -148,10 +190,15 @@ impl XCore {
                 .flatten();
 
             tasks.push(PluginTask::future(async move {
+                if matches!(priority, RequestPriority::Background) {
+                    // Let the leading `Interactive` visible-window tasks claim the first wave of
+                    // `twimg` CDN permits before off-screen tail tasks enter the semaphore.
+                    tokio::task::yield_now().await;
+                }
                 let Some((bytes, ext)) = fetch_verified_image_bytes(
                     &client,
                     std::slice::from_ref(&thumb_url),
-                    RequestPriority::Background,
+                    priority,
                 )
                 .await
                 else {
@@ -167,15 +214,10 @@ impl XCore {
                         bytes: Some(bytes),
                     }
                 } else if let Some(store) = store_opt {
-                    match store.write_thumb_bytes(
-                        owner_sid,
-                        &media_id,
-                        ext,
-                        &bytes,
-                        pinned,
-                        now_unix_secs(),
-                    ) {
-                        Ok(path) => XMessage::MediaFetched {
+                    match persist_thumb_async(store, owner_sid, media_id.clone(), ext, bytes, pinned)
+                        .await
+                    {
+                        Some(path) => XMessage::MediaFetched {
                             tab_id,
                             media_id,
                             is_orig: false,
@@ -183,7 +225,7 @@ impl XCore {
                             disk_path: Some(path),
                             bytes: None,
                         },
-                        Err(_) => XMessage::Noop,
+                        None => XMessage::Noop,
                     }
                 } else {
                     XMessage::Noop
@@ -250,15 +292,17 @@ impl XCore {
                 }
             } else if let Some(store) = store_opt {
                 let suffix = format!("orig.{ext}");
-                match store.write_orig_bytes(
+                match persist_orig_async(
+                    store,
                     owner_status_id,
-                    &media_id,
-                    &suffix,
-                    &bytes,
+                    media_id.clone(),
+                    suffix,
+                    bytes,
                     pinned,
-                    now_unix_secs(),
-                ) {
-                    Ok(path) => XMessage::MediaFetched {
+                )
+                .await
+                {
+                    Some(path) => XMessage::MediaFetched {
                         tab_id,
                         media_id,
                         is_orig: true,
@@ -266,7 +310,7 @@ impl XCore {
                         disk_path: Some(path),
                         bytes: None,
                     },
-                    Err(_) => XMessage::Noop,
+                    None => XMessage::Noop,
                 }
             } else {
                 XMessage::Noop
@@ -368,15 +412,9 @@ impl XCore {
                     else {
                         return XMessage::Noop;
                     };
-                    match store.write_thumb_bytes(
-                        owner_sid,
-                        &mid,
-                        ext,
-                        &bytes,
-                        true,
-                        now_unix_secs(),
-                    ) {
-                        Ok(path) => XMessage::MediaFetched {
+                    match persist_thumb_async(store, owner_sid, mid.clone(), ext, bytes, true).await
+                    {
+                        Some(path) => XMessage::MediaFetched {
                             tab_id,
                             media_id: mid,
                             is_orig: false,
@@ -384,7 +422,7 @@ impl XCore {
                             disk_path: Some(path),
                             bytes: None,
                         },
-                        Err(_) => XMessage::Noop,
+                        None => XMessage::Noop,
                     }
                 }));
             }
@@ -409,15 +447,10 @@ impl XCore {
                             return XMessage::FullMediaItemFailed { tab_id };
                         };
                         let suffix = format!("orig.{ext}");
-                        match store.write_orig_bytes(
-                            owner_sid,
-                            &mid,
-                            &suffix,
-                            &bytes,
-                            true,
-                            now_unix_secs(),
-                        ) {
-                            Ok(path) => XMessage::MediaFetched {
+                        match persist_orig_async(store, owner_sid, mid.clone(), suffix, bytes, true)
+                            .await
+                        {
+                            Some(path) => XMessage::MediaFetched {
                                 tab_id,
                                 media_id: mid,
                                 is_orig: true,
@@ -425,7 +458,7 @@ impl XCore {
                                 disk_path: Some(path),
                                 bytes: None,
                             },
-                            Err(_) => XMessage::FullMediaItemFailed { tab_id },
+                            None => XMessage::FullMediaItemFailed { tab_id },
                         }
                     }));
                 }
@@ -442,15 +475,17 @@ impl XCore {
                             else {
                                 return XMessage::FullMediaItemFailed { tab_id };
                             };
-                            match store.write_orig_bytes(
+                            match persist_orig_async(
+                                store,
                                 owner_sid,
-                                &mid,
-                                &suffix,
-                                &bytes,
+                                mid.clone(),
+                                suffix,
+                                bytes,
                                 true,
-                                now_unix_secs(),
-                            ) {
-                                Ok(path) => XMessage::MediaFetched {
+                            )
+                            .await
+                            {
+                                Some(path) => XMessage::MediaFetched {
                                     tab_id,
                                     media_id: mid,
                                     is_orig: true,
@@ -458,7 +493,7 @@ impl XCore {
                                     disk_path: Some(path),
                                     bytes: None,
                                 },
-                                Err(_) => XMessage::FullMediaItemFailed { tab_id },
+                                None => XMessage::FullMediaItemFailed { tab_id },
                             }
                         }));
                     }
