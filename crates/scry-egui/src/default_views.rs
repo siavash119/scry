@@ -5,8 +5,7 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use scry_core::{
-    CardMediaTileKind, CollapsedCardStubSpec, ContainerViewMode, FeedItem, FeedMediaAttachment,
-    FeedMediaLayout, MAX_CARD_MEDIA_GRID_TILES, TabId, TabModifyOp, UNIFIED_FEED_THUMB_MAX_BOX,
+    CollapsedCardStubSpec, ContainerViewMode, FeedItem, FeedMediaAttachment, FeedMediaLayout, MAX_CARD_MEDIA_GRID_TILES, TabId, TabModifyOp, UNIFIED_FEED_THUMB_MAX_BOX,
     UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING, compute_universal_card_geometry,
     is_within_geometry_lookahead,
 };
@@ -441,22 +440,16 @@ fn render_unified_feed_card(
         stub_reason
     };
 
-    let mut spec = build_feed_item_card_spec(
+    let mut spec = scry_runtime::project_unified_feed_card_spec_with_mode(
         item,
         effective_stub_reason,
         !for_screenshot && is_matched,
         ctx.stream,
-        ctx.media_store,
-        ctx.est_inner_w,
+        Some(ctx.media_store),
         ctx.max_exp_h,
+        for_screenshot,
     );
     spec.font_scale = post_font_scale;
-    if for_screenshot {
-        spec.right_header_items.clear();
-        if !spec.header_items.is_empty() {
-            spec.header_items.remove(0);
-        }
-    }
 
     if let Some(reason) = stub_reason
         && !ctx.stream.is_filter_stub_expanded(item_key)
@@ -491,7 +484,7 @@ fn render_unified_feed_card(
         return out;
     }
 
-    let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+    let badge_str = scry_runtime::format_unified_feed_source_badge(item);
     let semantic_border = if item.is_highlighted {
         Some((p.accent_orange, 2.0))
     } else if !for_screenshot && item.is_unread {
@@ -693,7 +686,6 @@ fn render_unified_feed_card(
             let reveal_ref = &grid_reveal_cell;
             let play_ref = &play_ext_cell;
             let tile_rects_ref = &grid_tile_rects_cell;
-            let fallback_target_url = item.target_url.clone();
             let stream_for_grid = ctx.stream;
             let media_store = ctx.media_store;
             let max_exp_h = ctx.max_exp_h;
@@ -739,26 +731,15 @@ fn render_unified_feed_card(
                             zoom_ref.set(Some((idx, item_key, ti)));
                         } else if t_resp.clicked {
                             inner_acted_ref.set(true);
-                            if let Some(att) = eff_owned.get(t_resp.tile_index)
-                                && att.kind == CardMediaTileKind::Video
-                            {
-                                if let Some(p_disk) = att
-                                    .full_media
-                                    .as_ref()
-                                    .and_then(|k| k.as_disk_path())
-                                    .filter(|p_disk| p_disk.is_file())
-                                {
-                                    play_ref.set(Some((
-                                        p_disk.to_string_lossy().into_owned(),
-                                        true,
-                                    )));
-                                } else {
-                                    play_ref.set(Some((
-                                        att.external_url
-                                            .clone()
-                                            .unwrap_or_else(|| fallback_target_url.clone()),
-                                        false,
-                                    )));
+                            if let Some(att) = eff_owned.get(t_resp.tile_index) {
+                                match scry_runtime::resolve_feed_media_click_action(att, item) {
+                                    scry_runtime::UnifiedFeedMediaClickAction::PlayExternal {
+                                        target,
+                                        is_file,
+                                    } => play_ref.set(Some((target, is_file))),
+                                    scry_runtime::UnifiedFeedMediaClickAction::ToggleInline => {
+                                        toggle_ref.set(Some((idx, item_key, ti)));
+                                    }
                                 }
                             } else {
                                 toggle_ref.set(Some((idx, item_key, ti)));
@@ -800,10 +781,7 @@ fn render_unified_feed_card(
                 let toggle_ref = &grid_toggle_cell;
                 let zoom_ref = &grid_zoom_cell;
                 let play_ref = &play_ext_cell;
-                let fallback_target_url = item.target_url.clone();
-                let att_kind = att.kind;
-                let att_full = att.full_media.clone();
-                let att_ext_url = att.external_url.clone();
+                let click_action = scry_runtime::resolve_feed_media_click_action(&att, item);
                 card = card.push_media_item(push_down, is_active_slot, move |ui| {
                     let m_resp = cm.show(ui, media_store, &p);
                     if !for_screenshot {
@@ -812,25 +790,14 @@ fn render_unified_feed_card(
                             zoom_ref.set(Some((idx, item_key, tile_u8)));
                         } else if m_resp.toggle_expand_clicked {
                             inner_acted_ref.set(true);
-                            if att_kind == CardMediaTileKind::Video {
-                                if let Some(p_disk) = att_full
-                                    .as_ref()
-                                    .and_then(|k| k.as_disk_path())
-                                    .filter(|p_disk| p_disk.is_file())
-                                {
-                                    play_ref.set(Some((
-                                        p_disk.to_string_lossy().into_owned(),
-                                        true,
-                                    )));
-                                } else {
-                                    play_ref.set(Some((
-                                        att_ext_url
-                                            .unwrap_or_else(|| fallback_target_url.clone()),
-                                        false,
-                                    )));
+                            match &click_action {
+                                scry_runtime::UnifiedFeedMediaClickAction::PlayExternal {
+                                    target,
+                                    is_file,
+                                } => play_ref.set(Some((target.clone(), *is_file))),
+                                scry_runtime::UnifiedFeedMediaClickAction::ToggleInline => {
+                                    toggle_ref.set(Some((idx, item_key, tile_u8)));
                                 }
-                            } else {
-                                toggle_ref.set(Some((idx, item_key, tile_u8)));
                             }
                         }
                     }
@@ -842,11 +809,7 @@ fn render_unified_feed_card(
     if let Some(ref qc) = item.quoted_card {
         let q_author = qc.author_label.clone();
         let q_body = qc.body_text.clone();
-        let q_target = if qc.target_url.trim().is_empty() {
-            item.target_url.clone()
-        } else {
-            qc.target_url.clone()
-        };
+        let q_target = scry_runtime::resolve_feed_quoted_card_url(qc, item).to_string();
         let src_tid = item.source_tab_id;
         let q_open_ref = &quoted_open_cell;
         card = card.extra_children(move |ui| {

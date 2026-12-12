@@ -199,6 +199,62 @@ fn is_attachment_static_full_ready(
     })
 }
 
+/// Canonical media-click dispatch outcome for a `UnifiedFeed` attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnifiedFeedMediaClickAction {
+    PlayExternal { target: String, is_file: bool },
+    ToggleInline,
+}
+
+/// Resolves whether clicking `att` in `UnifiedFeed` launches an external media player (preferring
+/// a locally cached file on disk over `external_url` or `item.target_url`) or toggles inline
+/// media expansion.
+pub fn resolve_feed_media_click_action(
+    att: &FeedMediaAttachment,
+    item: &FeedItem,
+) -> UnifiedFeedMediaClickAction {
+    if att.kind == CardMediaTileKind::Video {
+        if let Some(p_disk) = att
+            .full_media
+            .as_ref()
+            .and_then(|k| k.as_disk_path())
+            .filter(|p_disk| p_disk.is_file())
+        {
+            UnifiedFeedMediaClickAction::PlayExternal {
+                target: p_disk.to_string_lossy().into_owned(),
+                is_file: true,
+            }
+        } else {
+            UnifiedFeedMediaClickAction::PlayExternal {
+                target: att
+                    .external_url
+                    .clone()
+                    .unwrap_or_else(|| item.target_url.clone()),
+                is_file: false,
+            }
+        }
+    } else {
+        UnifiedFeedMediaClickAction::ToggleInline
+    }
+}
+
+/// Resolves the navigation target URL for a quoted card inside `UnifiedFeed`.
+pub fn resolve_feed_quoted_card_url<'a>(
+    qc: &'a scry_core::FeedQuotedCard,
+    item: &'a FeedItem,
+) -> &'a str {
+    if qc.target_url.trim().is_empty() {
+        item.target_url.as_str()
+    } else {
+        qc.target_url.as_str()
+    }
+}
+
+/// Canonical source badge string (`"{plugin_badge} {source_label}"`) for `UnifiedFeed` cards.
+pub fn format_unified_feed_source_badge(item: &FeedItem) -> String {
+    format!("{} {}", item.plugin_badge, item.source_label)
+}
+
 /// Projects a canonical [`UniversalCardSpec`] for a `UnifiedFeed` item using toolkit-free
 /// [`VirtualStream`] expansion/zoom state and optional [`MediaStore`] dimension probing.
 pub fn project_unified_feed_card_spec<'a>(
@@ -209,7 +265,29 @@ pub fn project_unified_feed_card_spec<'a>(
     media_store: Option<&MediaStore>,
     max_exp_h: f32,
 ) -> UniversalCardSpec<'a> {
-    let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+    project_unified_feed_card_spec_with_mode(
+        item,
+        stub_reason,
+        is_matched,
+        uf_stream,
+        media_store,
+        max_exp_h,
+        false,
+    )
+}
+
+/// Projects a canonical [`UniversalCardSpec`] for a `UnifiedFeed` item, omitting interactive
+/// selection checkboxes and `"Open →"` controls when `for_screenshot` is `true`.
+pub fn project_unified_feed_card_spec_with_mode<'a>(
+    item: &'a FeedItem,
+    stub_reason: Option<&'a str>,
+    is_matched: bool,
+    uf_stream: &VirtualStream<u8>,
+    media_store: Option<&MediaStore>,
+    max_exp_h: f32,
+    for_screenshot: bool,
+) -> UniversalCardSpec<'a> {
+    let badge_str = format_unified_feed_source_badge(item);
     let item_key = item.stable_u64_key();
     if let Some(reason) = stub_reason
         && !uf_stream.is_filter_stub_expanded(item_key)
@@ -221,18 +299,19 @@ pub fn project_unified_feed_card_spec<'a>(
         return UniversalCardSpec::from_collapsed_stub(&stub_spec, 1.0, 12.0.into(), is_matched);
     }
 
-    let mut header_items = vec![
-        HeaderItemSpec {
+    let mut header_items = Vec::with_capacity(6);
+    if !for_screenshot {
+        header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("☐"),
             font_size: 11.0,
             horizontal_padding: 8.0,
-        },
-        HeaderItemSpec {
-            label: Cow::Owned(badge_str),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        },
-    ];
+        });
+    }
+    header_items.push(HeaderItemSpec {
+        label: Cow::Owned(badge_str),
+        font_size: 11.0,
+        horizontal_padding: 12.0,
+    });
     if let Some(ref handle) = item.handle_or_subtitle {
         if let Some(ref a) = item.author
             && !a.is_empty()
@@ -395,11 +474,15 @@ pub fn project_unified_feed_card_spec<'a>(
 
     UniversalCardSpec {
         header_items,
-        right_header_items: vec![HeaderItemSpec {
-            label: Cow::Borrowed("Open →"),
-            font_size: 12.0,
-            horizontal_padding: 16.0,
-        }],
+        right_header_items: if for_screenshot {
+            Vec::new()
+        } else {
+            vec![HeaderItemSpec {
+                label: Cow::Borrowed("Open →"),
+                font_size: 12.0,
+                horizontal_padding: 16.0,
+            }]
+        },
         is_matched,
         sub_header_texts,
         media_items,
@@ -487,5 +570,36 @@ mod tests {
         let expanded =
             project_unified_feed_card_spec(&item, Some("Muted"), false, &stream, None, 600.0);
         assert!(!expanded.media_items.is_empty());
+
+        // 5. Screenshot mode omits checkbox & Open button cleanly without positional removal
+        let shot = project_unified_feed_card_spec_with_mode(
+            &item,
+            None,
+            false,
+            &stream,
+            None,
+            600.0,
+            true,
+        );
+        assert!(shot.right_header_items.is_empty());
+        assert_eq!(shot.header_items.len(), full.header_items.len() - 1);
+
+        // 6. Media click action & quoted URL helpers
+        assert_eq!(
+            resolve_feed_media_click_action(&item.media[0], &item),
+            UnifiedFeedMediaClickAction::ToggleInline
+        );
+        let mut vid = item.media[0].clone();
+        vid.kind = CardMediaTileKind::Video;
+        vid.external_url = Some("https://video.example/clip.mp4".to_string());
+        assert_eq!(
+            resolve_feed_media_click_action(&vid, &item),
+            UnifiedFeedMediaClickAction::PlayExternal {
+                target: "https://video.example/clip.mp4".to_string(),
+                is_file: false,
+            }
+        );
+        let qc = item.quoted_card.as_ref().unwrap();
+        assert_eq!(resolve_feed_quoted_card_url(qc, &item), "https://x.com/clippy/status/2");
     }
 }

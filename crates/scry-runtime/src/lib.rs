@@ -193,10 +193,12 @@ pub use timestamp::{
     format_post_timestamp_at, format_relative_elapsed, is_cache_stale,
 };
 pub use unified_feed_spec::{
-    UnifiedFeedMediaKind, project_unified_feed_card_spec, unified_feed_attachment_media_kind,
-    unified_feed_est_inner_width, unified_feed_header_text, unified_feed_state_hash,
-    unified_feed_stub_subject, unified_feed_sub_header_lines, unified_feed_tile_sub_key,
-    unified_feed_timestamp_display,
+    UnifiedFeedMediaClickAction, UnifiedFeedMediaKind, format_unified_feed_source_badge,
+    project_unified_feed_card_spec, project_unified_feed_card_spec_with_mode,
+    resolve_feed_media_click_action, resolve_feed_quoted_card_url,
+    unified_feed_attachment_media_kind, unified_feed_est_inner_width, unified_feed_header_text,
+    unified_feed_state_hash, unified_feed_stub_subject, unified_feed_sub_header_lines,
+    unified_feed_tile_sub_key, unified_feed_timestamp_display,
 };
 pub use verified_io::{
     ExpectedMediaDigest, SniffedMediaFormat, check_magic_bytes_on_disk,

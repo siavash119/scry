@@ -2,8 +2,7 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use scry_core::{
-    CardMediaTileKind, CardWidthMode, CollapsedCardStubSpec, ContainerViewMode, FeedItem,
-    FeedMediaAttachment, FeedMediaLayout, ImageScalingMode, MAX_CARD_MEDIA_GRID_TILES, RouteMeta,
+    CardWidthMode, CollapsedCardStubSpec, ContainerViewMode, FeedItem, FeedMediaAttachment, FeedMediaLayout, ImageScalingMode, MAX_CARD_MEDIA_GRID_TILES, RouteMeta,
     TabId, TabTree, UNIFIED_FEED_THUMB_MAX_BOX,
 };
 use scry_runtime::{
@@ -581,7 +580,7 @@ fn build_unified_feed_card<'a>(
             .into_element();
     }
 
-    let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+    let badge_str = scry_runtime::format_unified_feed_source_badge(item);
     let time_str = scry_runtime::unified_feed_timestamp_display(item, ctx.timestamp_display_mode);
 
     let semantic_border = if item.is_highlighted {
@@ -857,34 +856,22 @@ fn build_unified_feed_card<'a>(
                             item_key,
                             tile_idx: tile_u8,
                         }
-                    } else if att.kind == CardMediaTileKind::Video {
-                        if let Some(p_disk) = att
-                            .full_media
-                            .as_ref()
-                            .and_then(|k| k.as_disk_path())
-                            .filter(|p_disk| p_disk.is_file())
-                        {
-                            DefaultViewMessage::PlayFeedMediaExternal {
-                                target: p_disk.to_string_lossy().into_owned(),
-                                is_file: true,
-                            }
-                        } else {
-                            DefaultViewMessage::PlayFeedMediaExternal {
-                                target: att
-                                    .external_url
-                                    .clone()
-                                    .unwrap_or_else(|| item.target_url.clone()),
-                                is_file: false,
-                            }
-                        }
                     } else {
-                        DefaultViewMessage::UnifiedFeedStream {
-                            container_id,
-                            message: VirtualStreamMessage::ToggleMedia {
-                                index: idx,
-                                item_key,
-                                sub_key: sub_opt,
-                            },
+                        match scry_runtime::resolve_feed_media_click_action(att, item) {
+                            scry_runtime::UnifiedFeedMediaClickAction::PlayExternal {
+                                target,
+                                is_file,
+                            } => DefaultViewMessage::PlayFeedMediaExternal { target, is_file },
+                            scry_runtime::UnifiedFeedMediaClickAction::ToggleInline => {
+                                DefaultViewMessage::UnifiedFeedStream {
+                                    container_id,
+                                    message: VirtualStreamMessage::ToggleMedia {
+                                        index: idx,
+                                        item_key,
+                                        sub_key: sub_opt,
+                                    },
+                                }
+                            }
                         }
                     };
                     tile = tile
@@ -929,34 +916,20 @@ fn build_unified_feed_card<'a>(
                     .layout_bounds(inner_w, ctx.max_exp_h);
 
                 if !for_screenshot {
-                    let toggle_msg = if att.kind == CardMediaTileKind::Video {
-                        if let Some(p_disk) = att
-                            .full_media
-                            .as_ref()
-                            .and_then(|k| k.as_disk_path())
-                            .filter(|p_disk| p_disk.is_file())
-                        {
-                            DefaultViewMessage::PlayFeedMediaExternal {
-                                target: p_disk.to_string_lossy().into_owned(),
-                                is_file: true,
+                    let toggle_msg = match scry_runtime::resolve_feed_media_click_action(att, item) {
+                        scry_runtime::UnifiedFeedMediaClickAction::PlayExternal {
+                            target,
+                            is_file,
+                        } => DefaultViewMessage::PlayFeedMediaExternal { target, is_file },
+                        scry_runtime::UnifiedFeedMediaClickAction::ToggleInline => {
+                            DefaultViewMessage::UnifiedFeedStream {
+                                container_id,
+                                message: VirtualStreamMessage::ToggleMedia {
+                                    index: idx,
+                                    item_key,
+                                    sub_key: sub_opt,
+                                },
                             }
-                        } else {
-                            DefaultViewMessage::PlayFeedMediaExternal {
-                                target: att
-                                    .external_url
-                                    .clone()
-                                    .unwrap_or_else(|| item.target_url.clone()),
-                                is_file: false,
-                            }
-                        }
-                    } else {
-                        DefaultViewMessage::UnifiedFeedStream {
-                            container_id,
-                            message: VirtualStreamMessage::ToggleMedia {
-                                index: idx,
-                                item_key,
-                                sub_key: sub_opt,
-                            },
                         }
                     };
                     media_builder = media_builder
