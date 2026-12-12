@@ -75,7 +75,7 @@ pub fn ui_catalog_view(
                 ui_toolbar_pill(left_ui, &refreshed_lbl, &p);
             }
 
-            if ui_toolbar_button(left_ui, "📌 Index", &p).clicked() {
+            if ui_toolbar_button(left_ui, "Index", &p).clicked() {
                 out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
             }
             if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p)

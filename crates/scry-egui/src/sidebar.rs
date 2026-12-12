@@ -153,7 +153,11 @@ pub fn ui_sidebar_for_window(
                     label,
                     is_active,
                 } => {
-                    let full_lbl = format!("{icon} {label}");
+                    let full_lbl = if icon.is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{icon} {label}")
+                    };
                     if render_header_action_button(ui, &full_lbl, ui_small_pt, *is_active, &p)
                         .clicked()
                     {

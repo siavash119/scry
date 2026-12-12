@@ -3511,7 +3511,7 @@ impl PluginCore for XCore {
     fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         vec![PluginHeaderAction {
             action_id: X_COMPOSER_PANEL_KEY.to_string(),
-            icon: "✍".to_string(),
+            icon: String::new(),
             label: "Compose X Post".to_string(),
             is_active: ctx.is_panel_open(X_COMPOSER_PANEL_KEY),
         }]

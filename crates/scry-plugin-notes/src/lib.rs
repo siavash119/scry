@@ -327,7 +327,7 @@ impl NotesCore {
     pub fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         vec![PluginHeaderAction {
             action_id: QUICK_NOTE_PANEL_KEY.to_string(),
-            icon: "📝".to_string(),
+            icon: String::new(),
             label: "Quick Note".to_string(),
             is_active: ctx.is_panel_open(QUICK_NOTE_PANEL_KEY),
         }]
@@ -2235,7 +2235,7 @@ mod iced_tests {
             let hdr_ctx = shell.plugin_header_context("notes");
             let actions = plugin.sidebar_header_actions(hdr_ctx);
             assert_eq!(actions.len(), 1);
-            assert_eq!(actions[0].icon, "📝");
+            assert_eq!(actions[0].icon, "");
             assert_eq!(actions[0].label, "Quick Note");
             assert!(actions[0].is_active);
             assert!(plugin.scratchpad_draft.is_empty());

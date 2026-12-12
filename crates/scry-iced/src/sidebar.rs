@@ -537,7 +537,14 @@ impl Sidebar {
             match slot {
                 SidebarHeaderButton::Host(btn_spec) => {
                     let is_active = btn_spec.is_active;
-                    let btn = button(
+                    let btn_content = if btn_spec.icon.is_empty() {
+                        row![
+                            text(btn_spec.label.clone())
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .align_y(Alignment::Center)
+                    } else {
                         row![
                             text(btn_spec.icon.clone())
                                 .size(ui_small_pt)
@@ -547,8 +554,9 @@ impl Sidebar {
                                 .wrapping(iced::widget::text::Wrapping::None),
                         ]
                         .spacing(3)
-                        .align_y(Alignment::Center),
-                    )
+                        .align_y(Alignment::Center)
+                    };
+                    let btn = button(btn_content)
                     .on_press(SidebarMessage::HeaderAction(btn_spec.action.clone()))
                     .padding([4, 6])
                     .style(move |_theme, status| iced::widget::button::Style {

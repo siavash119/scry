@@ -55,7 +55,7 @@ impl BoardView {
         };
         let next_btn = toolbar_button("Next ▶", palette, board_event(BoardMessage::NextPage));
         let catalog_btn = toolbar_button(
-            "📋 Catalog",
+            "Catalog",
             palette,
             board_event(BoardMessage::OpenCatalog(board_code.to_string())),
         );
