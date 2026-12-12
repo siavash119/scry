@@ -202,6 +202,18 @@ pub fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) -> egui::R
 
 /// Renders a themed toolbar action button and records its width when inside a toolbar.
 pub fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui::Response {
+    ui_toolbar_button_sized(ui, label, 0.0, palette)
+}
+
+/// Renders a themed toolbar action button with an optional fixed `min_width` (for Zero-Shift
+/// Control Sizing on label-swapping action buttons such as `"Fit"` ↔ `"1:1"` or `"Sort: Newest"`
+/// ↔ `"Sort: Oldest"`) and records its width when inside a toolbar.
+pub fn ui_toolbar_button_sized(
+    ui: &mut Ui,
+    label: &str,
+    min_width: f32,
+    palette: &AppPalette,
+) -> egui::Response {
     let p = *palette;
     let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let prev_widgets = ui.visuals().widgets.clone();
@@ -215,14 +227,19 @@ pub fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui
         w.hovered.bg_fill = p.bg_card_hover;
         w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
         w.hovered.fg_stroke.color = p.text_primary;
+        w.hovered.expansion = 0.0;
         w.active.weak_bg_fill = p.bg_card_hover;
         w.active.bg_fill = p.bg_card_hover;
         w.active.bg_stroke = Stroke::new(1.0, p.accent);
         w.active.fg_stroke.color = p.text_primary;
+        w.active.expansion = 0.0;
     }
-    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
+    let mut btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
         .wrap_mode(egui::TextWrapMode::Extend)
         .corner_radius(CornerRadius::same(4));
+    if min_width > 0.0 {
+        btn = btn.min_size(Vec2::new(min_width, 0.0));
+    }
     let resp = ui.add(btn);
     ui.visuals_mut().widgets = prev_widgets;
     record_toolbar_item_width(ui, resp.rect.width());

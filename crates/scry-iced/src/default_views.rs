@@ -984,7 +984,7 @@ fn build_unified_feed_card<'a>(
                 .padding(Padding::from([8.0, 10.0]))
                 .width(Length::Fill)
                 .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p_copy.bg_surface.into()),
+                    background: Some(p_copy.bg_input.into()),
                     border: iced::Border {
                         color: p_copy.border_color,
                         width: 1.0,
@@ -1003,13 +1003,17 @@ fn build_unified_feed_card<'a>(
                 .padding(Padding::from([8.0, 10.0]))
                 .width(Length::Fill)
                 .style(move |_theme, status| {
-                    let hov = matches!(status, iced::widget::button::Status::Hovered);
+                    let hov = matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                            | iced::widget::button::Status::Pressed
+                    );
                     iced::widget::button::Style {
                         background: Some(
                             if hov {
                                 p_copy.bg_card_hover
                             } else {
-                                p_copy.bg_surface
+                                p_copy.bg_input
                             }
                             .into(),
                         ),

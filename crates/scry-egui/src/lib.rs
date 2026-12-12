@@ -84,7 +84,7 @@ pub use media::{
 };
 pub use toolbar::{
     record_toolbar_item_width, ui_responsive_toolbar, ui_responsive_toolbar_titled,
-    ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
+    ui_toolbar_button, ui_toolbar_button_sized, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
     ui_primary_button, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
     ui_toolbar_toggle_button_sized,
 };

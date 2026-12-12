@@ -813,29 +813,41 @@ fn render_unified_feed_card(
         let src_tid = item.source_tab_id;
         let q_open_ref = &quoted_open_cell;
         card = card.extra_children(move |ui| {
-            let frame_resp = Frame::NONE
-                .fill(p.bg_surface)
+            let mut prepared = Frame::NONE
+                .fill(p.bg_input)
                 .stroke(Stroke::new(1.0, p.border_color))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(
-                        RichText::new(&q_author)
-                            .size(12.0 * post_font_scale)
-                            .color(p.text_primary)
-                            .strong(),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(&q_body)
-                            .size(12.5 * post_font_scale)
-                            .color(p.text_secondary),
-                    );
-                });
+                .begin(ui);
+            {
+                let inner_ui = &mut prepared.content_ui;
+                inner_ui.set_min_width(inner_ui.available_width());
+                inner_ui.label(
+                    RichText::new(&q_author)
+                        .size(12.0 * post_font_scale)
+                        .color(p.text_primary)
+                        .strong(),
+                );
+                inner_ui.add_space(2.0);
+                inner_ui.label(
+                    RichText::new(&q_body)
+                        .size(12.5 * post_font_scale)
+                        .color(p.text_secondary),
+                );
+            }
+            if !for_screenshot {
+                let outer_rect = prepared
+                    .content_ui
+                    .min_rect()
+                    .expand2(egui::vec2(10.0, 8.0));
+                if ui.rect_contains_pointer(outer_rect) {
+                    prepared.frame.fill = p.bg_card_hover;
+                    prepared.frame.stroke = Stroke::new(1.0, p.accent);
+                }
+            }
+            let frame_resp = prepared.end(ui);
             if !for_screenshot {
                 let resp = frame_resp
-                    .response
                     .interact(egui::Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 note_inner_response_consumption(ui.ctx(), &resp);
@@ -980,9 +992,7 @@ fn render_unified_feed(
             } else {
                 "Sort: Oldest"
             };
-            if crate::toolbar::ui_toolbar_toggle_button_sized(ui, sort_label, false, 92.0, &p)
-                .clicked()
-            {
+            if crate::toolbar::ui_toolbar_button_sized(ui, sort_label, 92.0, &p).clicked() {
                 toggle_sort = true;
             }
             if ui_toolbar_refresh_button(ui, refresh_wave, &p).clicked() {

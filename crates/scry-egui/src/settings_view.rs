@@ -203,7 +203,7 @@ pub fn ui_settings_toggle_button(
             w.inactive.weak_bg_fill = palette.bg_input;
             w.inactive.bg_fill = palette.bg_input;
             w.inactive.bg_stroke = Stroke::new(1.0, palette.border_color);
-            w.inactive.fg_stroke.color = palette.text_primary;
+            w.inactive.fg_stroke.color = palette.text_secondary;
             w.hovered.weak_bg_fill = palette.bg_card_hover;
             w.hovered.bg_fill = palette.bg_card_hover;
             w.hovered.bg_stroke = Stroke::new(1.0, palette.accent);
@@ -293,7 +293,7 @@ pub fn ui_settings_reset_chip(
 pub fn ui_settings_disabled_chip(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
     let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
     let btn = egui::Button::new(RichText::new(label).size(small_pt).color(palette.text_muted))
-        .fill(palette.bg_surface)
+        .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4));
     ui.add_enabled(false, btn);
@@ -303,7 +303,7 @@ pub fn ui_settings_disabled_chip(ui: &mut egui::Ui, label: &str, palette: &AppPa
 pub fn ui_settings_disabled_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
     let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(palette.text_muted))
-        .fill(palette.bg_surface)
+        .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4));
     ui.add_enabled(false, btn);
