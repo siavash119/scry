@@ -1051,6 +1051,28 @@ fn render_iced_trend_card<'a>(
     card.into_element()
 }
 
+fn x_status_pill<'a, M: 'a>(
+    label: &'static str,
+    scale: f32,
+    bg: iced::Color,
+    border: iced::Color,
+    fg: iced::Color,
+) -> Element<'a, M> {
+    container(text(label).size((11.0 * scale).round()).color(fg))
+        .padding([2, 6])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(bg.into()),
+            text_color: Some(fg),
+            border: iced::Border {
+                color: border,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_iced_post_card<'a>(
     rcx: &IcedXCardRenderCtx<'_>,
@@ -1145,15 +1167,39 @@ fn render_iced_post_card<'a>(
         );
     }
     if is_focal {
-        card = card.push_header_item(universal_card_pill("Focal Post", p));
+        card = card.push_header_item(x_status_pill(
+            "Focal Post",
+            scale,
+            p.bg_input,
+            p.accent_green,
+            p.accent_green,
+        ));
     } else if is_ancestor {
-        card = card.push_header_item(universal_card_pill("Ancestor", p));
+        card = card.push_header_item(x_status_pill(
+            "Ancestor",
+            scale,
+            p.bg_input,
+            p.border_subtle,
+            p.text_secondary,
+        ));
     }
     if post.is_note_tweet {
-        card = card.push_header_item(universal_card_pill("Long-Form", p));
+        card = card.push_header_item(x_status_pill(
+            "Long-Form",
+            scale,
+            p.bg_input,
+            p.accent,
+            p.accent,
+        ));
     }
     if post.deleted {
-        card = card.push_header_item(universal_card_pill("👻 Deleted", p));
+        card = card.push_header_item(x_status_pill(
+            "👻 Deleted",
+            scale,
+            p.bg_input,
+            p.danger,
+            p.danger,
+        ));
     }
 
     if let Some(ref reposter) = post.reposted_by {
@@ -1555,7 +1601,13 @@ fn render_iced_nested_nodes_with_widths<'a>(
             );
         }
         if post.deleted {
-            card = card.push_header_item(universal_card_pill("👻 Deleted", p));
+            card = card.push_header_item(x_status_pill(
+                "👻 Deleted",
+                scale,
+                p.bg_input,
+                p.danger,
+                p.danger,
+            ));
         }
 
         if let Some(ref r_handle) = post.in_reply_to_handle {
@@ -1835,7 +1887,7 @@ fn render_quoted_post_element<'a>(
     }
     let box_el = box_el
         .style(move |_theme| iced::widget::container::Style {
-            background: Some(p_copy.bg_surface.into()),
+            background: Some(p_copy.bg_input.into()),
             text_color: Some(p_copy.text_primary),
             border: iced::Border {
                 color: p_copy.border_color,
