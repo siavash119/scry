@@ -105,32 +105,26 @@ impl SearchBar {
             text(highlight_label)
                 .size(11)
                 .width(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Center)
-                .color(if highlight_enabled {
-                    crate::theme::contrast_text_on_highlight(&p)
-                } else {
-                    p.text_primary
-                }),
+                .align_x(iced::alignment::Horizontal::Center),
         )
         .width(Length::Fixed(98.0))
         .on_press(SearchBarMessage::ToggleHighlight)
         .padding([3, 8])
-        .style(move |_theme, _status| iced::widget::button::Style {
-            background: Some(if highlight_enabled {
-                p.match_highlight.into()
+        .style(move |_theme, status| {
+            if highlight_enabled {
+                iced::widget::button::Style {
+                    background: Some(p.match_highlight.into()),
+                    text_color: crate::theme::contrast_text_on_highlight(&p),
+                    border: iced::Border {
+                        color: p.match_highlight,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
             } else {
-                p.bg_input.into()
-            }),
-            border: iced::Border {
-                color: if highlight_enabled {
-                    p.match_highlight
-                } else {
-                    p.border_color
-                },
-                width: 1.0,
-                radius: 3.0.into(),
-            },
-            ..Default::default()
+                crate::toolbar::toolbar_toggle_button_style(&p, false, status)
+            }
         });
 
         let close_btn = button(text("✕").size(12).color(p.text_muted))

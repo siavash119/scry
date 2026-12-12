@@ -62,13 +62,15 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
             ),
             text_color: if is_complete {
                 p.accent
+            } else if hovered {
+                p.text_primary
             } else if full_state.is_enabled() {
                 p.text_secondary
             } else {
                 p.text_muted
             },
             border: iced::Border {
-                color: if is_complete {
+                color: if is_complete || hovered {
                     p.accent
                 } else {
                     p.border_color

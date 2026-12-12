@@ -49,20 +49,40 @@ pub fn ui_archive_toolbar_controls(
 
     let full_state = state.full_media_button_state(has_missing_media);
     let is_complete = matches!(full_state, FullMediaButtonState::Complete);
-    let full_fg = if is_complete {
-        p.accent
-    } else if full_state.is_enabled() {
-        p.text_secondary
+    let full_resp = if full_state.is_enabled() {
+        let prev_widgets = ui.visuals().widgets.clone();
+        {
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.weak_bg_fill = p.bg_card;
+            w.inactive.bg_fill = p.bg_card;
+            w.inactive.bg_stroke = Stroke::new(1.0, p.border_color);
+            w.inactive.fg_stroke.color = p.text_secondary;
+            w.hovered.weak_bg_fill = p.bg_card_hover;
+            w.hovered.bg_fill = p.bg_card_hover;
+            w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+            w.hovered.fg_stroke.color = p.text_primary;
+            w.active.weak_bg_fill = p.bg_card_hover;
+            w.active.bg_fill = p.bg_card_hover;
+            w.active.bg_stroke = Stroke::new(1.0, p.accent);
+            w.active.fg_stroke.color = p.text_primary;
+        }
+        let full_btn = egui::Button::new(RichText::new(full_state.label()).size(12.0))
+            .min_size(egui::vec2(ARCHIVE_FULL_BUTTON_WIDTH, 0.0))
+            .corner_radius(CornerRadius::same(4));
+        let r = ui.add(full_btn);
+        ui.visuals_mut().widgets = prev_widgets;
+        r
     } else {
-        p.text_muted
+        let full_fg = if is_complete { p.accent } else { p.text_muted };
+        let full_stroke = Stroke::new(1.0, if is_complete { p.accent } else { p.border_color });
+        let full_btn =
+            egui::Button::new(RichText::new(full_state.label()).size(12.0).color(full_fg))
+                .min_size(egui::vec2(ARCHIVE_FULL_BUTTON_WIDTH, 0.0))
+                .fill(p.bg_card)
+                .stroke(full_stroke)
+                .corner_radius(CornerRadius::same(4));
+        ui.add_enabled(false, full_btn)
     };
-    let full_stroke = Stroke::new(1.0, if is_complete { p.accent } else { p.border_color });
-    let full_btn = egui::Button::new(RichText::new(full_state.label()).size(12.0).color(full_fg))
-        .min_size(egui::vec2(ARCHIVE_FULL_BUTTON_WIDTH, 0.0))
-        .fill(p.bg_card)
-        .stroke(full_stroke)
-        .corner_radius(CornerRadius::same(4));
-    let full_resp = ui.add_enabled(full_state.is_enabled(), full_btn);
     crate::toolbar::record_toolbar_item_width(ui, full_resp.rect.width());
     if full_resp.clicked() {
         action = Some(ArchiveToolbarAction::ArchiveFullMedia);

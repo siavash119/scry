@@ -108,19 +108,21 @@ pub fn ui_search_bar_for_window(
         } else {
             "Highlight [OFF]"
         };
-        let hl_btn = if highlight_on {
-            egui::Button::new(
+        let hl_clicked = if highlight_on {
+            let hl_btn = egui::Button::new(
                 RichText::new(hl_label)
                     .size(ctrl_pt)
                     .color(contrast_text_on_highlight(&p)),
             )
             .min_size(egui::vec2(98.0, 0.0))
             .fill(p.match_highlight)
+            .stroke(egui::Stroke::new(1.0, p.match_highlight))
+            .corner_radius(egui::CornerRadius::same(4));
+            ui.add(hl_btn).clicked()
         } else {
-            egui::Button::new(RichText::new(hl_label).size(ctrl_pt).color(p.text_primary))
-                .min_size(egui::vec2(98.0, 0.0))
+            crate::toolbar::ui_toolbar_toggle_button_sized(ui, hl_label, false, 98.0, &p).clicked()
         };
-        if ui.add(hl_btn).clicked() {
+        if hl_clicked {
             do_toggle_highlight = true;
         }
 
