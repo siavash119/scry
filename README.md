@@ -21,13 +21,13 @@ A fast, offline-first, mouseless Tree Style Tab desktop browser shell (**`scry`*
 ## Building
 
 ```bash
-# Build primary multi-plugin `scry` (default features: iced + chan + notes + x + reddit + rss) -> ./target/release/scry
+# Build primary multi-plugin `scry` (default features: iced + chan + x + reddit + rss) -> ./target/release/scry
 cargo build --release
 
 # Build `scry` with modular plugin subsets or alternate GUI toolkits
 cargo build --release --no-default-features --features "iced,chan,x"
-cargo build --release --no-default-features --features "egui,chan,notes,x"
-cargo build --release --no-default-features --features "egui-glow,chan,notes,x"
+cargo build --release --no-default-features --features "egui,chan,x,reddit,rss"
+cargo build --release --no-default-features --features "egui-glow,chan,x,reddit,rss"
 
 # Build `scry` with both Iced and egui compiled in (select at launch via `--toolkit iced|egui`)
 cargo build --release --features egui

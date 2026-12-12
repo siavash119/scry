@@ -17,7 +17,7 @@ For portable architecture, profiles, and plugin lifecycle contracts, see [`docs/
 | `scry-plugin-x` | `crates/scry-plugin-x/` | Feature-gated (`default = ["iced"]`, optional `egui`): `XCore` (`XEndpoints`, `GraphQlOpsRegistry`, `XStore` two-tier `x_store.db`) + `XIcedView` / `XEguiView`. |
 | `scry-plugin-reddit` | `crates/scry-plugin-reddit/` | Feature-gated (`default = ["iced"]`, optional `egui`): `RedditCore` (`RedditStore`, `reddit_store.sqlite`) + `RedditIcedView` / `RedditEguiView`. |
 | `scry-plugin-rss` | `crates/scry-plugin-rss/` | Feature-gated (`default = ["iced"]`, optional `egui`): `RssCore` (`feed-rs`, `RssStore`, `rss_store.sqlite`) + `RssIcedView` / `RssEguiView`. |
-| `scry` (root) | `Cargo.toml`, `src/main.rs` | Multi-plugin launcher (`default = ["iced", "chan", "notes", "x", "reddit", "rss"]`, optional `egui`/`egui-glow`) using `ShellProfile::multi_plugin("scry", "scry")`. |
+| `scry` (root) | `Cargo.toml`, `src/main.rs` | Multi-plugin launcher (`default = ["iced", "chan", "x", "reddit", "rss"]`, optional `notes`/`egui`/`egui-glow`) using `ShellProfile::multi_plugin("scry", "scry")`. |
 | `scry-chan` | `crates/scry-chan/` | Standalone single-plugin launcher (`default = ["iced"]`, optional `egui`/`egui-glow`) via `scry_runtime::launch_standalone!`. |
 | `scry-x` | `crates/scry-x/` | Standalone single-plugin launcher (`default = ["iced"]`, optional `egui`/`egui-glow`) via `scry_runtime::launch_standalone!`. |
 
