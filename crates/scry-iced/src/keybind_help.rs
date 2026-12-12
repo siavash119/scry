@@ -200,8 +200,11 @@ pub fn view_keybind_help<'a>(
             "Current Context"
         })
         .size(12)
-        .wrapping(Wrapping::None),
+        .wrapping(Wrapping::None)
+        .align_x(iced::alignment::Horizontal::Center)
+        .width(Length::Fill),
     )
+    .width(Length::Fixed(112.0))
     .padding([4, 10])
     .style(move |_theme, status| toolbar_toggle_button_style(&p, state.show_all_plugins, status))
     .on_press(KeybindCheatSheetAction::ToggleShowAll);

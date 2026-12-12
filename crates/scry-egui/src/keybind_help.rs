@@ -184,25 +184,31 @@ pub fn show_keybind_help(
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("✕").clicked() {
+                        if crate::toolbar::ui_toolbar_button(ui, "✕", palette).clicked() {
                             action = Some(KeybindCheatSheetAction::Close);
                         }
-                        if ui.button("Edit in Settings").clicked() {
+                        if crate::toolbar::ui_toolbar_button(ui, "Edit in Settings", palette)
+                            .clicked()
+                        {
                             action = Some(KeybindCheatSheetAction::OpenKeybindSettings);
                         }
-                        if ui.button("Export PNG").clicked() {
+                        if crate::toolbar::ui_toolbar_button(ui, "Export PNG", palette).clicked() {
                             action = Some(KeybindCheatSheetAction::RequestExportPng);
                         }
-                        let scope_btn = if state.show_all_plugins {
-                            egui::Button::new(
-                                RichText::new("All Plugins")
-                                    .color(contrast_text_on_color(palette, palette.accent)),
-                            )
-                            .fill(palette.accent)
+                        let scope_lbl = if state.show_all_plugins {
+                            "All Plugins"
                         } else {
-                            egui::Button::new("Current Context")
+                            "Current Context"
                         };
-                        if ui.add(scope_btn).clicked() {
+                        if crate::toolbar::ui_toolbar_toggle_button_sized(
+                            ui,
+                            scope_lbl,
+                            state.show_all_plugins,
+                            112.0,
+                            palette,
+                        )
+                        .clicked()
+                        {
                             action = Some(KeybindCheatSheetAction::ToggleShowAll);
                         }
                     });

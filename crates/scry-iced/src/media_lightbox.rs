@@ -168,11 +168,20 @@ fn build_top_bar<'a>(
                 &p,
                 on_action(MediaLightboxAction::ZoomOut),
             ));
-            controls = controls.push(lightbox_bar_button(
-                state.zoom.label(),
-                &p,
-                on_action(MediaLightboxAction::ToggleZoom),
-            ));
+            controls = controls.push(
+                button(
+                    text(state.zoom.label())
+                        .size(12)
+                        .wrapping(Wrapping::None)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .width(Length::Fill),
+                )
+                .width(Length::Fixed(56.0))
+                .padding([4, 8])
+                .on_press(on_action(MediaLightboxAction::ToggleZoom))
+                .style(move |_theme, status| toolbar_button_style(&p, status))
+                .boxed(),
+            );
             controls = controls.push(lightbox_bar_button(
                 "+",
                 &p,
