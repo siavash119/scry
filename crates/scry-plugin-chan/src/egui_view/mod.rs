@@ -21,9 +21,7 @@ use scry_egui::{
     set_active_private_rendering_tab, unfocus_all, unimplemented_route_placeholder,
 };
 use scry_runtime::{FocusTarget, MediaStore, PluginCore, PluginInputRole};
-use egui::{
-    Align, CornerRadius, Frame, Id, Layout, Margin, RichText, Stroke, TextEdit, Ui,
-};
+use egui::{Id, Ui};
 
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{ChanCore, Message, QUICK_REPLY_PANEL_KEY, TabSession};
@@ -85,21 +83,7 @@ pub fn egui_plugin_input_id(role: &PluginInputRole) -> Id {
 
 // --- Shared ChanEguiView Top Toolbar Primitives ---
 
-const TOOLBAR_RIGHT_RECORDING_ID: &str = "chan_egui_toolbar_recording_right_widths";
-
-fn record_toolbar_item_width(ui: &Ui, width: f32) {
-    let rec_id = Id::unique(TOOLBAR_RIGHT_RECORDING_ID);
-    ui.ctx().data_mut(|d| {
-        if let Some(vec) = d.get_temp_mut_or_default::<Option<Vec<f32>>>(rec_id).as_mut() {
-            vec.push(width);
-        }
-    });
-}
-
-/// Responsive wrapping toolbar matching `scry-iced`'s `ResponsiveToolbarRow`:
-/// lays out `render_left` followed by `render_right` in natural left-to-right visual order,
-/// right-aligns the prefix of `render_right` controls that fit alongside `render_left` on the
-/// top row, and wraps rightmost controls onto subsequent rows only when space runs out.
+/// Responsive wrapping toolbar delegating to [`scry_egui::ui_responsive_toolbar`].
 pub(crate) fn ui_chan_toolbar<T>(
     ui: &mut Ui,
     palette: &AppPalette,
@@ -107,98 +91,14 @@ pub(crate) fn ui_chan_toolbar<T>(
     render_left: impl FnOnce(&mut Ui, &mut T),
     render_right: impl FnOnce(&mut Ui, &mut T),
 ) {
-    let p = *palette;
-    let widths_id = ui.make_persistent_id("chan_toolbar_right_widths");
-    let rec_id = Id::unique(TOOLBAR_RIGHT_RECORDING_ID);
-    Frame::NONE
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.set_min_width(ui.available_width().max(200.0));
-            let total_w = ui.available_width();
-            let top_left = ui.cursor().min;
-            let spacing_x = 6.0_f32;
-            let spacing_y = 4.0_f32;
-
-            let mut row_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_size(
-                        top_left,
-                        egui::vec2(total_w, 26.0),
-                    ))
-                    .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
-            );
-            row_ui.spacing_mut().item_spacing = egui::vec2(spacing_x, spacing_y);
-
-            row_ui.ctx().data_mut(|d| {
-                d.insert_temp::<Option<Vec<f32>>>(rec_id, None);
-            });
-            render_left(&mut row_ui, state);
-
-            let after_left_x = row_ui.cursor().min.x;
-            let avail_rem = (top_left.x + total_w - after_left_x).max(0.0);
-            let cached_right_widths = row_ui
-                .ctx()
-                .data(|d| d.get_temp::<Vec<f32>>(widths_id));
-
-            if let Some(widths) = &cached_right_widths {
-                let mut fit_used = 0.0_f32;
-                let mut fit_count = 0_usize;
-                for &w in widths {
-                    let needed = if fit_count == 0 { w } else { spacing_x + w };
-                    if fit_used + needed + 1.0 <= avail_rem {
-                        fit_used += needed;
-                        fit_count += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if fit_count > 0 {
-                    let slack = (avail_rem - fit_used - 1.0).floor().max(0.0);
-                    if slack > 0.0 {
-                        row_ui.add_space(slack);
-                    }
-                }
-            }
-
-            row_ui.ctx().data_mut(|d| {
-                d.insert_temp::<Option<Vec<f32>>>(rec_id, Some(Vec::new()));
-            });
-            render_right(&mut row_ui, state);
-
-            let recorded = row_ui
-                .ctx()
-                .data_mut(|d| {
-                    d.get_temp_mut_or_default::<Option<Vec<f32>>>(rec_id)
-                        .take()
-                })
-                .unwrap_or_default();
-
-            let widths_changed = match &cached_right_widths {
-                None => !recorded.is_empty(),
-                Some(prev) => {
-                    prev.len() != recorded.len()
-                        || prev
-                            .iter()
-                            .zip(&recorded)
-                            .any(|(a, b)| (a - b).abs() > 1.0)
-                }
-            };
-            if widths_changed {
-                row_ui.ctx().data_mut(|d| d.insert_temp(widths_id, recorded));
-                row_ui.ctx().request_discard("chan toolbar right widths updated");
-            }
-
-            let row_rect = row_ui.min_rect();
-            let bottom_y = row_rect.max.y.max(top_left.y + 26.0);
-            let used_h = (bottom_y - top_left.y).max(26.0);
-            ui.advance_cursor_after_rect(egui::Rect::from_min_size(
-                top_left,
-                egui::vec2(total_w, used_h),
-            ));
-        });
+    let _ = scry_egui::ui_responsive_toolbar(
+        ui,
+        "chan_toolbar",
+        palette,
+        state,
+        render_left,
+        render_right,
+    );
 }
 
 /// Idiomatic `egui` [`PluginView`] implementation for [`ChanCore`].
@@ -550,32 +450,11 @@ impl PluginView<ChanCore> for ChanEguiView {
 // --- Toolbar Control Helpers ---
 
 pub(crate) fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) {
-    let p = *palette;
-    let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
-    let resp = scry_egui::universal_card_colored_pill(
-        ui,
-        text,
-        small_pt,
-        egui::vec2(8.0, 3.0),
-        8,
-        p.bg_input,
-        Stroke::new(1.0, p.border_subtle),
-        p.text_secondary,
-    );
-    record_toolbar_item_width(ui, resp.rect.width());
+    let _ = scry_egui::ui_toolbar_pill(ui, text, palette);
 }
 
 pub(crate) fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui::Response {
-    let p = *palette;
-    let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
-    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_primary))
-        .wrap_mode(egui::TextWrapMode::Extend)
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0, p.border_color))
-        .corner_radius(CornerRadius::same(4));
-    let resp = ui.add(btn);
-    record_toolbar_item_width(ui, resp.rect.width());
-    resp
+    scry_egui::ui_toolbar_button(ui, label, palette)
 }
 
 pub(crate) fn ui_toolbar_toggle_button(
@@ -584,33 +463,11 @@ pub(crate) fn ui_toolbar_toggle_button(
     active: bool,
     palette: &AppPalette,
 ) -> egui::Response {
-    let p = *palette;
-    let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
-    let (fill, fg, border) = if active {
-        (p.accent, scry_egui::contrast_text_on_color(&p, p.accent), p.accent)
-    } else {
-        (p.bg_input, p.text_secondary, p.border_color)
-    };
-    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
-        .wrap_mode(egui::TextWrapMode::Extend)
-        .fill(fill)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(4));
-    let resp = ui.add(btn);
-    record_toolbar_item_width(ui, resp.rect.width());
-    resp
+    scry_egui::ui_toolbar_toggle_button(ui, label, active, palette)
 }
 
 pub(crate) fn ui_toolbar_disabled_button(ui: &mut Ui, label: &str, palette: &AppPalette) {
-    let p = *palette;
-    let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
-    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
-        .wrap_mode(egui::TextWrapMode::Extend)
-        .fill(p.bg_card_alt)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(4));
-    let resp = ui.add_enabled(false, btn);
-    record_toolbar_item_width(ui, resp.rect.width());
+    let _ = scry_egui::ui_toolbar_disabled_button(ui, label, palette);
 }
 
 pub(crate) fn ui_toolbar_refresh_button(
@@ -618,9 +475,7 @@ pub(crate) fn ui_toolbar_refresh_button(
     wave: scry_core::RefreshWave,
     palette: &AppPalette,
 ) -> egui::Response {
-    let resp = scry_egui::ui_toolbar_refresh_button(ui, wave, palette);
-    record_toolbar_item_width(ui, resp.rect.width());
-    resp
+    scry_egui::ui_toolbar_refresh_button(ui, wave, palette)
 }
 
 pub(crate) fn ui_toolbar_filter_input(
@@ -629,18 +484,5 @@ pub(crate) fn ui_toolbar_filter_input(
     current_filter: &str,
     palette: &AppPalette,
 ) -> Option<String> {
-    let p = *palette;
-    let mut val = current_filter.to_string();
-    let resp = ui.add(
-        TextEdit::singleline(&mut val)
-            .id(egui_filter_input_id(tab_id))
-            .hint_text("Filter")
-            .desired_width(130.0)
-            .text_color(p.text_primary),
-    );
-    record_toolbar_item_width(ui, resp.rect.width());
-    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !val.is_empty() {
-        return Some(String::new());
-    }
-    (val != current_filter).then_some(val)
+    scry_egui::ui_toolbar_filter_input(ui, egui_filter_input_id(tab_id), current_filter, "Filter", palette)
 }

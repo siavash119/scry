@@ -395,173 +395,173 @@ impl PluginView<RssCore> for RssEguiView {
         let unread_count = sess.entries.iter().filter(|e| !e.is_read).count();
 
         // Top toolbar
-        Frame::NONE
-            .fill(p.bg_surface)
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(title)
-                            .size(14.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(format!("{} entries", sess.entries.len()))
-                            .size(11.0)
-                            .color(p.text_muted),
-                    );
-                    if unread_count > 0 {
-                        ui.label(
-                            RichText::new(format!("{unread_count} unread"))
-                                .size(11.0)
-                                .color(p.accent),
-                        );
-                    }
-                    if let Some(refreshed) =
-                        sess.formatted_refreshed_pill(ctx.timestamp_display_mode)
-                    {
-                        ui.label(RichText::new(refreshed).size(11.0).color(p.text_muted));
-                    }
-
-                    match route {
-                        RssRoute::Subscriptions => {
-                            if ui
-                                .selectable_label(sess.unread_only, "Unread Only")
-                                .clicked()
-                            {
-                                emit(RssMessage::ToggleUnreadOnly(tab_id));
-                            }
-                            if ui.button("Mark All Read").clicked() {
-                                emit(RssMessage::MarkFeedAllRead(tab_id));
-                            }
-                            if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
-                                let sel_n = sess.stream.selected_count();
-                                if ui
-                                    .selectable_label(
-                                        sess.stream.is_selected_only(),
-                                        format!("☑ Selected ({sel_n})"),
-                                    )
-                                    .clicked()
-                                {
-                                    emit(RssMessage::ToggleSelectedOnly(tab_id));
-                                }
-                                if ui.button("✕ Clear").clicked() {
-                                    emit(RssMessage::ClearEntrySelection(tab_id));
-                                }
-                            }
-                            if !is_priv {
-                                if ui.button("Import OPML").clicked() {
-                                    emit(RssMessage::RequestImportOpmlDialog);
-                                }
-                                if ui.button("Export OPML").clicked() {
-                                    emit(RssMessage::RequestExportOpmlDialog);
-                                }
-                            }
-                        }
-                        RssRoute::Feed { .. } => {
-                            if ui
-                                .selectable_label(sess.unread_only, "Unread Only")
-                                .clicked()
-                            {
-                                emit(RssMessage::ToggleUnreadOnly(tab_id));
-                            }
-                            if ui.button("Mark All Read").clicked() {
-                                emit(RssMessage::MarkFeedAllRead(tab_id));
-                            }
-                            if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
-                                let sel_n = sess.stream.selected_count();
-                                if ui
-                                    .selectable_label(
-                                        sess.stream.is_selected_only(),
-                                        format!("☑ Selected ({sel_n})"),
-                                    )
-                                    .clicked()
-                                {
-                                    emit(RssMessage::ToggleSelectedOnly(tab_id));
-                                }
-                                if ui.button("✕ Clear").clicked() {
-                                    emit(RssMessage::ClearEntrySelection(tab_id));
-                                }
-                            }
-                            if !is_priv && sess.feed.is_some() && ui.button("Subscribe").clicked() {
-                                emit(RssMessage::SubscribeCurrentFeed(tab_id));
-                            }
-                            if let Some(action) = scry_egui::ui_archive_toolbar_controls(
-                                ui,
-                                sess.archive_state,
-                                is_priv,
-                                sess.has_missing_archive_media(),
-                                &p,
-                            ) {
-                                match action {
-                                    scry_egui::ArchiveToolbarAction::ToggleArchive => {
-                                        emit(RssMessage::ToggleArchiveFeed(tab_id));
-                                    }
-                                    scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
-                                        emit(RssMessage::ArchiveFeedFullMedia(tab_id));
-                                    }
-                                }
-                            }
-                        }
-                        RssRoute::Article { feed_url, .. } => {
-                            if ui.button("Back to Feed").clicked() {
-                                emit(RssMessage::OpenFeed {
-                                    tab_id,
-                                    url: feed_url.clone(),
-                                });
-                            }
-                            if let Some(link) = sess.entries.first().and_then(|e| e.link.clone())
-                                && ui.button("Open in Browser").clicked()
-                            {
-                                emit(RssMessage::OpenExternalUrl { tab_id, url: link });
-                            }
-                            if let Some(action) = scry_egui::ui_archive_toolbar_controls(
-                                ui,
-                                sess.archive_state,
-                                is_priv,
-                                sess.has_missing_archive_media(),
-                                &p,
-                            ) {
-                                match action {
-                                    scry_egui::ArchiveToolbarAction::ToggleArchive => {
-                                        emit(RssMessage::ToggleArchiveFeed(tab_id));
-                                    }
-                                    scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
-                                        emit(RssMessage::ArchiveFeedFullMedia(tab_id));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let mut filter_draft = sess.filter_query.clone();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut filter_draft)
-                                .hint_text("Filter…")
-                                .desired_width(130.0),
+        let mut toolbar_msgs: Vec<RssMessage> = Vec::new();
+        let entries_pill = format!("{} entries", sess.entries.len());
+        let unread_pill = (unread_count > 0).then(|| format!("{unread_count} unread"));
+        let refreshed_pill = sess.formatted_refreshed_pill(ctx.timestamp_display_mode);
+        scry_egui::ui_responsive_toolbar(
+            ui,
+            ("rss_toolbar", tab_id),
+            &p,
+            &mut toolbar_msgs,
+            |ui, _| {
+                ui.label(RichText::new(&title).size(14.0).strong().color(p.text_primary));
+                let _ = scry_egui::ui_toolbar_pill(ui, &entries_pill, &p);
+                if let Some(ref unread) = unread_pill {
+                    let _ = scry_egui::ui_toolbar_pill(ui, unread, &p);
+                }
+                if let Some(ref refreshed) = refreshed_pill {
+                    let _ = scry_egui::ui_toolbar_pill(ui, refreshed, &p);
+                }
+            },
+            |ui, msgs| {
+                match route {
+                    RssRoute::Subscriptions => {
+                        if scry_egui::ui_toolbar_toggle_button(
+                            ui,
+                            "Unread Only",
+                            sess.unread_only,
+                            &p,
                         )
-                        .changed()
-                    {
-                        emit(RssMessage::SetFilterQuery {
-                            tab_id,
-                            query: filter_draft,
-                        });
+                        .clicked()
+                        {
+                            msgs.push(RssMessage::ToggleUnreadOnly(tab_id));
+                        }
+                        if scry_egui::ui_toolbar_button(ui, "Mark All Read", &p).clicked() {
+                            msgs.push(RssMessage::MarkFeedAllRead(tab_id));
+                        }
+                        if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                            let sel_n = sess.stream.selected_count();
+                            if scry_egui::ui_toolbar_toggle_button(
+                                ui,
+                                &format!("☑ Selected ({sel_n})"),
+                                sess.stream.is_selected_only(),
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                msgs.push(RssMessage::ToggleSelectedOnly(tab_id));
+                            }
+                            if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                                msgs.push(RssMessage::ClearEntrySelection(tab_id));
+                            }
+                        }
+                        if !is_priv {
+                            if scry_egui::ui_toolbar_button(ui, "Import OPML", &p).clicked() {
+                                msgs.push(RssMessage::RequestImportOpmlDialog);
+                            }
+                            if scry_egui::ui_toolbar_button(ui, "Export OPML", &p).clicked() {
+                                msgs.push(RssMessage::RequestExportOpmlDialog);
+                            }
+                        }
                     }
-                    if scry_egui::ui_toolbar_refresh_button(
-                        ui,
-                        scry_core::RefreshWave::from_active(sess.loading),
-                        &p,
-                    )
-                    .clicked()
-                    {
-                        emit(RssMessage::RefreshTab(tab_id));
+                    RssRoute::Feed { .. } => {
+                        if scry_egui::ui_toolbar_toggle_button(
+                            ui,
+                            "Unread Only",
+                            sess.unread_only,
+                            &p,
+                        )
+                        .clicked()
+                        {
+                            msgs.push(RssMessage::ToggleUnreadOnly(tab_id));
+                        }
+                        if scry_egui::ui_toolbar_button(ui, "Mark All Read", &p).clicked() {
+                            msgs.push(RssMessage::MarkFeedAllRead(tab_id));
+                        }
+                        if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                            let sel_n = sess.stream.selected_count();
+                            if scry_egui::ui_toolbar_toggle_button(
+                                ui,
+                                &format!("☑ Selected ({sel_n})"),
+                                sess.stream.is_selected_only(),
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                msgs.push(RssMessage::ToggleSelectedOnly(tab_id));
+                            }
+                            if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                                msgs.push(RssMessage::ClearEntrySelection(tab_id));
+                            }
+                        }
+                        if !is_priv
+                            && sess.feed.is_some()
+                            && scry_egui::ui_toolbar_button(ui, "Subscribe", &p).clicked()
+                        {
+                            msgs.push(RssMessage::SubscribeCurrentFeed(tab_id));
+                        }
+                        if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                            ui,
+                            sess.archive_state,
+                            is_priv,
+                            sess.has_missing_archive_media(),
+                            &p,
+                        ) {
+                            match action {
+                                scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                    msgs.push(RssMessage::ToggleArchiveFeed(tab_id));
+                                }
+                                scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                    msgs.push(RssMessage::ArchiveFeedFullMedia(tab_id));
+                                }
+                            }
+                        }
                     }
-                });
-            });
+                    RssRoute::Article { feed_url, .. } => {
+                        if scry_egui::ui_toolbar_button(ui, "Back to Feed", &p).clicked() {
+                            msgs.push(RssMessage::OpenFeed {
+                                tab_id,
+                                url: feed_url.clone(),
+                            });
+                        }
+                        if let Some(link) = sess.entries.first().and_then(|e| e.link.clone())
+                            && scry_egui::ui_toolbar_button(ui, "Open in Browser", &p).clicked()
+                        {
+                            msgs.push(RssMessage::OpenExternalUrl { tab_id, url: link });
+                        }
+                        if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                            ui,
+                            sess.archive_state,
+                            is_priv,
+                            sess.has_missing_archive_media(),
+                            &p,
+                        ) {
+                            match action {
+                                scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                    msgs.push(RssMessage::ToggleArchiveFeed(tab_id));
+                                }
+                                scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                    msgs.push(RssMessage::ArchiveFeedFullMedia(tab_id));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(query) = scry_egui::ui_toolbar_filter_input(
+                    ui,
+                    egui::Id::unique(("rss_filter_input", tab_id)),
+                    &sess.filter_query,
+                    "Filter…",
+                    &p,
+                ) {
+                    msgs.push(RssMessage::SetFilterQuery { tab_id, query });
+                }
+                if scry_egui::ui_toolbar_refresh_button(
+                    ui,
+                    scry_core::RefreshWave::from_active(sess.loading),
+                    &p,
+                )
+                .clicked()
+                {
+                    msgs.push(RssMessage::RefreshTab(tab_id));
+                }
+            },
+        );
+        for msg in toolbar_msgs {
+            emit(msg);
+        }
 
         if let Some(ref err) = sess.error_message {
             Frame::NONE
