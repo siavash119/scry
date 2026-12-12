@@ -596,10 +596,11 @@ impl BrowserShell {
                         palette,
                         focus_search,
                     );
-                    let clamped_focus = self.archive_stream.focused_idx();
-                    if clamped_focus != self.core.archive_explorer().focused_idx() {
-                        self.core.archive_explorer_mut().set_focused_idx(clamped_focus);
-                    }
+                    self.core.archive_explorer_mut().sync_viewport_from_toolkit(
+                        self.archive_stream.focused_idx(),
+                        self.archive_stream.stream.scroll_y,
+                        self.archive_stream.stream.viewport_height,
+                    );
                     if let Some(action) = action {
                         let _ = self.dispatch_shell(ShellAction::ArchiveExplorer {
                             window_id: Some(wid),

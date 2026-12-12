@@ -118,7 +118,7 @@ impl ChanEguiTabCache {
             StreamScrollerKind::Catalog => {
                 self.catalog_scroll.push_op(intent.op.clone());
             }
-            StreamScrollerKind::Archive | StreamScrollerKind::Custom(_) => {
+            StreamScrollerKind::Custom(_) => {
                 self.post_stream.queue_scroll_intent(intent);
             }
         }

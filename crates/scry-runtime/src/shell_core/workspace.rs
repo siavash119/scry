@@ -1565,18 +1565,19 @@ where
         }
         if let Some((plug_opt, site_opt, container_opt)) = activated_archive_filters {
             let plugin_changed = self.archive_explorer.plugin_filter != plug_opt;
+            let site_changed = self.archive_explorer.site_filter != site_opt;
+            let container_changed = self.archive_explorer.container_filter != container_opt;
+            self.archive_explorer.plugin_filter = plug_opt;
+            self.archive_explorer.site_filter = site_opt;
+            self.archive_explorer.container_filter = container_opt;
             if plugin_changed {
-                self.archive_explorer.plugin_filter = plug_opt;
-                self.archive_explorer.site_filter = None;
-                self.archive_explorer.container_filter = None;
                 self.archive_explorer.available_sites.clear();
                 self.archive_explorer.available_containers.clear();
+            } else if site_changed {
+                self.archive_explorer.available_containers.clear();
             }
-            if site_opt.is_some() {
-                self.archive_explorer.site_filter = site_opt;
-            }
-            if container_opt.is_some() {
-                self.archive_explorer.container_filter = container_opt;
+            if plugin_changed || site_changed || container_changed {
+                self.archive_explorer.set_focused_idx(0);
             }
             self.archive_explorer.pending_delete = None;
             fx.merge(self.spawn_archive_explorer_refresh());

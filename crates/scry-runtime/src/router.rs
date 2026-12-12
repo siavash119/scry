@@ -3001,15 +3001,23 @@ impl RuntimeRouter {
                 ));
             }
         }
-        // Shorthand `chan://archive`, `chan://{board}/archive`, `/{board}/archive`, or `{board}/archive`.
-        let chan_stripped = path_part
-            .strip_prefix("chan://")
-            .or_else(|| path_part.strip_prefix("CHAN://"));
-        if let Some(rest) = chan_stripped {
+        let is_archive_tail = |s: &str| {
+            s.eq_ignore_ascii_case("archive") || s.eq_ignore_ascii_case("archives")
+        };
+        let is_valid_board = |b: &str| {
+            !b.is_empty()
+                && !b.contains(':')
+                && b.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+
+        // Shorthand `chan://archive(s)`, `chan://{board}/archive(s)` (ASCII case-insensitive).
+        if let Some(head) = path_part.get(..7)
+            && head.eq_ignore_ascii_case("chan://")
+            && let Some(rest) = path_part.get(7..)
+        {
             let trimmed_rest = rest.trim_matches('/');
-            if trimmed_rest.eq_ignore_ascii_case("archive")
-                || trimmed_rest.eq_ignore_ascii_case("archives")
-            {
+            if is_archive_tail(trimmed_rest) {
                 return Some(PluginRoute::archive_filtered(
                     Some("chan"),
                     site.as_deref(),
@@ -3017,11 +3025,8 @@ impl RuntimeRouter {
                 ));
             }
             if let Some((board, tail)) = trimmed_rest.split_once('/')
-                && tail.eq_ignore_ascii_case("archive")
-                && !board.is_empty()
-                && board
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                && is_archive_tail(tail)
+                && is_valid_board(board)
             {
                 return Some(PluginRoute::archive_filtered(
                     Some("chan"),
@@ -3030,14 +3035,98 @@ impl RuntimeRouter {
                 ));
             }
         }
+
+        // Full HTTP(S) chan board archive URLs (e.g. `https://boards.4chan.org/g/archive`,
+        // `https://8chan.moe/v/archive`).
+        let http_rest = path_part
+            .get(..8)
+            .filter(|h| h.eq_ignore_ascii_case("https://"))
+            .and_then(|_| path_part.get(8..))
+            .or_else(|| {
+                path_part
+                    .get(..7)
+                    .filter(|h| h.eq_ignore_ascii_case("http://"))
+                    .and_then(|_| path_part.get(7..))
+            });
+        if let Some(rest) = http_rest
+            && let Some((host, path)) = rest.split_once('/')
+        {
+            let mapped_site = if host.eq_ignore_ascii_case("boards.4chan.org")
+                || host.eq_ignore_ascii_case("boards.4channel.org")
+                || host.eq_ignore_ascii_case("4chan.org")
+            {
+                Some("4chan")
+            } else if host.eq_ignore_ascii_case("8chan.moe")
+                || host.eq_ignore_ascii_case("8chan.se")
+                || host.eq_ignore_ascii_case("8chan.cc")
+            {
+                Some("8chan.moe")
+            } else {
+                None
+            };
+            if let Some(canonical_site) = mapped_site {
+                let p = path.trim_matches('/');
+                if is_archive_tail(p) {
+                    return Some(PluginRoute::archive_filtered(
+                        Some("chan"),
+                        Some(canonical_site),
+                        container.as_deref(),
+                    ));
+                }
+                if let Some((board, tail)) = p.split_once('/')
+                    && is_archive_tail(tail)
+                    && is_valid_board(board)
+                {
+                    return Some(PluginRoute::archive_filtered(
+                        Some("chan"),
+                        Some(canonical_site),
+                        Some(board),
+                    ));
+                }
+            }
+        }
+
+        // Legacy site-prefixed canonical archive URIs (`4chan:/g/archive`, `8chan.moe:/v/archive`,
+        // `8chan.moe:archive`).
+        if let Some((prefix, rest)) = path_part.split_once(':') {
+            let mapped_site = if prefix.eq_ignore_ascii_case("4chan") {
+                Some("4chan")
+            } else if prefix.eq_ignore_ascii_case("8chan.moe")
+                || prefix.eq_ignore_ascii_case("8chan.se")
+                || prefix.eq_ignore_ascii_case("8chan.cc")
+                || prefix.eq_ignore_ascii_case("8chan")
+            {
+                Some("8chan.moe")
+            } else {
+                None
+            };
+            if let Some(canonical_site) = mapped_site {
+                let r = rest.trim_matches('/');
+                if is_archive_tail(r) {
+                    return Some(PluginRoute::archive_filtered(
+                        Some("chan"),
+                        Some(canonical_site),
+                        container.as_deref(),
+                    ));
+                }
+                if let Some((board, tail)) = r.split_once('/')
+                    && is_archive_tail(tail)
+                    && is_valid_board(board)
+                {
+                    return Some(PluginRoute::archive_filtered(
+                        Some("chan"),
+                        Some(canonical_site),
+                        Some(board),
+                    ));
+                }
+            }
+        }
+
+        // Bare board archive shorthand (`/{board}/archive(s)` or `{board}/archive(s)`).
         let no_leading = path_part.trim_matches('/');
         if let Some((board, tail)) = no_leading.split_once('/')
-            && tail.eq_ignore_ascii_case("archive")
-            && !board.is_empty()
-            && !board.contains(':')
-            && board
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && is_archive_tail(tail)
+            && is_valid_board(board)
         {
             return Some(PluginRoute::archive_filtered(
                 Some("chan"),
