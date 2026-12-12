@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use scry_core::{CardPadding, HeaderItemSpec};
 use scry_iced::{
     KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
     VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
@@ -19,10 +21,10 @@ use crate::core::geometry::{
     GalleryTileRef, project_gallery_tiles, project_stream_gallery_tiles_for_posts,
 };
 use crate::gui::components::post_card::{
-    HeaderItemSpec, PostCard, PostCardWidthSpec, PostMediaLayoutConfig, StreamPostGeometryParams,
-    build_stream_post_universal_card_spec, build_thread_post_media_items_with_zoom,
-    compute_stream_post_card_geometry, resolve_post_card_width_with_mode,
-    resolve_universal_post_card_width, stream_item_cache_key,
+    PostCard, PostCardSpecParams, PostMediaLayoutConfig, StreamPostGeometryParams,
+    build_post_universal_card_spec, build_stream_post_universal_card_spec,
+    build_thread_post_media_items_with_zoom, compute_stream_post_card_geometry,
+    post_media_spec_from_metadata, resolve_universal_post_card_width, stream_item_cache_key,
 };
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{
@@ -1066,7 +1068,6 @@ impl PostStreamView {
                     }
                     w
                 } else {
-                    let is_expanded_media = media_mode.is_expanded();
                     let source_badge_desc = variant.is_container().then(|| {
                         crate::core::geometry::source_thread_badge_for_site(
                             post.site_id.as_ref(),
@@ -1079,48 +1080,68 @@ impl PostStreamView {
                     let mut leading_items = Vec::new();
                     if let Some(ref b) = source_badge_desc {
                         leading_items.push(HeaderItemSpec {
-                            label: b.label.as_ref(),
+                            label: Cow::Borrowed(b.label.as_ref()),
                             font_size: b.font_size,
                             horizontal_padding: b.horizontal_padding,
                         });
                     }
-                    let (_, w) = resolve_post_card_width_with_mode(
+                    let eff_exp_h = if max_exp_h > 0.0 {
+                        max_exp_h
+                    } else {
+                        (ctx.viewport_height - 140.0).max(200.0)
+                    };
+                    let u_spec = build_post_universal_card_spec(PostCardSpecParams {
+                        post,
+                        font_scale: ctx.font_scale,
+                        is_compact: false,
+                        padding: CardPadding {
+                            top: 8.0,
+                            right: 8.0,
+                            bottom: 8.0,
+                            left: 8.0,
+                        },
+                        number_prefix: "#",
+                        has_number_button: true,
+                        has_select_button: !for_screenshot,
+                        has_delete_button: !for_screenshot,
+                        is_you,
+                        quotes_you,
+                        is_matched,
+                        show_op_badge: true,
+                        show_sticky_badge: true,
+                        show_deleted_badge: true,
+                        timestamp_display_mode: ctx.timestamp_display_mode,
+                        leading_header_items: &leading_items,
+                        trailing_header_items: &[],
+                        right_header_items: &[],
+                        show_file_info: post.has_file(),
+                        file_info_override: None,
+                        has_delete_bar: false,
+                        media: post_media_spec_from_metadata(
+                            post,
+                            thumb_size,
+                            eff_exp_h,
+                            media_mode,
+                        ),
+                        show_subject_when_compact: false,
+                        replies_count: replies_to_this.len(),
+                        sample_reply_label: None,
+                        clean_comment: stream_index
+                            .clean_comments
+                            .get(&post_key)
+                            .map(String::as_str),
+                        body_max_collapsed_height: None,
+                        is_body_expanded: false,
+                        footer_min_width: 0.0,
+                        extra_children_height: 0.0,
+                        min_inner_width: nested_max_row_w,
+                    });
+                    let (_, w) = resolve_universal_post_card_width(
                         ctx,
                         avail_stream_w,
-                        &PostCardWidthSpec {
-                            post,
-                            font_scale: ctx.font_scale,
-                            is_compact: false,
-                            horizontal_padding: 16.0,
-                            max_outer_width: ctx.effective_max_card_width(avail_stream_w),
-                            max_stream_width: avail_stream_w,
-                            max_expanded_height: max_exp_h,
-                            max_thumb_box: thumb_size,
-                            is_expanded_media,
-                            show_file_info: true,
-                            replies_count: replies_to_this.len(),
-                            clean_comment: stream_index
-                                .clean_comments
-                                .get(&post_key)
-                                .map(String::as_str),
-                            number_prefix: "#",
-                            has_number_button: true,
-                            has_select_button: !for_screenshot,
-                            has_delete_button: !for_screenshot,
-                            is_you,
-                            quotes_you,
-                            is_matched,
-                            show_op_badge: true,
-                            show_sticky_badge: true,
-                            show_deleted_badge: true,
-                            timestamp_display_mode: ctx.timestamp_display_mode,
-                            leading_header_items: &leading_items,
-                            trailing_header_items: &[],
-                            right_header_items: &[],
-                            min_inner_width: nested_max_row_w,
-                            body_footer_min_width: 0.0,
-                        },
-                        media_mode,
+                        &u_spec,
+                        ctx.effective_max_card_width(avail_stream_w),
+                        avail_stream_w,
                     );
                     if !for_screenshot
                         && nested_max_row_w <= 0.0
