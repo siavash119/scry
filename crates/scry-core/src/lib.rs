@@ -41,7 +41,8 @@ pub use cookie::{
 };
 
 pub use universal_card::{
-    CARD_MEDIA_GRID_GAP, CardMediaGridLayout, CardMediaGridSpec, CardMediaSpec,
+    CARD_MEDIA_GRID_GAP, CardActionSpec, CardActionTone, CardBadgeSpec, CardMediaGridLayout,
+    CardMediaGridSpec, CardMediaSpec,
     CardMediaTileKind, CardMediaTileLayout, CardMediaTileSpec, CardOuterWidth, CardPadding,
     CollapsedCardStubSpec, CollapsibleMetrics, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
     DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
