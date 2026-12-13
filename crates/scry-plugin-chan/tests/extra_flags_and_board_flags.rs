@@ -189,6 +189,10 @@ async fn extra_flags_loopback_batch_submit_png_and_list() {
         !raw_req.to_ascii_lowercase().contains("\ncookie:"),
         "ExtraFlags requests must be cookie-less"
     );
+    assert!(
+        raw_req.to_ascii_lowercase().contains("\nuser-agent:"),
+        "ExtraFlags batch requests must include a User-Agent header (api.flagtism.com drops UA-less connections): {raw_req}"
+    );
 
     // 2. Submit (cookie-less, regions[1..])
     let (base2, cap2, h2) = spawn_loopback_http("200 OK", "text/plain", b"OK".to_vec());
@@ -205,6 +209,10 @@ async fn extra_flags_loopback_batch_submit_png_and_list() {
     let raw2 = cap2.lock().expect("lock").clone();
     assert!(raw2.starts_with("POST /int/post_flag_api2.php "));
     assert!(!raw2.to_ascii_lowercase().contains("\ncookie:"));
+    assert!(
+        raw2.to_ascii_lowercase().contains("\nuser-agent:"),
+        "ExtraFlags submit requests must include a User-Agent header: {raw2}"
+    );
     assert!(raw2.contains("post_nr=777"));
     assert!(raw2.contains("board=int"));
 
