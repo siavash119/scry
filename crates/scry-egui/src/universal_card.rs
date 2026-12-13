@@ -937,9 +937,9 @@ impl<'a> UniversalCard<'a> {
         let scale = self.font_scale;
         let s_sub = ((if is_compact { 13.0 } else { 15.0 }) * scale).round();
         let base_row_h = ((if is_compact { 14.0 } else { 16.0 }) * scale).round();
-        let header_body_gap = if is_compact { 6.0 } else { 8.0 };
+        let header_body_gap = if is_compact { 4.0 } else { 6.0 };
         let col_gap = if is_compact { 10.0 } else { 12.0 };
-        let right_spacing = if is_compact { 4.0 } else { 6.0 };
+        let right_spacing = if is_compact { 3.0 } else { 5.0 };
 
         let avail_stream_w = ui.available_width().max(160.0);
         let target_outer_w = self

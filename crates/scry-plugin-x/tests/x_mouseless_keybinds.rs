@@ -462,10 +462,10 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         Some(0)
     );
 
-    // Filter & View Mode keybinds: 'H' (Hide Reposts), 'i' (Media Only), 'v' (Threaded <-> Flat), 'u' (Auto-Refresh)
+    // Filter & View Mode keybinds: 'Alt+r' (Hide Reposts), 'i' (Media Only), 'v' (Threaded <-> Flat), 'u' (Auto-Refresh)
     press_iced_key(
         &mut shell,
-        KeyPressInput::char("H", DomainKeyCode::KeyH).with_shift(),
+        KeyPressInput::char("r", DomainKeyCode::KeyR).with_alt(),
         false,
     );
     press_iced_key(&mut shell, KeyPressInput::char("i", DomainKeyCode::KeyI), false);
@@ -617,7 +617,9 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         .expect("trends_tid");
     press_iced_key(
         &mut shell,
-        KeyPressInput::char("L", DomainKeyCode::KeyL).with_shift(),
+        KeyPressInput::char("T", DomainKeyCode::KeyT)
+            .with_alt()
+            .with_shift(),
         false,
     );
     assert!(
@@ -679,12 +681,12 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         egui::RawInput {
             screen_rect: Some(screen),
             events: vec![egui::Event::Key {
-                key: egui::Key::H,
-                physical_key: Some(egui::Key::H),
+                key: egui::Key::R,
+                physical_key: Some(egui::Key::R),
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers {
-                    shift: true,
+                    alt: true,
                     ..Default::default()
                 },
             }],
