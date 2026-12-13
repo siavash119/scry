@@ -678,7 +678,9 @@ impl PluginView<RssCore> for RssIcedView {
                         RssMessage::SyncViewport {
                             tab_id,
                             scroll_y: vp.viewport.absolute_offset().y,
+                            viewport_width: vp.viewport.bounds.width,
                             viewport_height: vp.viewport.bounds.height,
+                            content_height: vp.viewport.content.height,
                         },
                     ))
                 }),

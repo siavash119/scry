@@ -1398,7 +1398,9 @@ pub enum RedditMessage {
     SyncViewport {
         tab_id: TabId,
         scroll_y: f32,
+        viewport_width: f32,
         viewport_height: f32,
+        content_height: f32,
     },
     MediaFetched {
         tab_id: TabId,
@@ -1922,6 +1924,7 @@ impl RedditCore {
         session.error_message = None;
         session.auth_recovery = None;
 
+        let mut cached_thumb_task = PluginTask::none();
         if !force_remote && !is_private {
             match route {
                 RedditRoute::Thread {
@@ -1946,14 +1949,15 @@ impl RedditCore {
                         };
                         session.last_refreshed_unix = Some(rec.cached_at_unix);
                         session.loading = false;
+                        let thumb_urls = Self::collect_thumb_urls_for_session(session);
+                        cached_thumb_task =
+                            self.spawn_media_downloads(tab_id, session, thumb_urls, false);
                         if !is_cache_stale(
                             rec.cached_at_unix,
                             self.settings.auto_refresh_stale_pages_mins,
                             now,
                         ) {
-                            let thumb_urls = Self::collect_thumb_urls_for_session(session);
-                            let task = self.spawn_media_downloads(tab_id, session, thumb_urls, false);
-                            return Some(task);
+                            return Some(cached_thumb_task);
                         }
                     }
                 }
@@ -1964,14 +1968,15 @@ impl RedditCore {
                         session.thread = None;
                         session.last_refreshed_unix = Some(rec.cached_at_unix);
                         session.loading = false;
+                        let thumb_urls = Self::collect_thumb_urls_for_session(session);
+                        cached_thumb_task =
+                            self.spawn_media_downloads(tab_id, session, thumb_urls, false);
                         if !is_cache_stale(
                             rec.cached_at_unix,
                             self.settings.auto_refresh_stale_pages_mins,
                             now,
                         ) {
-                            let thumb_urls = Self::collect_thumb_urls_for_session(session);
-                            let task = self.spawn_media_downloads(tab_id, session, thumb_urls, false);
-                            return Some(task);
+                            return Some(cached_thumb_task);
                         }
                     }
                 }
@@ -1979,7 +1984,10 @@ impl RedditCore {
         }
 
         session.loading = true;
-        Some(self.spawn_fetch_route(tab_id, route.clone(), None, is_private))
+        Some(PluginTask::batch(vec![
+            cached_thumb_task,
+            self.spawn_fetch_route(tab_id, route.clone(), None, is_private),
+        ]))
     }
 
     fn collect_thumb_urls_for_submission(sub: &RedditSubmission, out: &mut Vec<String>) {
@@ -2877,12 +2885,20 @@ impl PluginCore for RedditCore {
             RedditMessage::SyncViewport {
                 tab_id,
                 scroll_y,
+                viewport_width,
                 viewport_height,
+                content_height,
             } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.stream.scroll_y = scroll_y.max(0.0);
+                    if viewport_width > 0.0 {
+                        sess.stream.viewport_width = viewport_width;
+                    }
                     if viewport_height > 0.0 {
                         sess.stream.viewport_height = viewport_height;
+                    }
+                    if content_height > 0.0 {
+                        sess.stream.content_height = content_height;
                     }
                 }
             }

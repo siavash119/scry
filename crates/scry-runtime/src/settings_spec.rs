@@ -806,6 +806,11 @@ pub enum SettingsControlSpec<M> {
         placeholder: String,
         on_select: Arc<dyn Fn(String) -> M + Send + Sync>,
     },
+    ImagePreviewRow {
+        label: String,
+        description: Option<String>,
+        images: Vec<(PathBuf, String)>,
+    },
     PathRow(SettingsPathRowData<M>),
     TextArea {
         id: String,
@@ -915,6 +920,11 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsControlSpec<M> {
                 .field("label", label)
                 .field("option_count", &options.len())
                 .field("selected", selected)
+                .finish(),
+            Self::ImagePreviewRow { label, images, .. } => f
+                .debug_struct("ImagePreviewRow")
+                .field("label", label)
+                .field("image_count", &images.len())
                 .finish(),
             Self::PathRow(data) => f.debug_tuple("PathRow").field(data).finish(),
             Self::TextArea {
@@ -1197,6 +1207,15 @@ impl<M: 'static> SettingsControlSpec<M> {
                 selected,
                 placeholder,
                 on_select: Arc::new(move |s| f(on_select(s))),
+            },
+            Self::ImagePreviewRow {
+                label,
+                description,
+                images,
+            } => SettingsControlSpec::ImagePreviewRow {
+                label,
+                description,
+                images,
             },
             Self::PathRow(data) => SettingsControlSpec::PathRow(data.map(f)),
             Self::TextArea {

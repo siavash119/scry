@@ -345,7 +345,9 @@ pub enum RssMessage {
     SyncViewport {
         tab_id: TabId,
         scroll_y: f32,
+        viewport_width: f32,
         viewport_height: f32,
+        content_height: f32,
     },
     OpenExternalUrl {
         tab_id: TabId,
@@ -1211,12 +1213,22 @@ impl PluginCore for RssCore {
             RssMessage::SyncViewport {
                 tab_id,
                 scroll_y,
+                viewport_width,
                 viewport_height,
+                content_height,
             } => {
                 let is_priv = state.is_tab_private(tab_id);
                 let sess = state.tab_or_default(tab_id, is_priv);
                 sess.stream.scroll_y = scroll_y.max(0.0);
-                sess.stream.viewport_height = viewport_height.max(0.0);
+                if viewport_width > 0.0 {
+                    sess.stream.viewport_width = viewport_width;
+                }
+                if viewport_height > 0.0 {
+                    sess.stream.viewport_height = viewport_height;
+                }
+                if content_height > 0.0 {
+                    sess.stream.content_height = content_height;
+                }
             }
             RssMessage::OpenExternalUrl { tab_id, url } => {
                 out.cross_url_actions.push(CrossUrlRequest {

@@ -432,12 +432,11 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                     })
                     .on_press(msg)
                 };
-                // Give `label` `Length::Fill` inside a `Length::Fill` row so Iced allocates
-                // trailing icon buttons' `Shrink` width first and wraps ultra-long filenames into
-                // the remaining width without pushing icons past the card's right edge.
-                let mut r = iced::widget::row![label.width(Length::Fill).boxed()]
+                // Keep `label` `Shrink` inside a wrapping row so `🔊` / `💾` stay right next to
+                // short filenames while ultra-long filenames (e.g. Soundpost names in Tight mode)
+                // wrap cleanly onto a second line without clipping past the card's right edge.
+                let mut r = iced::widget::row![label.boxed()]
                     .spacing(4)
-                    .width(Length::Fill)
                     .align_y(iced::Alignment::Center);
                 if let Some(msg) = sound_msg {
                     r = r.push(make_icon_btn("🔊", msg).boxed());
@@ -445,7 +444,7 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                 if let Some(msg) = save_msg {
                     r = r.push(make_icon_btn("💾", msg).boxed());
                 }
-                r.boxed()
+                r.wrap().vertical_spacing(2).boxed()
             } else {
                 label.boxed()
             }

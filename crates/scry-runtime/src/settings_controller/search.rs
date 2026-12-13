@@ -273,6 +273,19 @@ fn append_control_searchable_text<M>(ctrl: &SettingsControlSpec<M>, buf: &mut St
             }
             push_haystack_piece(buf, placeholder);
         }
+        SettingsControlSpec::ImagePreviewRow {
+            label,
+            description,
+            images,
+        } => {
+            push_haystack_piece(buf, label);
+            if let Some(d) = description {
+                push_haystack_piece(buf, d);
+            }
+            for (_, img_label) in images {
+                push_haystack_piece(buf, img_label);
+            }
+        }
         SettingsControlSpec::PathRow(data) => {
             push_haystack_piece(buf, &data.label);
             if let Some(d) = &data.description {

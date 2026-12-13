@@ -259,7 +259,7 @@ pub fn default_tracing_filter(profile: &ShellProfile) -> String {
     let app_target = profile.app_id.replace('-', "_");
     let toolkit_target = profile.toolkit_id.replace('-', "_");
     let shared_targets = format!(
-        "scry=info,scry_core=info,scry_runtime=info,scry_{toolkit_target}=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info"
+        "scry=info,scry_core=info,scry_runtime=info,scry_{toolkit_target}=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info,scry_plugin_reddit=info,scry_plugin_rss=info"
     );
     if app_target == "scry" {
         format!("warn,{shared_targets}")
@@ -4655,7 +4655,7 @@ mod tests {
         let filter = default_tracing_filter(&profile);
         assert_eq!(
             filter,
-            "warn,scry=info,scry_core=info,scry_runtime=info,scry_iced=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info"
+            "warn,scry=info,scry_core=info,scry_runtime=info,scry_iced=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info,scry_plugin_reddit=info,scry_plugin_rss=info"
         );
     }
 

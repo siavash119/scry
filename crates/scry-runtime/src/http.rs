@@ -183,18 +183,34 @@ pub fn apply_rate_limit_backoff(
     Some(limiter.record_backoff(endpoint, retry_after.or(reset_secs)))
 }
 
-/// Emits a structured debug trace for an outbound plugin HTTP request.
+/// Strips userinfo (`user:pass@`) and query/fragment parameters from a URL before logging so
+/// private feed tokens, captcha tickets, or credentials are never emitted to logs.
+pub fn redact_url_for_log(url: &str) -> String {
+    let without_frag = url.split('#').next().unwrap_or(url);
+    let base = without_frag.split('?').next().unwrap_or(without_frag);
+    if let Some((scheme, rest)) = base.split_once("://") {
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(authority_end);
+        if let Some((_, host_port)) = authority.rsplit_once('@') {
+            return format!("{scheme}://{host_port}{path}");
+        }
+    }
+    base.to_string()
+}
+
+/// Emits a structured info trace for an outbound plugin HTTP request.
 pub fn log_http_request(plugin: &str, method: &str, url: &str, context: &str) {
-    tracing::debug!(
+    let safe_url = redact_url_for_log(url);
+    tracing::info!(
         plugin = plugin,
         method = method,
-        url = url,
+        url = %safe_url,
         context = context,
-        "http request"
+        "HTTP REQ"
     );
 }
 
-/// Emits a structured debug trace for a completed plugin HTTP response.
+/// Emits a structured info trace for a completed plugin HTTP response (warn for non-2xx/304).
 pub fn log_http_response(
     plugin: &str,
     method: &str,
@@ -203,25 +219,39 @@ pub fn log_http_response(
     elapsed_ms: u128,
     bytes: usize,
 ) {
-    tracing::debug!(
-        plugin = plugin,
-        method = method,
-        url = url,
-        status = status,
-        elapsed_ms = elapsed_ms,
-        bytes = bytes,
-        "http response"
-    );
+    let safe_url = redact_url_for_log(url);
+    if (200..300).contains(&status) || status == 304 {
+        tracing::info!(
+            plugin = plugin,
+            method = method,
+            url = %safe_url,
+            status = status,
+            elapsed_ms = elapsed_ms,
+            bytes = bytes,
+            "HTTP RES"
+        );
+    } else {
+        tracing::warn!(
+            plugin = plugin,
+            method = method,
+            url = %safe_url,
+            status = status,
+            elapsed_ms = elapsed_ms,
+            bytes = bytes,
+            "HTTP response error"
+        );
+    }
 }
 
-/// Emits a structured warn trace for a failed plugin HTTP request.
+/// Emits a structured error trace for a failed plugin HTTP request.
 pub fn log_http_error(plugin: &str, method: &str, url: &str, err: &str) {
-    tracing::warn!(
+    let safe_url = redact_url_for_log(url);
+    tracing::error!(
         plugin = plugin,
         method = method,
-        url = url,
+        url = %safe_url,
         error = err,
-        "http error"
+        "HTTP request error"
     );
 }
 
