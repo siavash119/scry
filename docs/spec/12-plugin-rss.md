@@ -109,4 +109,4 @@ CREATE INDEX IF NOT EXISTS idx_entries_pub
 
 - **Read/Unread Tracking:** Opening an `Article` (`Enter` / `o`) marks `entries.is_read = 1` (unless the tab is a `PrivateTab`, which keeps read state in RAM only) and updates the tab's unread `primary_count` badge.
 - **Article Reader:** Strips unsafe scripts/styles, renders structured `RichTextSpan` paragraphs and inline images, and offers "Open Original in External Browser" (`w`).
-- **CLI Subcommands (`scry rss ...`):** `screenshot <FEED_URL> [--width N]`.
+- **CLI Subcommands (`scry rss ...`):** `import-opml <PATH>`, `export-opml <PATH>`, `download <FEED_URL>`, `subscriptions`, and `screenshot <FEED_URL> [--width N]`.

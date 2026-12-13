@@ -89,6 +89,8 @@ Allows expanding replies/quotes directly underneath any card without losing scro
 - `toggle_root_nesting` (`C` / `Shift+c`): Always expand or collapse replies under the root card/comment.
 - `navigate_next_nested` (`J` / `Shift+ArrowDown`) & `navigate_prev_nested` (`K` / `Shift+ArrowUp`): Move nested focus among expanded inline replies.
 - `stream_nest_child` (`l`) & `stream_nest_parent` (`h`): Step one level deeper into child replies or one level back up to the parent comment/post.
+- `stream_nest_root` (`H`): Jump directly back to the top-level root comment/post from any nested reply depth.
+- `stream_nest_expand_subtree` (`L`): Expand the full nested reply subtree locally (zero network fetches, breadth-first with per-pass post-ID deduplication, capped at `150` newly added nodes per invocation).
 - `close_focused_nested_post` (`d`): Collapse the currently focused nested branch.
 - `jump_to_focused_nested_post` (`T`): Record current position in `StreamJumpList` and jump main stream focus to the canonical top-level card of the focused nested post.
 - Cycle guard: An inline branch **MUST** track its ancestor path and refuse to expand an already-present ancestor ID (preventing infinite quote loops).
