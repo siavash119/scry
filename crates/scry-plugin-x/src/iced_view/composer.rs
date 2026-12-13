@@ -431,43 +431,62 @@ pub fn render_iced_post_footer<'a>(
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
-    let mut items: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
-        compact_action_chip(
-            format!("💬 {}", format_compact_count(post.reply_count)),
-            None,
-            scale,
+    let icon_px = (11.5 * scale).round();
+    let count_pt = (11.5 * scale).round();
+    let make_metric_chip = |id: scry_core::IconId,
+                            count: String,
+                            active_color: Option<iced::Color>,
+                            tip: &'static str,
+                            msg: XMessage| {
+        let fg = active_color.unwrap_or(p.text_secondary);
+        scry_iced::icons::with_tooltip(
+            compact_action_chip_content(
+                scry_iced::icons::icon_label(id, icon_px, fg, count, count_pt, fg),
+                active_color,
+                p,
+                msg,
+            ),
+            tip,
             p,
+        )
+    };
+    let mut items: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
+        make_metric_chip(
+            scry_core::IconId::Comment,
+            format_compact_count(post.reply_count),
+            None,
+            "Reply",
             XMessage::OpenComposerReply {
                 tab_id: Some(tab_id),
                 status_id: post.status_id,
                 author_handle: post.author.handle.clone(),
             },
         ),
-        compact_action_chip(
-            format!("🔁 {}", format_compact_count(post.repost_count)),
+        make_metric_chip(
+            scry_core::IconId::Retweet,
+            format_compact_count(post.repost_count),
             post.reposted.then_some(p.accent_green),
-            scale,
-            p,
+            "Repost / Quote",
             XMessage::PromptRepostChoice {
                 tab_id,
                 status_id: post.status_id,
             },
         ),
-        compact_action_chip(
-            format!("♥ {}", format_compact_count(post.like_count)),
+        make_metric_chip(
+            scry_core::IconId::Heart,
+            format_compact_count(post.like_count),
             post.liked.then_some(p.danger),
-            scale,
-            p,
+            "Like",
             XMessage::ToggleLikePost {
                 tab_id,
                 status_id: post.status_id,
             },
         ),
-        compact_action_chip(
-            format!("🔖 {}", format_compact_count(post.bookmark_count)),
+        make_metric_chip(
+            scry_core::IconId::Bookmark,
+            format_compact_count(post.bookmark_count),
             post.bookmarked.then_some(p.accent),
-            scale,
-            p,
+            "Bookmark",
             XMessage::ToggleBookmarkPost {
                 tab_id,
                 status_id: post.status_id,
@@ -475,86 +494,88 @@ pub fn render_iced_post_footer<'a>(
         ),
     ];
     if post_has_playable_video_or_gif(post) {
-        let play_lbl = if is_downloading_player {
-            "⏳ Play"
+        let play_icon = if is_downloading_player {
+            scry_core::IconId::Spinner
         } else {
-            "▶ Play"
+            scry_core::IconId::Play
         };
-        items.push(compact_action_chip(
-            play_lbl.to_string(),
-            Some(p.accent),
-            scale,
+        items.push(scry_iced::icons::ghost_icon_button(
+            play_icon,
+            icon_px,
             p,
-            XMessage::OpenPostInPlayer {
+            Some(p.accent),
+            "Open in External Player",
+            ViewEvent::Core(XMessage::OpenPostInPlayer {
                 tab_id,
                 status_id: post.status_id,
-            },
+            }),
         ));
     }
     if !post.media.is_empty() {
-        items.push(compact_action_chip_content(
-            scry_iced::icons::download_icon((11.5 * scale).round(), p.text_secondary),
-            None,
+        items.push(scry_iced::icons::ghost_icon_button(
+            scry_core::IconId::Download,
+            icon_px,
             p,
-            XMessage::SavePostMedia {
+            None,
+            "Save Media As…",
+            ViewEvent::Core(XMessage::SavePostMedia {
                 tab_id,
                 status_id: post.status_id,
                 attachment_idx: active_media_tile,
                 save_as: true,
-            },
+            }),
         ));
     }
     if !is_private {
-        let pin_lbl = if is_post_pinned {
-            "💾 Archived"
-        } else {
-            "💾 Archive"
-        };
-        items.push(
-            container(compact_action_chip(
-                pin_lbl.to_string(),
-                is_post_pinned.then_some(p.accent_green),
-                scale,
-                p,
-                XMessage::TogglePinPost {
-                    tab_id,
-                    status_id: post.status_id,
-                },
-            ))
-            .width(Length::Fixed((86.0 * scale).round()))
-            .align_x(iced::alignment::Horizontal::Center)
-            .boxed(),
-        );
-    }
-    items.push(compact_action_chip(
-        "↗ Web".to_string(),
-        None,
-        scale,
-        p,
-        XMessage::OpenPostInBrowser {
-            tab_id,
-            status_id: post.status_id,
-        },
-    ));
-    if is_own {
-        items.push(compact_action_chip(
-            "🗑 Delete".to_string(),
-            Some(p.danger),
-            scale,
+        items.push(scry_iced::icons::ghost_icon_button(
+            scry_core::IconId::BoxArchive,
+            icon_px,
             p,
-            XMessage::PromptDeletePost {
+            is_post_pinned.then_some(p.accent_green),
+            if is_post_pinned {
+                "Archived (click to unarchive)"
+            } else {
+                "Archive Post"
+            },
+            ViewEvent::Core(XMessage::TogglePinPost {
                 tab_id,
                 status_id: post.status_id,
-            },
+            }),
+        ));
+    }
+    items.push(scry_iced::icons::ghost_icon_button(
+        scry_core::IconId::ArrowUpRightFromSquare,
+        icon_px,
+        p,
+        None,
+        "Open on X",
+        ViewEvent::Core(XMessage::OpenPostInBrowser {
+            tab_id,
+            status_id: post.status_id,
+        }),
+    ));
+    if is_own {
+        items.push(scry_iced::icons::ghost_icon_button(
+            scry_core::IconId::Trash,
+            icon_px,
+            p,
+            Some(p.danger),
+            "Delete Post",
+            ViewEvent::Core(XMessage::PromptDeletePost {
+                tab_id,
+                status_id: post.status_id,
+            }),
         ));
     }
     if let Some(views) = post.view_count {
-        items.push(
-            text(format!("👁 {}", format_compact_count(views)))
-                .size((11.5 * scale).round())
-                .color(p.text_muted)
-                .boxed(),
-        );
+        items.push(scry_iced::icons::icon_label(
+            scry_core::IconId::ChartColumn,
+            icon_px,
+            p.text_muted,
+            format_compact_count(views),
+            count_pt,
+            p.text_muted,
+        ));
     }
     row(items)
         .spacing(8)

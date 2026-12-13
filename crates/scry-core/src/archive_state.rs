@@ -52,6 +52,22 @@ impl FullMediaButtonState {
         }
     }
 
+    pub const fn text_label(self) -> &'static str {
+        match self {
+            Self::Actionable => "Archive Full",
+            Self::Downloading => "Archiving…",
+            Self::Complete => "Full Media",
+        }
+    }
+
+    pub const fn icon(self) -> crate::IconId {
+        match self {
+            Self::Actionable => crate::IconId::Download,
+            Self::Downloading => crate::IconId::Spinner,
+            Self::Complete => crate::IconId::Check,
+        }
+    }
+
     pub fn is_enabled(self) -> bool {
         matches!(self, Self::Actionable)
     }
@@ -89,6 +105,20 @@ impl ThreadArchiveState {
         } else {
             "💾 Archive"
         }
+    }
+
+    /// Text-only label paired with [`Self::archive_button_icon`] in SVG-enabled frontends.
+    pub const fn archive_button_text(self) -> &'static str {
+        if self.is_archived {
+            "Archived"
+        } else {
+            "Archive"
+        }
+    }
+
+    /// Semantic icon for the primary 1-click Archive toggle button.
+    pub const fn archive_button_icon(self) -> crate::IconId {
+        crate::IconId::BoxArchive
     }
 
     /// Computes the secondary `Archive Full` button state.

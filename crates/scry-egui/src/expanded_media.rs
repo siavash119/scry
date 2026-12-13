@@ -466,11 +466,23 @@ pub(crate) fn paint_sensitive_blurred_cell(
         Stroke::new(border_w, border_col),
         egui::StrokeKind::Inside,
     );
-    painter.text(
-        Pos2::new(tile_rect.center().x, tile_rect.center().y - 8.0),
-        Align2::CENTER_CENTER,
-        "👁 Sensitive Media",
+    let label_galley = painter.layout_no_wrap(
+        "Sensitive Media".to_string(),
         FontId::proportional(12.0),
+        p.text_primary,
+    );
+    let icon_px = 12.0;
+    let total_w = icon_px + 5.0 + label_galley.size().x;
+    let row_y = tile_rect.center().y - 8.0;
+    let start_x = tile_rect.center().x - total_w * 0.5;
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(start_x + icon_px * 0.5, row_y),
+        egui::vec2(icon_px, icon_px),
+    );
+    crate::icons::paint_icon(ui, icon_rect, scry_core::IconId::EyeSlash, p.text_primary);
+    painter.galley(
+        Pos2::new(start_x + icon_px + 5.0, row_y - label_galley.size().y * 0.5),
+        label_galley,
         p.text_primary,
     );
     painter.text(

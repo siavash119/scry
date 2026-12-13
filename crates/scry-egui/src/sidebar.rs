@@ -87,22 +87,54 @@ pub fn ui_sidebar_for_window(
         let request_url_focus = std::mem::take(&mut ch.pending_focus_url);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            let back_fg = if sb_model.can_go_back {
+                p.text_primary
+            } else {
+                p.text_muted
+            };
             if ui
-                .add_enabled(
-                    sb_model.can_go_back,
-                    egui::Button::new(RichText::new("◀").size(tab_icon_pt)),
-                )
-                .on_hover_text("Back")
+                .add_enabled_ui(sb_model.can_go_back, |ui| {
+                    crate::icons::egui_icon_button(
+                        ui,
+                        scry_core::IconId::ArrowLeft,
+                        tab_icon_pt,
+                        egui::vec2(6.0, 4.0),
+                        p.bg_input,
+                        p.bg_card_hover,
+                        Stroke::new(1.0, p.border_color),
+                        4,
+                        back_fg,
+                        back_fg,
+                    )
+                    .on_hover_text("Back")
+                })
+                .inner
                 .clicked()
             {
                 ops.push(DeferredSidebarOp::NavigateBack);
             }
+            let fwd_fg = if sb_model.can_go_forward {
+                p.text_primary
+            } else {
+                p.text_muted
+            };
             if ui
-                .add_enabled(
-                    sb_model.can_go_forward,
-                    egui::Button::new(RichText::new("▶").size(tab_icon_pt)),
-                )
-                .on_hover_text("Forward")
+                .add_enabled_ui(sb_model.can_go_forward, |ui| {
+                    crate::icons::egui_icon_button(
+                        ui,
+                        scry_core::IconId::ArrowRight,
+                        tab_icon_pt,
+                        egui::vec2(6.0, 4.0),
+                        p.bg_input,
+                        p.bg_card_hover,
+                        Stroke::new(1.0, p.border_color),
+                        4,
+                        fwd_fg,
+                        fwd_fg,
+                    )
+                    .on_hover_text("Forward")
+                })
+                .inner
                 .clicked()
             {
                 ops.push(DeferredSidebarOp::NavigateForward);
@@ -110,32 +142,22 @@ pub fn ui_sidebar_for_window(
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let prev_widgets = ui.visuals().widgets.clone();
-                {
-                    let w = &mut ui.visuals_mut().widgets;
-                    let idle_fg = contrast_text_on_color(&p, p.accent);
-                    let hover_fg = contrast_text_on_color(&p, p.accent_hover);
-                    w.inactive.weak_bg_fill = p.accent;
-                    w.inactive.bg_fill = p.accent;
-                    w.inactive.bg_stroke = Stroke::NONE;
-                    w.inactive.fg_stroke.color = idle_fg;
-                    w.hovered.weak_bg_fill = p.accent_hover;
-                    w.hovered.bg_fill = p.accent_hover;
-                    w.hovered.bg_stroke = Stroke::NONE;
-                    w.hovered.fg_stroke.color = hover_fg;
-                    w.active.weak_bg_fill = p.accent_hover;
-                    w.active.bg_fill = p.accent_hover;
-                    w.active.bg_stroke = Stroke::NONE;
-                    w.active.fg_stroke.color = hover_fg;
-                }
-                let go_clicked = ui
-                    .add(
-                        egui::Button::new(RichText::new("→").size(tab_pt))
-                            .corner_radius(CornerRadius::same(4)),
-                    )
-                    .on_hover_text("Go")
-                    .clicked();
-                ui.visuals_mut().widgets = prev_widgets;
+                let idle_fg = contrast_text_on_color(&p, p.accent);
+                let hover_fg = contrast_text_on_color(&p, p.accent_hover);
+                let go_clicked = crate::icons::egui_icon_button(
+                    ui,
+                    scry_core::IconId::ArrowRight,
+                    tab_icon_pt,
+                    egui::vec2(8.0, 4.0),
+                    p.accent,
+                    p.accent_hover,
+                    Stroke::NONE,
+                    4,
+                    idle_fg,
+                    hover_fg,
+                )
+                .on_hover_text("Go")
+                .clicked();
                 if go_clicked {
                     ops.push(DeferredSidebarOp::SubmitUrl);
                 }
@@ -167,6 +189,47 @@ pub fn ui_sidebar_for_window(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         for slot in &sb_model.header_buttons {
+            let draw_hdr_btn = |ui: &mut egui::Ui,
+                                icon_id: Option<scry_core::IconId>,
+                                label: &str,
+                                is_active: bool|
+             -> egui::Response {
+                if let Some(id) = icon_id {
+                    let fg = if is_active {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    };
+                    let stroke = Stroke::new(
+                        1.0,
+                        if is_active {
+                            p.accent
+                        } else {
+                            p.border_color
+                        },
+                    );
+                    crate::icons::egui_toolbar_icon_label_button_sized(
+                        ui,
+                        id,
+                        label,
+                        0.0,
+                        ui_small_pt,
+                        true,
+                        p.bg_card,
+                        p.bg_card_hover,
+                        stroke,
+                        Stroke::new(1.0, p.accent),
+                        fg,
+                        if is_active {
+                            p.accent
+                        } else {
+                            p.text_primary
+                        },
+                    )
+                } else {
+                    render_header_action_button(ui, label, ui_small_pt, is_active, &p)
+                }
+            };
             match slot {
                 SidebarHeaderButtonModel::Plugin {
                     plugin_id,
@@ -175,14 +238,13 @@ pub fn ui_sidebar_for_window(
                     label,
                     is_active,
                 } => {
-                    let full_lbl = if icon.is_empty() {
+                    let parsed_icon = scry_core::IconId::from_legacy_glyph(icon);
+                    let display_lbl = if parsed_icon.is_some() || icon.is_empty() {
                         label.clone()
                     } else {
                         format!("{icon} {label}")
                     };
-                    if render_header_action_button(ui, &full_lbl, ui_small_pt, *is_active, &p)
-                        .clicked()
-                    {
+                    if draw_hdr_btn(ui, parsed_icon, &display_lbl, *is_active).clicked() {
                         ops.push(DeferredSidebarOp::PluginHeaderAction {
                             plugin_id: plugin_id.clone(),
                             action_id: action_id.clone(),
@@ -190,14 +252,14 @@ pub fn ui_sidebar_for_window(
                     }
                 }
                 SidebarHeaderButtonModel::HistoryToggle { is_active } => {
-                    if render_header_action_button(ui, "🕓 History", ui_small_pt, *is_active, &p)
+                    if draw_hdr_btn(ui, Some(scry_core::IconId::Clock), "History", *is_active)
                         .clicked()
                     {
                         ops.push(DeferredSidebarOp::ToggleHistory);
                     }
                 }
                 SidebarHeaderButtonModel::OpenSettings { is_active } => {
-                    if render_header_action_button(ui, "⚙ Settings", ui_small_pt, *is_active, &p)
+                    if draw_hdr_btn(ui, Some(scry_core::IconId::Gear), "Settings", *is_active)
                         .on_hover_text("Open Settings")
                         .clicked()
                     {
@@ -305,21 +367,55 @@ pub fn ui_sidebar_for_window(
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            if ui
-                .small_button("🕶️")
-                .on_hover_text("New Private Tab")
-                .clicked()
+            if crate::icons::egui_icon_button(
+                ui,
+                scry_core::IconId::UserSecret,
+                10.0,
+                egui::vec2(5.0, 3.0),
+                p.bg_card,
+                p.bg_card_hover,
+                Stroke::new(1.0, p.border_subtle),
+                3,
+                p.text_secondary,
+                p.text_primary,
+            )
+            .on_hover_text("New Private Tab")
+            .clicked()
             {
                 ops.push(DeferredSidebarOp::ShellCmd(ShellCommand::NewPrivateTab));
             }
-            if ui
-                .small_button("📁")
-                .on_hover_text("New Container Folder")
-                .clicked()
+            if crate::icons::egui_icon_button(
+                ui,
+                scry_core::IconId::Folder,
+                10.0,
+                egui::vec2(5.0, 3.0),
+                p.bg_card,
+                p.bg_card_hover,
+                Stroke::new(1.0, p.border_subtle),
+                3,
+                p.text_secondary,
+                p.text_primary,
+            )
+            .on_hover_text("New Container Folder")
+            .clicked()
             {
                 ops.push(DeferredSidebarOp::ShellCmd(ShellCommand::NewContainer));
             }
-            if ui.small_button("+").on_hover_text("New Tab").clicked() {
+            if crate::icons::egui_icon_button(
+                ui,
+                scry_core::IconId::Plus,
+                10.0,
+                egui::vec2(5.0, 3.0),
+                p.bg_card,
+                p.bg_card_hover,
+                Stroke::new(1.0, p.border_subtle),
+                3,
+                p.text_secondary,
+                p.text_primary,
+            )
+            .on_hover_text("New Tab")
+            .clicked()
+            {
                 ops.push(DeferredSidebarOp::ShellCmd(ShellCommand::NewTab));
             }
         });

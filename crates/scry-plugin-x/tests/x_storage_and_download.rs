@@ -1488,25 +1488,22 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
                 ..Default::default()
             },
         );
-        fn gather_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        // The archived post footer renders the BoxArchive SVG icon tinted with `accent_green`.
+        fn has_accent_green_mesh(shape: &egui::Shape, target: egui::Color32) -> bool {
             match shape {
-                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
-                egui::epaint::Shape::Vec(v) => {
-                    for s in v {
-                        gather_texts(s, out);
-                    }
-                }
-                _ => {}
+                egui::Shape::Mesh(m) => m.vertices.iter().any(|v| v.color == target),
+                egui::Shape::Vec(v) => v.iter().any(|s| has_accent_green_mesh(s, target)),
+                _ => false,
             }
         }
-        let mut texts = Vec::new();
-        for s in &frame_out.shapes {
-            gather_texts(&s.shape, &mut texts);
-        }
-        let joined = texts.join("\n");
+        let target_green = scry_egui::theme::DARK_PALETTE.accent_green;
+        let has_archived_icon = frame_out
+            .shapes
+            .iter()
+            .any(|s| has_accent_green_mesh(&s.shape, target_green));
         assert!(
-            joined.contains("💾 Archived"),
-            "egui post card footer must render 💾 Archived for archived post 9101, got:\n{joined}"
+            has_archived_icon,
+            "egui post card footer must render accent_green-tinted BoxArchive SVG icon for archived post 9101"
         );
 
         // Toggling TogglePinPost again unpins post 9101

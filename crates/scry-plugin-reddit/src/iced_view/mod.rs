@@ -488,9 +488,12 @@ fn build_reddit_universal_card<'a>(
             }
         }
         if let Some((url, suggested_name)) = save_media_action {
-            ftr = ftr.push(scaled_card_icon_button(
-                scry_iced::icons::download_icon(badge_pt, pal.text_primary),
+            ftr = ftr.push(scry_iced::icons::ghost_icon_button(
+                scry_core::IconId::Download,
+                badge_pt,
                 &pal,
+                None,
+                "Save Media As…",
                 ViewEvent::Core(RedditMessage::SaveMedia {
                     tab_id,
                     url,

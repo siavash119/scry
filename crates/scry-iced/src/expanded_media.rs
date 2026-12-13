@@ -134,10 +134,14 @@ pub(crate) fn build_sensitive_blurred_tile<'a, Message: Clone + 'a>(
     let show_sub_border = params.is_sub_focused && !params.for_screenshot;
     let scrim = container(
         column![
-            text("👁 Sensitive Media")
-                .size(12)
-                .color(pal.text_primary)
-                .wrapping(text::Wrapping::None),
+            crate::icons::icon_label(
+                scry_core::IconId::EyeSlash,
+                12.0,
+                pal.text_primary,
+                "Sensitive Media",
+                12.0,
+                pal.text_primary,
+            ),
             text("Click to reveal")
                 .size(11)
                 .color(pal.text_secondary)

@@ -1,35 +1,123 @@
-//! Shared vector icons for the egui frontend (matching `scry-iced` SVG silhouettes).
+//! Shared Font Awesome Classic Solid SVG icon rasterizer & button helpers for the egui frontend.
+//!
+//! Renders the exact same `scry_core::IconId` SVG assets as `scry-iced` via `resvg`, caching one
+//! white premultiplied `egui::TextureHandle` per `(IconId, physical_px)` in `egui::Context` data
+//! and tinting on draw via `egui::Painter::image` / `Color32`.
 
-use egui::{Color32, CornerRadius, Painter, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-/// Paints a crisp solid download icon matching Font Awesome Classic Solid `download`
-/// (`viewBox="0 0 512 512"`: downward arrow + rounded bottom tray) inside `rect`.
-pub fn paint_download_icon(painter: &Painter, rect: Rect, color: Color32) {
-    let side = rect.width().min(rect.height()).max(6.0);
-    let origin = pos2(
-        rect.center().x - side * 0.5,
-        rect.center().y - side * 0.5,
-    );
-    let p = |nx: f32, ny: f32| pos2(origin.x + nx * side, origin.y + ny * side);
+use egui::{
+    Color32, ColorImage, CornerRadius, Id, Rect, Response, RichText, Sense, Stroke,
+    TextureHandle, TextureOptions, Ui, Vec2, vec2,
+};
+use scry_core::IconId;
 
-    // Arrow shaft (x: 0.4375..0.5625, y: 0.04..0.58)
-    let shaft_rect = Rect::from_min_max(p(0.4375, 0.04), p(0.5625, 0.58));
-    painter.rect_filled(shaft_rect, (side * 0.06).max(0.5), color);
+use crate::theme::AppPalette;
 
-    // Arrowhead triangle pointing down into the tray notch
-    let head = vec![p(0.20, 0.46), p(0.80, 0.46), p(0.50, 0.77)];
-    painter.add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
+const ICON_CACHE_ID: &str = "scry_egui_svg_icon_texture_cache";
+const MAX_ICON_PX: u32 = 128;
 
-    // Bottom tray (x: 0.04..0.96, y: 0.70..0.96)
-    let tray_rect = Rect::from_min_max(p(0.04, 0.70), p(0.96, 0.96));
-    painter.rect_filled(tray_rect, (side * 0.11).max(1.0), color);
+#[derive(Clone, Default)]
+struct IconTextureCache {
+    textures: Arc<Mutex<HashMap<(IconId, u16), TextureHandle>>>,
 }
 
-/// Interactive download icon button with configurable padding, background fill, border stroke,
-/// and hover tint. Used for Save Media actions across Chan, X, Reddit, and the Media Lightbox.
-#[allow(clippy::too_many_arguments)]
-pub fn egui_download_icon_button(
+/// Rasterizes `id` from its embedded Font Awesome SVG bytes into a white premultiplied
+/// `px_size`×`px_size` [`ColorImage`] suitable for tinting with any theme [`Color32`].
+pub fn rasterize_icon_rgba(id: IconId, px_size: u32) -> Option<ColorImage> {
+    let side = px_size.clamp(8, MAX_ICON_PX);
+    egui_extras::image::load_svg_bytes_with_size(
+        id.svg_bytes(),
+        egui::SizeHint::Size {
+            width: side,
+            height: side,
+            maintain_aspect_ratio: true,
+        },
+        &Default::default(),
+    )
+    .ok()
+}
+
+/// Returns (or lazily rasterizes and caches) the white `TextureHandle` for `(id, phys_px)`.
+pub fn icon_texture(ctx: &egui::Context, id: IconId, logical_size: f32) -> Option<TextureHandle> {
+    let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
+    let phys_px = (logical_size.max(8.0) * ppp).round().clamp(8.0, MAX_ICON_PX as f32) as u16;
+    let cache = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<IconTextureCache>(Id::unique(ICON_CACHE_ID))
+            .clone()
+    });
+    if let Ok(guard) = cache.textures.lock()
+        && let Some(tex) = guard.get(&(id, phys_px))
+    {
+        return Some(tex.clone());
+    }
+    let img = rasterize_icon_rgba(id, u32::from(phys_px))?;
+    let tex = ctx.load_texture(
+        format!("scry_icon_{}_{}", id.slug(), phys_px),
+        img,
+        TextureOptions::LINEAR,
+    );
+    if let Ok(mut guard) = cache.textures.lock() {
+        guard.insert((id, phys_px), tex.clone());
+    }
+    Some(tex)
+}
+
+/// Paints `id` centered inside `rect` preserving aspect ratio, tinted to `color`.
+pub fn paint_icon(ui: &Ui, rect: Rect, id: IconId, color: Color32) {
+    let side = rect.width().min(rect.height()).max(8.0);
+    if let Some(tex) = icon_texture(ui.ctx(), id, side) {
+        let tex_sz = tex.resolution_vec2();
+        let draw_sz = if tex_sz.x > 0.0 && tex_sz.y > 0.0 {
+            let scale = (side / tex_sz.x).min(side / tex_sz.y);
+            vec2(tex_sz.x * scale, tex_sz.y * scale)
+        } else {
+            vec2(side, side)
+        };
+        let draw_rect = Rect::from_center_size(rect.center(), draw_sz);
+        ui.painter().image(
+            tex.id(),
+            draw_rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            color,
+        );
+    }
+}
+
+/// Allocates and paints a non-interactive `size`×`size` tinted SVG icon in `ui`.
+pub fn egui_icon(ui: &mut Ui, id: IconId, size: f32, color: Color32) -> Response {
+    let px = size.max(8.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_icon(ui, rect, id, color);
+    }
+    response
+}
+
+/// Renders an inline `IconId` SVG followed by a single-line text label.
+pub fn egui_icon_label(
     ui: &mut Ui,
+    id: IconId,
+    icon_size: f32,
+    icon_color: Color32,
+    label: &str,
+    text_size: f32,
+    text_color: Color32,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        egui_icon(ui, id, icon_size, icon_color);
+        ui.label(RichText::new(label).size(text_size).color(text_color));
+    });
+}
+
+/// Interactive SVG icon button with configurable padding, background fill, border stroke,
+/// and hover tint.
+#[allow(clippy::too_many_arguments)]
+pub fn egui_icon_button(
+    ui: &mut Ui,
+    id: IconId,
     icon_size: f32,
     pad: Vec2,
     fill: Color32,
@@ -46,15 +134,194 @@ pub fn egui_download_icon_button(
         let hot = response.hovered() || response.is_pointer_button_down_on();
         let bg = if hot { hover_fill } else { fill };
         if bg != Color32::TRANSPARENT || stroke.width > 0.0 {
-            ui.painter()
-                .rect(rect, CornerRadius::same(corner_radius), bg, stroke, egui::StrokeKind::Inside);
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(corner_radius),
+                bg,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
         }
         let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_px, icon_px));
-        paint_download_icon(
-            ui.painter(),
-            icon_rect,
-            if hot { hover_color } else { base_color },
-        );
+        paint_icon(ui, icon_rect, id, if hot { hover_color } else { base_color });
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Frameless ghost icon button with hover tooltip (matches `scry_iced::icons::ghost_icon_button`).
+pub fn egui_ghost_icon_button(
+    ui: &mut Ui,
+    id: IconId,
+    icon_size: f32,
+    p: &AppPalette,
+    active_color: Option<Color32>,
+    tooltip: &str,
+) -> Response {
+    let fg = active_color.unwrap_or(p.text_muted);
+    let hov = active_color.unwrap_or(p.text_primary);
+    let resp = egui_icon_button(
+        ui,
+        id,
+        icon_size,
+        vec2(5.0, 3.0),
+        Color32::TRANSPARENT,
+        p.bg_card_hover,
+        Stroke::NONE,
+        4,
+        fg,
+        hov,
+    );
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
+}
+
+/// Bordered icon-only toolbar button with hover tooltip (matches `scry_iced::icons::toolbar_icon_button`).
+pub fn egui_toolbar_icon_button(
+    ui: &mut Ui,
+    id: IconId,
+    icon_size: f32,
+    p: &AppPalette,
+    active_color: Option<Color32>,
+    tooltip: &str,
+) -> Response {
+    let fg = active_color.unwrap_or(p.text_primary);
+    let border_col = active_color.unwrap_or(p.border_color);
+    let resp = egui_icon_button(
+        ui,
+        id,
+        icon_size,
+        vec2(8.0, 4.0),
+        p.bg_input,
+        p.bg_card_hover,
+        Stroke::new(1.0, border_col),
+        4,
+        fg,
+        fg,
+    );
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
+}
+
+/// Fixed-width bordered toolbar button rendering an SVG icon + centered text label.
+#[allow(clippy::too_many_arguments)]
+pub fn egui_toolbar_icon_label_button_sized(
+    ui: &mut Ui,
+    id: IconId,
+    label: &str,
+    min_width: f32,
+    text_size: f32,
+    enabled: bool,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Stroke,
+    hover_stroke: Stroke,
+    fg: Color32,
+    hover_fg: Color32,
+) -> Response {
+    let icon_px = (text_size * 0.95).max(10.0);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(text_size),
+        fg,
+    );
+    let content_w = icon_px + 5.0 + galley.size().x;
+    let height = (galley.size().y.max(icon_px) + 8.0).max(24.0);
+    let width = (content_w + 16.0).max(min_width);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+    if ui.is_rect_visible(rect) {
+        let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
+        let bg = if hot { hover_fill } else { fill };
+        let st = if hot { hover_stroke } else { stroke };
+        let cur_fg = if hot { hover_fg } else { fg };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(4),
+            bg,
+            st,
+            egui::StrokeKind::Inside,
+        );
+        let start_x = rect.center().x - content_w * 0.5;
+        let icon_rect = Rect::from_center_size(
+            egui::pos2(start_x + icon_px * 0.5, rect.center().y),
+            vec2(icon_px, icon_px),
+        );
+        paint_icon(ui, icon_rect, id, cur_fg);
+        let text_pos = egui::pos2(
+            start_x + icon_px + 5.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        let draw_galley = if hot && hover_fg != fg {
+            ui.painter().layout_no_wrap(
+                label.to_string(),
+                egui::FontId::proportional(text_size),
+                cur_fg,
+            )
+        } else {
+            galley
+        };
+        ui.painter().galley(text_pos, draw_galley, cur_fg);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// Backwards-compatible wrapper for download icon buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn egui_download_icon_button(
+    ui: &mut Ui,
+    icon_size: f32,
+    pad: Vec2,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Stroke,
+    corner_radius: u8,
+    base_color: Color32,
+    hover_color: Color32,
+) -> Response {
+    egui_icon_button(
+        ui,
+        IconId::Download,
+        icon_size,
+        pad,
+        fill,
+        hover_fill,
+        stroke,
+        corner_radius,
+        base_color,
+        hover_color,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_all_55_icons_rasterize_via_resvg() {
+        for &id in &IconId::ALL {
+            let img = rasterize_icon_rgba(id, 24)
+                .unwrap_or_else(|| panic!("IconId::{id:?} ({}) failed to rasterize", id.slug()));
+            let [w, h] = img.resolution();
+            assert!(
+                w > 0 && h > 0 && w <= 24 && h <= 24 && (w == 24 || h == 24),
+                "unexpected rasterized dims [{w}, {h}] for IconId::{id:?}"
+            );
+            let visible_px = img.pixels().iter().filter(|px| px.a() > 128).count();
+            assert!(
+                visible_px > 15,
+                "IconId::{id:?} ({}) rasterized too few visible pixels: {visible_px}",
+                id.slug()
+            );
+        }
+    }
 }

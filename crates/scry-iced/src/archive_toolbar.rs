@@ -29,22 +29,48 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
         return None;
     }
 
-    let archive_btn = crate::toolbar::toolbar_toggle_button_fixed(
-        state.archive_button_label(),
-        state.is_archived,
-        ARCHIVE_BUTTON_WIDTH,
-        &p,
-        on_toggle_archive,
-    );
+    let archive_fg = if state.is_archived {
+        p.accent
+    } else {
+        p.text_secondary
+    };
+    let archive_btn = button(
+        row![
+            crate::icons::icon(state.archive_button_icon(), 11.5, archive_fg),
+            text(state.archive_button_text())
+                .size(12)
+                .wrapping(Wrapping::None)
+                .color(archive_fg),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(ARCHIVE_BUTTON_WIDTH))
+    .padding([4, 8])
+    .style(move |_theme, status| {
+        crate::toolbar::toolbar_toggle_button_style(&p, state.is_archived, status)
+    })
+    .on_press(on_toggle_archive);
 
     let full_state = state.full_media_button_state(has_missing_media);
     let is_complete = matches!(full_state, FullMediaButtonState::Complete);
+    let full_fg = if is_complete {
+        p.accent
+    } else if full_state.is_enabled() {
+        p.text_secondary
+    } else {
+        p.text_muted
+    };
     let mut full_btn = button(
-        text(full_state.label())
-            .size(12)
-            .width(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Center)
-            .wrapping(Wrapping::None),
+        row![
+            crate::icons::icon(full_state.icon(), 11.5, full_fg),
+            text(full_state.text_label())
+                .size(12)
+                .wrapping(Wrapping::None)
+                .color(full_fg),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fixed(ARCHIVE_FULL_BUTTON_WIDTH))
     .padding([4, 8])

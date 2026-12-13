@@ -53,7 +53,7 @@ impl SearchBar {
         palette: &AppPalette,
     ) -> Element<'a, SearchBarMessage> {
         let p = *palette;
-        let icon = text("🔍").size(14).color(p.text_muted);
+        let icon = crate::icons::icon(scry_core::IconId::MagnifyingGlass, 13.0, p.text_muted);
 
         let input = text_input("Search", query)
             .id(bottom_search_input_id(window_id))
@@ -85,15 +85,23 @@ impl SearchBar {
         .width(Length::Fixed(82.0))
         .align_x(iced::alignment::Horizontal::Center);
 
-        let prev_btn = button(text("▲").size(11))
-            .on_press(SearchBarMessage::Prev)
-            .padding([3, 8])
-            .style(move |_theme, status| crate::toolbar::toolbar_button_style(&p, status));
+        let prev_btn = crate::icons::toolbar_icon_button(
+            scry_core::IconId::ChevronUp,
+            11.0,
+            &p,
+            None,
+            "Previous match",
+            SearchBarMessage::Prev,
+        );
 
-        let next_btn = button(text("▼").size(11))
-            .on_press(SearchBarMessage::Next)
-            .padding([3, 8])
-            .style(move |_theme, status| crate::toolbar::toolbar_button_style(&p, status));
+        let next_btn = crate::icons::toolbar_icon_button(
+            scry_core::IconId::ChevronDown,
+            11.0,
+            &p,
+            None,
+            "Next match",
+            SearchBarMessage::Next,
+        );
 
         let highlight_label = if highlight_enabled {
             "Highlight [ON]"
@@ -127,14 +135,14 @@ impl SearchBar {
             }
         });
 
-        let close_btn = button(text("✕").size(12).color(p.text_muted))
-            .on_press(SearchBarMessage::Close)
-            .padding([2, 6])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: None,
-                border: iced::Border::default(),
-                ..Default::default()
-            });
+        let close_btn = crate::icons::ghost_icon_button(
+            scry_core::IconId::Xmark,
+            12.0,
+            &p,
+            None,
+            "Close search bar",
+            SearchBarMessage::Close,
+        );
 
         let bar = row![
             icon,

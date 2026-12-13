@@ -435,19 +435,24 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                     .spacing(4)
                     .align_y(iced::Alignment::Center);
                 if let Some(msg) = sound_msg {
-                    let sound_el = text("🔊")
-                        .size((11.0 * scale).round())
-                        .wrapping(Wrapping::None)
-                        .color(text_muted)
-                        .boxed();
-                    r = r.push(make_icon_btn(sound_el, msg).boxed());
+                    let sound_el =
+                        scry_iced::icons::icon(scry_core::IconId::VolumeHigh, (11.0 * scale).round(), text_muted);
+                    r = r.push(scry_iced::icons::with_tooltip(
+                        make_icon_btn(sound_el, msg).boxed(),
+                        "Play with Sound (mpv)",
+                        ctx.palette,
+                    ));
                 }
                 if let Some(msg) = save_msg {
                     let save_el = scry_iced::icons::download_icon((11.0 * scale).round(), text_muted);
                     r = r.push(
-                        container(make_icon_btn(save_el, msg))
-                            .id(iced::widget::Id::new("chan_save_media_btn"))
-                            .boxed(),
+                        container(scry_iced::icons::with_tooltip(
+                            make_icon_btn(save_el, msg).boxed(),
+                            "Save Media As…",
+                            ctx.palette,
+                        ))
+                        .id(iced::widget::Id::new("chan_save_media_btn"))
+                        .boxed(),
                     );
                 }
                 r.wrap().vertical_spacing(2).boxed()
@@ -1233,33 +1238,14 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             && self.is_you
         {
             card = card.push_right_header_item(
-                container(
-                    button(
-                        text("🗑")
-                            .size(11)
-                            .wrapping(Wrapping::None)
-                            .color(p.text_muted),
-                    )
-                    .padding([1, 4])
-                    .style(move |_t, status| iced::widget::button::Style {
-                        background: if matches!(status, iced::widget::button::Status::Hovered) {
-                            Some(p.bg_card_hover.into())
-                        } else {
-                            None
-                        },
-                        text_color: if matches!(status, iced::widget::button::Status::Hovered) {
-                            p.danger
-                        } else {
-                            p.text_muted
-                        },
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    })
-                    .on_press(del_msg),
-                )
+                container(scry_iced::icons::ghost_icon_button(
+                    scry_core::IconId::Trash,
+                    11.0,
+                    &p,
+                    None,
+                    "Delete Post",
+                    del_msg,
+                ))
                 .id(post_delete_button_id(self.post.no))
                 .boxed(),
             );

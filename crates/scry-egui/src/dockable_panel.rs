@@ -172,42 +172,78 @@ fn render_panel_chrome_bar(
             ui.spacing_mut().item_spacing.x = 4.0;
             let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
             if !state.is_detached {
-                let r =
-                    crate::toolbar::ui_toolbar_button(ui, "✕", &p).on_hover_text("Close panel");
+                let r = crate::icons::egui_ghost_icon_button(
+                    ui,
+                    scry_core::IconId::Xmark,
+                    12.0,
+                    &p,
+                    None,
+                    "Close panel",
+                );
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::Close);
                 }
-                let detach_lbl = if avail_w >= 280.0 { "↗ Detach" } else { "↗" };
-                let r = crate::toolbar::ui_toolbar_button(ui, detach_lbl, &p)
-                    .on_hover_text("Detach into standalone window");
+                let r = crate::icons::egui_ghost_icon_button(
+                    ui,
+                    scry_core::IconId::ArrowUpRightFromSquare,
+                    11.5,
+                    &p,
+                    None,
+                    "Detach into standalone window",
+                );
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleDetach);
                 }
-                let collapse_lbl = if state.is_collapsed { "▢" } else { "—" };
-                let r = crate::toolbar::ui_toolbar_button(ui, collapse_lbl, &p)
-                    .on_hover_text("Collapse / expand panel body");
+                let r = crate::icons::egui_ghost_icon_button(
+                    ui,
+                    if state.is_collapsed {
+                        scry_core::IconId::ChevronUp
+                    } else {
+                        scry_core::IconId::ChevronDown
+                    },
+                    11.5,
+                    &p,
+                    None,
+                    if state.is_collapsed {
+                        "Expand panel"
+                    } else {
+                        "Collapse panel"
+                    },
+                );
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleCollapse);
                 }
             } else {
-                let r =
-                    crate::toolbar::ui_toolbar_button(ui, "✕", &p).on_hover_text("Close panel");
+                let r = crate::icons::egui_ghost_icon_button(
+                    ui,
+                    scry_core::IconId::Xmark,
+                    12.0,
+                    &p,
+                    None,
+                    "Close panel",
+                );
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::Close);
                 }
-                let r = crate::toolbar::ui_toolbar_button(ui, "↙ Dock", &p)
-                    .on_hover_text("Dock back into browser window");
+                let r = crate::icons::egui_ghost_icon_button(
+                    ui,
+                    scry_core::IconId::WindowRestore,
+                    11.5,
+                    &p,
+                    None,
+                    "Dock back into browser window",
+                );
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::ToggleDetach);
                 }
                 let r = crate::toolbar::ui_toolbar_toggle_button(
                     ui,
-                    "⬆ Top",
+                    "Top",
                     state.always_on_top,
                     &p,
                 )
@@ -220,11 +256,18 @@ fn render_panel_chrome_bar(
 
             if !panel_id.is_tab_scoped() {
                 let is_pinned = state.pinned_tab_id.is_some();
-                let pin_lbl = if is_pinned { "● Pinned" } else { "○ Pin" };
-                let r = crate::toolbar::ui_toolbar_toggle_button_sized(
-                    ui, pin_lbl, is_pinned, 80.0, &p,
-                )
-                .on_hover_text("Pin panel to current tab");
+                let r = crate::icons::egui_ghost_icon_button(
+                    ui,
+                    scry_core::IconId::Thumbtack,
+                    11.5,
+                    &p,
+                    is_pinned.then_some(p.accent),
+                    if is_pinned {
+                        "Pinned to tab (click to unpin)"
+                    } else {
+                        "Pin panel to current tab"
+                    },
+                );
                 out_button_rects.push(r.rect);
                 if r.clicked() {
                     out_actions.push(DockablePanelUiAction::TogglePin);
