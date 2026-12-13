@@ -171,6 +171,21 @@ impl IconButtonStyle {
             corner_radius: 4,
         }
     }
+
+    /// Destructive danger action button style.
+    pub fn danger(p: &AppPalette) -> Self {
+        let fg = crate::theme::contrast_text_on_color(p, p.danger);
+        Self {
+            fill: p.danger,
+            hover_fill: p.danger_hover,
+            stroke: Stroke::new(1.0, p.danger),
+            hover_stroke: Stroke::new(1.0, p.danger_hover),
+            fg,
+            hover_fg: fg,
+            pad: vec2(8.0, 4.0),
+            corner_radius: 4,
+        }
+    }
 }
 
 /// Interactive SVG icon button with configurable padding, background fill, border stroke,
@@ -266,8 +281,8 @@ pub fn egui_toolbar_icon_label_button_sized(
         style.fg,
     );
     let content_w = icon_px + 5.0 + galley.size().x;
-    let height = (galley.size().y.max(icon_px) + 8.0).max(24.0);
-    let width = (content_w + 16.0).max(min_width);
+    let height = (galley.size().y.max(icon_px) + style.pad.y * 2.0).max(24.0);
+    let width = (content_w + style.pad.x * 2.0).max(min_width);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     if ui.is_rect_visible(rect) {

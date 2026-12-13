@@ -971,57 +971,23 @@ impl Sidebar {
                     .width(Length::Fill)
                     .style(move |_theme, status| text_input_style(&p, status));
 
-                let save_btn = button(crate::icons::icon(
+                let save_btn = crate::icons::ghost_icon_button(
                     scry_core::IconId::Check,
                     10.0,
-                    p.accent_green,
-                ))
-                    .padding([2, 5])
-                    .style(move |_theme, status| {
-                        let hov = matches!(
-                            status,
-                            iced::widget::button::Status::Hovered
-                                | iced::widget::button::Status::Pressed
-                        );
-                        iced::widget::button::Style {
-                            background: Some(
-                                if hov { p.bg_card_hover } else { p.bg_card }.into(),
-                            ),
-                            border: iced::Border {
-                                color: if hov { p.accent } else { p.border_color },
-                                width: 1.0,
-                                radius: 3.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(SidebarMessage::RenameSubmitted);
+                    &p,
+                    Some(p.accent_green),
+                    "Save",
+                    SidebarMessage::RenameSubmitted,
+                );
 
-                let cancel_btn = button(crate::icons::icon(
+                let cancel_btn = crate::icons::ghost_icon_button(
                     scry_core::IconId::Xmark,
                     10.0,
-                    p.danger,
-                ))
-                    .padding([2, 5])
-                    .style(move |_theme, status| {
-                        let hov = matches!(
-                            status,
-                            iced::widget::button::Status::Hovered
-                                | iced::widget::button::Status::Pressed
-                        );
-                        iced::widget::button::Style {
-                            background: Some(
-                                if hov { p.bg_card_hover } else { p.bg_card }.into(),
-                            ),
-                            border: iced::Border {
-                                color: if hov { p.accent } else { p.border_color },
-                                width: 1.0,
-                                radius: 3.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(SidebarMessage::CancelRename);
+                    &p,
+                    Some(p.danger),
+                    "Cancel",
+                    SidebarMessage::CancelRename,
+                );
 
                 let rename_row = row![rename_input, save_btn, cancel_btn]
                     .spacing(2)

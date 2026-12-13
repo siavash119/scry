@@ -389,18 +389,22 @@ impl BrowserShell {
                 .tab_screenshot_status(active_id)
                 .map(str::to_string)
         {
-            let is_err = shot_msg.starts_with("Screenshot failed")
-                || shot_msg.starts_with("Screenshot error")
-                || shot_msg.contains("failed");
-            let toast_icon = if is_err {
-                scry_core::IconId::TriangleExclamation
+            let is_capturing = shot_msg.starts_with("Capturing ");
+            let is_err = !is_capturing
+                && (shot_msg.starts_with("Screenshot failed")
+                    || shot_msg.starts_with("Screenshot error")
+                    || shot_msg.starts_with("Enable Copy")
+                    || shot_msg.starts_with("Screenshot outputs are disabled")
+                    || shot_msg.starts_with("Offscreen screenshot capture disabled")
+                    || shot_msg.starts_with("Unable ")
+                    || shot_msg.starts_with("Could not ")
+                    || shot_msg.contains("failed"));
+            let (toast_icon, fg) = if is_capturing {
+                (scry_core::IconId::Spinner, content_p.accent)
+            } else if is_err {
+                (scry_core::IconId::TriangleExclamation, content_p.danger)
             } else {
-                scry_core::IconId::Check
-            };
-            let fg = if is_err {
-                content_p.danger
-            } else {
-                content_p.accent_green
+                (scry_core::IconId::Check, content_p.accent_green)
             };
             let toast_frame = Frame::NONE
                 .fill(content_p.bg_surface)

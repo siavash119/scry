@@ -396,15 +396,23 @@ impl BrowserShell {
         if let Some(active_id) = tab_tree.active_tab_id
             && let Some(shot_msg) = self.core.tab_screenshot_status(active_id)
         {
-            let is_err = shot_msg.starts_with("Screenshot failed")
-                || shot_msg.starts_with("Screenshot error")
-                || shot_msg.contains("failed");
-            let toast_icon = if is_err {
-                scry_core::IconId::TriangleExclamation
+            let is_capturing = shot_msg.starts_with("Capturing ");
+            let is_err = !is_capturing
+                && (shot_msg.starts_with("Screenshot failed")
+                    || shot_msg.starts_with("Screenshot error")
+                    || shot_msg.starts_with("Enable Copy")
+                    || shot_msg.starts_with("Screenshot outputs are disabled")
+                    || shot_msg.starts_with("Offscreen screenshot capture disabled")
+                    || shot_msg.starts_with("Unable ")
+                    || shot_msg.starts_with("Could not ")
+                    || shot_msg.contains("failed"));
+            let (toast_icon, fg) = if is_capturing {
+                (scry_core::IconId::Spinner, p.accent)
+            } else if is_err {
+                (scry_core::IconId::TriangleExclamation, p.danger)
             } else {
-                scry_core::IconId::Check
+                (scry_core::IconId::Check, p.accent_green)
             };
-            let fg = if is_err { p.danger } else { p.accent_green };
             let dismiss_btn = crate::icons::ghost_icon_button(
                 scry_core::IconId::Xmark,
                 11.0,

@@ -613,22 +613,33 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
     let palette = *p;
     let btn_id = btn.id;
     let icon = btn.icon;
+    let tip = btn.tooltip;
+    let icon_or_label = |icon_id: scry_core::IconId,
+                         icon_sz: f32,
+                         text_sz: f32,
+                         fg: iced::Color,
+                         label: String|
+     -> Element<'a, E> {
+        if label.is_empty() {
+            crate::icons::icon(icon_id, icon_sz, fg)
+        } else {
+            crate::icons::icon_label(icon_id, icon_sz, fg, label, text_sz, fg)
+        }
+    };
     let el: Element<'a, E> = match (btn.kind, btn.on_press) {
-        (SettingsButtonKind::Chip, None) => settings_disabled_reset_chip(btn.label, p),
+        (SettingsButtonKind::Chip, None) => {
+            if let Some(icon_id) = icon {
+                button(icon_or_label(icon_id, 10.5, 11.0, palette.text_muted, btn.label))
+                    .padding([3, 7])
+                    .style(move |_theme, _status| toolbar_disabled_button_style(&palette))
+                    .boxed()
+            } else {
+                settings_disabled_reset_chip(btn.label, p)
+            }
+        }
         (_, None) => {
             let content: Element<'a, E> = if let Some(icon_id) = icon {
-                if btn.label.is_empty() {
-                    crate::icons::icon(icon_id, 11.5, palette.text_muted)
-                } else {
-                    crate::icons::icon_label(
-                        icon_id,
-                        11.5,
-                        palette.text_muted,
-                        btn.label,
-                        12.0,
-                        palette.text_muted,
-                    )
-                }
+                icon_or_label(icon_id, 11.5, 12.0, palette.text_muted, btn.label)
             } else {
                 text(btn.label).size(12).wrapping(Wrapping::None).boxed()
             };
@@ -640,12 +651,7 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
         (SettingsButtonKind::Danger, Some(msg)) => {
             if let Some(icon_id) = icon {
                 let fg = crate::theme::contrast_text_on_color(&palette, palette.danger);
-                let content: Element<'a, E> = if btn.label.is_empty() {
-                    crate::icons::icon(icon_id, 11.5, fg)
-                } else {
-                    crate::icons::icon_label(icon_id, 11.5, fg, btn.label, 12.0, fg)
-                };
-                button(content)
+                button(icon_or_label(icon_id, 11.5, 12.0, fg, btn.label))
                     .padding([4, 10])
                     .style(move |_theme, status| {
                         let hovered = matches!(
@@ -677,23 +683,17 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
         }
         (SettingsButtonKind::Chip, Some(msg)) => {
             if let Some(icon_id) = icon {
-                let content: Element<'a, E> = if btn.label.is_empty() {
-                    crate::icons::icon(icon_id, 10.5, palette.text_secondary)
-                } else {
-                    crate::icons::icon_label(
-                        icon_id,
-                        10.5,
-                        palette.text_secondary,
-                        btn.label,
-                        11.0,
-                        palette.text_secondary,
-                    )
-                };
-                button(content)
-                    .padding([3, 7])
-                    .style(move |_theme, status| toolbar_button_style(&palette, status))
-                    .on_press(wrap_plugin(msg))
-                    .boxed()
+                button(icon_or_label(
+                    icon_id,
+                    10.5,
+                    11.0,
+                    palette.text_secondary,
+                    btn.label,
+                ))
+                .padding([3, 7])
+                .style(move |_theme, status| toolbar_button_style(&palette, status))
+                .on_press(wrap_plugin(msg))
+                .boxed()
             } else {
                 settings_reset_chip(btn.label, p, wrap_plugin(msg))
             }
@@ -742,6 +742,11 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
                 toolbar_button(btn.label, p, wrap_plugin(msg))
             }
         }
+    };
+    let el = if let Some(ref tip_str) = tip {
+        wrap_with_tooltip(el, tip_str, p)
+    } else {
+        el
     };
     if let Some(id) = btn_id {
         container(el).id(iced::widget::Id::from(id)).boxed()

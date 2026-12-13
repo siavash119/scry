@@ -1511,7 +1511,7 @@ impl ChanCore {
                     if let Some(s) = seq {
                         state.set_latest_screenshot_seq(s);
                     }
-                    state.set_screenshot_status(Some(format!("⚠ {}", err)));
+                    state.set_screenshot_status(Some(format!("Screenshot failed: {}", err)));
                     status_updated = true;
                 }
             }

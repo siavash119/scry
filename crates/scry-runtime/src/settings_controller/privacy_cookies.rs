@@ -1873,7 +1873,8 @@ impl SettingsController {
                                         cookie_name: cookie.name.clone(),
                                     },
                                 )
-                                .with_icon(scry_core::IconId::Xmark),
+                                .with_icon(scry_core::IconId::Xmark)
+                                .with_tooltip("Delete Cookie"),
                             ],
                         });
                     }

@@ -74,6 +74,7 @@ pub struct SettingsButtonSpec<M> {
     pub id: Option<String>,
     pub label: String,
     pub icon: Option<scry_core::IconId>,
+    pub tooltip: Option<String>,
     pub kind: SettingsButtonKind,
     /// When `None`, renders as a non-interactive disabled button.
     pub on_press: Option<M>,
@@ -87,6 +88,7 @@ impl<M: Clone> Clone for SettingsButtonSpec<M> {
             id: self.id.clone(),
             label: self.label.clone(),
             icon: self.icon,
+            tooltip: self.tooltip.clone(),
             kind: self.kind,
             on_press: self.on_press.clone(),
             is_active: self.is_active,
@@ -100,6 +102,7 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsButtonSpec<M> {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("icon", &self.icon)
+            .field("tooltip", &self.tooltip)
             .field("kind", &self.kind)
             .field("on_press", &self.on_press)
             .field("is_active", &self.is_active)
@@ -113,6 +116,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Primary,
             on_press: Some(on_press),
             is_active: true,
@@ -124,6 +128,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Primary,
             on_press: Some(on_press),
             is_active,
@@ -135,6 +140,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Secondary,
             on_press: Some(on_press),
             is_active: false,
@@ -146,6 +152,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Danger,
             on_press: Some(on_press),
             is_active: false,
@@ -157,6 +164,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Chip,
             on_press: Some(on_press),
             is_active: false,
@@ -168,6 +176,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Chip,
             on_press: None,
             is_active: false,
@@ -191,6 +200,7 @@ impl<M> SettingsButtonSpec<M> {
             id: None,
             label: label.into(),
             icon: None,
+            tooltip: None,
             kind: SettingsButtonKind::Secondary,
             on_press: None,
             is_active: false,
@@ -207,11 +217,17 @@ impl<M> SettingsButtonSpec<M> {
         self
     }
 
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
     pub fn map<N>(self, f: impl FnOnce(M) -> N) -> SettingsButtonSpec<N> {
         SettingsButtonSpec {
             id: self.id,
             label: self.label,
             icon: self.icon,
+            tooltip: self.tooltip,
             kind: self.kind,
             on_press: self.on_press.map(f),
             is_active: self.is_active,

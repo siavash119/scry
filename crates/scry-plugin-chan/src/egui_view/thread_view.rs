@@ -193,7 +193,7 @@ pub fn ui_post_stream(
                         .thread_data()
                         .and_then(|t| t.external_archive_source.as_deref())
                     {
-                        egui::Frame::new()
+                        let pill_resp = egui::Frame::new()
                             .fill(p.bg_card)
                             .stroke(egui::Stroke::new(1.0, p.border_color))
                             .corner_radius(4.0)
@@ -212,6 +212,10 @@ pub fn ui_post_stream(
                                     );
                                 });
                             });
+                        scry_egui::toolbar::record_toolbar_item_width(
+                            left_ui,
+                            pill_resp.response.rect.width(),
+                        );
                     }
 
                     if let Some(action) = scry_egui::ui_archive_toolbar_controls(
@@ -434,7 +438,7 @@ pub fn ui_post_stream(
             if let EguiPostStreamVariant::Container { .. } = variant {
                 let bg_wave = session.background_refresh_wave();
                 if bg_wave.is_active() {
-                    egui::Frame::new()
+                    let pill_resp = egui::Frame::new()
                         .fill(p.bg_card)
                         .stroke(egui::Stroke::new(1.0, p.border_color))
                         .corner_radius(4.0)
@@ -455,6 +459,10 @@ pub fn ui_post_stream(
                                 );
                             });
                         });
+                    scry_egui::toolbar::record_toolbar_item_width(
+                        right_ui,
+                        pill_resp.response.rect.width(),
+                    );
                 }
             }
 
