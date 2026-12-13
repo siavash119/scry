@@ -3608,7 +3608,22 @@ fn build_external_archives_section_spec(
         }
     }
 
-    for (depth, opts) in state.extra_flags_level_options.iter().enumerate() {
+    let level_count = state
+        .extra_flags_level_options
+        .len()
+        .max(settings.extra_flags_region.len());
+    for depth in 0..level_count {
+        let selected = settings.extra_flags_region.get(depth).cloned();
+        let mut opts = state
+            .extra_flags_level_options
+            .get(depth)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(ref sel) = selected
+            && !opts.iter().any(|o| o == sel)
+        {
+            opts.insert(0, sel.clone());
+        }
         if opts.is_empty() {
             continue;
         }
@@ -3617,12 +3632,11 @@ fn build_external_archives_section_spec(
             1 => "Region (Level 1)".to_string(),
             n => format!("Sub-Region (Level {n})"),
         };
-        let selected = settings.extra_flags_region.get(depth).cloned();
         ef_controls.push(SettingsControlSpec::Dropdown {
             id: format!("chan_extra_flags_level_{depth}"),
             label: level_label,
             description: None,
-            options: opts.clone(),
+            options: opts,
             selected,
             placeholder: "Select...".to_string(),
             on_select: std::sync::Arc::new(move |value| {
