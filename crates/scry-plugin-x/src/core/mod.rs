@@ -1696,7 +1696,7 @@ impl XCore {
         {
             tab.loading = false;
             tab.pending_background_poll = false;
-            return PluginTask::none();
+            return self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_private);
         }
 
         if route_requires_session_immediately(route)
@@ -2421,6 +2421,66 @@ impl XCore {
         is_expanded && !orig_valid
     }
 
+    fn spawn_missing_thumb_downloads_for_tab(
+        &self,
+        tab_id: TabId,
+        tab: &mut XTabSession,
+        is_private: bool,
+    ) -> PluginTask<XMessage> {
+        // Prune disk keys whose rolling-cache files were evicted while the tab remained open
+        // (e.g., across in-tab `SwitchHomeMode` / `SwitchUserProfileTab` route switches).
+        tab.media_thumbs.retain(|_, k| match k {
+            MediaKey::Disk(p) => p.is_file(),
+            MediaKey::Ephemeral(_) => true,
+        });
+        let mut atts = Vec::new();
+        for post in tab.collect_all_posts() {
+            for att in &post.media {
+                atts.push((post.status_id, att.clone()));
+            }
+            if let Some(ref qp) = post.quoted_post {
+                for att in &qp.media {
+                    atts.push((qp.status_id, att.clone()));
+                }
+            }
+        }
+        if let Some(ref prof) = tab.user_profile
+            && let Some(ref av_url) = prof.avatar_url
+            && !av_url.is_empty()
+        {
+            let av_id = prof.avatar_media_id();
+            atts.push((
+                0,
+                XMediaAttachment {
+                    media_id: av_id,
+                    kind: XMediaKind::Image,
+                    thumb_url: av_url.clone(),
+                    full_urls: vec![av_url.clone()],
+                    video_mp4_url: None,
+                    width: None,
+                    height: None,
+                    alt_text: None,
+                    thumb_key: None,
+                    full_key: None,
+                },
+            ));
+        }
+        if atts.is_empty() {
+            return PluginTask::none();
+        }
+        let policy = self.effective_archive_settings().retention_policy;
+        let pinned = tab.is_archived() || policy.pins_all_ingested();
+        let persist = pinned || policy.persists_unpinned();
+        self.spawn_thumbnail_downloads_for_attachments(
+            tab_id,
+            atts,
+            &tab.media_thumbs,
+            persist,
+            pinned,
+            is_private,
+        )
+    }
+
     fn rehydrate_evicted_tab_media(
         &self,
         tab_id: TabId,
@@ -2428,36 +2488,13 @@ impl XCore {
         state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginTask<XMessage> {
         let media_ref = state.media.shallow_static_clone();
-        let (thumb_atts, existing_thumbs, pinned, persist) = {
+        let thumb_task = {
             let Some(tab) = state.tab_mut(tab_id) else {
                 return PluginTask::none();
             };
             tab.media_thumbs.retain(|_, k| media_ref.is_key_resident(k));
             tab.media_origs.retain(|_, k| media_ref.is_key_resident(k));
-            let pinned = tab.is_archived();
-            let persist =
-                pinned || self.effective_archive_settings().retention_policy.persists_unpinned();
-            let mut atts = Vec::new();
-            for post in tab.collect_all_posts() {
-                for att in &post.media {
-                    if !att.thumb_url.is_empty() && !tab.media_thumbs.contains_key(&att.media_id) {
-                        atts.push((post.status_id, att.clone()));
-                    }
-                }
-            }
-            (atts, tab.media_thumbs.clone(), pinned, persist)
-        };
-        let thumb_task = if thumb_atts.is_empty() {
-            PluginTask::none()
-        } else {
-            self.spawn_thumbnail_downloads_for_attachments(
-                tab_id,
-                thumb_atts,
-                &existing_thumbs,
-                persist,
-                pinned,
-                is_priv,
-            )
+            self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_priv)
         };
         let orig_task = self.rehydrate_evicted_expanded_originals(tab_id, is_priv, state);
         PluginTask::batch(vec![thumb_task, orig_task])
@@ -3861,6 +3898,7 @@ impl PluginCore for XCore {
                         let now = now_unix_secs();
                         let effective_thread = outcome.thread;
 
+                        let media_ref = state.media.shallow_static_clone();
                         let (stored_archived, stored_full_media) = if !is_priv
                             && !state
                                 .tab(tab_id)
@@ -3923,8 +3961,18 @@ impl PluginCore for XCore {
                                 tab.pinned_post_ids.insert(p.status_id);
                             }
                         }
-                        let existing_thumbs = tab.media_thumbs.clone();
-                        let existing_origs = tab.media_origs.clone();
+                        let existing_thumbs: HashMap<String, MediaKey> = tab
+                            .media_thumbs
+                            .iter()
+                            .filter(|(_, k)| media_ref.is_key_resident(k))
+                            .map(|(id, k)| (id.clone(), k.clone()))
+                            .collect();
+                        let existing_origs: HashMap<String, MediaKey> = tab
+                            .media_origs
+                            .iter()
+                            .filter(|(_, k)| media_ref.is_key_resident(k))
+                            .map(|(id, k)| (id.clone(), k.clone()))
+                            .collect();
 
                         nested_replies::sync_threaded_auto_nested_replies(
                             tab,
@@ -4144,9 +4192,13 @@ impl PluginCore for XCore {
                     Ok(page_box) => {
                         let page = *page_box;
                         let eff_archive = self.effective_archive_settings();
-                        let existing_thumbs = state
-                            .tab(tab_id)
-                            .map(|t| t.media_thumbs.clone())
+                        let media_ref = state.media.shallow_static_clone();
+                        let existing_thumbs: HashMap<String, MediaKey> = state
+                            .tab_mut(tab_id)
+                            .map(|t| {
+                                t.media_thumbs.retain(|_, k| media_ref.is_key_resident(k));
+                                t.media_thumbs.clone()
+                            })
                             .unwrap_or_default();
                         let thumb_task = self.spawn_thumbnail_downloads_for_posts(
                             tab_id,
@@ -6721,6 +6773,7 @@ impl PluginCore for XCore {
             } => {
                 let default_mode = self.settings.default_conversation_mode;
                 let mut tasks = Vec::new();
+                let mut rehydrate_children = Vec::new();
                 for (child_id, child_route) in &descendants {
                     let child_priv = is_private || state.is_tab_private(*child_id);
                     let child_tab = state.tab_or_default(*child_id, child_priv);
@@ -6732,7 +6785,12 @@ impl PluginCore for XCore {
                             child_priv,
                             child_tab,
                         ));
+                    } else if !child_tab.loading {
+                        rehydrate_children.push((*child_id, child_priv));
                     }
+                }
+                for (child_id, child_priv) in rehydrate_children {
+                    tasks.push(self.rehydrate_evicted_tab_media(child_id, child_priv, &mut state));
                 }
                 self.rebuild_merged_container_tab(container_id, &descendants, &mut state);
                 PluginOutcome::from_task(PluginTask::batch(tasks))

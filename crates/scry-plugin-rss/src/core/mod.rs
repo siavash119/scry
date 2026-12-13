@@ -956,6 +956,10 @@ impl PluginCore for RssCore {
                             sess.entries = entries.clone();
                         }
                         sess.feed = Some(feed.clone());
+                        if !is_priv {
+                            let entries_snap = sess.entries.clone();
+                            self.seed_persisted_entry_media(sess, &entries_snap);
+                        }
 
                         // Strict PrivateTab zero-disk-write isolation:
                         if !is_priv {
@@ -1011,6 +1015,9 @@ impl PluginCore for RssCore {
                 let sess = state.tab_or_default(tab_id, is_priv);
                 sess.loading = false;
                 sess.subscriptions = subscriptions;
+                if !is_priv {
+                    self.seed_persisted_entry_media(sess, &entries);
+                }
                 sess.entries = entries;
             }
             RssMessage::ToggleEntryRead {
