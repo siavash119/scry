@@ -371,3 +371,73 @@ fn app_settings_extra_flags_and_board_flags_defaults_and_round_trip() {
         Some("AC")
     );
 }
+
+#[test]
+fn extra_flags_settings_shows_all_saved_region_levels_before_loading_countries() {
+    use scry_plugin_chan::model::settings::{
+        ChanSettingsState, chan_settings_section_spec_with_global_archive,
+    };
+    use scry_runtime::SettingsControlSpec;
+
+    let settings = AppSettings {
+        extra_flags_enabled: true,
+        extra_flags_region: vec![
+            "United States".to_string(),
+            "California".to_string(),
+            "Los Angeles County".to_string(),
+        ],
+        ..Default::default()
+    };
+    let state = ChanSettingsState::new(&settings);
+    assert!(
+        state.extra_flags_level_options.is_empty(),
+        "fresh ChanSettingsState starts with no fetched country lists"
+    );
+
+    let spec = chan_settings_section_spec_with_global_archive(
+        "external_archives",
+        &state,
+        &settings,
+        std::path::Path::new("/tmp/storage"),
+        std::path::Path::new("/tmp/rolling"),
+        scry_core::ArchiveSettings::default(),
+    );
+
+    let dropdowns: Vec<(String, Option<String>, Vec<String>)> = spec
+        .cards
+        .iter()
+        .flat_map(|c| c.controls.iter())
+        .filter_map(|ctrl| match ctrl {
+            SettingsControlSpec::Dropdown {
+                id,
+                selected,
+                options,
+                ..
+            } if id.starts_with("chan_extra_flags_level_") => {
+                Some((id.clone(), selected.clone(), options.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        dropdowns,
+        vec![
+            (
+                "chan_extra_flags_level_0".to_string(),
+                Some("United States".to_string()),
+                vec!["United States".to_string()],
+            ),
+            (
+                "chan_extra_flags_level_1".to_string(),
+                Some("California".to_string()),
+                vec!["California".to_string()],
+            ),
+            (
+                "chan_extra_flags_level_2".to_string(),
+                Some("Los Angeles County".to_string()),
+                vec!["Los Angeles County".to_string()],
+            ),
+        ]
+    );
+}
