@@ -2170,11 +2170,29 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             &key_press_input_from_iced(&Key::Character("L".into()), &Code::KeyL, &Modifiers::SHIFT),
             false,
         ),
-        Some(ChanCommand::NextPage)
+        Some(ChanCommand::NestExpandSubtree)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("H".into()), &Code::KeyH, &Modifiers::SHIFT),
+            false,
+        ),
+        Some(ChanCommand::NestRoot)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(
+                &Key::Named(Named::PageDown),
+                &Code::PageDown,
+                &Modifiers::ALT
+            ),
+            false,
+        ),
+        Some(ChanCommand::NextPage)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::ALT),
             false,
         ),
         Some(ChanCommand::PrevPage)
