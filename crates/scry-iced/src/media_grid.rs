@@ -686,19 +686,26 @@ fn build_loading_tile_box<'a, Message: 'a>(
     p: &AppPalette,
 ) -> Element<'a, Message> {
     let pal = *p;
-    container(text("📷 Loading...").size(11).color(pal.text_muted))
-        .width(Length::Fixed(w))
-        .height(Length::Fixed(h))
-        .center_x(Length::Fixed(w))
-        .center_y(Length::Fixed(h))
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(pal.bg_input.into()),
-            border: iced::Border {
-                color: pal.border_subtle,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
-        .boxed()
+    container(crate::icons::icon_label(
+        scry_core::IconId::Image,
+        12.0,
+        pal.text_muted,
+        "Loading...",
+        11.0,
+        pal.text_muted,
+    ))
+    .width(Length::Fixed(w))
+    .height(Length::Fixed(h))
+    .center_x(Length::Fixed(w))
+    .center_y(Length::Fixed(h))
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(pal.bg_input.into()),
+        border: iced::Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
 }

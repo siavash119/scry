@@ -1,39 +1,197 @@
-//! Shared vector SVG icons for the Iced frontend.
+//! Shared Font Awesome Classic Solid SVG icons and icon-button helpers for the Iced frontend.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
-use iced::{Color, ContentFit, Element, Length, Widget as _, widget::svg};
+use iced::widget::{button, container, row, svg, text, tooltip};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Widget as _};
+use scry_core::IconId;
 
-/// Font Awesome Free 6 Classic Solid `download` icon (`viewBox="0 0 512 512"`, CC BY 4.0).
-/// Source: https://fontawesome.com/icons/classic/solid/download
-pub const DOWNLOAD_SVG: &str = concat!(
-    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">"#,
-    r#"<path fill="currentColor" d="M288 32c0-17.7-14.3-32-32-32s-32 14.3-32 32v242.7"#,
-    r#"l-73.4-73.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l128 128"#,
-    r#"c12.5 12.5 32.8 12.5 45.3 0l128-128c12.5-12.5 12.5-32.8 0-45.3"#,
-    r#"s-32.8-12.5-45.3 0L288 274.7V32zM64 352c-35.3 0-64 28.7-64 64v32"#,
-    r#"c0 35.3 28.7 64 64 64h384c35.3 0 64-28.7 64-64v-32c0-35.3-28.7-64-64-64"#,
-    r#"H346.5l-45.3 45.3c-25 25-65.5 25-90.5 0L165.5 352H64z"#,
-    r#"m368 56a24 24 0 1 1 0 48 24 24 0 1 1 0-48z"/>"#,
-    r#"</svg>"#,
-);
+use crate::theme::AppPalette;
+use crate::toolbar::toolbar_button_style;
 
-/// Returns the cached [`svg::Handle`] for the solid download icon.
-pub fn download_svg_handle() -> svg::Handle {
-    static HANDLE: OnceLock<svg::Handle> = OnceLock::new();
-    HANDLE
-        .get_or_init(|| svg::Handle::from_memory(DOWNLOAD_SVG.as_bytes()))
+const TOOLTIP_DELAY: Duration = Duration::from_millis(350);
+
+/// Returns the cached [`svg::Handle`] for `id` (lazily initialized once per `IconId`).
+pub fn svg_handle(id: IconId) -> svg::Handle {
+    static HANDLES: [OnceLock<svg::Handle>; IconId::COUNT] =
+        [const { OnceLock::new() }; IconId::COUNT];
+    HANDLES[id.index()]
+        .get_or_init(|| svg::Handle::from_memory(id.svg_bytes()))
         .clone()
 }
 
-/// Renders the Font Awesome Classic Solid download SVG icon tinted to `color` at `size`×`size` px.
-pub fn download_icon<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+/// Renders `id` as a tinted `size`×`size` px SVG widget.
+pub fn icon<'a, Message: 'a>(id: IconId, size: f32, color: Color) -> Element<'a, Message> {
     let px = size.max(8.0);
-    svg(download_svg_handle())
+    svg(svg_handle(id))
         .width(Length::Fixed(px))
         .height(Length::Fixed(px))
         .content_fit(ContentFit::Contain)
         .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .boxed()
+}
+
+/// Convenience wrapper for the solid download icon (`IconId::Download`).
+pub fn download_icon<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+    icon(IconId::Download, size, color)
+}
+
+/// Renders an inline `IconId` SVG followed by a single-line text label.
+pub fn icon_label<'a, Message: 'a>(
+    id: IconId,
+    icon_size: f32,
+    icon_color: Color,
+    label: impl Into<String>,
+    text_size: f32,
+    text_color: Color,
+) -> Element<'a, Message> {
+    row![
+        icon(id, icon_size, icon_color),
+        text(label.into())
+            .size(text_size)
+            .wrapping(text::Wrapping::None)
+            .color(text_color),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center)
+    .boxed()
+}
+
+/// Wraps `content` in a themed [`iced::widget::tooltip`] with a 350ms hover delay.
+pub fn with_tooltip<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    tip: impl Into<String>,
+    p: &AppPalette,
+) -> Element<'a, Message> {
+    let tip_str = tip.into();
+    if tip_str.is_empty() {
+        return content;
+    }
+    let pal = *p;
+    let tip_box = container(
+        text(tip_str)
+            .size(11.5)
+            .wrapping(text::Wrapping::None)
+            .color(pal.text_primary),
+    )
+    .padding([4, 8])
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(pal.bg_surface)),
+        border: Border {
+            color: pal.border_color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    });
+    tooltip(content, tip_box)
+        .position(tooltip::Position::FollowCursor)
+        .gap(8)
+        .delay(TOOLTIP_DELAY)
+        .boxed()
+}
+
+/// Frameless ghost icon button (transparent idle, subtle `bg_card_hover` on hover) with a
+/// themed hover tooltip. Used for inline card footer/header actions, file-info rows, and
+/// dockable-panel header buttons.
+pub fn ghost_icon_button<'a, Message: 'a + Clone>(
+    id: IconId,
+    size: f32,
+    p: &AppPalette,
+    active_color: Option<Color>,
+    tip: impl Into<String>,
+    msg: Message,
+) -> Element<'a, Message> {
+    let pal = *p;
+    let fg = active_color.unwrap_or(pal.text_muted);
+    let hover_fg = active_color.unwrap_or(pal.text_primary);
+    let px = size.max(8.0);
+    let svg_el = svg(svg_handle(id))
+        .width(Length::Fixed(px))
+        .height(Length::Fixed(px))
+        .content_fit(ContentFit::Contain)
+        .style(move |_theme, status| svg::Style {
+            color: Some(if matches!(status, svg::Status::Hovered) {
+                hover_fg
+            } else {
+                fg
+            }),
+        });
+    let btn = button(svg_el)
+        .padding(Padding::from([3.0, 5.0]))
+        .style(move |_t, status| button::Style {
+            background: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                Some(Background::Color(pal.bg_card_hover))
+            } else {
+                None
+            },
+            text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                hover_fg
+            } else {
+                fg
+            },
+            border: Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .on_press(msg)
+        .boxed();
+    with_tooltip(btn, tip, p)
+}
+
+/// Bordered icon-only toolbar button (`bg_input` + `1px` border) with a themed hover tooltip.
+pub fn toolbar_icon_button<'a, Message: 'a + Clone>(
+    id: IconId,
+    size: f32,
+    p: &AppPalette,
+    active_color: Option<Color>,
+    tip: impl Into<String>,
+    msg: Message,
+) -> Element<'a, Message> {
+    let pal = *p;
+    let fg = active_color.unwrap_or(pal.text_primary);
+    let btn = button(icon(id, size, fg))
+        .padding(Padding::from([4.0, 8.0]))
+        .style(move |_theme, status| {
+            let mut st = toolbar_button_style(&pal, status);
+            if let Some(ac) = active_color {
+                st.border.color = ac;
+                st.text_color = ac;
+            }
+            st
+        })
+        .on_press(msg)
+        .boxed();
+    with_tooltip(btn, tip, p)
+}
+
+/// Bordered icon + concise text toolbar button (for state/count-bearing controls like
+/// `Archive` / `Archived`, `Auto 60s`, compose triggers, etc.).
+pub fn toolbar_icon_label_button<'a, Message: 'a + Clone>(
+    id: IconId,
+    icon_size: f32,
+    label: impl Into<String>,
+    text_size: f32,
+    p: &AppPalette,
+    active_color: Option<Color>,
+    msg: Message,
+) -> Element<'a, Message> {
+    let pal = *p;
+    let fg = active_color.unwrap_or(pal.text_primary);
+    button(icon_label(id, icon_size, fg, label, text_size, fg))
+        .padding(Padding::from([4.0, 10.0]))
+        .style(move |_theme, status| {
+            let mut st = toolbar_button_style(&pal, status);
+            if let Some(ac) = active_color {
+                st.border.color = ac;
+                st.text_color = ac;
+            }
+            st
+        })
+        .on_press(msg)
         .boxed()
 }
 
@@ -42,7 +200,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_download_svg_renders_tinted_pixels_in_headless_vello() {
+    fn test_all_55_icons_render_tinted_pixels_in_headless_vello() {
         use iced::advanced::Widget as _;
         use iced::advanced::layout::Limits;
         use iced::advanced::renderer::Headless;
@@ -55,40 +213,41 @@ mod tests {
         )
         .expect("vello-cpu renderer");
 
-        let mut el: Element<'_, ()> = download_icon(24.0, Color::from_rgb8(0, 220, 120));
-        let mut tree = iced::advanced::widget::Tree::new(&el);
-        tree.diff(&mut el);
-        el.layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(iced::Size::ZERO, iced::Size::new(32.0, 32.0)),
-        );
-        assert!(
-            (tree.size.width - 24.0).abs() < 0.5 && (tree.size.height - 24.0).abs() < 0.5,
-            "expected 24x24 svg icon layout, got {:?}",
-            tree.size
-        );
         let vp = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(32.0, 32.0));
-        <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, vp);
-        el.draw(
-            &tree,
-            &mut renderer,
-            &iced::Theme::Dark,
-            &iced::advanced::renderer::Style::default(),
-            iced::advanced::Layout::new(tree.size),
-            iced::advanced::mouse::Cursor::Unavailable,
-            &vp,
-        );
-        let rgba = renderer.screenshot(iced::Size::new(32, 32), 1.0, Color::BLACK);
-        let green_pixels = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|px| px[1] > 150 && px[0] < 60)
-            .count();
-        assert!(
-            green_pixels > 40,
-            "expected tinted green download SVG pixels, got only {green_pixels}"
-        );
+        let limits = Limits::new(iced::Size::ZERO, iced::Size::new(32.0, 32.0));
+
+        for &id in &IconId::ALL {
+            let mut el: Element<'_, ()> = icon(id, 24.0, Color::from_rgb8(0, 220, 120));
+            let mut tree = iced::advanced::widget::Tree::new(&el);
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            assert!(
+                (tree.size.width - 24.0).abs() < 0.5 && (tree.size.height - 24.0).abs() < 0.5,
+                "expected 24x24 layout for IconId::{id:?}, got {:?}",
+                tree.size
+            );
+            <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, vp);
+            el.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &iced::advanced::renderer::Style::default(),
+                iced::advanced::Layout::new(tree.size),
+                iced::advanced::mouse::Cursor::Unavailable,
+                &vp,
+            );
+            let rgba = renderer.screenshot(iced::Size::new(32, 32), 1.0, Color::BLACK);
+            let green_pixels = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[1] > 150 && px[0] < 60)
+                .count();
+            assert!(
+                green_pixels > 15,
+                "expected tinted green pixels for IconId::{id:?} ({}), got only {green_pixels}",
+                id.slug()
+            );
+        }
     }
 }

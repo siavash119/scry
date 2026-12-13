@@ -7,6 +7,7 @@ pub mod archive_state;
 pub mod auth_recovery;
 pub mod cookie;
 pub mod feed;
+pub mod icons;
 pub mod bookmarks;
 pub mod keybind;
 pub mod palette;
@@ -26,6 +27,7 @@ pub use archive_state::{
     ArchiveToggleEffect, FullMediaButtonState, RefreshArchiveEffect, ThreadArchiveState,
 };
 pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState};
+pub use icons::IconId;
 pub use cookie::{
     BrowserKind, CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat,
     CookieImportSource, CookieImportSourceOption, CookieStore, ImportedCookieEntry,

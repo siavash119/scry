@@ -376,18 +376,26 @@ impl PostStreamView {
             post_stream_event(PostStreamMessage::ViewModeChanged(selected_mode_target)),
         );
         let shot_post_label = if selected_count > 0 {
-            format!("📸 Selected ({})", selected_count)
+            format!("Selected ({})", selected_count)
         } else {
-            "📸 Post".to_string()
+            "Post".to_string()
         };
-        let shot_post_btn = toolbar_button(
+        let shot_post_btn = scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::Camera,
+            11.5,
             shot_post_label,
+            12.0,
             palette,
+            None,
             post_stream_event(PostStreamMessage::ScreenshotSelectedPosts),
         );
-        let shot_thread_btn = toolbar_button(
-            "📸 Thread",
+        let shot_thread_btn = scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::Camera,
+            11.5,
+            "Thread",
+            12.0,
             palette,
+            None,
             post_stream_event(PostStreamMessage::ScreenshotThread),
         );
 
@@ -397,9 +405,13 @@ impl PostStreamView {
             .push_left(shot_thread_btn);
 
         if selected_count > 0 {
-            let clear_sel_btn = toolbar_button(
-                format!("✕ Clear ({})", selected_count),
+            let clear_sel_btn = scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Xmark,
+                11.0,
+                format!("Clear ({})", selected_count),
+                12.0,
                 palette,
+                None,
                 post_stream_event(PostStreamMessage::ClearSelectedPosts),
             );
             toolbar = toolbar.push_left(clear_sel_btn);

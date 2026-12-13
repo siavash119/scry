@@ -1,0 +1,11 @@
+Font Awesome Free 6.7.2 Classic Solid Icons
+Copyright (c) 2024 Fonticons, Inc.
+https://fontawesome.com/
+
+Icons are licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+https://fontawesome.com/license/free
+
+Each SVG in this directory sets `fill="#ffffff"` on its `<path>` so both `scry-iced`
+(`iced::widget::svg::Style::color`) and `scry-egui` (`resvg` texture multiplied by
+`egui::Image::tint`) can tint every icon to the active theme palette.

@@ -500,34 +500,62 @@ impl Sidebar {
         let drag_before_cutoff = drag_item_h * 0.28;
         let drag_after_cutoff = drag_item_h * 0.72;
 
-        let back_btn_base = button(text("◀").size(tab_icon_pt))
-            .padding([4, 6])
-            .style(move |_theme, status| {
-                if can_go_back {
-                    toolbar_button_style(&p, status)
-                } else {
-                    toolbar_disabled_button_style(&p)
-                }
-            });
-        let back_btn = if can_go_back {
-            back_btn_base.on_press(SidebarMessage::NavigateBack)
+        let back_fg = if can_go_back {
+            p.text_primary
         } else {
-            back_btn_base
+            p.text_muted
+        };
+        let back_btn_base = button(crate::icons::icon(
+            scry_core::IconId::ArrowLeft,
+            tab_icon_pt,
+            back_fg,
+        ))
+        .padding([4, 6])
+        .style(move |_theme, status| {
+            if can_go_back {
+                toolbar_button_style(&p, status)
+            } else {
+                toolbar_disabled_button_style(&p)
+            }
+        });
+        let back_btn = if can_go_back {
+            crate::icons::with_tooltip(
+                back_btn_base.on_press(SidebarMessage::NavigateBack).boxed(),
+                "Back",
+                &p,
+            )
+        } else {
+            back_btn_base.boxed()
         };
 
-        let fwd_btn_base = button(text("▶").size(tab_icon_pt))
-            .padding([4, 6])
-            .style(move |_theme, status| {
-                if can_go_forward {
-                    toolbar_button_style(&p, status)
-                } else {
-                    toolbar_disabled_button_style(&p)
-                }
-            });
-        let fwd_btn = if can_go_forward {
-            fwd_btn_base.on_press(SidebarMessage::NavigateForward)
+        let fwd_fg = if can_go_forward {
+            p.text_primary
         } else {
-            fwd_btn_base
+            p.text_muted
+        };
+        let fwd_btn_base = button(crate::icons::icon(
+            scry_core::IconId::ArrowRight,
+            tab_icon_pt,
+            fwd_fg,
+        ))
+        .padding([4, 6])
+        .style(move |_theme, status| {
+            if can_go_forward {
+                toolbar_button_style(&p, status)
+            } else {
+                toolbar_disabled_button_style(&p)
+            }
+        });
+        let fwd_btn = if can_go_forward {
+            crate::icons::with_tooltip(
+                fwd_btn_base
+                    .on_press(SidebarMessage::NavigateForward)
+                    .boxed(),
+                "Forward",
+                &p,
+            )
+        } else {
+            fwd_btn_base.boxed()
         };
 
         let input_widget = text_input(url_placeholder, url_input)
@@ -539,7 +567,13 @@ impl Sidebar {
             .width(Length::Fill)
             .style(move |_theme, status| text_input_style(&p, status));
 
-        let go_btn = button(text("→").size(tab_pt))
+        let go_fg = contrast_text_on_color(&p, p.accent);
+        let go_btn = crate::icons::with_tooltip(
+            button(crate::icons::icon(
+                scry_core::IconId::ArrowRight,
+                tab_icon_pt,
+                go_fg,
+            ))
             .on_press(SidebarMessage::UrlSubmitted)
             .padding([4, 8])
             .style(move |_theme, status| {
@@ -560,7 +594,11 @@ impl Sidebar {
                     },
                     ..Default::default()
                 }
-            });
+            })
+            .boxed(),
+            "Go",
+            &p,
+        );
 
         let nav_box = row![back_btn, fwd_btn, input_widget, go_btn]
             .spacing(4)
@@ -581,13 +619,31 @@ impl Sidebar {
             match slot {
                 SidebarHeaderButton::Host(btn_spec) => {
                     let is_active = btn_spec.is_active;
-                    let btn_content = if btn_spec.icon.is_empty() {
+                    let fg = if is_active {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    };
+                    let btn_content: Element<'_, SidebarMessage<A>> = if btn_spec.icon.is_empty() {
                         row![
                             text(btn_spec.label.clone())
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
                         ]
                         .align_y(Alignment::Center)
+                        .boxed()
+                    } else if let Some(icon_id) =
+                        scry_core::IconId::from_legacy_glyph(&btn_spec.icon)
+                    {
+                        row![
+                            crate::icons::icon(icon_id, ui_small_pt, fg),
+                            text(btn_spec.label.clone())
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .boxed()
                     } else {
                         row![
                             text(btn_spec.icon.clone())
@@ -599,6 +655,7 @@ impl Sidebar {
                         ]
                         .spacing(3)
                         .align_y(Alignment::Center)
+                        .boxed()
                     };
                     let btn = button(btn_content)
                         .on_press(SidebarMessage::HeaderAction(btn_spec.action.clone()))
@@ -609,16 +666,19 @@ impl Sidebar {
                     top_actions = top_actions.push(btn.boxed());
                 }
                 SidebarHeaderButton::HistoryToggle => {
+                    let hist_fg = if is_history_open {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    };
                     let history_btn = button(
                         row![
-                            text("🕓")
-                                .size(ui_small_pt)
-                                .wrapping(iced::widget::text::Wrapping::None),
+                            crate::icons::icon(scry_core::IconId::Clock, ui_small_pt, hist_fg),
                             text("History")
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
                         ]
-                        .spacing(3)
+                        .spacing(4)
                         .align_y(Alignment::Center),
                     )
                     .on_press(SidebarMessage::ToggleHistory)
@@ -993,9 +1053,13 @@ impl Sidebar {
                     let close_hover_fg = contrast_text_on_color(&p, p.danger);
                     let close_btn = container(
                         button(
-                            container(text("✕").size(10).line_height(1.0))
-                                .center_x(Length::Fixed(16.0))
-                                .center_y(Length::Fixed(16.0)),
+                            container(crate::icons::icon(
+                                scry_core::IconId::Xmark,
+                                9.0,
+                                close_idle_fg,
+                            ))
+                            .center_x(Length::Fixed(16.0))
+                            .center_y(Length::Fixed(16.0)),
                         )
                         .padding(0)
                         .width(Length::Fixed(16.0))
@@ -1473,21 +1537,21 @@ impl Sidebar {
         let tabs_header_label = spec.tabs_header_label;
         let new_tab_btn = make_tabs_header_icon_button(
             SIDEBAR_NEW_TAB_BTN_ID,
-            "+",
+            scry_core::IconId::Plus,
             "New Tab",
             SidebarMessage::NewTab(None),
             &p,
         );
         let new_container_btn = make_tabs_header_icon_button(
             SIDEBAR_NEW_CONTAINER_BTN_ID,
-            "📁",
+            scry_core::IconId::Folder,
             "New Container Folder",
             SidebarMessage::NewContainer(None),
             &p,
         );
         let new_private_btn = make_tabs_header_icon_button(
             SIDEBAR_NEW_PRIVATE_TAB_BTN_ID,
-            "🕶️",
+            scry_core::IconId::UserSecret,
             "New Private Tab",
             SidebarMessage::NewPrivateTab(None),
             &p,
@@ -1532,7 +1596,7 @@ impl Sidebar {
 
 fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
     id: &'static str,
-    icon_text: &'static str,
+    icon_id: scry_core::IconId,
     tip_text: &'static str,
     msg: SidebarMessage<A>,
     palette: &AppPalette,
@@ -1540,13 +1604,9 @@ fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
     let p = *palette;
     let btn = container(
         button(
-            container(
-                text(icon_text)
-                    .size(10)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .center_x(Length::Shrink)
-            .center_y(Length::Fill),
+            container(crate::icons::icon(icon_id, 10.0, p.text_secondary))
+                .center_x(Length::Shrink)
+                .center_y(Length::Fill),
         )
         .padding([0, 5])
         .height(Length::Fixed(TABS_HEADER_HEIGHT))

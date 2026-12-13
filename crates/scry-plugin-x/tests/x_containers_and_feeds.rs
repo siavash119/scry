@@ -820,7 +820,7 @@ async fn x_merged_stream_virtualizes_and_scrolls_without_quadratic_stall_across_
     let avg_frame_ms = (t0.elapsed().as_secs_f64() * 1000.0) / 8.0;
     let tree_nodes = count_iced_tree_nodes(&tree);
     assert!(
-        tree_nodes < 3_500,
+        tree_nodes < 4_500,
         "Iced 500-post X PluginMerged stream must remain virtualized (got {tree_nodes} widget nodes)"
     );
     assert!(

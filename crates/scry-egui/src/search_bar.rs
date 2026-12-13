@@ -46,7 +46,7 @@ pub fn ui_search_bar_for_window(
     let (body_pt, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new("🔍").size(body_pt).color(p.text_muted));
+        crate::icons::egui_icon(ui, scry_core::IconId::MagnifyingGlass, body_pt, p.text_muted);
 
         let edit_resp = ui.add(
             TextEdit::singleline(&mut query_draft)
@@ -90,15 +90,27 @@ pub fn ui_search_bar_for_window(
             },
         );
 
-        if crate::toolbar::ui_toolbar_button(ui, "▲", &p)
-            .on_hover_text("Previous match")
-            .clicked()
+        if crate::icons::egui_toolbar_icon_button(
+            ui,
+            scry_core::IconId::ChevronUp,
+            11.0,
+            &p,
+            None,
+            "Previous match",
+        )
+        .clicked()
         {
             do_prev = true;
         }
-        if crate::toolbar::ui_toolbar_button(ui, "▼", &p)
-            .on_hover_text("Next match")
-            .clicked()
+        if crate::icons::egui_toolbar_icon_button(
+            ui,
+            scry_core::IconId::ChevronDown,
+            11.0,
+            &p,
+            None,
+            "Next match",
+        )
+        .clicked()
         {
             do_next = true;
         }
@@ -127,10 +139,15 @@ pub fn ui_search_bar_for_window(
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .small_button(RichText::new("✕").color(p.text_muted))
-                .on_hover_text("Close search bar")
-                .clicked()
+            if crate::icons::egui_ghost_icon_button(
+                ui,
+                scry_core::IconId::Xmark,
+                12.0,
+                &p,
+                None,
+                "Close search bar",
+            )
+            .clicked()
             {
                 do_close = true;
             }

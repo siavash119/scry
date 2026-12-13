@@ -368,8 +368,8 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
     assert_ne!(other_tab, tab_id);
     let out_detached = shell.run_headless_frame(&ctx, frame_input());
     assert!(
-        contains_rendered_substr(&out_detached, "↙ Dock"),
-        "Detached QuickReplyPanel must render '↙ Dock' control even when another tab is active"
+        contains_rendered_substr(&out_detached, "Top"),
+        "Detached QuickReplyPanel must render detached chrome ('Top' + Dock icon) even when another tab is active"
     );
     assert!(
         contains_rendered_substr(&out_detached, "Post Reply"),
@@ -1295,21 +1295,28 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         Message::PostStream(PostStreamMessage::TogglePostYou(996)),
     );
     let out_before_full = shell.run_headless_frame(&ctx, frame_input());
-    // Find the bare '🗑' header button (distinct from '🗑 Deleted' badge on #995!)
+    // Find the Trash SVG icon button rendered in #996's header
+    let trash_tex_id = scry_egui::icons::icon_texture(&ctx, scry_core::IconId::Trash, 11.0)
+        .expect("trash icon texture")
+        .id();
     let trash_pos = {
-        fn find_exact(shape: &egui::epaint::Shape, exact: &str) -> Option<egui::Pos2> {
+        fn find_mesh_center(
+            shape: &egui::epaint::Shape,
+            tex: egui::TextureId,
+        ) -> Option<egui::Pos2> {
             match shape {
-                egui::epaint::Shape::Text(t) => (t.galley.text() == exact)
-                    .then(|| egui::Rect::from_min_size(t.pos, t.galley.size()).center()),
-                egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| find_exact(s, exact)),
+                egui::epaint::Shape::Mesh(m) if m.texture_id == tex => {
+                    Some(m.calc_bounds().center())
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| find_mesh_center(s, tex)),
                 _ => None,
             }
         }
         out_before_full
             .shapes
             .iter()
-            .find_map(|c| find_exact(&c.shape, "🗑"))
-            .expect("PostCard exact '🗑' header button on #996")
+            .find_map(|c| find_mesh_center(&c.shape, trash_tex_id))
+            .expect("PostCard Trash SVG header button on #996")
     };
     click_at(&mut shell, &ctx, screen, trash_pos);
     assert!(
@@ -2326,8 +2333,29 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
     // Verify docked Quick Reply renders a single compact Iced-style header bar (not a double header)
     let hdr_title_pos =
         find_text_center(&out_banners, "✏ Reply — /g/ #7600").expect("docked header title");
-    let hdr_detach_pos =
-        find_text_center(&out_banners, "↗ Detach").expect("docked header detach button");
+    let detach_tex_id =
+        scry_egui::icons::icon_texture(&ctx, scry_core::IconId::ArrowUpRightFromSquare, 11.5)
+            .expect("detach icon texture")
+            .id();
+    let hdr_detach_pos = {
+        fn find_mesh_center(
+            shape: &egui::epaint::Shape,
+            tex: egui::TextureId,
+        ) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id == tex => {
+                    Some(m.calc_bounds().center())
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| find_mesh_center(s, tex)),
+                _ => None,
+            }
+        }
+        out_banners
+            .shapes
+            .iter()
+            .find_map(|c| find_mesh_center(&c.shape, detach_tex_id))
+            .expect("docked header detach icon button")
+    };
     let keep_open_pos =
         find_text_center(&out_banners, "Keep Open").expect("Row 1 Keep Open button");
     assert!(

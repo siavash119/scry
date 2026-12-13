@@ -102,26 +102,28 @@ pub fn show_media_lightbox(
                     |bar_ui| {
                         bar_ui.spacing_mut().item_spacing.x = 6.0;
 
-                        if crate::toolbar::ui_toolbar_button(bar_ui, "✕", palette)
-                            .on_hover_text("Close")
-                            .clicked()
+                        if crate::icons::egui_toolbar_icon_button(
+                            bar_ui,
+                            scry_core::IconId::Xmark,
+                            12.0,
+                            palette,
+                            None,
+                            "Close",
+                        )
+                        .clicked()
                         {
                             action = Some(MediaLightboxAction::Close);
                         }
 
                         if current_item.is_some() {
-                            if crate::icons::egui_download_icon_button(
+                            if crate::icons::egui_toolbar_icon_button(
                                 bar_ui,
+                                scry_core::IconId::Download,
                                 12.0,
-                                vec2(8.0, 4.0),
-                                palette.bg_input,
-                                palette.bg_card_hover,
-                                Stroke::new(1.0, palette.border_color),
-                                4,
-                                palette.text_primary,
-                                palette.text_primary,
+                                palette,
+                                None,
+                                "Save As…",
                             )
-                            .on_hover_text("Save As")
                             .clicked()
                             {
                                 action = Some(MediaLightboxAction::SaveAs);
@@ -163,11 +165,27 @@ pub fn show_media_lightbox(
                         }
 
                         if has_multiple {
-                            if crate::toolbar::ui_toolbar_button(bar_ui, "Next", palette).clicked()
+                            if crate::icons::egui_toolbar_icon_button(
+                                bar_ui,
+                                scry_core::IconId::ChevronRight,
+                                12.0,
+                                palette,
+                                None,
+                                "Next",
+                            )
+                            .clicked()
                             {
                                 action = Some(MediaLightboxAction::Next);
                             }
-                            if crate::toolbar::ui_toolbar_button(bar_ui, "Prev", palette).clicked()
+                            if crate::icons::egui_toolbar_icon_button(
+                                bar_ui,
+                                scry_core::IconId::ChevronLeft,
+                                12.0,
+                                palette,
+                                None,
+                                "Previous",
+                            )
+                            .clicked()
                             {
                                 action = Some(MediaLightboxAction::Prev);
                             }

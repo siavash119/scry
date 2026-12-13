@@ -309,3 +309,7 @@ _Avoid_: SiteCss, TabSkin
 **NavAction**:
 A declarative navigation intent returned by URL submission, cross-plugin link activation, or single-instance command-line URL dispatch specifying whether to open a child tab (replacing an empty Blank tab), open in the background, focus an existing matching tab within the same privacy scope, or replace the active tab in-place.
 _Avoid_: RouteCommand, OpenPolicy
+
+**IconId**:
+A toolkit-agnostic semantic identifier for a UI chrome or action icon backed by a single compile-time Font Awesome Classic Solid SVG asset registry in `scry-core`, rendered natively as vector SVG by `scry-iced` and cached `resvg` textures by `scry-egui` so core view models never embed raw emoji glyphs.
+_Avoid_: EmojiGlyph, RawIconStr, SvgPathName

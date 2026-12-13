@@ -3665,7 +3665,10 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
         for p in prims {
             if let egui::epaint::Primitive::Mesh(mesh) = p.primitive
                 && mesh.texture_id != egui::TextureId::default()
-                && mesh.calc_bounds().intersects(target_rect)
+                && {
+                    let b = mesh.calc_bounds();
+                    b.width() > 32.0 && b.height() > 32.0 && b.intersects(target_rect)
+                }
                 && !ids.contains(&mesh.texture_id)
             {
                 ids.push(mesh.texture_id);
@@ -8081,10 +8084,26 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
         shapes.iter().find_map(|c| walk(&c.shape, needle))
     }
 
-    // 1. 1700px window (sidebar open): ALL left & right toolbar controls (including 💾 Archive + ⬇ Archive Full) fit on Row 0
+    fn find_text_rect_exact(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<egui::Rect> {
+        fn walk(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.text().trim() == needle => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| walk(&c.shape, needle))
+    }
+
+    // 1. 1700px window (sidebar open): ALL left & right toolbar controls (including Archive + Archive Full) fit on Row 0
     //    (previously 55%/45% capped right_ui to ~545px and wrapped "All Posts" onto Row 2!).
     let out_wide = shell.run_headless_frame(&ctx, raw_for(wide_screen));
-    let shot_wide = find_text_rect_substr(&out_wide.shapes, "📸 Thread").expect("📸 Thread");
+    let shot_wide = find_text_rect_exact(&out_wide.shapes, "Thread").expect("Thread");
     let all_wide = find_text_rect_substr(&out_wide.shapes, "All Posts").expect("All Posts");
     let auto_wide = find_text_rect_substr(&out_wide.shapes, "⏱ Auto").expect("⏱ Auto");
     assert!(
@@ -8100,7 +8119,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     //    right-aligned on Row 0!
     let med_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1560.0, 860.0));
     let out_med = shell.run_headless_frame(&ctx, raw_for(med_screen));
-    let shot_med = find_text_rect_substr(&out_med.shapes, "📸 Thread").expect("📸 Thread");
+    let shot_med = find_text_rect_exact(&out_med.shapes, "Thread").expect("Thread");
     let all_med = find_text_rect_substr(&out_med.shapes, "All Posts").expect("All Posts");
     let images_med = find_text_rect_substr(&out_med.shapes, "📷 Images").expect("📷 Images");
     let gallery_med = find_text_rect_substr(&out_med.shapes, "🖼 Gallery").expect("🖼 Gallery");
@@ -8132,7 +8151,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     //    still fits on Row 0 after 📸 Thread, and rightmost ⏱ Auto wraps onto Row 2!
     let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1270.0, 860.0));
     let out_narrow = shell.run_headless_frame(&ctx, raw_for(narrow_screen));
-    let shot_narrow = find_text_rect_substr(&out_narrow.shapes, "📸 Thread").expect("📸 Thread");
+    let shot_narrow = find_text_rect_exact(&out_narrow.shapes, "Thread").expect("Thread");
     let all_narrow = find_text_rect_substr(&out_narrow.shapes, "All Posts").expect("All Posts");
     let refresh_narrow = find_text_rect_substr(&out_narrow.shapes, "↻ Refresh").expect("↻ Refresh");
     let auto_narrow = find_text_rect_substr(&out_narrow.shapes, "⏱ Auto").expect("⏱ Auto");

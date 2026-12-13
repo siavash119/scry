@@ -340,15 +340,40 @@ pub fn render_egui_post_footer(
     out_msgs: &mut Vec<XMessage>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let icon_px = (11.5 * scale).round();
+        let count_pt = (11.5 * scale).round();
 
-        let reply_btn = egui_compact_action_chip(
+        let metric_btn = |ui: &mut egui::Ui,
+                          id: scry_core::IconId,
+                          count: String,
+                          active_color: Option<egui::Color32>,
+                          tip: &str| {
+            let fg = active_color.unwrap_or(p.text_secondary);
+            let border = active_color.unwrap_or(p.border_subtle);
+            scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                ui,
+                id,
+                &count,
+                0.0,
+                count_pt,
+                true,
+                p.bg_input,
+                p.bg_card_hover,
+                egui::Stroke::new(1.0, border),
+                egui::Stroke::new(1.0, active_color.unwrap_or(p.border_color)),
+                fg,
+                active_color.unwrap_or(p.text_primary),
+            )
+            .on_hover_text(tip)
+        };
+
+        let reply_btn = metric_btn(
             ui,
-            &format!("💬 {}", format_compact_count(post.reply_count)),
+            scry_core::IconId::Comment,
+            format_compact_count(post.reply_count),
             None,
-            None,
-            scale,
-            p,
+            "Reply",
         );
         note_inner_response_consumption(ui.ctx(), &reply_btn);
         if reply_btn.clicked() {
@@ -359,13 +384,12 @@ pub fn render_egui_post_footer(
             });
         }
 
-        let rt_btn = egui_compact_action_chip(
+        let rt_btn = metric_btn(
             ui,
-            &format!("🔁 {}", format_compact_count(post.repost_count)),
+            scry_core::IconId::Retweet,
+            format_compact_count(post.repost_count),
             post.reposted.then_some(p.accent_green),
-            None,
-            scale,
-            p,
+            "Repost / Quote",
         );
         note_inner_response_consumption(ui.ctx(), &rt_btn);
         if rt_btn.clicked() {
@@ -375,13 +399,12 @@ pub fn render_egui_post_footer(
             });
         }
 
-        let like_btn = egui_compact_action_chip(
+        let like_btn = metric_btn(
             ui,
-            &format!("♥ {}", format_compact_count(post.like_count)),
+            scry_core::IconId::Heart,
+            format_compact_count(post.like_count),
             post.liked.then_some(p.danger),
-            None,
-            scale,
-            p,
+            "Like",
         );
         note_inner_response_consumption(ui.ctx(), &like_btn);
         if like_btn.clicked() {
@@ -391,13 +414,12 @@ pub fn render_egui_post_footer(
             });
         }
 
-        let bm_btn = egui_compact_action_chip(
+        let bm_btn = metric_btn(
             ui,
-            &format!("🔖 {}", format_compact_count(post.bookmark_count)),
+            scry_core::IconId::Bookmark,
+            format_compact_count(post.bookmark_count),
             post.bookmarked.then_some(p.accent),
-            None,
-            scale,
-            p,
+            "Bookmark",
         );
         note_inner_response_consumption(ui.ctx(), &bm_btn);
         if bm_btn.clicked() {
@@ -408,13 +430,19 @@ pub fn render_egui_post_footer(
         }
 
         if post_has_playable_video_or_gif(post) {
-            let play_lbl = if is_downloading_player {
-                "⏳ Play"
+            let play_icon = if is_downloading_player {
+                scry_core::IconId::Spinner
             } else {
-                "▶ Play"
+                scry_core::IconId::Play
             };
-            let play_btn =
-                egui_compact_action_chip(ui, play_lbl, Some(p.accent), None, scale, p);
+            let play_btn = scry_egui::icons::egui_ghost_icon_button(
+                ui,
+                play_icon,
+                icon_px,
+                p,
+                Some(p.accent),
+                "Open in External Player",
+            );
             note_inner_response_consumption(ui.ctx(), &play_btn);
             if play_btn.clicked() {
                 out_msgs.push(XMessage::OpenPostInPlayer {
@@ -425,18 +453,14 @@ pub fn render_egui_post_footer(
         }
 
         if !post.media.is_empty() {
-            let save_btn = scry_egui::icons::egui_download_icon_button(
+            let save_btn = scry_egui::icons::egui_ghost_icon_button(
                 ui,
-                (11.5 * scale).round(),
-                egui::vec2(7.0, 2.0),
-                p.bg_input,
-                p.bg_card_hover,
-                egui::Stroke::new(1.0, p.border_subtle),
-                4,
-                p.text_secondary,
-                p.text_primary,
-            )
-            .on_hover_text("Save Media As…");
+                scry_core::IconId::Download,
+                icon_px,
+                p,
+                None,
+                "Save Media As…",
+            );
             note_inner_response_consumption(ui.ctx(), &save_btn);
             if save_btn.clicked() {
                 out_msgs.push(XMessage::SavePostMedia {
@@ -449,18 +473,17 @@ pub fn render_egui_post_footer(
         }
 
         if !is_private {
-            let pin_lbl = if is_post_pinned {
-                "💾 Archived"
-            } else {
-                "💾 Archive"
-            };
-            let pin_btn = egui_compact_action_chip(
+            let pin_btn = scry_egui::icons::egui_ghost_icon_button(
                 ui,
-                pin_lbl,
-                is_post_pinned.then_some(p.accent_green),
-                Some((86.0 * scale).round()),
-                scale,
+                scry_core::IconId::BoxArchive,
+                icon_px,
                 p,
+                is_post_pinned.then_some(p.accent_green),
+                if is_post_pinned {
+                    "Archived (click to unarchive)"
+                } else {
+                    "Archive Post"
+                },
             );
             note_inner_response_consumption(ui.ctx(), &pin_btn);
             if pin_btn.clicked() {
@@ -471,7 +494,14 @@ pub fn render_egui_post_footer(
             }
         }
 
-        let web_btn = egui_compact_action_chip(ui, "↗ Web", None, None, scale, p);
+        let web_btn = scry_egui::icons::egui_ghost_icon_button(
+            ui,
+            scry_core::IconId::ArrowUpRightFromSquare,
+            icon_px,
+            p,
+            None,
+            "Open on X",
+        );
         note_inner_response_consumption(ui.ctx(), &web_btn);
         if web_btn.clicked() {
             out_msgs.push(XMessage::OpenPostInBrowser {
@@ -481,8 +511,14 @@ pub fn render_egui_post_footer(
         }
 
         if is_own {
-            let del_btn =
-                egui_compact_action_chip(ui, "🗑 Delete", Some(p.danger), None, scale, p);
+            let del_btn = scry_egui::icons::egui_ghost_icon_button(
+                ui,
+                scry_core::IconId::Trash,
+                icon_px,
+                p,
+                Some(p.danger),
+                "Delete Post",
+            );
             note_inner_response_consumption(ui.ctx(), &del_btn);
             if del_btn.clicked() {
                 out_msgs.push(XMessage::PromptDeletePost {
@@ -493,10 +529,14 @@ pub fn render_egui_post_footer(
         }
 
         if let Some(views) = post.view_count {
-            ui.label(
-                RichText::new(format!("👁 {}", format_compact_count(views)))
-                    .size((11.5 * scale).round())
-                    .color(p.text_muted),
+            scry_egui::icons::egui_icon_label(
+                ui,
+                scry_core::IconId::ChartColumn,
+                icon_px,
+                p.text_muted,
+                &format_compact_count(views),
+                count_pt,
+                p.text_muted,
             );
         }
     });

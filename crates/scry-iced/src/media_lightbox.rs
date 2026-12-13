@@ -149,14 +149,20 @@ fn build_top_bar<'a>(
     let mut controls = row![].spacing(6).align_y(Alignment::Center);
 
     if state.len() > 1 {
-        controls = controls.push(lightbox_bar_button(
-            "Prev",
+        controls = controls.push(crate::icons::toolbar_icon_button(
+            scry_core::IconId::ChevronLeft,
+            12.0,
             &p,
+            None,
+            "Previous",
             on_action(MediaLightboxAction::Prev),
         ));
-        controls = controls.push(lightbox_bar_button(
-            "Next",
+        controls = controls.push(crate::icons::toolbar_icon_button(
+            scry_core::IconId::ChevronRight,
+            12.0,
             &p,
+            None,
+            "Next",
             on_action(MediaLightboxAction::Next),
         ));
     }
@@ -194,16 +200,22 @@ fn build_top_bar<'a>(
             &p,
             on_action(MediaLightboxAction::SaveQuick),
         ));
-        controls = controls.push(lightbox_bar_icon_button(
-            crate::icons::download_icon(12.0, p.text_primary),
+        controls = controls.push(crate::icons::toolbar_icon_button(
+            scry_core::IconId::Download,
+            12.0,
             &p,
+            None,
+            "Save As…",
             on_action(MediaLightboxAction::SaveAs),
         ));
     }
 
-    controls = controls.push(lightbox_bar_button(
-        "✕",
+    controls = controls.push(crate::icons::toolbar_icon_button(
+        scry_core::IconId::Xmark,
+        12.0,
         &p,
+        None,
+        "Close",
         on_action(MediaLightboxAction::Close),
     ));
 

@@ -36,7 +36,7 @@ scry-plugin-rss = { path = "crates/scry-plugin-rss", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 egui = { version = "0.38.0", default-features = false, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
-egui_extras = { version = "0.38.0", default-features = false, features = ["file", "image", "gif", "webp"] }
+egui_extras = { version = "0.38.0", default-features = false, features = ["file", "image", "gif", "webp", "svg"] }
 egui_system_font_provider = "0.38.0"
 egui_virtual_list = "0.13.0"
 egui-wgpu = { version = "0.38.0", default-features = false }
