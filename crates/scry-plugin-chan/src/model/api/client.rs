@@ -1559,8 +1559,12 @@ impl ChanClient {
             && store
                 .and_then(|s| s.load_cached_file(cache_scope, cache_filename))
                 .is_some_and(|c| Self::is_poisoned_bundled_fixture_json(&c));
+        let has_valid_cached = !has_poisoned_cache
+            && store
+                .and_then(|s| s.load_cached_file(cache_scope, cache_filename))
+                .is_some_and(|c| parser(&c).is_ok());
         let fallback_path = store.map(|s| s.cached_file_path(cache_scope, cache_filename));
-        let ims = if store.is_some() && !has_poisoned_cache {
+        let ims = if has_valid_cached {
             self.resolve_ims_validator(url, store, fallback_path.as_deref())
         } else {
             None
@@ -1647,8 +1651,15 @@ impl ChanClient {
         match site.dialect {
             ChanDialect::FourChan => {
                 let url = site.boards_url();
+                let has_cached_boards = store
+                    .and_then(|s| s.load_cached_file("_meta", "boards.json"))
+                    .is_some_and(|c| parse_site_boards(&c, &site).is_ok());
                 let fallback_path = store.map(|s| s.cached_file_path("_meta", "boards.json"));
-                let ims = self.resolve_ims_validator(&url, store, fallback_path.as_deref());
+                let ims = if has_cached_boards {
+                    self.resolve_ims_validator(&url, store, fallback_path.as_deref())
+                } else {
+                    None
+                };
                 match self.send_conditional_get(&url, ims).await {
                     TransportOutcome::NotModified => {
                         if let Some(s) = store
@@ -1702,7 +1713,16 @@ impl ChanClient {
                 ];
                 let mut last_err: Option<ApiError> = None;
                 for (url, cache_fname) in candidates {
-                    let ims = self.resolve_ims_validator(&url, store, None);
+                    let has_cached_boards = store
+                        .and_then(|s| s.load_cached_file("_meta", cache_fname))
+                        .is_some_and(|c| {
+                            parse_site_boards(&c, &site).is_ok_and(|p| !p.boards.is_empty())
+                        });
+                    let ims = if has_cached_boards {
+                        self.resolve_ims_validator(&url, store, None)
+                    } else {
+                        None
+                    };
                     match self.send_conditional_get(&url, ims).await {
                         TransportOutcome::NotModified => {
                             if let Some(s) = store
@@ -2326,9 +2346,13 @@ impl ChanClient {
                 .await;
         }
         let url = self.site.thread_url(clean_board, thread_no);
+        // Never send `If-Modified-Since` when we have no local thread body (`existing_opt.is_none()`):
+        // if `archive.db::http_validators` still holds a `Last-Modified` for an unarchived or
+        // rolling-cache-evicted thread, a `304 Not Modified` response leaves us with zero posts to
+        // render and traps the tab permanently on "Loading thread posts...".
         let ims = if had_poisoned_disk_thread
             || skip_ims_and_poll_guard
-            || (store.is_none() && existing_opt.is_none())
+            || existing_opt.is_none()
         {
             None
         } else {

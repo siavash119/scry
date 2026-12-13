@@ -1260,3 +1260,96 @@ async fn test_restored_background_thread_tabs_detect_404_and_auto_update_without
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_stale_http_validator_without_cached_thread_never_gets_stuck_on_304() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+    let last_mod = "Sun, 13 Dec 2026 07:03:58 GMT";
+    let thread_body = r#"{"posts":[{"no":110561735,"resto":0,"now":"12/10/26(Thu)01:06:13","time":1796882773,"name":"Anonymous","com":"Hello from /g/"}]}"#;
+    let catalog_body = r#"[{"page":1,"threads":[{"no":110561735,"now":"12/10/26(Thu)01:06:13","time":1796882773,"name":"Anonymous","com":"Hello from /g/","replies":0,"images":0}]}]"#;
+    let boards_body = r#"{"boards":[{"board":"g","title":"Technology","ws_board":1}]}"#;
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let req = read_http_head(&mut sock).await;
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let ims = req.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("if-modified-since")
+                    .then(|| v.trim().to_string())
+            });
+            if ims.as_deref() == Some(last_mod) {
+                let hdr = format!(
+                    "HTTP/1.1 304 Not Modified\r\nLast-Modified: {last_mod}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+            } else {
+                let body = if path.ends_with("/catalog.json") {
+                    catalog_body
+                } else if path.ends_with("/boards.json") {
+                    boards_body
+                } else {
+                    thread_body
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nLast-Modified: {last_mod}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body.as_bytes()).await;
+            }
+        }
+    });
+
+    let sb = TestSandbox::new("chan_stale_validator_304");
+    let storage_dir = sb.join("storage");
+    std::fs::create_dir_all(&storage_dir).expect("mkdir storage");
+    let site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
+    let settings = AppSettings {
+        storage_directory: storage_dir.clone(),
+        site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(site.clone()),
+        enforce_rate_limits: false,
+        chan_api_min_interval_ms: 0,
+        archive_api_min_interval_ms: 0,
+        ..Default::default()
+    };
+    let cookies = ChanCookieStore::in_memory();
+    let repo = ChanRepository::from_settings(&settings, cookies.shared().clone(), false);
+    // Seed stale `http_validators` entries in permanent `archive.db` with NO cached JSON files on
+    // disk (reproducing rolling-cache-evicted threads or missing catalog/boards cache files).
+    let store =
+        scry_plugin_chan::model::archive_store::ArchiveStore::with_site(&storage_dir, site.id.clone());
+    store.save_http_validator(&site.thread_url("g", 110561735), last_mod);
+    store.save_http_validator(&site.catalog_url("g"), last_mod);
+    store.save_http_validator(&site.boards_url(), last_mod);
+
+    let thread = repo
+        .scoped(false)
+        .fetch_thread_raw("g", 110561735)
+        .await
+        .expect("fetch_thread must NOT fail or stick on Loading when http_validators has a stale Last-Modified but no local thread body");
+    assert_eq!(thread.posts.len(), 1);
+    assert_eq!(thread.posts[0].no, 110561735);
+
+    let catalog = repo
+        .scoped(false)
+        .fetch_catalog_prepared("g")
+        .await
+        .expect("fetch_catalog must NOT fail on 304 when cached catalog.json is absent");
+    assert_eq!(catalog.threads.len(), 1);
+
+    let boards = repo
+        .scoped(false)
+        .fetch_boards()
+        .await
+        .expect("fetch_boards must NOT fail on 304 when cached boards.json is absent");
+    assert_eq!(boards.boards.len(), 1);
+
+    server.abort();
+}
