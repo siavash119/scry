@@ -752,8 +752,8 @@ async fn test_single_rebind_propagates_across_unified_feed_chan_x_and_notes_via_
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(x_tid))
             .map(|s| s.display_mode()),
-        Some(ConversationDisplayMode::FlatChronological),
-        "X-unique 'v' must toggle ConversationDisplayMode to FlatChronological"
+        Some(ConversationDisplayMode::ThreadedTree),
+        "X-unique 'v' must toggle ConversationDisplayMode from default FlatChronological to ThreadedTree"
     );
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(wid),
@@ -1215,7 +1215,7 @@ async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_q
             .expect("x state");
         assert_eq!(
             x_state.display_mode(),
-            ConversationDisplayMode::ThreadedTree,
+            ConversationDisplayMode::FlatChronological,
             "X Tab key 'v' must never leak through open XComposer over unrelated tab {unrelated_tid:?}"
         );
         assert!(
@@ -3075,8 +3075,8 @@ async fn test_shared_keybind_rebind_and_dispatch_across_reddit_rss_and_five_plug
             .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
             .and_then(|t| t.get(reddit_tid))
             .and_then(|s| s.thread_view_mode),
-        Some(RedditThreadViewMode::Flat),
-        "Reddit-unique 'v' must toggle thread view mode to Flat"
+        Some(RedditThreadViewMode::Threaded),
+        "Reddit-unique 'v' must toggle thread view mode from default Flat to Threaded"
     );
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(wid),

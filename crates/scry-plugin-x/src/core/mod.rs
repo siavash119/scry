@@ -7678,6 +7678,7 @@ mod tests {
             reply_cursors: Vec::new(),
             bottom_cursor: None,
         }));
+        tab.set_display_mode(ConversationDisplayMode::ThreadedTree);
 
         // 1. Repeated calls hit the O(1) cache and return identical Arc allocations.
         let p1 = tab.projection(&settings);

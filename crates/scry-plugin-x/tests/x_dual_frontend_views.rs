@@ -394,7 +394,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("x tabs");
         let tstate = tabs.get(tab_id).expect("tab state");
         assert_eq!(tstate.stream.focused_idx, 1, "focal XPost must be auto-focused");
-        assert_eq!(tstate.display_mode(), ConversationDisplayMode::ThreadedTree);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
     }
 
     // 2. Press '1' to expand image tile 0 inline (`Fit`), then 'z' to toggle `1:1` (`FullResolution`) zoom,
@@ -541,7 +541,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
     {
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).unwrap();
         let tstate = tabs.get(tab_id).unwrap();
-        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::ThreadedTree);
         assert!(
             tstate
                 .thread()
@@ -764,7 +764,7 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
                 .media_expansion_mode(200, Some(&XSubKey::MediaTile(0))),
             MediaExpansionMode::FullResolution
         );
-        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::ThreadedTree);
     }
 
     // 3. Logged-out session on egui renders Syndication + SSR + AuthRecoveryBanner

@@ -466,7 +466,7 @@ impl XSettings {
 impl Default for XSettings {
     fn default() -> Self {
         Self {
-            default_conversation_mode: ConversationDisplayMode::ThreadedTree,
+            default_conversation_mode: ConversationDisplayMode::FlatChronological,
             card_width_mode: CardWidthMode::Fixed,
             max_card_width: DEFAULT_CARD_MAX_WIDTH,
             blur_sensitive_media: true,

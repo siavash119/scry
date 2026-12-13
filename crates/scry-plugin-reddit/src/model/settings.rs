@@ -18,8 +18,8 @@ pub const DEFAULT_REDDIT_MAX_CARD_WIDTH_PX: u32 = 820;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedditThreadViewMode {
-    #[default]
     Threaded,
+    #[default]
     Flat,
 }
 
@@ -298,7 +298,7 @@ impl Default for RedditSettings {
         Self {
             default_subreddit_sort: RedditListingSort::Hot,
             default_comment_sort: RedditCommentSort::Best,
-            thread_view_mode: RedditThreadViewMode::Threaded,
+            thread_view_mode: RedditThreadViewMode::Flat,
             max_comment_indent_depth: DEFAULT_MAX_COMMENT_INDENT_DEPTH,
             blur_nsfw_media: true,
             blur_spoiler_media: true,

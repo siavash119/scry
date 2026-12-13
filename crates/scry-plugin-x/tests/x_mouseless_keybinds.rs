@@ -478,7 +478,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
             .expect("tstate");
         assert!(tstate.hide_reposts());
         assert!(tstate.media_only());
-        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::ThreadedTree);
         assert!(tstate.auto_refresh);
     }
     // Toggle 'i' off so all 3 posts remain visible, focus #902
@@ -731,7 +731,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
             .expect("egui XTabSession");
         assert!(est.hide_reposts());
         assert!(est.auto_refresh);
-        assert_eq!(est.display_mode(), ConversationDisplayMode::FlatChronological);
+        assert_eq!(est.display_mode(), ConversationDisplayMode::ThreadedTree);
         assert_eq!(est.stream.focused_idx, 2);
     }
 }
