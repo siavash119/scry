@@ -172,6 +172,12 @@ pub enum PostStreamMessage {
         post_no: u64,
         attachment_idx: usize,
     },
+    /// Plays an image or video attachment paired with its `[sound=...]` Soundpost companion audio
+    /// via `ExternalMediaPlayer` (`mpv --audio-file`).
+    PlayAttachmentSoundpost {
+        post_no: u64,
+        attachment_idx: usize,
+    },
     SaveAttachmentMedia {
         path: Vec<u64>,
         attachment_idx: usize,
@@ -496,6 +502,12 @@ pub enum Message {
         tab_id: TabId,
         post_no: u64,
         result: Result<MediaKey, String>,
+    },
+    SoundpostPlaybackResult {
+        tab_id: TabId,
+        post_no: u64,
+        media_key: Option<MediaKey>,
+        result: Result<(), String>,
     },
     CopyMediaReady {
         tab_id: TabId,

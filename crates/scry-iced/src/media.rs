@@ -1985,6 +1985,7 @@ pub struct CardMedia<Message> {
     thumbnail_dims: Option<(u32, u32)>,
     natural_dims: Option<(u32, u32)>,
     kind: CardMediaKind,
+    corner_badge: Option<String>,
     expansion_mode: MediaExpansionMode,
     max_thumbnail_box: f32,
     max_inner_width: f32,
@@ -2019,6 +2020,7 @@ impl<Message> CardMedia<Message> {
             thumbnail_dims: None,
             natural_dims: None,
             kind: CardMediaKind::StaticImage,
+            corner_badge: None,
             expansion_mode: MediaExpansionMode::Thumbnail,
             max_thumbnail_box: 125.0,
             max_inner_width: 700.0,
@@ -2143,6 +2145,13 @@ impl<Message> CardMedia<Message> {
 
     pub fn kind(mut self, kind: CardMediaKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Optional bottom-left corner overlay pill for collapsed image/GIF thumbnails (e.g. `"🔊"`
+    /// for Soundpost attachments).
+    pub fn corner_badge(mut self, badge: Option<String>) -> Self {
+        self.corner_badge = badge.filter(|s| !s.trim().is_empty());
         self
     }
 
@@ -2503,44 +2512,67 @@ impl<Message> CardMedia<Message> {
                 let shift_zoom = matches!(self.kind, CardMediaKind::StaticImage)
                     .then(|| self.on_toggle_zoom.clone())
                     .flatten();
-                if let Some(ref tk) = self.thumbnail_key {
+                let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key
+                {
                     let handle = cache.resolve_handle_nonblocking(tk.clone());
                     if handle_pixel_dimensions(&handle).is_some() {
-                        let thumb_img = image(handle)
+                        image(handle)
                             .width(Length::Fixed(thumb_px_w))
                             .height(Length::Fixed(thumb_px_h))
                             .content_fit(iced::ContentFit::Contain)
-                            .boxed();
-                        wrap_interactive(
-                            thumb_img,
-                            initial_mods,
-                            false,
-                            self.on_toggle,
-                            shift_zoom,
-                            self.on_secondary_press,
-                        )
+                            .boxed()
                     } else {
-                        let loading = build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...");
-                        wrap_interactive(
-                            loading,
-                            initial_mods,
-                            false,
-                            self.on_toggle,
-                            shift_zoom,
-                            self.on_secondary_press,
-                        )
+                        build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...")
                     }
                 } else {
-                    let loading = build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...");
-                    wrap_interactive(
-                        loading,
-                        initial_mods,
-                        false,
-                        self.on_toggle,
-                        shift_zoom,
-                        self.on_secondary_press,
+                    build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...")
+                };
+                let base_el = if let Some(ref badge) = self.corner_badge {
+                    let pill = container(
+                        text(badge.clone())
+                            .size(10)
+                            .color(p.text_primary)
+                            .wrapping(iced::widget::text::Wrapping::None),
                     )
-                }
+                    .padding([1, 5])
+                    .style(move |_theme| container::Style {
+                        background: Some(
+                            iced::Color {
+                                a: 0.85,
+                                ..p.bg_surface
+                            }
+                            .into(),
+                        ),
+                        border: iced::Border {
+                            color: p.border_subtle,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                    let overlay = container(pill)
+                        .padding(4)
+                        .width(Length::Fixed(thumb_px_w))
+                        .height(Length::Fixed(thumb_px_h))
+                        .align_x(iced::alignment::Horizontal::Left)
+                        .align_y(iced::alignment::Vertical::Bottom)
+                        .clip(true)
+                        .boxed();
+                    iced::widget::Stack::with_children(vec![thumb_el, overlay])
+                        .width(Length::Fixed(thumb_px_w))
+                        .height(Length::Fixed(thumb_px_h))
+                        .boxed()
+                } else {
+                    thumb_el
+                };
+                wrap_interactive(
+                    base_el,
+                    initial_mods,
+                    false,
+                    self.on_toggle,
+                    shift_zoom,
+                    self.on_secondary_press,
+                )
             }
         };
 

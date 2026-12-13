@@ -3024,6 +3024,188 @@ impl ScopedChanRepo {
         }
     }
 
+    /// Stages verified Soundpost companion audio (and private ephemeral media when needed) into
+    /// owner-only `0600` temp files and launches `ExternalMediaPlayer::play_with_audio` (`mpv`).
+    pub fn open_resolved_media_with_soundpost(
+        &self,
+        key: &MediaKey,
+        audio_bytes: &[u8],
+        audio_ext: &str,
+        is_still_image: bool,
+        is_sandboxed: bool,
+    ) -> Result<(), String> {
+        let player = self
+            .media_player
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let audio_path =
+            scry_runtime::stage_ephemeral_media_file(audio_bytes, Some(audio_ext), is_sandboxed)?;
+        let (media_path, staged_ephemeral_media) = match key {
+            MediaKey::Disk(disk_path) => (disk_path.clone(), false),
+            MediaKey::Ephemeral(_) => {
+                let bytes = match self.client.get_private_media(key) {
+                    Some(b) => b,
+                    None => {
+                        let _ = std::fs::remove_file(&audio_path);
+                        return Err("Ephemeral media bytes missing".to_string());
+                    }
+                };
+                match scry_runtime::stage_ephemeral_media_file(
+                    &bytes,
+                    key.extension(),
+                    is_sandboxed,
+                ) {
+                    Ok(p) => (p, true),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&audio_path);
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        let res = player.play_with_audio(
+            &media_path.to_string_lossy(),
+            &audio_path.to_string_lossy(),
+            is_still_image,
+            is_sandboxed,
+        );
+        if res.is_err() {
+            let _ = std::fs::remove_file(&audio_path);
+            if staged_ephemeral_media {
+                let _ = std::fs::remove_file(&media_path);
+            }
+        }
+        res
+    }
+
+    /// Downloads and verifies Soundpost companion audio from an allowlisted HTTPS URL without
+    /// sending any site cookies, enforcing `max_bytes`, per-hop redirect allowlist + SSRF checks
+    /// (max 3 hops), and audio magic-byte validation.
+    pub async fn fetch_verified_soundpost_audio(
+        url: &str,
+        trusted_hosts: &[String],
+        max_bytes: u64,
+        allow_loopback_http: bool,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        use crate::model::soundpost::{
+            MAX_SOUNDPOST_REDIRECT_HOPS, is_non_public_ip, validate_redirect_soundpost_url,
+            validate_soundpost_url,
+        };
+
+        let mut current = validate_soundpost_url(url, trusted_hosts, allow_loopback_http)
+            .map_err(|(_, reason)| reason)?;
+
+        for hop in 0..=MAX_SOUNDPOST_REDIRECT_HOPS {
+            let mut client_builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(30));
+
+            if !allow_loopback_http {
+                let addrs: Vec<std::net::SocketAddr> =
+                    tokio::net::lookup_host((current.host.as_str(), 443))
+                        .await
+                        .map_err(|e| {
+                            format!("Failed to resolve soundpost host '{}': {e}", current.host)
+                        })?
+                        .collect();
+                if addrs.is_empty() {
+                    return Err(format!(
+                        "Soundpost host '{}' resolved to no IP addresses",
+                        current.host
+                    ));
+                }
+                for sock in &addrs {
+                    if is_non_public_ip(sock.ip()) {
+                        return Err(format!(
+                            "Soundpost host '{}' resolved to blocked non-public IP {}",
+                            current.host,
+                            sock.ip()
+                        ));
+                    }
+                }
+                // Pin validated public SocketAddrs to prevent DNS rebinding (TOCTOU).
+                client_builder = client_builder.resolve_to_addrs(&current.host, &addrs);
+            }
+
+            let client = client_builder
+                .build()
+                .map_err(|e| format!("Failed to build soundpost HTTP client: {e}"))?;
+
+            let mut resp = client
+                .get(&current.normalized_url)
+                .send()
+                .await
+                .map_err(|e| format!("Soundpost audio request failed: {e}"))?;
+
+            if resp.status().is_redirection() {
+                if hop >= MAX_SOUNDPOST_REDIRECT_HOPS {
+                    return Err(format!(
+                        "Soundpost audio exceeded maximum {} redirects",
+                        MAX_SOUNDPOST_REDIRECT_HOPS
+                    ));
+                }
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Soundpost redirect missing Location header".to_string())?;
+                let base_url = reqwest::Url::parse(&current.normalized_url)
+                    .map_err(|e| format!("Invalid soundpost base URL: {e}"))?;
+                let resolved_next = base_url
+                    .join(loc)
+                    .map_err(|e| format!("Invalid soundpost redirect Location '{loc}': {e}"))?;
+                current = validate_redirect_soundpost_url(
+                    resolved_next.as_str(),
+                    trusted_hosts,
+                    allow_loopback_http,
+                )
+                .map_err(|(_, reason)| format!("Redirect blocked: {reason}"))?;
+                continue;
+            }
+
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Soundpost audio HTTP {} from {}",
+                    resp.status().as_u16(),
+                    current.host
+                ));
+            }
+
+            if let Some(cl) = resp.content_length()
+                && cl > max_bytes
+            {
+                return Err(format!(
+                    "Soundpost audio ({:.1} MiB) exceeds {} MiB safety limit",
+                    cl as f64 / (1024.0 * 1024.0),
+                    max_bytes / (1024 * 1024)
+                ));
+            }
+
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Failed reading soundpost audio stream: {e}"))?
+            {
+                if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+                    return Err(format!(
+                        "Soundpost audio stream exceeded {} MiB safety limit",
+                        max_bytes / (1024 * 1024)
+                    ));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+
+            let ext = scry_runtime::verify_audio_payload(&buf)?;
+            return Ok((buf, ext));
+        }
+
+        Err("Soundpost redirect limit exceeded".to_string())
+    }
+
     pub async fn download_and_open_video(
         &self,
         board_code: String,

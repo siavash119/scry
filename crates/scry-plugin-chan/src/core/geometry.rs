@@ -775,13 +775,16 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         is_matched: params.is_matched,
         sub_header_texts,
         // Interactive (non-screenshot, non-compact) root PostCards append a trailing `💾` save
-        // button to each file-info sub-header row (`has_number_button` is false for screenshots).
+        // button (and a `🔊` Soundpost button when `[sound=...]` is present) to each file-info row.
         sub_header_trailing_width: if params.show_file_info
             && !has_file_info_override
             && !params.is_compact
             && params.has_number_button
         {
-            (32.0 * scale).ceil()
+            let has_soundpost = (0..post.attachment_count())
+                .any(|att_idx| post.attachment_has_soundpost_tag(att_idx));
+            let base_px = if has_soundpost { 56.0 } else { 32.0 };
+            (base_px * scale).ceil()
         } else {
             0.0
         },

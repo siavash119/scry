@@ -365,6 +365,12 @@ fn render_projected_nested_nodes<'a>(
                                         save_as: true,
                                     },
                                 )),
+                                on_play_soundpost: Some(post_stream_event(
+                                    PostStreamMessage::PlayAttachmentSoundpost {
+                                        post_no: info.external_media_no,
+                                        attachment_idx: att_idx,
+                                    },
+                                )),
                             }
                         }
                     },

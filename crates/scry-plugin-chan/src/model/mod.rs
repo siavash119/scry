@@ -8,6 +8,7 @@ pub mod filter;
 pub mod repository;
 pub mod session;
 pub mod settings;
+pub mod soundpost;
 pub mod tab;
 
 pub use api::{MediaRef, PostAttachment};

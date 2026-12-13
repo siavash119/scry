@@ -533,6 +533,8 @@ pub fn render_stream_post_card(
 
         for (att_idx, finfo) in file_info_lines.into_iter().enumerate() {
             let path_for_save = current_path.clone();
+            let has_soundpost = post.attachment_has_soundpost_tag(att_idx);
+            let sound_post_no = post.no;
             card = card.push_sub_header(move |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -541,6 +543,37 @@ pub fn render_stream_post_card(
                             .color(p.text_muted),
                     );
                     if !for_screenshot {
+                        if has_soundpost {
+                            let sound_btn = ui
+                                .scope(|ui| {
+                                    ui.visuals_mut().widgets.inactive.fg_stroke.color =
+                                        p.text_muted;
+                                    ui.visuals_mut().widgets.hovered.fg_stroke.color =
+                                        p.text_primary;
+                                    ui.visuals_mut().widgets.active.fg_stroke.color =
+                                        p.text_primary;
+                                    ui.add(
+                                        egui::Button::new(
+                                            RichText::new("🔊").size((11.0 * scale).round()),
+                                        )
+                                        .small()
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Play with Sound (mpv)")
+                                })
+                                .inner;
+                            note_inner_response_consumption(ui.ctx(), &sound_btn);
+                            if sound_btn.clicked()
+                                && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                            {
+                                g.push(Message::PostStream(
+                                    PostStreamMessage::PlayAttachmentSoundpost {
+                                        post_no: sound_post_no,
+                                        attachment_idx: att_idx,
+                                    },
+                                ));
+                            }
+                        }
                         let save_btn = ui
                             .scope(|ui| {
                                 ui.visuals_mut().widgets.inactive.fg_stroke.color = p.text_muted;

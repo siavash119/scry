@@ -488,55 +488,9 @@ impl ChanCore {
                             thread_no,
                             board_code,
                         } => {
-                            let is_sandboxed = self.is_sandboxed();
-                            let scoped_repo = self.scoped_repo_for_post(
-                                tabs,
-                                topo,
-                                id,
-                                &board_code,
-                                thread_no,
-                                Some(&post),
+                            return self.launch_attachment_external_or_soundpost(
+                                tabs, topo, id, board_code, thread_no, post, true,
                             );
-                            if let Some(target) =
-                                scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
-                            {
-                                let _ =
-                                    scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
-                            } else {
-                                let open_repo = scoped_repo.clone();
-                                let op_time = self.op_time_for_post(
-                                    tabs,
-                                    topo,
-                                    id,
-                                    &board_code,
-                                    thread_no,
-                                    Some(&post),
-                                    post.time,
-                                );
-                                return PluginTask::perform(
-                                    async move {
-                                        scoped_repo
-                                            .download_thread_post_original(
-                                                board_code,
-                                                thread_no,
-                                                op_time,
-                                                post,
-                                            )
-                                            .await
-                                    },
-                                    move |(p_no, result)| {
-                                        if let Ok(key) = &result {
-                                            let _ = open_repo
-                                                .open_resolved_media_in_player(key, is_sandboxed);
-                                        }
-                                        Message::OriginalMediaDownloaded {
-                                            tab_id: id,
-                                            post_no: p_no,
-                                            result,
-                                        }
-                                    },
-                                );
-                            }
                         }
                     }
                 }

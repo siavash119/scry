@@ -82,6 +82,7 @@ pub struct AppSettings {
     pub archive_media_max_concurrent: usize,
     pub external_archives: Vec<ExternalArchiveProvider>,
     pub show_archive_subposts: bool,
+    pub soundpost_trusted_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +147,8 @@ struct AppSettingsWire {
     external_archives: Vec<ExternalArchiveProvider>,
     #[serde(default = "default_true")]
     show_archive_subposts: bool,
+    #[serde(default = "crate::model::soundpost::default_soundpost_trusted_hosts")]
+    soundpost_trusted_hosts: Vec<String>,
 }
 
 impl From<AppSettings> for AppSettingsWire {
@@ -210,6 +213,7 @@ impl From<AppSettings> for AppSettingsWire {
                 })
                 .collect(),
             show_archive_subposts: s.show_archive_subposts,
+            soundpost_trusted_hosts: s.soundpost_trusted_hosts,
         }
     }
 }
@@ -335,6 +339,7 @@ impl From<AppSettingsWire> for AppSettings {
                 })
                 .collect(),
             show_archive_subposts: w.show_archive_subposts,
+            soundpost_trusted_hosts: w.soundpost_trusted_hosts,
         }
     }
 }
@@ -448,6 +453,7 @@ impl Default for AppSettings {
             archive_media_max_concurrent: DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
             external_archives: default_external_archive_providers(),
             show_archive_subposts: true,
+            soundpost_trusted_hosts: crate::model::soundpost::default_soundpost_trusted_hosts(),
         }
     }
 }
@@ -1286,6 +1292,7 @@ pub struct ChanSettingsState {
     pub new_archive_files_input: String,
     pub archives_json_path_input: String,
     pub archives_json_paste_input: String,
+    pub soundpost_trusted_hosts_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -1361,6 +1368,10 @@ impl ChanSettingsState {
             new_archive_files_input: String::new(),
             archives_json_path_input: String::new(),
             archives_json_paste_input: String::new(),
+            soundpost_trusted_hosts_input:
+                crate::model::soundpost::format_soundpost_trusted_hosts(
+                    &settings.soundpost_trusted_hosts,
+                ),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -1421,6 +1432,10 @@ impl ChanSettingsState {
         self.sync_numeric_inputs(settings);
         self.sync_external_archive_inputs(settings);
         self.sync_archive_naming_inputs(settings);
+        self.soundpost_trusted_hosts_input =
+            crate::model::soundpost::format_soundpost_trusted_hosts(
+                &settings.soundpost_trusted_hosts,
+            );
         self.filter_inputs = settings.post_filters.clone();
         self.filter_draft_error = None;
     }
@@ -2363,6 +2378,21 @@ impl ChanSettingsState {
                 settings.show_archive_subposts = !settings.show_archive_subposts;
                 SettingsApplyOutcome::none()
             }
+            SettingsMessage::SoundpostTrustedHostsChanged(raw) => {
+                self.soundpost_trusted_hosts_input = raw.clone();
+                settings.soundpost_trusted_hosts =
+                    crate::model::soundpost::parse_soundpost_trusted_hosts(&raw);
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::ResetSoundpostTrustedHosts => {
+                settings.soundpost_trusted_hosts =
+                    crate::model::soundpost::default_soundpost_trusted_hosts();
+                self.soundpost_trusted_hosts_input =
+                    crate::model::soundpost::format_soundpost_trusted_hosts(
+                        &settings.soundpost_trusted_hosts,
+                    );
+                SettingsApplyOutcome::force_save_ok("Reset trusted Soundpost hosts to defaults.")
+            }
             SettingsMessage::SelectExternalArchiveProvider(id) => {
                 self.selected_archive_provider_id = id;
                 self.sync_external_archive_inputs(settings);
@@ -2704,6 +2734,8 @@ pub enum SettingsMessage {
     ToggleEnforceRateLimits,
     ResetRateLimits,
     ToggleShowArchiveSubposts,
+    SoundpostTrustedHostsChanged(String),
+    ResetSoundpostTrustedHosts,
     SelectExternalArchiveProvider(String),
     ToggleSelectedArchiveProviderEnabled,
     MoveSelectedArchiveProviderUp,
@@ -2996,16 +3028,40 @@ fn build_external_archives_section_spec(
     }
 
     let subposts_card = SettingsCardSpec::new(
-        "Archive Sub-Posts & Provenance",
-        vec![SettingsControlSpec::toggle(
-            "Show archive-only replies",
-            Some(
-                "Display FoolFuuka user comments posted directly onto third-party ExternalArchives (#num,subnum with an Archive badge)."
-                    .to_string(),
+        "Archive Sub-Posts & Soundposts",
+        vec![
+            SettingsControlSpec::toggle(
+                "Show archive-only replies",
+                Some(
+                    "Display FoolFuuka user comments posted directly onto third-party ExternalArchives (#num,subnum with an Archive badge)."
+                        .to_string(),
+                ),
+                settings.show_archive_subposts,
+                |_| SettingsMessage::ToggleShowArchiveSubposts,
             ),
-            settings.show_archive_subposts,
-            |_| SettingsMessage::ToggleShowArchiveSubposts,
-        )],
+            SettingsControlSpec::TextInput {
+                label: "Trusted Soundpost Hosts".to_string(),
+                description: Some(
+                    "Comma-separated HTTPS-only hosts allowed for [sound=...] companion audio playback (25 MiB cap, cookie-less)."
+                        .to_string(),
+                ),
+                value: state.soundpost_trusted_hosts_input.clone(),
+                placeholder: crate::model::soundpost::DEFAULT_SOUNDPOST_TRUSTED_HOSTS.join(", "),
+                is_password: false,
+                input_width: None,
+                on_input: std::sync::Arc::new(SettingsMessage::SoundpostTrustedHostsChanged),
+                on_submit: None,
+                trailing_button: None,
+                reset: (settings.soundpost_trusted_hosts
+                    != crate::model::soundpost::default_soundpost_trusted_hosts())
+                .then(|| {
+                    SettingsButtonSpec::secondary(
+                        "Reset",
+                        SettingsMessage::ResetSoundpostTrustedHosts,
+                    )
+                }),
+            },
+        ],
     );
 
     let selected_idx = settings
@@ -3554,7 +3610,7 @@ fn build_general_section_spec(
                     label: "Auto-Update Interval",
                     description: "Polling interval in seconds for active thread auto-refresh (10s – 3600s).",
                     value_display: format!("{}s", settings.effective_auto_update_interval_secs()),
-                    placeholder: "30",
+                    placeholder: "60",
                     input_width_px: 54.0,
                     decrement_label: "−5s",
                     can_decrement: true,

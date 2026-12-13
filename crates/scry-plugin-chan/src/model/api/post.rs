@@ -1071,6 +1071,13 @@ impl Post {
         self.deleted.map(|d| d != 0).unwrap_or(false)
     }
 
+    /// True if this attachment's uploaded filename contains a `[sound=...]` Soundpost tag.
+    pub fn has_soundpost_tag(&self) -> bool {
+        self.filename
+            .as_deref()
+            .is_some_and(crate::model::soundpost::filename_has_soundpost_tag)
+    }
+
     /// True if post contains at least one uploaded attachment/file.
     pub fn has_file(&self) -> bool {
         (!self.attachments.is_empty() || (self.tim.is_some() && self.ext.is_some()))
@@ -1171,6 +1178,12 @@ impl Post {
         } else {
             0
         }
+    }
+
+    /// True if the `attachment_idx`-th attachment's filename contains a `[sound=...]` Soundpost tag.
+    pub fn attachment_has_soundpost_tag(&self, attachment_idx: usize) -> bool {
+        self.attachment_at(attachment_idx)
+            .is_some_and(|att| crate::model::soundpost::filename_has_soundpost_tag(&att.filename))
     }
 
     /// Returns the `attachment_idx`-th [`PostAttachment`] if in bounds (`0..attachment_count()`).

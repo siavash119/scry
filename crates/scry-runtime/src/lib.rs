@@ -105,7 +105,7 @@ pub use player::{
     ExternalMediaPlayer, YtDlpDownloadedMedia, download_with_yt_dlp_and_cookie_store_blocking,
     download_with_yt_dlp_blocking, ephemeral_runtime_base_dir, open_ephemeral_media_player,
     open_ephemeral_media_player_with, open_native_media_player, open_url_in_native_media_player,
-    purge_ephemeral_player_files,
+    purge_ephemeral_player_files, stage_ephemeral_media_file,
 };
 pub use plugin::{
     AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadData,
@@ -203,8 +203,8 @@ pub use unified_feed_spec::{
 pub use verified_io::{
     ExpectedMediaDigest, SniffedMediaFormat, check_magic_bytes_on_disk,
     is_challenge_or_error_payload, md5_base64, md5_bytes, md5_hex, sha256_bytes, sha256_hex,
-    sniff_media_extension, sniff_media_format, verify_attachment_payload, verify_digest,
-    verify_media_payload, write_atomic_0600,
+    sniff_audio_extension, sniff_media_extension, sniff_media_format, verify_attachment_payload,
+    verify_audio_payload, verify_digest, verify_media_payload, write_atomic_0600,
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace};
 

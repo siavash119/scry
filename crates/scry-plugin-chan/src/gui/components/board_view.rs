@@ -293,6 +293,14 @@ impl BoardView {
                                             save_as: true,
                                         },
                                     )),
+                                    on_play_soundpost: Some(
+                                        crate::gui::iced_view::post_stream_event(
+                                            crate::core::PostStreamMessage::PlayAttachmentSoundpost {
+                                                post_no: op.no,
+                                                attachment_idx: att_idx,
+                                            },
+                                        ),
+                                    ),
                                 }
                             },
                         );
@@ -646,6 +654,12 @@ impl BoardView {
                                 path: reply_path.clone(),
                                 attachment_idx: att_idx,
                                 save_as: true,
+                            },
+                        )),
+                        on_play_soundpost: Some(crate::gui::iced_view::post_stream_event(
+                            crate::core::PostStreamMessage::PlayAttachmentSoundpost {
+                                post_no: reply.no,
+                                attachment_idx: att_idx,
                             },
                         )),
                     }
