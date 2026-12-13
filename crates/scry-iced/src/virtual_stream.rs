@@ -139,6 +139,26 @@ struct KeyedVirtualColumnState {
     flex_cache: iced::advanced::layout::flex::Cache,
 }
 
+fn subtree_structure_hash(tree: &iced::advanced::widget::Tree) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    fn visit(
+        node: &iced::advanced::widget::Tree,
+        hasher: &mut std::collections::hash_map::DefaultHasher,
+    ) {
+        node.tag.hash(hasher);
+        node.children.len().hash(hasher);
+        (node.size == Size::ZERO).hash(hasher);
+        for child in &node.children {
+            visit(child, hasher);
+        }
+    }
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    visit(tree, &mut hasher);
+    hasher.finish()
+}
+
 fn subtree_has_valid_layout(tree: &iced::advanced::widget::Tree) -> bool {
     if (!tree.children.is_empty() || tree.tag != iced::advanced::widget::tree::Tag::stateless())
         && tree.size == Size::ZERO
@@ -242,10 +262,17 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 .iter()
                 .zip(tree.children.iter_mut().zip(self.children.iter_mut()))
             {
+                let before_hash = state
+                    .laid_out_item_gens
+                    .contains_key(&key)
+                    .then(|| subtree_structure_hash(child_tree));
                 if child_tree.tag != child.tag() {
                     state.laid_out_item_gens.remove(&key);
                 }
                 child_tree.diff(child);
+                if before_hash.is_some_and(|before| subtree_structure_hash(child_tree) != before) {
+                    state.laid_out_item_gens.remove(&key);
+                }
             }
             return;
         }
@@ -270,7 +297,14 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     iced::advanced::widget::Tree::new(&*child)
                 }
             };
+            let before_hash = state
+                .laid_out_item_gens
+                .contains_key(&key)
+                .then(|| subtree_structure_hash(&child_tree));
             child_tree.diff(child);
+            if before_hash.is_some_and(|before| subtree_structure_hash(&child_tree) != before) {
+                state.laid_out_item_gens.remove(&key);
+            }
             tree.children.push(child_tree);
             state.keys.push(key);
         }
@@ -3115,6 +3149,109 @@ mod tests {
         assert!(
             (new_row0_h - 220.0).abs() < 1.0,
             "Row 0 must re-layout to new focused height 220px, got {new_row0_h}"
+        );
+    }
+
+    #[test]
+    fn test_keyed_virtual_column_relayouts_when_loading_placeholder_swaps_to_decoded_image() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("vello-cpu"),
+            ),
+        )
+        .expect("vello-cpu renderer");
+
+        let media_cache = crate::media::MediaCache::new();
+        let thumb_key = scry_core::MediaKey::ephemeral("x-cold-start-thumb-swap");
+        let cache = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
+        let limits = Limits::new(Size::ZERO, Size::new(720.0, 900.0));
+        let item_key = 42u64;
+        let geom_key = 777u64;
+        let mut tree = iced::advanced::widget::Tree::empty();
+
+        let build_col = |media_cache: &crate::media::MediaCache| -> Element<'static, ()> {
+            let tile = crate::media_grid::CardMediaGridTile::<()>::for_item_tile(item_key, 0)
+                .thumbnail_maybe(Some(thumb_key.clone()))
+                .thumbnail_dims(Some((680, 525)))
+                .natural_dims(Some((680, 525)))
+                .sub_focused(true)
+                .on_press(());
+            let grid = crate::media_grid::CardMediaGrid::for_item(item_key)
+                .layout_bounds(600.0, 560.0)
+                .after_body(true)
+                .push_tile(tile)
+                .build(media_cache, &crate::theme::DARK_PALETTE);
+            let card = crate::universal_card::UniversalCard::new(0, &crate::theme::DARK_PALETTE)
+                .width(Length::Fill)
+                .card_media_grid(grid)
+                .body(iced::widget::text("X post with cached thumbnail").boxed())
+                .into_element();
+            let mut col =
+                KeyedVirtualColumn::new(Arc::clone(&cache), geom_key).cache_item_layouts(true);
+            col.push(item_key, card);
+            col.into_element()
+        };
+
+        // Frame 1: thumbnail is NOT yet decoded in MediaStore -> CardMediaGrid renders
+        // `build_loading_tile_box` (`Container(Text)` with `Tag::of::<text::State>()`).
+        let mut elem1 = build_col(&media_cache);
+        tree.diff(&mut elem1);
+        elem1.layout(&mut tree, &renderer, &limits);
+
+        // Now async disk decode completes and populates MediaStore with bright orange pixels,
+        // without changing `geom_key`, limits, or calling `MeasuredLayoutCache::evict_item`.
+        let mut img = image::RgbaImage::new(160, 120);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([255, 110, 0, 255]);
+        }
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode png");
+        media_cache.store_private_bytes(&thumb_key, png_bytes);
+        let decoded_handle = media_cache.resolve_handle(thumb_key.clone());
+        assert!(
+            crate::media::handle_pixel_dimensions(&decoded_handle).is_some(),
+            "decoded handle must be ready before Frame 2"
+        );
+
+        // Frame 2: CardMediaGrid swaps `Container(Text)` -> `Image(handle)` (`Tag::stateless()`).
+        // `Tree::diff` recreates the leaf `Tree` with `Size::ZERO`. `KeyedVirtualColumn` MUST
+        // detect the subtree structural change and re-layout the item so the image actually draws.
+        let mut elem2 = build_col(&media_cache);
+        tree.diff(&mut elem2);
+        elem2.layout(&mut tree, &renderer, &limits);
+
+        let viewport = Rectangle::new(iced::Point::ORIGIN, Size::new(720.0, 900.0));
+        <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
+        elem2.draw(
+            &tree,
+            &mut renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style::default(),
+            iced::advanced::Layout::new(tree.size),
+            iced::advanced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        let rgba = renderer.screenshot(
+            iced::Size::new(720, 900),
+            1.0,
+            iced::Color::BLACK,
+        );
+        let orange_pixels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 220 && px[1] > 80 && px[1] < 150 && px[2] < 40)
+            .count();
+        assert!(
+            orange_pixels > 5_000,
+            "Expected decoded orange thumbnail pixels after placeholder->Image swap under cache_item_layouts(true), got only {orange_pixels}"
         );
     }
 }
