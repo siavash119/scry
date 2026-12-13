@@ -1086,54 +1086,52 @@ pub fn view_container_unified_feed<'a>(
         "Sort: Oldest"
     };
     let title_str = if ctx.child_tab_count > 0 {
-        format!("📁 {} ({} tabs)", folder_title, ctx.child_tab_count)
+        format!("{} ({} tabs)", folder_title, ctx.child_tab_count)
     } else {
-        format!("📁 {}", folder_title)
+        folder_title.to_string()
     };
 
-    let mut toolbar_builder = Toolbar::new(&p)
-        .title(title_str)
+    let filter_query = ctx.filter_query;
+    let collapsed_stub_reasons = ctx.collapsed_stub_reasons;
+    let mut toolbar_spec = scry_core::ToolbarSpec::new()
+        .title_with_icon(scry_core::IconId::Folder, title_str)
         .push_pill(format!("{} items", items.len()))
-        .refresh_wave(
+        .push_refresh(
             ctx.refresh_wave,
             DefaultViewMessage::RefreshUnifiedFeed(container_id),
         )
-        .push_right(crate::icons::toolbar_icon_label_button(
-            scry_core::IconId::Image,
-            11.5,
+        .push_right_toggle(
+            Some(scry_core::IconId::Image),
             "Media Only",
-            12.0,
-            &p,
-            media_only.then_some(p.accent),
+            media_only,
+            None,
             DefaultViewMessage::ToggleFeedMediaOnly,
-        ));
+        );
     if selected_count > 0 || selected_only {
-        toolbar_builder = toolbar_builder
-            .push_right(crate::icons::toolbar_icon_label_button(
-                scry_core::IconId::Check,
-                11.0,
+        toolbar_spec = toolbar_spec
+            .push_right_toggle(
+                Some(scry_core::IconId::Check),
                 format!("Selected ({selected_count})"),
-                12.0,
-                &p,
-                selected_only.then_some(p.accent),
-                DefaultViewMessage::ToggleFeedSelectedOnly(container_id),
-            ))
-            .push_right(crate::icons::toolbar_icon_label_button(
-                scry_core::IconId::Xmark,
-                11.0,
-                "Clear",
-                12.0,
-                &p,
+                selected_only,
                 None,
+                DefaultViewMessage::ToggleFeedSelectedOnly(container_id),
+            )
+            .push_right_button(
+                Some(scry_core::IconId::Xmark),
+                "Clear",
                 DefaultViewMessage::ClearFeedSelection(container_id),
-            ));
+            );
     }
-    let filter_query = ctx.filter_query;
-    let collapsed_stub_reasons = ctx.collapsed_stub_reasons;
-    let toolbar = toolbar_builder
-        .push_right_fixed_button(sort_label, 92.0, DefaultViewMessage::ToggleFeedSortOrder)
-        .search_for_tab(
-            container_id,
+    toolbar_spec = toolbar_spec
+        .push_right_toggle(
+            None,
+            sort_label,
+            false,
+            Some(92.0),
+            DefaultViewMessage::ToggleFeedSortOrder,
+        )
+        .push_right_filter(
+            Some(container_id),
             "Filter (/regex/i)…",
             filter_query,
             move |query| DefaultViewMessage::SetUnifiedFeedFilterQuery {
@@ -1141,8 +1139,8 @@ pub fn view_container_unified_feed<'a>(
                 query,
             },
         )
-        .push_right_button("+ New Child Tab", DefaultViewMessage::OpenNewChildTab)
-        .view();
+        .push_right_button(None, "+ New Child Tab", DefaultViewMessage::OpenNewChildTab);
+    let toolbar = crate::toolbar::view_toolbar_spec(toolbar_spec, &p);
 
     let body: Element<'a, DefaultViewMessage> = if items.is_empty() {
         let (empty_heading, empty_sub) = if selected_only {

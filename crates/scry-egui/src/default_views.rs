@@ -942,143 +942,135 @@ fn render_unified_feed(
     let ui_font_scale = body_pt / 13.0;
     let post_font_scale = scry_core::post_font_scale(view_ctx.post_font_size);
 
-    // Container Feed Toolbar
-    let mut filter_buf = surface_vm.filter_query.clone();
-    let mut filter_changed: Option<String> = None;
-    let mut toggle_sort = false;
-    let mut toggle_media_only = false;
-    let mut toggle_selected_only = false;
-    let mut clear_selected = false;
-    let mut refresh_clicked = false;
-    let mut add_child = false;
+    // Container Feed Toolbar (projected via toolkit-free `ToolbarSpec`)
+    #[derive(Clone)]
+    enum UnifiedFeedToolbarMsg {
+        Refresh,
+        ToggleMediaOnly,
+        ToggleSelectedOnly,
+        ClearSelection,
+        ToggleSort,
+        FilterChanged(String),
+        AddChildTab,
+    }
     let title_str = if child_tab_count > 0 {
-        format!("📁 {folder_title} ({child_tab_count} tabs)")
+        format!("{folder_title} ({child_tab_count} tabs)")
     } else {
-        format!("📁 {folder_title}")
+        folder_title.to_string()
+    };
+    let sort_label = if newest_first {
+        "Sort: Newest"
+    } else {
+        "Sort: Oldest"
+    };
+    let focus_filter = if shell.pending_focus_unified_feed_filter == Some(container_id) {
+        shell.pending_focus_unified_feed_filter = None;
+        true
+    } else {
+        false
     };
     let refresh_wave = shell.core.unified_feed_refresh_wave(container_id);
-    let items_pill = format!("{} items", feed_items.len());
-    if crate::toolbar::ui_responsive_toolbar_titled_with_refresh(
-        ui,
-        ("scry_uf_toolbar", container_id),
-        &title_str,
-        &[items_pill.as_str()],
-        refresh_wave,
-        &p,
-        |ui, _| {
-            if crate::icons::egui_toolbar_icon_toggle_button(
-                ui,
-                scry_core::IconId::Image,
-                "Media Only",
-                media_only,
-                &p,
+    let mut toolbar_spec = scry_core::ToolbarSpec::new()
+        .title_with_icon(scry_core::IconId::Folder, title_str)
+        .push_pill(format!("{} items", feed_items.len()))
+        .push_refresh(refresh_wave, UnifiedFeedToolbarMsg::Refresh)
+        .push_right_toggle(
+            Some(scry_core::IconId::Image),
+            "Media Only",
+            media_only,
+            None,
+            UnifiedFeedToolbarMsg::ToggleMediaOnly,
+        );
+    if selected_count > 0 || selected_only {
+        toolbar_spec = toolbar_spec
+            .push_right_toggle(
+                Some(scry_core::IconId::Check),
+                format!("Selected ({selected_count})"),
+                selected_only,
+                None,
+                UnifiedFeedToolbarMsg::ToggleSelectedOnly,
             )
-            .clicked()
-            {
-                toggle_media_only = true;
-            }
-            if selected_count > 0 || selected_only {
-                if crate::icons::egui_toolbar_icon_toggle_button(
-                    ui,
-                    scry_core::IconId::Check,
-                    &format!("Selected ({selected_count})"),
-                    selected_only,
-                    &p,
-                )
-                .clicked()
-                {
-                    toggle_selected_only = true;
-                }
-                if crate::icons::egui_toolbar_icon_label_button(
-                    ui,
-                    scry_core::IconId::Xmark,
-                    "Clear",
-                    &p,
-                )
-                .clicked()
-                {
-                    clear_selected = true;
-                }
-            }
-            let sort_label = if newest_first {
-                "Sort: Newest"
-            } else {
-                "Sort: Oldest"
-            };
-            if crate::toolbar::ui_toolbar_button_sized(ui, sort_label, 92.0, &p).clicked() {
-                toggle_sort = true;
-            }
-            let flt_resp = ui.add(
-                egui::TextEdit::singleline(&mut filter_buf)
-                    .id(egui::Id::unique(("scry_uf_filter", container_id)))
-                    .hint_text("Filter (/regex/i)…")
-                    .desired_width(160.0),
+            .push_right_button(
+                Some(scry_core::IconId::Xmark),
+                "Clear",
+                UnifiedFeedToolbarMsg::ClearSelection,
             );
-            crate::toolbar::record_toolbar_item_width(ui, flt_resp.rect.width());
-            if shell.pending_focus_unified_feed_filter == Some(container_id) {
-                shell.pending_focus_unified_feed_filter = None;
-                flt_resp.request_focus();
-            }
-            if flt_resp.changed() {
-                filter_changed = Some(filter_buf.clone());
-            }
-            if crate::toolbar::ui_toolbar_button(ui, "+ New Child Tab", &p).clicked() {
-                add_child = true;
-            }
-        },
-    ) {
-        refresh_clicked = true;
     }
+    toolbar_spec = toolbar_spec
+        .push_right_toggle(
+            None,
+            sort_label,
+            false,
+            Some(92.0),
+            UnifiedFeedToolbarMsg::ToggleSort,
+        )
+        .push_right_filter_with_focus(
+            Some(container_id),
+            "Filter (/regex/i)…",
+            surface_vm.filter_query.clone(),
+            focus_filter,
+            UnifiedFeedToolbarMsg::FilterChanged,
+        )
+        .push_right_button(None, "+ New Child Tab", UnifiedFeedToolbarMsg::AddChildTab);
 
-    if let Some(new_filter) = filter_changed {
-        let _ = shell.dispatch_shell(ShellAction::SetUnifiedFeedFilterQuery {
-            container_id,
-            query: new_filter,
-        });
-        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
-            uf.reset_virtual_list();
+    if let Some(msg) =
+        crate::toolbar::ui_toolbar_spec(ui, ("scry_uf_toolbar", container_id), &toolbar_spec, &p)
+            .into_iter()
+            .next()
+    {
+        match msg {
+            UnifiedFeedToolbarMsg::FilterChanged(new_filter) => {
+                let _ = shell.dispatch_shell(ShellAction::SetUnifiedFeedFilterQuery {
+                    container_id,
+                    query: new_filter,
+                });
+                if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+                    uf.reset_virtual_list();
+                }
+                return;
+            }
+            UnifiedFeedToolbarMsg::ToggleSelectedOnly => {
+                let _ = shell
+                    .dispatch_shell(ShellAction::ToggleUnifiedFeedSelectedOnly { container_id });
+                if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+                    uf.reset_virtual_list();
+                }
+                return;
+            }
+            UnifiedFeedToolbarMsg::ClearSelection => {
+                let _ =
+                    shell.dispatch_shell(ShellAction::ClearUnifiedFeedSelection { container_id });
+                if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+                    uf.reset_virtual_list();
+                }
+                return;
+            }
+            UnifiedFeedToolbarMsg::ToggleMediaOnly => {
+                let _ = shell.core.settings_mut().toggle_feed_media_only();
+                if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+                    uf.reset_virtual_list();
+                }
+                return;
+            }
+            UnifiedFeedToolbarMsg::ToggleSort => {
+                let _ = shell.core.settings_mut().toggle_feed_sort_order();
+                if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+                    uf.reset_virtual_list();
+                }
+                return;
+            }
+            UnifiedFeedToolbarMsg::Refresh => {
+                let _ = shell.dispatch_shell(ShellAction::UnifiedFeedStreamAction {
+                    container_id,
+                    action_id: scry_core::STREAM_ACTION_REFRESH.to_string(),
+                });
+                return;
+            }
+            UnifiedFeedToolbarMsg::AddChildTab => {
+                open_new_child_tab_in_container(shell, wid, container_id);
+                return;
+            }
         }
-        return;
-    }
-
-    if toggle_selected_only {
-        let _ = shell.dispatch_shell(ShellAction::ToggleUnifiedFeedSelectedOnly { container_id });
-        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
-            uf.reset_virtual_list();
-        }
-        return;
-    }
-    if clear_selected {
-        let _ = shell.dispatch_shell(ShellAction::ClearUnifiedFeedSelection { container_id });
-        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
-            uf.reset_virtual_list();
-        }
-        return;
-    }
-    if toggle_media_only {
-        let _ = shell.core.settings_mut().toggle_feed_media_only();
-        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
-            uf.reset_virtual_list();
-        }
-        return;
-    }
-    if toggle_sort {
-        let _ = shell.core.settings_mut().toggle_feed_sort_order();
-        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
-            uf.reset_virtual_list();
-        }
-        return;
-    }
-    if refresh_clicked {
-        let _ = shell.dispatch_shell(ShellAction::UnifiedFeedStreamAction {
-            container_id,
-            action_id: scry_core::STREAM_ACTION_REFRESH.to_string(),
-        });
-        return;
-    }
-    if add_child {
-        open_new_child_tab_in_container(shell, wid, container_id);
-        return;
     }
 
     if feed_items.is_empty() {
