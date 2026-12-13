@@ -2151,7 +2151,9 @@ impl RedditCore {
                 continue;
             }
             if self.store.has_persisted_media(&url) {
-                sess.archived_media_urls.insert(url);
+                sess.archived_media_urls.insert(url.clone());
+                sess.downloaded_media
+                    .insert(url.clone(), MediaKey::Disk(self.store.media_path_for_url(&url)));
                 continue;
             }
             sess.full_media_inflight = sess.full_media_inflight.saturating_add(1);
@@ -2603,12 +2605,18 @@ impl PluginCore for RedditCore {
                 url,
                 persisted_path,
             } => {
+                let media_ref = state.media.shallow_static_clone();
                 if let Some(sess) = state.tab_mut(tab_id) {
+                    if !sess.archive_state.is_archived {
+                        return PluginOutcome::none();
+                    }
                     sess.full_media_inflight = sess.full_media_inflight.saturating_sub(1);
                     if let Some(path) = persisted_path {
                         sess.archived_media_urls.insert(url.clone());
                         if path.is_file() {
-                            sess.downloaded_media.insert(url, MediaKey::Disk(path));
+                            let disk_key = MediaKey::Disk(path);
+                            media_ref.invalidate_key(disk_key.clone());
+                            sess.downloaded_media.insert(url, disk_key);
                         }
                     }
                     if sess.full_media_inflight == 0 {
@@ -3375,6 +3383,35 @@ impl PluginCore for RedditCore {
             }
             RedditMessage::StoreStatsLoaded(stats) => {
                 self.cached_store_stats = stats;
+                // Prune any disk media keys removed by delete_thread / rolling cache prune and
+                // invalidate them in `MediaStore` so open tabs never stay stuck on `Loading...`.
+                let media_ref = state.media.shallow_static_clone();
+                let active_tab = state.active_tab;
+                let mut dead_keys = Vec::new();
+                let mut rehydrate_tasks = Vec::new();
+                for (tid, sess) in state.tabs.iter_live_mut() {
+                    let before_len = sess.downloaded_media.len();
+                    sess.downloaded_media.retain(|_, key| {
+                        let alive = match key {
+                            MediaKey::Disk(p) => p.is_file(),
+                            MediaKey::Ephemeral(_) => true,
+                        };
+                        if !alive {
+                            dead_keys.push(key.clone());
+                        }
+                        alive
+                    });
+                    if sess.downloaded_media.len() < before_len && active_tab == Some(tid) {
+                        let thumb_urls = Self::collect_thumb_urls_for_session(sess);
+                        rehydrate_tasks.push(self.spawn_media_downloads(tid, sess, thumb_urls, false));
+                    }
+                }
+                for dk in dead_keys {
+                    media_ref.invalidate_key(dk);
+                }
+                if !rehydrate_tasks.is_empty() {
+                    out.tasks = PluginTask::batch(rehydrate_tasks);
+                }
             }
             RedditMessage::SetCustomDataDirText(raw) => {
                 let trimmed = raw.trim();
