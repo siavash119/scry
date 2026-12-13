@@ -764,32 +764,6 @@ pub fn project_comment_card(
         });
     }
 
-    if collapsed {
-        let stub_lbl = format!(
-            "[+ {} hidden] u/{} · ▲ {} · {}",
-            hidden_descendants + 1,
-            comment.author,
-            comment.score,
-            ts_label
-        );
-        return RedditCardSpec {
-            header_items,
-            body_spans: vec![RichTextSpan::link(
-                stub_lbl,
-                RedditLinkTarget::ToggleCollapse(comment.id.clone()),
-            )],
-            media_grid: None,
-            embedded_quote: None,
-            footer_pills: Vec::new(),
-            nesting_depth: capped_depth,
-            is_focused,
-            is_selected,
-            is_stub: true,
-            width_mode: settings.card_width_mode,
-            max_width_px: settings.max_card_width_px as f32,
-        };
-    }
-
     let body_spans = parse_reddit_markdown(&comment.body);
     let media_grid = if comment.inline_media.is_empty() {
         None
@@ -820,11 +794,28 @@ pub fn project_comment_card(
             sensitive_label: None,
         })
     };
-    let footer_pills = vec![RedditFooterPill {
-        label: "− Collapse".to_string(),
-        tone: RedditCardTone::Muted,
-        action: Some(RedditLinkTarget::ToggleCollapse(comment.id.clone())),
-    }];
+    let footer_pills = if collapsed {
+        if hidden_descendants > 0 {
+            let reply_word = if hidden_descendants == 1 {
+                "reply"
+            } else {
+                "replies"
+            };
+            vec![RedditFooterPill {
+                label: format!("+ {hidden_descendants} {reply_word} hidden"),
+                tone: RedditCardTone::Accent,
+                action: Some(RedditLinkTarget::ToggleCollapse(comment.id.clone())),
+            }]
+        } else {
+            Vec::new()
+        }
+    } else {
+        vec![RedditFooterPill {
+            label: "− Collapse".to_string(),
+            tone: RedditCardTone::Muted,
+            action: Some(RedditLinkTarget::ToggleCollapse(comment.id.clone())),
+        }]
+    };
 
     RedditCardSpec {
         header_items,
