@@ -1137,6 +1137,8 @@ impl RedditCore {
                                         | StreamCommand::Bottom
                                 ) | NestedStreamCommand::NestParent
                                     | NestedStreamCommand::NestChild
+                                    | NestedStreamCommand::NestRoot
+                                    | NestedStreamCommand::NestExpandSubtree
                             );
                             let snap = if needs_tree {
                                 let (snap, cid) = build_reddit_flat_tree_snapshot(
@@ -1183,8 +1185,8 @@ impl RedditCore {
                                 && !sess.flat_expanded_replies.contains(&path)
                             {
                                 sess.toggle_flat_replies_at_path(path, &self.settings)
-                            } else if let Some(cid) = nav_comment_id {
-                                sess.collapsed_comments.remove(&cid)
+                            } else if let Some(ref cid) = nav_comment_id {
+                                sess.collapsed_comments.remove(cid)
                             } else {
                                 false
                             };
@@ -1216,6 +1218,37 @@ impl RedditCore {
                                             .flatten()
                                     })
                                 });
+                            }
+                        }
+
+                        // Reddit-specific `L` (`NestExpandSubtree`): strictly local-only capped
+                        // full subtree expansion in Flat mode or full subtree uncollapse in
+                        // Threaded mode (never fetches `MoreComments` stubs).
+                        if nested_cmd == NestedStreamCommand::NestExpandSubtree
+                            && !res.handled
+                            && !sess.stream.is_selected_only()
+                            && sess.thread.is_some()
+                        {
+                            let is_flat_mode = sess.effective_thread_view_mode(&self.settings)
+                                == RedditThreadViewMode::Flat;
+                            if is_flat_mode {
+                                if let Some(card_key) = cards.get(cur_idx).map(|(k, _)| k.as_str())
+                                    && let Some(path) =
+                                        RedditTabSession::parse_flat_comment_path(card_key)
+                                {
+                                    let added =
+                                        sess.expand_full_flat_subtree_at_path(path, &self.settings);
+                                    if added > 0 {
+                                        res.handled = true;
+                                        res.changed = true;
+                                    }
+                                }
+                            } else if let Some(cid) = nav_comment_id.as_deref() {
+                                let uncollapsed = sess.uncollapse_full_subtree(cid);
+                                if uncollapsed > 0 {
+                                    res.handled = true;
+                                    res.changed = true;
+                                }
                             }
                         }
 

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::keybind::{
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
     STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
-    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
+    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_EXPAND_SUBTREE,
+    STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEST_ROOT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PREV, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_SCROLL_DOWN,
     STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
@@ -545,6 +546,8 @@ pub enum NestedStreamCommand {
     Stream(StreamCommand),
     NestParent,
     NestChild,
+    NestRoot,
+    NestExpandSubtree,
     NextNested,
     PrevNested,
     JumpToNestedPost,
@@ -559,6 +562,8 @@ impl NestedStreamCommand {
         match action {
             STREAM_ACTION_NEST_PARENT => Some(Self::NestParent),
             STREAM_ACTION_NEST_CHILD => Some(Self::NestChild),
+            STREAM_ACTION_NEST_ROOT => Some(Self::NestRoot),
+            STREAM_ACTION_NEST_EXPAND_SUBTREE => Some(Self::NestExpandSubtree),
             STREAM_ACTION_NEXT_NESTED => Some(Self::NextNested),
             STREAM_ACTION_PREV_NESTED => Some(Self::PrevNested),
             STREAM_ACTION_JUMP_TO_NESTED_POST => Some(Self::JumpToNestedPost),
@@ -572,6 +577,8 @@ impl NestedStreamCommand {
             Self::Stream(cmd) => cmd.action_name(),
             Self::NestParent => STREAM_ACTION_NEST_PARENT,
             Self::NestChild => STREAM_ACTION_NEST_CHILD,
+            Self::NestRoot => STREAM_ACTION_NEST_ROOT,
+            Self::NestExpandSubtree => STREAM_ACTION_NEST_EXPAND_SUBTREE,
             Self::NextNested => STREAM_ACTION_NEXT_NESTED,
             Self::PrevNested => STREAM_ACTION_PREV_NESTED,
             Self::JumpToNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
@@ -681,6 +688,13 @@ pub trait InlineNestedAdapter<SubKey> {
 
     /// Returns `true` when `NestChild` (`l`) is allowed to step from the current `sub_focus`.
     fn can_step_into_child(&self, _sub: Option<&SubKey>) -> bool {
+        true
+    }
+
+    /// Returns `true` when `NestExpandSubtree` (`L`) should deduplicate visited post IDs across
+    /// paths during a single BFS expansion pass (prevents combinatorial blowup on DAG quote graphs
+    /// such as Chan threads). Defaults to `true`.
+    fn deduplicate_subtree_expansion_ids(&self) -> bool {
         true
     }
 }
@@ -871,6 +885,10 @@ pub type NestedPath = Vec<u64>;
 
 /// Default maximum inline reply nesting depth (`12` levels beneath root, `path.len() <= 13`).
 pub const DEFAULT_MAX_INLINE_REPLY_DEPTH: usize = 12;
+
+/// Default hard cap on newly expanded nodes per single `NestExpandSubtree` (`L`) BFS pass so
+/// viral threads or dense quote DAGs can never freeze layout or blow up vertical scroll height.
+pub const DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES: usize = 150;
 
 /// Outcome of toggling a single `(parent_path, target_id)` edge inside an [`InlineReplyTree`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1331,6 +1349,110 @@ impl InlineReplyTree {
         } else {
             Some(Some(path[..path.len() - 1].to_vec()))
         }
+    }
+
+    /// Jumps straight back to the root stream card from any inline-nested depth (`H` /
+    /// `stream_nest_root`):
+    /// - `None` or `len < 2` (already at root card): returns `None` (safe no-op).
+    /// - `len >= 2`: returns `Some(None)` (clears `sub_focus` back to root card).
+    pub fn step_root(&self, current_path: Option<&[u64]>) -> Option<Option<NestedPath>> {
+        let path = current_path?;
+        if path.len() < 2 {
+            return None;
+        }
+        Some(None)
+    }
+
+    /// Recursively expands all already-loaded descendants beneath `current_path` (or `[root_id]`
+    /// when `current_path` is `None`) in breadth-first order (`L` / `stream_nest_expand_subtree`).
+    ///
+    /// Strictly local-only (uses `targets_fn`), bounded by `self.max_path_len()` and
+    /// `max_new_nodes`, and when `deduplicate_ids` is `true` records visited node IDs per pass so
+    /// diamond quote graphs (e.g. Chan DAGs) expand each descendant at most once on its shortest
+    /// path without combinatorial blowup.
+    ///
+    /// Returns the number of newly added edges (`0` when already fully expanded or no children).
+    pub fn expand_full_subtree(
+        &mut self,
+        root_id: u64,
+        current_path: Option<&[u64]>,
+        max_new_nodes: usize,
+        deduplicate_ids: bool,
+        mut targets_fn: impl FnMut(&[u64]) -> Vec<u64>,
+    ) -> usize {
+        if max_new_nodes == 0 {
+            return 0;
+        }
+        let start_path: NestedPath = match current_path {
+            Some(p) if !p.is_empty() => p.to_vec(),
+            _ => vec![root_id],
+        };
+        let mut visited_ids: HashSet<u64> = HashSet::new();
+        if deduplicate_ids {
+            for &id in &start_path {
+                visited_ids.insert(id);
+            }
+        }
+        let mut queue: std::collections::VecDeque<NestedPath> = std::collections::VecDeque::new();
+        queue.push_back(start_path);
+
+        let mut added_count: usize = 0;
+        while let Some(parent_path) = queue.pop_front() {
+            if added_count >= max_new_nodes {
+                break;
+            }
+            if parent_path.len() >= self.max_path_len() {
+                continue;
+            }
+            let existing = self.children_at(&parent_path);
+            for &cid in &existing {
+                if deduplicate_ids {
+                    visited_ids.insert(cid);
+                }
+                let mut child_path = parent_path.clone();
+                child_path.push(cid);
+                queue.push_back(child_path);
+            }
+
+            let raw_targets = targets_fn(&parent_path);
+            if raw_targets.is_empty() {
+                continue;
+            }
+            let remaining = max_new_nodes.saturating_sub(added_count);
+            if remaining == 0 {
+                break;
+            }
+            let mut to_add: Vec<u64> = Vec::new();
+            for tid in raw_targets {
+                if to_add.len() >= remaining {
+                    break;
+                }
+                if parent_path.contains(&tid) || self.contains_edge(&parent_path, tid) {
+                    continue;
+                }
+                if deduplicate_ids && !visited_ids.insert(tid) {
+                    continue;
+                }
+                if !to_add.contains(&tid) {
+                    to_add.push(tid);
+                }
+            }
+            if to_add.is_empty() {
+                continue;
+            }
+            let before_len = self.expanded_edges.len();
+            let _ = self.expand_targets(parent_path.clone(), to_add.clone());
+            let delta = self.expanded_edges.len().saturating_sub(before_len);
+            added_count = added_count.saturating_add(delta);
+            for cid in to_add {
+                if self.contains_edge(&parent_path, cid) {
+                    let mut child_path = parent_path.clone();
+                    child_path.push(cid);
+                    queue.push_back(child_path);
+                }
+            }
+        }
+        added_count
     }
 
     /// Steps one nesting level deeper into the first direct inline child of `current_path`
@@ -2933,6 +3055,65 @@ impl<SubKey> VirtualStream<SubKey> {
                     ..Default::default()
                 }
             }
+            NestedStreamCommand::NestRoot => {
+                if item_keys.is_empty() {
+                    return NestedStreamOutcome::default();
+                }
+                self.clamp_focus_index(item_keys.len());
+                let Some(cur_path) = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.nested_path(s))
+                    .map(<[u64]>::to_vec)
+                else {
+                    return NestedStreamOutcome::default();
+                };
+                if self.reply_tree.step_root(Some(&cur_path)).is_none() {
+                    return NestedStreamOutcome::default();
+                }
+                self.sub_focus = None;
+                NestedStreamOutcome {
+                    handled: true,
+                    changed: true,
+                    scroll_target: Some(StreamScrollTarget::FocusBody {
+                        index: self.focused_idx,
+                        sub_key: None,
+                        is_down: false,
+                    }),
+                    ..Default::default()
+                }
+            }
+            NestedStreamCommand::NestExpandSubtree => {
+                if item_keys.is_empty() || !adapter.can_step_into_child(self.sub_focus.as_ref()) {
+                    return NestedStreamOutcome::default();
+                }
+                self.clamp_focus_index(item_keys.len());
+                let Some(&root_key) = item_keys.get(self.focused_idx) else {
+                    return NestedStreamOutcome::default();
+                };
+                let cur_idx = self.focused_idx;
+                let cur_path = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.nested_path(s))
+                    .map(<[u64]>::to_vec);
+                let added = self.reply_tree.expand_full_subtree(
+                    root_key,
+                    cur_path.as_deref(),
+                    DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES,
+                    adapter.deduplicate_subtree_expansion_ids(),
+                    |parent_slice| adapter.lazy_child_targets(cur_idx, parent_slice),
+                );
+                if added == 0 {
+                    return NestedStreamOutcome::default();
+                }
+                NestedStreamOutcome {
+                    handled: true,
+                    changed: true,
+                    expanded_children: true,
+                    ..Default::default()
+                }
+            }
             NestedStreamCommand::NextNested | NestedStreamCommand::PrevNested => {
                 if item_keys.is_empty() {
                     return NestedStreamOutcome::default();
@@ -3201,6 +3382,36 @@ impl<SubKey> VirtualStream<SubKey> {
                 }
                 NestedStreamOutcome::default()
             }
+            NestedStreamCommand::NestRoot => {
+                self.clamp_focus_index(len);
+                let start = self.focused_idx;
+                let mut cur = start;
+                for _ in 0..len {
+                    let Some(nav) = tree.neighbors(cur) else {
+                        break;
+                    };
+                    let Some(parent_idx) = nav.parent_idx.filter(|&i| i < len && i != cur) else {
+                        break;
+                    };
+                    cur = parent_idx;
+                }
+                if cur != start {
+                    self.focused_idx = cur;
+                    self.sub_focus = None;
+                    return NestedStreamOutcome {
+                        handled: true,
+                        changed: true,
+                        scroll_target: Some(StreamScrollTarget::FocusStep {
+                            index: cur,
+                            sub_key: None,
+                            is_down: false,
+                        }),
+                        ..Default::default()
+                    };
+                }
+                NestedStreamOutcome::default()
+            }
+            NestedStreamCommand::NestExpandSubtree => NestedStreamOutcome::default(),
             NestedStreamCommand::NextNested | NestedStreamCommand::PrevNested => {
                 self.clamp_focus_index(len);
                 let is_next = cmd == NestedStreamCommand::NextNested;
@@ -4630,5 +4841,74 @@ mod tests {
         stream.expanded_filter_stubs.clear();
         stream.selection.clear();
         assert_eq!(stream.layout_geometry_hash(), 0);
+    }
+
+    #[test]
+    fn test_nest_root_and_expand_full_subtree_bfs_dedup_and_cap() {
+        // Diamond DAG: 1 -> {2, 3}, 2 -> {4}, 3 -> {4, 5}, 4 -> {6}
+        let mut vs = VirtualStream::<NestedPath>::new();
+        let keys = vec![1u64];
+        let adapter = InlineNestedPathAdapter::with_lazy_targets(|_, path| match path.last() {
+            Some(&1) => vec![2, 3],
+            Some(&2) => vec![4],
+            Some(&3) => vec![4, 5],
+            Some(&4) => vec![6],
+            _ => Vec::new(),
+        });
+
+        // `L` (NestExpandSubtree) expands BFS with per-pass ID dedup: 4 appears only once (under 2)
+        let res = vs.execute_inline_nested_command(
+            NestedStreamCommand::NestExpandSubtree,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(res.handled);
+        assert!(res.changed);
+        assert!(res.expanded_children);
+        let dfs = vs.reply_tree.dfs_paths(1);
+        assert_eq!(
+            dfs,
+            vec![
+                vec![1, 2],
+                vec![1, 2, 4],
+                vec![1, 2, 4, 6],
+                vec![1, 3],
+                vec![1, 3, 5],
+            ]
+        );
+
+        // Focus deep node [1, 2, 4, 6], then press `H` (NestRoot) -> returns straight to root (None)
+        vs.sub_focus = Some(vec![1, 2, 4, 6]);
+        let root_res = vs.execute_inline_nested_command(
+            NestedStreamCommand::NestRoot,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(root_res.handled);
+        assert!(root_res.changed);
+        assert_eq!(vs.sub_focus, None);
+
+        // Pressing `H` again at root is a safe no-op
+        let noop_res = vs.execute_inline_nested_command(
+            NestedStreamCommand::NestRoot,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(!noop_res.changed);
+
+        // Node cap test: fan-out of 500 children capped at 10
+        let mut capped_tree = InlineReplyTree::new();
+        let added = capped_tree.expand_full_subtree(1, None, 10, true, |path| {
+            if path == [1] {
+                (2..=501).collect()
+            } else {
+                Vec::new()
+            }
+        });
+        assert_eq!(added, 10);
+        assert_eq!(capped_tree.len(), 10);
     }
 }

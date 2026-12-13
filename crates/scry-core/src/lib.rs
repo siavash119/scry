@@ -76,7 +76,8 @@ pub use scroll_geometry::{
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,
-    DEFAULT_MAX_INLINE_REPLY_DEPTH, FlatNestedTree, FlatTreeNeighbors, InlineBatchOutcome,
+    DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES, DEFAULT_MAX_INLINE_REPLY_DEPTH, FlatNestedTree,
+    FlatTreeNeighbors, InlineBatchOutcome,
     InlineNestedAdapter, InlineNestedPathAdapter, InlineReplyTree, InlineToggleOutcome,
     MAX_STREAM_JUMP_ENTRIES, MediaExpansionMode, NestedPath, NestedStreamCommand,
     NestedStreamOutcome, ScrollUpdateOutcome, ScrollViewportMetrics, StreamCommand,
@@ -104,7 +105,8 @@ pub use keybind::{
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_MEDIA, STREAM_ACTION_COPY_TEXT,
     STREAM_ACTION_COPY_URL, STREAM_ACTION_DELETE_POST, STREAM_ACTION_FOCUS_FILTER,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_EXPAND_SUBTREE, STREAM_ACTION_NEST_PARENT,
+    STREAM_ACTION_NEST_ROOT, STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
     STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
     STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_LIGHTBOX,
@@ -2360,9 +2362,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 57 canonical SharedKeybind actions with Design B2 defaults and zero conflicts
+        // 1. All 59 canonical SharedKeybind actions with Design B2 defaults and zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 57);
+        assert_eq!(specs.len(), 59);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2385,6 +2387,14 @@ mod tests {
             (STREAM_ACTION_JUMP_TO_NESTED_POST, "jump_to_focused_nested_post", KeybindScope::Tab, &["T"][..], false),
             (STREAM_ACTION_NEST_PARENT, "stream_nest_parent", KeybindScope::Tab, &["h"][..], false),
             (STREAM_ACTION_NEST_CHILD, "stream_nest_child", KeybindScope::Tab, &["l"][..], false),
+            (STREAM_ACTION_NEST_ROOT, "stream_nest_root", KeybindScope::Tab, &["H"][..], false),
+            (
+                STREAM_ACTION_NEST_EXPAND_SUBTREE,
+                "stream_nest_expand_subtree",
+                KeybindScope::Tab,
+                &["L"][..],
+                false,
+            ),
             (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..], false),
             (STREAM_ACTION_OPEN_BACKGROUND, "stream_open_background", KeybindScope::Tab, &["Alt+o"][..], false),
             (STREAM_ACTION_OPEN_PRIVATE, "stream_open_private", KeybindScope::Tab, &["Ctrl+Alt+o"][..], false),

@@ -9,7 +9,8 @@ use scry_core::{
     STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_MEDIA,
     STREAM_ACTION_COPY_TEXT, STREAM_ACTION_COPY_URL, STREAM_ACTION_DELETE_POST,
     STREAM_ACTION_FOCUS_FILTER, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
-    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
+    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_EXPAND_SUBTREE,
+    STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEST_ROOT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
     STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_LIGHTBOX,
@@ -81,6 +82,8 @@ pub enum ChanCommand {
     JumpToFocusedNestedPost,
     NestParent,
     NestChild,
+    NestRoot,
+    NestExpandSubtree,
     JumpBackward,
     JumpForward,
     ScrollViewUp,
@@ -222,6 +225,8 @@ impl ChanCommand {
             ChanCommand::JumpToFocusedNestedPost,
             ChanCommand::NestParent,
             ChanCommand::NestChild,
+            ChanCommand::NestRoot,
+            ChanCommand::NestExpandSubtree,
             ChanCommand::JumpBackward,
             ChanCommand::JumpForward,
             ChanCommand::ScrollViewUp,
@@ -295,6 +300,8 @@ impl ChanCommand {
                 | ChanCommand::JumpToFocusedNestedPost
                 | ChanCommand::NestParent
                 | ChanCommand::NestChild
+                | ChanCommand::NestRoot
+                | ChanCommand::NestExpandSubtree
                 | ChanCommand::OpenSelected
                 | ChanCommand::OpenThreadBackground
                 | ChanCommand::OpenThreadPrivate
@@ -415,6 +422,8 @@ impl ChanCommand {
             ChanCommand::JumpToFocusedNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
             ChanCommand::NestParent => STREAM_ACTION_NEST_PARENT,
             ChanCommand::NestChild => STREAM_ACTION_NEST_CHILD,
+            ChanCommand::NestRoot => STREAM_ACTION_NEST_ROOT,
+            ChanCommand::NestExpandSubtree => STREAM_ACTION_NEST_EXPAND_SUBTREE,
             ChanCommand::JumpBackward => STREAM_ACTION_JUMP_BACK,
             ChanCommand::JumpForward => STREAM_ACTION_JUMP_FORWARD,
             ChanCommand::ScrollViewUp => STREAM_ACTION_SCROLL_UP,
@@ -506,6 +515,8 @@ impl ChanCommand {
             ChanCommand::JumpToFocusedNestedPost => "Jump to Focused Nested Post",
             ChanCommand::NestParent => "Go to Parent Comment Level",
             ChanCommand::NestChild => "Go Deeper into Child Replies",
+            ChanCommand::NestRoot => "Return to Root Comment",
+            ChanCommand::NestExpandSubtree => "Expand Full Nested Reply Tree",
             ChanCommand::JumpBackward => "Jump Backward in Stream",
             ChanCommand::JumpForward => "Jump Forward in Stream",
             ChanCommand::ScrollViewUp => "Scroll View Up",
@@ -615,6 +626,8 @@ impl ChanCommand {
             STREAM_ACTION_JUMP_TO_NESTED_POST => Some(ChanCommand::JumpToFocusedNestedPost),
             STREAM_ACTION_NEST_PARENT => Some(ChanCommand::NestParent),
             STREAM_ACTION_NEST_CHILD => Some(ChanCommand::NestChild),
+            STREAM_ACTION_NEST_ROOT => Some(ChanCommand::NestRoot),
+            STREAM_ACTION_NEST_EXPAND_SUBTREE => Some(ChanCommand::NestExpandSubtree),
             STREAM_ACTION_JUMP_BACK | "jump_backward" => Some(ChanCommand::JumpBackward),
             STREAM_ACTION_JUMP_FORWARD | "jump_forward" => Some(ChanCommand::JumpForward),
             STREAM_ACTION_SCROLL_UP | "scroll_view_up" => Some(ChanCommand::ScrollViewUp),
@@ -739,8 +752,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["Space".to_string()],
     );
     m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
-    m.insert("next_page".to_string(), vec!["L".to_string()]);
-    m.insert("prev_page".to_string(), vec!["H".to_string()]);
+    m.insert("next_page".to_string(), vec!["Alt+PageDown".to_string()]);
+    m.insert("prev_page".to_string(), vec!["Alt+PageUp".to_string()]);
     m.insert("scroll_post_body_bottom".to_string(), vec!["B".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
     m.insert(
@@ -967,9 +980,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_57_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_59_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 57);
+        assert_eq!(shared.len(), 59);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

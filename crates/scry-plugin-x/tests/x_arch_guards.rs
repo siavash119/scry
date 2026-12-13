@@ -172,14 +172,14 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
 
     let expected_unique_actions = [
         ("activate_quoted_post", "Alt+q", scry_core::KeybindScope::Tab),
-        ("toggle_hide_reposts", "H", scry_core::KeybindScope::Tab),
+        ("toggle_hide_reposts", "Alt+r", scry_core::KeybindScope::Tab),
         ("toggle_hide_before_op", "B", scry_core::KeybindScope::Tab),
         ("toggle_thread_mode", "v", scry_core::KeybindScope::Tab),
         ("load_more_focal", "m", scry_core::KeybindScope::Tab),
         ("load_more_selected", "M", scry_core::KeybindScope::Tab),
         ("prev_subtab", "[", scry_core::KeybindScope::Tab),
         ("next_subtab", "]", scry_core::KeybindScope::Tab),
-        ("toggle_location_picker", "L", scry_core::KeybindScope::Tab),
+        ("toggle_location_picker", "Alt+Shift+t", scry_core::KeybindScope::Tab),
         ("quote_focused_post", "Q", scry_core::KeybindScope::Tab),
         ("like_focused_post", "f", scry_core::KeybindScope::Tab),
         ("bookmark_focused_post", "s", scry_core::KeybindScope::Tab),
