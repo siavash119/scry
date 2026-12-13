@@ -9609,15 +9609,7 @@ async fn tight_layout_long_filename_save_media_icon_stays_inside_post_card() {
         ) {
             if id == Some(&self.card_id) {
                 self.card_bounds = Some(bounds);
-            }
-        }
-        fn text(
-            &mut self,
-            _id: Option<&iced::widget::Id>,
-            bounds: Rectangle,
-            text: &mut dyn iced::advanced::widget::operation::Text,
-        ) {
-            if text.text() == "💾" {
+            } else if id == Some(&iced::widget::Id::new("chan_save_media_btn")) {
                 self.save_bounds = Some(bounds);
             }
         }
@@ -9647,12 +9639,12 @@ async fn tight_layout_long_filename_save_media_icon_stays_inside_post_card() {
         Outcome::Some((Some(c), Some(s))) => (c, s),
         other => panic!("expected both card bounds and save icon bounds, got {other:?}"),
     };
-    // PostCard uses 8px inner padding + 4px button right padding -> text right <= card_right - 12.0.
+    // PostCard uses 8px inner padding -> save button right edge must stay <= card_right - 8.0.
     let card_right = card_b.x + card_b.width;
     let save_right = save_b.x + save_b.width;
     assert!(
-        save_right <= card_right - 11.5,
-        "Save media icon 💾 must stay inside Tight post card content area! card_bounds={card_b:?} (right={card_right}), save_bounds={save_b:?} (right={save_right})"
+        save_right <= card_right - 7.5,
+        "Save media download icon must stay inside Tight post card content area! card_bounds={card_b:?} (right={card_right}), save_bounds={save_b:?} (right={save_right})"
     );
 }
 

@@ -399,50 +399,56 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
             let sound_msg = sound_callbacks.get_mut(idx).and_then(Option::take);
             let save_msg = save_callbacks.get_mut(idx).and_then(Option::take);
             if sound_msg.is_some() || save_msg.is_some() {
-                let make_icon_btn = |glyph: &'static str, msg: Message| {
-                    button(
-                        text(glyph)
-                            .size((11.0 * scale).round())
-                            .wrapping(Wrapping::None)
-                            .color(text_muted),
-                    )
-                    .padding([1, 4])
-                    .style(move |_t, status| button::Style {
-                        background: if matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        ) {
-                            Some(iced::Background::Color(surface_hover))
-                        } else {
-                            None
-                        },
-                        text_color: if matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        ) {
-                            text_primary
-                        } else {
-                            text_muted
-                        },
-                        border: iced::Border {
-                            radius: 3.0.into(),
+                let make_icon_btn = |content: Element<'a, Message>, msg: Message| {
+                    button(content)
+                        .padding([1, 4])
+                        .style(move |_t, status| button::Style {
+                            background: if matches!(
+                                status,
+                                button::Status::Hovered | button::Status::Pressed
+                            ) {
+                                Some(iced::Background::Color(surface_hover))
+                            } else {
+                                None
+                            },
+                            text_color: if matches!(
+                                status,
+                                button::Status::Hovered | button::Status::Pressed
+                            ) {
+                                text_primary
+                            } else {
+                                text_muted
+                            },
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
-                    })
-                    .on_press(msg)
+                        })
+                        .on_press(msg)
                 };
-                // Keep `label` `Shrink` inside a wrapping row so `🔊` / `💾` stay right next to
-                // short filenames while ultra-long filenames (e.g. Soundpost names in Tight mode)
-                // wrap cleanly onto a second line without clipping past the card's right edge.
+                // Keep `label` `Shrink` inside a wrapping row so `🔊` and the save-media icon stay
+                // right next to short filenames while ultra-long filenames (e.g. Soundpost names
+                // in Tight mode) wrap cleanly onto a second line without clipping past the card's
+                // right edge.
                 let mut r = iced::widget::row![label.boxed()]
                     .spacing(4)
                     .align_y(iced::Alignment::Center);
                 if let Some(msg) = sound_msg {
-                    r = r.push(make_icon_btn("🔊", msg).boxed());
+                    let sound_el = text("🔊")
+                        .size((11.0 * scale).round())
+                        .wrapping(Wrapping::None)
+                        .color(text_muted)
+                        .boxed();
+                    r = r.push(make_icon_btn(sound_el, msg).boxed());
                 }
                 if let Some(msg) = save_msg {
-                    r = r.push(make_icon_btn("💾", msg).boxed());
+                    let save_el = scry_iced::icons::download_icon((11.0 * scale).round(), text_muted);
+                    r = r.push(
+                        container(make_icon_btn(save_el, msg))
+                            .id(iced::widget::Id::new("chan_save_media_btn"))
+                            .boxed(),
+                    );
                 }
                 r.wrap().vertical_spacing(2).boxed()
             } else {

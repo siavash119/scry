@@ -207,16 +207,27 @@ fn scaled_card_button<'a, Message: 'a + Clone>(
     p: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let pal = *p;
-    button(
+    scaled_card_icon_button(
         text(label.into())
             .size(font_size)
-            .wrapping(iced::widget::text::Wrapping::None),
+            .wrapping(iced::widget::text::Wrapping::None)
+            .boxed(),
+        p,
+        on_press,
     )
-    .padding([4, 8])
-    .style(move |_theme, status| toolbar_button_style(&pal, status))
-    .on_press(on_press)
-    .boxed()
+}
+
+fn scaled_card_icon_button<'a, Message: 'a + Clone>(
+    content: Element<'a, Message>,
+    p: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let pal = *p;
+    button(content)
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_button_style(&pal, status))
+        .on_press(on_press)
+        .boxed()
 }
 
 fn tone_color(tone: RedditCardTone, p: &AppPalette) -> iced::Color {
@@ -477,9 +488,8 @@ fn build_reddit_universal_card<'a>(
             }
         }
         if let Some((url, suggested_name)) = save_media_action {
-            ftr = ftr.push(scaled_card_button(
-                "💾",
-                badge_pt,
+            ftr = ftr.push(scaled_card_icon_button(
+                scry_iced::icons::download_icon(badge_pt, pal.text_primary),
                 &pal,
                 ViewEvent::Core(RedditMessage::SaveMedia {
                     tab_id,

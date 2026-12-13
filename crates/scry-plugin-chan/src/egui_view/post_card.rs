@@ -574,21 +574,18 @@ pub fn render_stream_post_card(
                                 ));
                             }
                         }
-                        let save_btn = ui
-                            .scope(|ui| {
-                                ui.visuals_mut().widgets.inactive.fg_stroke.color = p.text_muted;
-                                ui.visuals_mut().widgets.hovered.fg_stroke.color = p.text_primary;
-                                ui.visuals_mut().widgets.active.fg_stroke.color = p.text_primary;
-                                ui.add(
-                                    egui::Button::new(
-                                        RichText::new("💾").size((11.0 * scale).round()),
-                                    )
-                                    .small()
-                                    .frame(false),
-                                )
-                                .on_hover_text("Save Media As…")
-                            })
-                            .inner;
+                        let save_btn = scry_egui::icons::egui_download_icon_button(
+                            ui,
+                            (11.0 * scale).round(),
+                            egui::vec2(4.0, 1.0),
+                            egui::Color32::TRANSPARENT,
+                            p.bg_card_hover,
+                            egui::Stroke::NONE,
+                            3,
+                            p.text_muted,
+                            p.text_primary,
+                        )
+                        .on_hover_text("Save Media As…");
                         note_inner_response_consumption(ui.ctx(), &save_btn);
                         if save_btn.clicked()
                             && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
