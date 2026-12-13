@@ -159,6 +159,24 @@ fn subtree_structure_hash(tree: &iced::advanced::widget::Tree) -> u64 {
     hasher.finish()
 }
 
+fn diff_child_tree<Message>(
+    laid_out_item_gens: &mut HashMap<u64, u64>,
+    key: u64,
+    child_tree: &mut iced::advanced::widget::Tree,
+    child: &mut Element<'_, Message>,
+) {
+    if child_tree.tag != iced::advanced::Widget::tag(&*child) {
+        laid_out_item_gens.remove(&key);
+    }
+    let before_hash = laid_out_item_gens
+        .contains_key(&key)
+        .then(|| subtree_structure_hash(child_tree));
+    child_tree.diff(child);
+    if before_hash.is_some_and(|before| subtree_structure_hash(child_tree) != before) {
+        laid_out_item_gens.remove(&key);
+    }
+}
+
 fn subtree_has_valid_layout(tree: &iced::advanced::widget::Tree) -> bool {
     if (!tree.children.is_empty() || tree.tag != iced::advanced::widget::tree::Tag::stateless())
         && tree.size == Size::ZERO
@@ -262,17 +280,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 .iter()
                 .zip(tree.children.iter_mut().zip(self.children.iter_mut()))
             {
-                let before_hash = state
-                    .laid_out_item_gens
-                    .contains_key(&key)
-                    .then(|| subtree_structure_hash(child_tree));
-                if child_tree.tag != child.tag() {
-                    state.laid_out_item_gens.remove(&key);
-                }
-                child_tree.diff(child);
-                if before_hash.is_some_and(|before| subtree_structure_hash(child_tree) != before) {
-                    state.laid_out_item_gens.remove(&key);
-                }
+                diff_child_tree(&mut state.laid_out_item_gens, key, child_tree, child);
             }
             return;
         }
@@ -286,25 +294,13 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
         for (&key, child) in self.keys.iter().zip(self.children.iter_mut()) {
             let mut child_tree = match state.cached_trees.remove(&key) {
-                Some(existing) => {
-                    if existing.tag != child.tag() {
-                        state.laid_out_item_gens.remove(&key);
-                    }
-                    existing
-                }
+                Some(existing) => existing,
                 None => {
                     state.laid_out_item_gens.remove(&key);
                     iced::advanced::widget::Tree::new(&*child)
                 }
             };
-            let before_hash = state
-                .laid_out_item_gens
-                .contains_key(&key)
-                .then(|| subtree_structure_hash(&child_tree));
-            child_tree.diff(child);
-            if before_hash.is_some_and(|before| subtree_structure_hash(&child_tree) != before) {
-                state.laid_out_item_gens.remove(&key);
-            }
+            diff_child_tree(&mut state.laid_out_item_gens, key, &mut child_tree, child);
             tree.children.push(child_tree);
             state.keys.push(key);
         }

@@ -312,6 +312,7 @@ impl<'a, Message> AspectFittedImage<'a, Message> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AspectFittedLayoutSig {
     natural_size: Option<(u32, u32)>,
+    handle_dims: Option<(u32, u32)>,
     is_thumbnail_fallback: bool,
     one_to_one: bool,
     max_width_bits: u32,
@@ -328,6 +329,11 @@ impl<Message> AspectFittedImage<'_, Message> {
     fn layout_sig(&self) -> AspectFittedLayoutSig {
         AspectFittedLayoutSig {
             natural_size: self.natural_size,
+            handle_dims: self
+                .natural_size
+                .is_none()
+                .then(|| handle_pixel_dimensions(&self.handle))
+                .flatten(),
             is_thumbnail_fallback: self.is_thumbnail_fallback,
             one_to_one: self.one_to_one,
             max_width_bits: self.max_width.to_bits(),
@@ -3197,6 +3203,57 @@ mod tests {
             handle_pixel_dimensions(&sync_h),
             Some((64, 48)),
             "offscreen capture scope must resolve preview handles synchronously"
+        );
+    }
+
+    #[test]
+    fn test_aspect_fitted_image_invalidates_layout_when_fallback_swaps_to_decoded_handle_without_natural_dims()
+    {
+        use iced::Widget as _;
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("vello-cpu"),
+            ),
+        )
+        .expect("vello-cpu renderer");
+
+        let limits = Limits::new(iced::Size::ZERO, iced::Size::new(600.0, 500.0));
+        let mut w1: iced::Element<'_, ()> = AspectFittedImage::new(
+            fallback_transparent_handle(),
+            600.0,
+            Some(500.0),
+        )
+        .boxed();
+        let mut tree = iced::advanced::widget::Tree::new(&w1);
+        tree.diff(&mut w1);
+        w1.layout(&mut tree, &renderer, &limits);
+        let fallback_size = tree.size;
+        assert!(fallback_size.width > 0.0 && fallback_size.height > 0.0);
+
+        let decoded_handle =
+            iced::widget::image::Handle::from_rgba(320, 240, vec![255u8; 320 * 240 * 4]);
+        let mut w2: iced::Element<'_, ()> = AspectFittedImage::new(
+            decoded_handle,
+            600.0,
+            Some(500.0),
+        )
+        .boxed();
+        tree.diff(&mut w2);
+        assert_eq!(
+            tree.size,
+            iced::Size::ZERO,
+            "AspectFittedImage::diff must zero cached tree.size when natural_size is None and handle dims change"
+        );
+        w2.layout(&mut tree, &renderer, &limits);
+        assert!(
+            (tree.size.width - 320.0).abs() < 1.0 && (tree.size.height - 240.0).abs() < 1.0,
+            "expected 320x240 layout after decode, got {:?}",
+            tree.size
         );
     }
 }
