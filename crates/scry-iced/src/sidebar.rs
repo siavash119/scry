@@ -620,7 +620,7 @@ impl Sidebar {
                 SidebarHeaderButton::Host(btn_spec) => {
                     let is_active = btn_spec.is_active;
                     let fg = if is_active {
-                        p.accent
+                        contrast_text_on_color(&p, p.accent)
                     } else {
                         p.text_secondary
                     };
@@ -667,7 +667,7 @@ impl Sidebar {
                 }
                 SidebarHeaderButton::HistoryToggle => {
                     let hist_fg = if is_history_open {
-                        p.accent
+                        contrast_text_on_color(&p, p.accent)
                     } else {
                         p.text_secondary
                     };
@@ -1048,11 +1048,22 @@ impl Sidebar {
                     let close_hover_fg = contrast_text_on_color(&p, p.danger);
                     let close_btn = container(
                         button(
-                            container(crate::icons::icon(
-                                scry_core::IconId::Xmark,
-                                9.0,
-                                close_idle_fg,
-                            ))
+                            container(
+                                iced::widget::svg(crate::icons::svg_handle(
+                                    scry_core::IconId::Xmark,
+                                ))
+                                .width(Length::Fixed(9.0))
+                                .height(Length::Fixed(9.0))
+                                .style(move |_theme, status| iced::widget::svg::Style {
+                                    color: Some(
+                                        if matches!(status, iced::widget::svg::Status::Hovered) {
+                                            close_hover_fg
+                                        } else {
+                                            close_idle_fg
+                                        },
+                                    ),
+                                }),
+                            )
                             .center_x(Length::Fixed(16.0))
                             .center_y(Length::Fixed(16.0)),
                         )

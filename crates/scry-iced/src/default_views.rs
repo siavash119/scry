@@ -1463,9 +1463,15 @@ pub fn view_container_overview_from_rows<'a>(
                 );
             }
 
+            let child_icon_el: Element<'a, DefaultViewMessage> =
+                if let Some(icon_id) = scry_core::IconId::from_legacy_glyph(&child.icon) {
+                    crate::icons::icon(icon_id, 13.0, p.text_primary)
+                } else {
+                    text(child.icon.clone()).size(14).color(p.text_primary).boxed()
+                };
             let focus_btn = button(
                 row![
-                    text(child.icon.clone()).size(14),
+                    child_icon_el,
                     text(child.title.clone()).size(14).color(p.text_primary),
                     text(uri_hint).size(12).color(p.text_muted),
                 ]
@@ -1483,6 +1489,7 @@ pub fn view_container_overview_from_rows<'a>(
                     }
                     .into(),
                 ),
+                text_color: p.text_primary,
                 border: iced::Border {
                     color: if matches!(status, iced::widget::button::Status::Hovered) {
                         p.accent
