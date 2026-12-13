@@ -384,27 +384,15 @@ impl BrowserShell {
             .workspace()
             .window(wid)
             .and_then(|w| w.active_tab_id())
-            && let Some(shot_msg) = self
-                .core
-                .tab_screenshot_status(active_id)
-                .map(str::to_string)
+            && let Some(toast) = self.core.tab_toast(active_id).cloned()
         {
-            let is_capturing = shot_msg.starts_with("Capturing ");
-            let is_err = !is_capturing
-                && (shot_msg.starts_with("Screenshot failed")
-                    || shot_msg.starts_with("Screenshot error")
-                    || shot_msg.starts_with("Enable Copy")
-                    || shot_msg.starts_with("Screenshot outputs are disabled")
-                    || shot_msg.starts_with("Offscreen screenshot capture disabled")
-                    || shot_msg.starts_with("Unable ")
-                    || shot_msg.starts_with("Could not ")
-                    || shot_msg.contains("failed"));
-            let (toast_icon, fg) = if is_capturing {
-                (scry_core::IconId::Spinner, content_p.accent)
-            } else if is_err {
-                (scry_core::IconId::TriangleExclamation, content_p.danger)
-            } else {
-                (scry_core::IconId::Check, content_p.accent_green)
+            let fg = match toast.tone {
+                scry_core::TabToastTone::Progress | scry_core::TabToastTone::Info => {
+                    content_p.accent
+                }
+                scry_core::TabToastTone::Success => content_p.accent_green,
+                scry_core::TabToastTone::Warning => content_p.accent_orange,
+                scry_core::TabToastTone::Error => content_p.danger,
             };
             let toast_frame = Frame::NONE
                 .fill(content_p.bg_surface)
@@ -433,10 +421,10 @@ impl BrowserShell {
                             row_ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |l_ui| {
-                                    crate::icons::egui_icon(l_ui, toast_icon, 12.0, fg);
+                                    crate::icons::egui_icon(l_ui, toast.icon, 12.0, fg);
                                     l_ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(shot_msg)
+                                            egui::RichText::new(toast.message)
                                                 .size(ctrl_pt)
                                                 .color(fg),
                                         )

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use scry_core::{MediaKey, TabId};
 
@@ -175,17 +175,16 @@ where
             });
         }
         if let Some(tid) = tab_id {
-            let toast_msg = msg.clone();
-            let seq = self.next_screenshot_seq;
-            self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
-            self.tab_screenshot_statuses.insert(
-                tid,
-                (toast_msg.clone(), Some(Instant::now() + Duration::from_secs(3)), seq),
-            );
+            let toast = if is_ok {
+                scry_core::TabToast::success(msg.clone())
+            } else {
+                scry_core::TabToast::error(msg.clone())
+            };
+            self.push_tab_toast(tid, toast, Some(Duration::from_secs(3)));
             if let Some(pid) = self.plugin_id_for_tab(tid) {
                 self.router
                     .as_mut()
-                    .notify_plugin_screenshot_status(&pid, tid, Some(&toast_msg), false);
+                    .notify_plugin_screenshot_status(&pid, tid, Some(&msg), false);
             }
         }
         HostEffects::none()

@@ -19,6 +19,7 @@ pub mod scroll_geometry;
 pub mod tab;
 pub mod tab_store;
 pub mod tab_view_cache;
+pub mod toast;
 pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
@@ -28,6 +29,7 @@ pub use archive_state::{
 };
 pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState};
 pub use icons::IconId;
+pub use toast::{TabToast, TabToastTone};
 pub use cookie::{
     BrowserKind, CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat,
     CookieImportSource, CookieImportSourceOption, CookieStore, ImportedCookieEntry,

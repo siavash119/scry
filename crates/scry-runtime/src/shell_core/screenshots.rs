@@ -43,18 +43,53 @@ where
         &self.screenshot_pool
     }
 
-    pub fn tab_screenshot_status(&self, tab_id: TabId) -> Option<&str> {
-        let (msg, expires_at, _) = self.tab_screenshot_statuses.get(&tab_id)?;
-        if let Some(exp) = expires_at
-            && Instant::now() >= *exp
+    /// Returns the active typed [`scry_core::TabToast`] for `tab_id` if present and unexpired.
+    pub fn tab_toast(&self, tab_id: TabId) -> Option<&scry_core::TabToast> {
+        let entry = self.tab_toasts.get(&tab_id)?;
+        if let Some(exp) = entry.expires_at
+            && Instant::now() >= exp
         {
             return None;
         }
-        Some(msg.as_str())
+        Some(&entry.toast)
+    }
+
+    /// Pushes a typed [`scry_core::TabToast`] for `tab_id` with an optional expiry TTL.
+    pub fn push_tab_toast(
+        &mut self,
+        tab_id: TabId,
+        toast: scry_core::TabToast,
+        ttl: Option<Duration>,
+    ) {
+        let seq = self.next_screenshot_seq;
+        self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
+        self.tab_toasts.insert(
+            tab_id,
+            super::TabToastEntry {
+                toast,
+                expires_at: ttl.map(|d| Instant::now() + d),
+                seq,
+            },
+        );
+    }
+
+    /// Dismisses any active [`scry_core::TabToast`] for `tab_id`.
+    pub fn dismiss_tab_toast(&mut self, tab_id: TabId) {
+        self.tab_toasts.remove(&tab_id);
+    }
+
+    /// Purges all expired toasts across open tabs.
+    pub fn expire_tab_toasts(&mut self, now: Instant) {
+        self.tab_toasts
+            .retain(|_, entry| entry.expires_at.is_none_or(|exp| now < exp));
+    }
+
+    pub fn tab_screenshot_status(&self, tab_id: TabId) -> Option<&str> {
+        self.tab_toast(tab_id).map(|t| t.message.as_str())
     }
 
     pub fn dismiss_tab_screenshot_status(&mut self, tab_id: TabId) {
-        self.tab_screenshot_statuses.remove(&tab_id);
+        self.dismiss_tab_toast(tab_id);
     }
 
     /// Stages an explicit destination path for the next `Save Screenshot As…` (`Alt+Shift+S`)
@@ -352,8 +387,14 @@ where
                         .as_mut()
                         .notify_plugin_screenshot_status(pid, tab_id, Some(&msg), false);
                 }
-                self.tab_screenshot_statuses
-                    .insert(tab_id, (msg, Some(Instant::now() + Duration::from_secs(3)), seq));
+                self.tab_toasts.insert(
+                    tab_id,
+                    super::TabToastEntry {
+                        toast: scry_core::TabToast::error(msg),
+                        expires_at: Some(Instant::now() + Duration::from_secs(3)),
+                        seq,
+                    },
+                );
                 return HostEffects::none();
             }
         };
@@ -393,8 +434,14 @@ where
                         .as_mut()
                         .notify_plugin_screenshot_status(pid, tab_id, Some(&msg), false);
                 }
-                self.tab_screenshot_statuses
-                    .insert(tab_id, (msg, Some(Instant::now() + Duration::from_secs(3)), seq));
+                self.tab_toasts.insert(
+                    tab_id,
+                    super::TabToastEntry {
+                        toast: scry_core::TabToast::error(msg),
+                        expires_at: Some(Instant::now() + Duration::from_secs(3)),
+                        seq,
+                    },
+                );
                 HostEffects::none()
             }
         }
@@ -434,9 +481,13 @@ where
                 Some(&msg),
                 false,
             );
-            self.tab_screenshot_statuses.insert(
+            self.tab_toasts.insert(
                 tab_id,
-                (msg, Some(Instant::now() + Duration::from_secs(3)), seq),
+                super::TabToastEntry {
+                    toast: scry_core::TabToast::warning(msg),
+                    expires_at: Some(Instant::now() + Duration::from_secs(3)),
+                    seq,
+                },
             );
             return HostEffects::none();
         }
@@ -449,9 +500,13 @@ where
                 Some(&msg),
                 false,
             );
-            self.tab_screenshot_statuses.insert(
+            self.tab_toasts.insert(
                 tab_id,
-                (msg, Some(Instant::now() + Duration::from_secs(3)), seq),
+                super::TabToastEntry {
+                    toast: scry_core::TabToast::warning(msg),
+                    expires_at: Some(Instant::now() + Duration::from_secs(3)),
+                    seq,
+                },
             );
             return HostEffects::none();
         }
@@ -460,8 +515,14 @@ where
         if is_private && copy_to_clipboard {
             self.clipboard_holds_private_screenshot = true;
         }
-        self.tab_screenshot_statuses
-            .insert(tab_id, ("Capturing screenshot...".to_string(), None, seq));
+        self.tab_toasts.insert(
+            tab_id,
+            super::TabToastEntry {
+                toast: scry_core::TabToast::progress("Capturing screenshot..."),
+                expires_at: None,
+                seq,
+            },
+        );
         self.router.as_mut().notify_plugin_screenshot_status(
             &prep.plugin_id,
             tab_id,
@@ -563,11 +624,11 @@ where
                 && comp.private_epoch != self.private_screenshot_epoch.load(Ordering::Acquire))
         {
             if self
-                .tab_screenshot_statuses
+                .tab_toasts
                 .get(&comp.tab_id)
-                .is_some_and(|(_, _, s)| *s == comp.seq)
+                .is_some_and(|entry| entry.seq == comp.seq)
             {
-                self.tab_screenshot_statuses.remove(&comp.tab_id);
+                self.tab_toasts.remove(&comp.tab_id);
                 self.router.as_mut().notify_plugin_screenshot_status(
                     &comp.plugin_id,
                     comp.tab_id,
@@ -606,8 +667,8 @@ where
         if comp.seq >= latest_for_tab {
             self.latest_toast_screenshot_seq
                 .insert(comp.tab_id, comp.seq);
-            let status_msg = if let Some(err) = comp.render_err.or(comp.persist_err) {
-                format!("Screenshot failed: {err}")
+            let toast = if let Some(err) = comp.render_err.or(comp.persist_err) {
+                scry_core::TabToast::error(format!("Screenshot failed: {err}"))
             } else {
                 let fname = comp
                     .saved_path
@@ -615,26 +676,27 @@ where
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "screenshot.png".to_string());
-                match (comp.saved_path.is_some(), comp.copy_to_clipboard) {
+                let msg = match (comp.saved_path.is_some(), comp.copy_to_clipboard) {
                     (true, true) => format!("Saved & Copied ({fname})"),
                     (true, false) => format!("Saved {fname}"),
                     (false, true) => "Copied to clipboard".to_string(),
                     (false, false) => "Screenshot complete".to_string(),
-                }
+                };
+                scry_core::TabToast::success(msg)
             };
             self.router.as_mut().notify_plugin_screenshot_status(
                 &comp.plugin_id,
                 comp.tab_id,
-                Some(&status_msg),
+                Some(&toast.message),
                 false,
             );
-            self.tab_screenshot_statuses.insert(
+            self.tab_toasts.insert(
                 comp.tab_id,
-                (
-                    status_msg,
-                    Some(Instant::now() + Duration::from_secs(3)),
-                    comp.seq,
-                ),
+                super::TabToastEntry {
+                    toast,
+                    expires_at: Some(Instant::now() + Duration::from_secs(3)),
+                    seq: comp.seq,
+                },
             );
         }
 

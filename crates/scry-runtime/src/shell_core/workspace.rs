@@ -1365,7 +1365,7 @@ where
         }
         for tid in &ws_fx.discarded_tabs {
             self.search_states.remove(tid);
-            self.tab_screenshot_statuses.remove(tid);
+            self.tab_toasts.remove(tid);
             self.latest_toast_screenshot_seq.remove(tid);
             self.unified_feeds.remove(*tid);
             self.unified_feed_filters.remove(*tid);

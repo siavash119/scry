@@ -800,6 +800,14 @@ pub struct DesktopNotificationRecord {
 /// Toolkit-independent browser shell state machine owning `ShellWorkspace`, `SettingsController`,
 /// `RuntimeRouter` (or a frontend `ViewRouter`), `MediaStore`, `ScreenshotWorkerPool`, per-window
 /// chrome, logical `DockablePanel`s, per-tab `TabSearchState`, and `UnifiedFeed` virtual streams.
+/// Internal per-tab toast record owned by [`ShellCore`].
+#[derive(Debug, Clone)]
+pub(super) struct TabToastEntry {
+    pub toast: scry_core::TabToast,
+    pub expires_at: Option<Instant>,
+    pub seq: u64,
+}
+
 pub struct ShellCore<R = RuntimeRouter> {
     capabilities: HostCapabilities,
     custom_container_plugins: Option<HashSet<String>>,
@@ -831,7 +839,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     latest_toast_screenshot_seq: HashMap<TabId, u64>,
     private_screenshot_epoch: Arc<AtomicU64>,
     clipboard_holds_private_screenshot: bool,
-    tab_screenshot_statuses: HashMap<TabId, (String, Option<Instant>, u64)>,
+    tab_toasts: HashMap<TabId, TabToastEntry>,
     staged_save_screenshot_path: Option<PathBuf>,
     current_modifiers: KeyModifiers,
     key_seq_state: KeySequenceState,
@@ -942,7 +950,7 @@ where
             latest_toast_screenshot_seq: HashMap::new(),
             private_screenshot_epoch: Arc::new(AtomicU64::new(1)),
             clipboard_holds_private_screenshot: false,
-            tab_screenshot_statuses: HashMap::new(),
+            tab_toasts: HashMap::new(),
             staged_save_screenshot_path: None,
             current_modifiers: KeyModifiers::default(),
             key_seq_state: KeySequenceState::default(),
@@ -2148,7 +2156,7 @@ where
                 }
             }
             ShellAction::DismissTabScreenshotStatus(tab_id) => {
-                self.tab_screenshot_statuses.remove(&tab_id);
+                self.tab_toasts.remove(&tab_id);
                 HostEffects::none()
             }
             ShellAction::ToggleUnifiedFeedCardSelection {

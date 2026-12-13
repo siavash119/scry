@@ -394,24 +394,13 @@ impl BrowserShell {
             .height(Length::Fill);
 
         if let Some(active_id) = tab_tree.active_tab_id
-            && let Some(shot_msg) = self.core.tab_screenshot_status(active_id)
+            && let Some(toast) = self.core.tab_toast(active_id)
         {
-            let is_capturing = shot_msg.starts_with("Capturing ");
-            let is_err = !is_capturing
-                && (shot_msg.starts_with("Screenshot failed")
-                    || shot_msg.starts_with("Screenshot error")
-                    || shot_msg.starts_with("Enable Copy")
-                    || shot_msg.starts_with("Screenshot outputs are disabled")
-                    || shot_msg.starts_with("Offscreen screenshot capture disabled")
-                    || shot_msg.starts_with("Unable ")
-                    || shot_msg.starts_with("Could not ")
-                    || shot_msg.contains("failed"));
-            let (toast_icon, fg) = if is_capturing {
-                (scry_core::IconId::Spinner, p.accent)
-            } else if is_err {
-                (scry_core::IconId::TriangleExclamation, p.danger)
-            } else {
-                (scry_core::IconId::Check, p.accent_green)
+            let fg = match toast.tone {
+                scry_core::TabToastTone::Progress | scry_core::TabToastTone::Info => p.accent,
+                scry_core::TabToastTone::Success => p.accent_green,
+                scry_core::TabToastTone::Warning => p.accent_orange,
+                scry_core::TabToastTone::Error => p.danger,
             };
             let dismiss_btn = crate::icons::ghost_icon_button(
                 scry_core::IconId::Xmark,
@@ -425,10 +414,10 @@ impl BrowserShell {
             let toast_bar = container(
                 row![
                     container(crate::icons::icon_label(
-                        toast_icon,
+                        toast.icon,
                         12.0,
                         fg,
-                        shot_msg.to_string(),
+                        toast.message.clone(),
                         12.0,
                         fg,
                     ))
