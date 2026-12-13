@@ -329,6 +329,12 @@ pub fn apply_palette_to_style(style: &mut egui::Style, palette: &AppPalette) {
     }
     style.animation_time = 0.0;
     style.visuals = palette_to_visuals(palette);
+    // Match `scry-iced`'s low-contrast slim scrollbar aesthetic instead of egui's bright
+    // `fg_stroke` (`text_primary`) handle color.
+    style.spacing.scroll.foreground_color = false;
+    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.scroll.bar_inner_margin = 4.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
 }
 
 /// Applies [`scry_core::ScrollPrefs`] onto an [`egui::Style`] in place.

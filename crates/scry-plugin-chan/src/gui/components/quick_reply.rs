@@ -870,17 +870,12 @@ impl QuickReplyPanel {
             let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
             for att in &spec.attachments {
                 card_col = card_col.push(
-                    row![
-                        scry_iced::icons::icon(scry_core::IconId::FileLines, 10.5, p.text_muted),
-                        text(format!("{}{}", att.display_name, spoiler_tag))
-                            .size(11)
-                            .color(p.text_muted)
-                            .width(Length::Fill)
-                            .wrapping(Wrapping::WordOrGlyph),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center)
-                    .boxed(),
+                    text(format!("{}{}", att.display_name, spoiler_tag))
+                        .size(11)
+                        .color(p.text_muted)
+                        .width(Length::Fill)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .boxed(),
                 );
             }
             let mut media_thumb: Option<Element<'a, ChanIcedEvent>> = None;
@@ -1161,7 +1156,6 @@ impl QuickReplyPanel {
             let total_atts = spec.attachments.len();
             for att in &spec.attachments {
                 let mut chip_inner = row![
-                    scry_iced::icons::icon(scry_core::IconId::FileLines, 10.5, p.text_muted),
                     text(format!("{}. {}", att.index + 1, att.display_name))
                         .size(11)
                         .color(p.text_primary)

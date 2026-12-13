@@ -189,20 +189,10 @@ pub fn build_thread_post_media_with_zoom<'a, Message: 'a + Clone>(
 ) -> PostMediaConfiguredOutput<'a, Message> {
     let scale = ctx.font_scale.clamp(0.5, 3.0);
     let file_info = format_post_file_info(req.post).map(|info_str| {
-        let icon_el = scry_iced::icons::icon(
-            scry_core::IconId::FileLines,
-            (10.5 * scale).round(),
-            ctx.palette.text_muted,
-        );
-        iced::widget::row![
-            icon_el,
-            text(info_str)
-                .size((11.0 * scale).round())
-                .color(ctx.palette.text_muted),
-        ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center)
-        .boxed()
+        text(info_str)
+            .size((11.0 * scale).round())
+            .color(ctx.palette.text_muted)
+            .boxed()
     });
     if !req.post.has_file() {
         return (file_info, None, false, None);
@@ -441,16 +431,9 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                 // right next to short filenames while ultra-long filenames (e.g. Soundpost names
                 // in Tight mode) wrap cleanly onto a second line without clipping past the card's
                 // right edge.
-                let mut r = iced::widget::row![
-                    scry_iced::icons::icon(
-                        scry_core::IconId::FileLines,
-                        (10.5 * scale).round(),
-                        text_muted,
-                    ),
-                    label.boxed(),
-                ]
-                .spacing(4)
-                .align_y(iced::Alignment::Center);
+                let mut r = iced::widget::row![label.boxed()]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center);
                 if let Some(msg) = sound_msg {
                     let sound_el =
                         scry_iced::icons::icon(scry_core::IconId::VolumeHigh, (11.0 * scale).round(), text_muted);
@@ -478,17 +461,7 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                 }
                 r.wrap().vertical_spacing(2).boxed()
             } else {
-                iced::widget::row![
-                    scry_iced::icons::icon(
-                        scry_core::IconId::FileLines,
-                        (10.5 * scale).round(),
-                        text_muted,
-                    ),
-                    label.boxed(),
-                ]
-                .spacing(4)
-                .align_y(iced::Alignment::Center)
-                .boxed()
+                label.boxed()
             }
         })
         .collect();
