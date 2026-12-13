@@ -6,7 +6,8 @@ use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Size, Widget};
 
 pub use scry_core::{
-    CardMediaSpec, CardPadding, CollapsedCardStubSpec, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+    CardActionSpec, CardActionTone, CardBadgeSpec, CardMediaSpec, CardPadding,
+    CollapsedCardStubSpec, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
     DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec, MIN_NESTED_CARD_WIDTH_PX,
     MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_INDENT_PX,
     NESTED_CARD_RAIL_OVERHEAD_PX, NESTED_CARD_RAIL_WIDTH, NestedCardWidthTree, TextMeasurer,
@@ -1549,6 +1550,108 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             Vec::new()
         }
     }
+}
+
+/// Renders a horizontal row of declarative [`CardBadgeSpec`] pills for a [`UniversalCard`].
+pub fn universal_card_badge_row<'a, M: 'a>(
+    badges: &[CardBadgeSpec],
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    let p = *palette;
+    let items: Vec<Element<'a, M>> = badges
+        .iter()
+        .map(|b| {
+            let (bg, fg) = match b.tone {
+                CardActionTone::Neutral => (p.bg_input, p.text_secondary),
+                CardActionTone::Accent => (p.accent, crate::theme::contrast_text_on_color(&p, p.accent)),
+                CardActionTone::Success => (
+                    p.accent_green,
+                    crate::theme::contrast_text_on_color(&p, p.accent_green),
+                ),
+                CardActionTone::Warning => (
+                    p.accent_orange,
+                    crate::theme::contrast_text_on_color(&p, p.accent_orange),
+                ),
+                CardActionTone::Danger => (p.danger, crate::theme::contrast_text_on_color(&p, p.danger)),
+            };
+            let content: Element<'a, M> = if let Some(icon_id) = b.icon {
+                crate::icons::icon_label(icon_id, 10.5, fg, b.label.clone(), 11.0, fg)
+            } else {
+                text(b.label.clone()).size(11).color(fg).boxed()
+            };
+            let is_neutral = b.tone == CardActionTone::Neutral;
+            container(content)
+                .padding([2, 6])
+                .style(move |_theme| container::Style {
+                    background: Some(bg.into()),
+                    border: iced::Border {
+                        color: p.border_subtle,
+                        width: if is_neutral { 1.0 } else { 0.0 },
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed()
+        })
+        .collect();
+    row(items).spacing(6).align_y(Alignment::Center).boxed()
+}
+
+/// Renders a horizontal footer bar of declarative [`CardActionSpec`] buttons for a [`UniversalCard`].
+pub fn universal_card_action_footer<'a, M: Clone + 'a>(
+    actions: Vec<CardActionSpec<M>>,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    let p = *palette;
+    let items: Vec<Element<'a, M>> = actions
+        .into_iter()
+        .map(|act| {
+            let fg = if act.active {
+                match act.tone {
+                    CardActionTone::Neutral | CardActionTone::Accent => p.accent,
+                    CardActionTone::Success => p.accent_green,
+                    CardActionTone::Warning => p.accent_orange,
+                    CardActionTone::Danger => p.danger,
+                }
+            } else {
+                p.text_muted
+            };
+            let content: Element<'a, M> = if let Some(icon_id) = act.icon {
+                if act.label.is_empty() {
+                    crate::icons::icon(icon_id, 12.0, fg)
+                } else {
+                    crate::icons::icon_label(icon_id, 11.5, fg, act.label, 12.0, fg)
+                }
+            } else {
+                text(act.label).size(12).color(fg).boxed()
+            };
+            let mut btn = button(content)
+                .padding([3, 7])
+                .style(move |_theme, status| {
+                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(if hovered { p.bg_card_hover } else { p.bg_input }.into()),
+                        text_color: fg,
+                        border: iced::Border {
+                            color: if act.active { fg } else { p.border_subtle },
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                });
+            if let Some(msg) = act.on_press {
+                btn = btn.on_press(msg);
+            }
+            let el: Element<'a, M> = btn.boxed();
+            if let Some(tip) = act.tooltip {
+                crate::icons::with_tooltip(el, tip, &p)
+            } else {
+                el
+            }
+        })
+        .collect();
+    row(items).spacing(6).align_y(Alignment::Center).boxed()
 }
 
 #[cfg(test)]

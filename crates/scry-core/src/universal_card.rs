@@ -143,6 +143,86 @@ impl From<[f32; 4]> for CardPadding {
     }
 }
 
+/// Semantic color tone for declarative [`CardBadgeSpec`] and [`CardActionSpec`] controls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CardActionTone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// Declarative read-only badge rendered inside a `UniversalCard` header or metadata strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardBadgeSpec {
+    pub icon: Option<crate::IconId>,
+    pub label: String,
+    pub tone: CardActionTone,
+}
+
+impl CardBadgeSpec {
+    pub fn new(label: impl Into<String>, tone: CardActionTone) -> Self {
+        Self {
+            icon: None,
+            label: label.into(),
+            tone,
+        }
+    }
+
+    pub fn with_icon(
+        icon: crate::IconId,
+        label: impl Into<String>,
+        tone: CardActionTone,
+    ) -> Self {
+        Self {
+            icon: Some(icon),
+            label: label.into(),
+            tone,
+        }
+    }
+}
+
+/// Declarative action pill/button rendered in a `UniversalCard` footer strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardActionSpec<M> {
+    pub icon: Option<crate::IconId>,
+    pub label: String,
+    pub tone: CardActionTone,
+    pub active: bool,
+    pub tooltip: Option<String>,
+    pub on_press: Option<M>,
+}
+
+impl<M> CardActionSpec<M> {
+    pub fn button(icon: Option<crate::IconId>, label: impl Into<String>, on_press: M) -> Self {
+        Self {
+            icon,
+            label: label.into(),
+            tone: CardActionTone::Neutral,
+            active: false,
+            tooltip: None,
+            on_press: Some(on_press),
+        }
+    }
+
+    pub fn tone(mut self, tone: CardActionTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+}
+
 /// Outer horizontal sizing result returned by [`compute_universal_card_geometry`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CardOuterWidth {
@@ -1945,5 +2025,24 @@ mod tests {
         assert_eq!(expand.outer_width, 1000.0);
         assert_eq!(expand.children[0].outer_width, 952.0);
         assert_eq!(expand.children[0].children[0].outer_width, 904.0);
+    }
+
+    #[test]
+    fn test_card_badge_and_action_spec_builders() {
+        let badge = CardBadgeSpec::with_icon(crate::IconId::Thumbtack, "Pinned", CardActionTone::Accent);
+        assert_eq!(badge.icon, Some(crate::IconId::Thumbtack));
+        assert_eq!(badge.label, "Pinned");
+        assert_eq!(badge.tone, CardActionTone::Accent);
+
+        let action = CardActionSpec::button(Some(crate::IconId::Heart), "42", 7u32)
+            .tone(CardActionTone::Danger)
+            .active(true)
+            .tooltip("Like");
+        assert_eq!(action.icon, Some(crate::IconId::Heart));
+        assert_eq!(action.label, "42");
+        assert!(action.active);
+        assert_eq!(action.tone, CardActionTone::Danger);
+        assert_eq!(action.tooltip.as_deref(), Some("Like"));
+        assert_eq!(action.on_press, Some(7u32));
     }
 }

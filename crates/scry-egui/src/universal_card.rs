@@ -7,7 +7,8 @@ use egui::{
 };
 
 pub use scry_core::{
-    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsedCardStubSpec,
+    CardActionSpec, CardActionTone, CardBadgeSpec, CardMediaSpec, CardOuterWidth, CardPadding,
+    CardWidthMode, CollapsedCardStubSpec,
     DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
     DEFAULT_COLLAPSIBLE_EXPAND_LABEL, DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec,
     MIN_NESTED_CARD_WIDTH_PX, MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT,
@@ -1590,6 +1591,120 @@ pub fn show_nested_card_rail_with_indent<R>(
     }
 }
 
+/// Renders a horizontal row of declarative [`CardBadgeSpec`] pills inside an egui [`UniversalCard`].
+pub fn ui_universal_card_badge_row(ui: &mut Ui, badges: &[CardBadgeSpec], palette: &AppPalette) {
+    if badges.is_empty() {
+        return;
+    }
+    let p = *palette;
+    ui.horizontal_wrapped(|row_ui| {
+        row_ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        for b in badges {
+            let (bg, fg) = match b.tone {
+                CardActionTone::Neutral => (p.bg_input, p.text_secondary),
+                CardActionTone::Accent => (p.accent, crate::theme::contrast_text_on_color(&p, p.accent)),
+                CardActionTone::Success => (
+                    p.accent_green,
+                    crate::theme::contrast_text_on_color(&p, p.accent_green),
+                ),
+                CardActionTone::Warning => (
+                    p.accent_orange,
+                    crate::theme::contrast_text_on_color(&p, p.accent_orange),
+                ),
+                CardActionTone::Danger => (p.danger, crate::theme::contrast_text_on_color(&p, p.danger)),
+            };
+            let stroke = if b.tone == CardActionTone::Neutral {
+                Stroke::new(1.0, p.border_subtle)
+            } else {
+                Stroke::NONE
+            };
+            Frame::NONE
+                .fill(bg)
+                .stroke(stroke)
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(6, 2))
+                .show(row_ui, |b_ui| {
+                    b_ui.horizontal(|inner| {
+                        inner.spacing_mut().item_spacing.x = 4.0;
+                        if let Some(icon_id) = b.icon {
+                            crate::icons::egui_icon(inner, icon_id, 10.5, fg);
+                        }
+                        inner.label(RichText::new(&b.label).size(11.0).color(fg));
+                    });
+                });
+        }
+    });
+}
+
+/// Renders a horizontal footer bar of declarative [`CardActionSpec`] buttons inside an egui
+/// [`UniversalCard`], returning any clicked action message and marking pointer consumption so
+/// outer cards never double-fire.
+pub fn ui_universal_card_action_footer<M: Clone>(
+    ui: &mut Ui,
+    actions: &[CardActionSpec<M>],
+    palette: &AppPalette,
+) -> Option<M> {
+    if actions.is_empty() {
+        return None;
+    }
+    let p = *palette;
+    let mut fired = None;
+    ui.horizontal_wrapped(|row_ui| {
+        row_ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        for act in actions {
+            let fg = if act.active {
+                match act.tone {
+                    CardActionTone::Neutral | CardActionTone::Accent => p.accent,
+                    CardActionTone::Success => p.accent_green,
+                    CardActionTone::Warning => p.accent_orange,
+                    CardActionTone::Danger => p.danger,
+                }
+            } else {
+                p.text_muted
+            };
+            let style = crate::icons::IconButtonStyle {
+                fill: p.bg_input,
+                hover_fill: p.bg_card_hover,
+                stroke: Stroke::new(1.0, if act.active { fg } else { p.border_subtle }),
+                hover_stroke: Stroke::new(1.0, p.accent),
+                fg,
+                hover_fg: p.text_primary,
+                pad: egui::vec2(7.0, 3.0),
+                corner_radius: 4,
+            };
+            let mut resp = if let Some(icon_id) = act.icon {
+                crate::icons::egui_toolbar_icon_label_button_sized(
+                    row_ui,
+                    icon_id,
+                    &act.label,
+                    0.0,
+                    12.0,
+                    act.on_press.is_some(),
+                    &style,
+                )
+            } else {
+                row_ui.add_enabled(
+                    act.on_press.is_some(),
+                    egui::Button::new(RichText::new(&act.label).size(12.0).color(fg))
+                        .fill(p.bg_input)
+                        .stroke(Stroke::new(1.0, if act.active { fg } else { p.border_subtle }))
+                        .corner_radius(CornerRadius::same(4)),
+                )
+            };
+            if let Some(ref tip) = act.tooltip {
+                resp = resp.on_hover_text(tip);
+            }
+            if resp.clicked()
+                && let Some(ref msg) = act.on_press
+            {
+                mark_card_pointer_consumed(row_ui.ctx());
+                fired = Some(msg.clone());
+            }
+        }
+    });
+    fired
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1716,5 +1831,34 @@ mod tests {
             (second_rect.min.x - first_rect.min.x).abs() <= 1.0,
             "flattened child card must align vertically with parent, not sit side-by-side (first={first_rect:?}, second={second_rect:?})"
         );
+    }
+
+    #[test]
+    fn test_egui_universal_card_badge_row_and_action_footer_render_cleanly() {
+        let palette = crate::DARK_PALETTE;
+        let ctx = egui::Context::default();
+        let badges = vec![
+            CardBadgeSpec::with_icon(scry_core::IconId::Thumbtack, "Pinned", CardActionTone::Accent),
+            CardBadgeSpec::new("NSFW", CardActionTone::Danger),
+        ];
+        let actions = vec![
+            CardActionSpec::button(Some(scry_core::IconId::Heart), "12", 1u8)
+                .tone(CardActionTone::Danger)
+                .active(true)
+                .tooltip("Like"),
+            CardActionSpec::button(None, "Open", 2u8),
+        ];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui_universal_card_badge_row(ui, &badges, &palette);
+                let fired = ui_universal_card_action_footer(ui, &actions, &palette);
+                assert_eq!(fired, None);
+            },
+        );
+        out.textures_delta.clear();
     }
 }
