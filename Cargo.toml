@@ -150,6 +150,10 @@ required-features = ["chan", "x"]
 name = "stream_selection_and_screenshots"
 required-features = ["iced", "egui", "chan", "notes", "x", "reddit", "rss"]
 
+[[example]]
+name = "generate_showcase"
+required-features = ["iced", "chan", "x", "reddit", "rss"]
+
 [profile.test]
 debug = 0
 
