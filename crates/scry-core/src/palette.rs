@@ -87,7 +87,7 @@ impl CustomColors {
             &[
                 ("accent", "Primary Accent"),
                 ("accent_hover", "Accent Hover"),
-                ("accent_green", "Green / Unread"),
+                ("accent_green", "Green / Quote"),
                 ("accent_orange", "Orange / Alert"),
                 ("danger", "Danger"),
                 ("danger_hover", "Danger Hover"),

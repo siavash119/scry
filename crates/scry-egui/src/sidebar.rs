@@ -589,27 +589,16 @@ pub fn ui_sidebar_for_window(
                         // Paint right-aligned rolled-up TabBadge pills to the left of the `'✕'` close button
                         let mut badges_left_x = close_rect.min.x - 3.0;
                         if let Some(ref badge) = item.badge {
-                            let (badge_bg, badge_fg) = match badge.kind {
-                                SidebarBadgeKind::Alert => {
-                                    (p.danger, contrast_text_on_color(&p, p.danger))
-                                }
-                                SidebarBadgeKind::Highlight => (
-                                    p.accent_orange,
-                                    contrast_text_on_color(&p, p.accent_orange),
-                                ),
-                                SidebarBadgeKind::Unread => (
-                                    p.accent_green,
-                                    contrast_text_on_color(&p, p.accent_green),
-                                ),
-                            };
+                            let (badge_bg, badge_fg, badge_stroke) =
+                                sidebar_badge_style(&p, badge.kind);
                             badges_left_x = paint_badge_pill_right(
                                 &painter,
-                                badges_left_x,
-                                row_rect.center().y,
+                                egui::pos2(badges_left_x, row_rect.center().y),
                                 &badge.label,
                                 tab_small_pt,
                                 badge_bg,
                                 badge_fg,
+                                badge_stroke,
                             ) - 4.0;
                         }
 
@@ -1030,14 +1019,29 @@ fn render_header_action_button(
     resp
 }
 
+pub(crate) fn sidebar_badge_style(
+    p: &AppPalette,
+    kind: SidebarBadgeKind,
+) -> (egui::Color32, egui::Color32, Stroke) {
+    match kind {
+        SidebarBadgeKind::Alert => (p.danger, contrast_text_on_color(p, p.danger), Stroke::NONE),
+        SidebarBadgeKind::Highlight => (
+            p.accent_orange,
+            contrast_text_on_color(p, p.accent_orange),
+            Stroke::NONE,
+        ),
+        SidebarBadgeKind::Unread => (p.bg_input, p.text_secondary, Stroke::new(1.0, p.border_subtle)),
+    }
+}
+
 fn paint_badge_pill_right(
     painter: &egui::Painter,
-    right_x: f32,
-    center_y: f32,
+    right_center: egui::Pos2,
     text: &str,
     font_size: f32,
     bg: egui::Color32,
     fg: egui::Color32,
+    stroke: egui::Stroke,
 ) -> f32 {
     let galley = painter.layout_no_wrap(
         text.to_string(),
@@ -1048,14 +1052,20 @@ fn paint_badge_pill_right(
     let pad_y = 2.0;
     let pill_w = galley.size().x + pad_x * 2.0;
     let pill_h = galley.size().y + pad_y * 2.0;
-    let left_x = right_x - pill_w;
+    let left_x = right_center.x - pill_w;
     let pill_rect = egui::Rect::from_min_size(
-        egui::pos2(left_x, center_y - pill_h * 0.5),
+        egui::pos2(left_x, right_center.y - pill_h * 0.5),
         egui::vec2(pill_w, pill_h),
     );
-    painter.rect_filled(pill_rect, CornerRadius::same(10), bg);
+    painter.rect(
+        pill_rect,
+        CornerRadius::same(10),
+        bg,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
     painter.galley(
-        egui::pos2(left_x + pad_x, center_y - galley.size().y * 0.5),
+        egui::pos2(left_x + pad_x, right_center.y - galley.size().y * 0.5),
         galley,
         fg,
     );
