@@ -32,7 +32,8 @@ use egui::{
 
 use crate::core::card_spec::{
     build_nested_node_card_spec, build_stream_item_card_spec_with_index, card_padding_for_depth,
-    format_compact_count, format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
+    attachment_tile_kind, format_compact_count, format_poll_option_line, format_x_post_timestamp,
+    is_renderable_inline_orig_key,
     unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
@@ -1362,14 +1363,18 @@ fn render_egui_post_card(
                         || (media_count >= 2 && usize::from(active_tile) == t_idx));
                 let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
                 let tk = tab.media_thumbs.get(&att.media_id).cloned();
-                let fk = tab.media_origs.get(&att.media_id).cloned();
+                let fk = tab
+                    .media_origs
+                    .get(&att.media_id)
+                    .filter(|k| is_renderable_inline_orig_key(k))
+                    .cloned();
                 grid = grid.push_tile(
                     CardMediaGridTile::new()
                         .thumbnail_maybe(tk)
                         .full_media_maybe(fk)
                         .thumbnail_dims(dims)
                         .natural_dims(dims)
-                        .kind(to_core_tile_kind(att.kind))
+                        .kind(attachment_tile_kind(att))
                         .expansion_mode(exp)
                         .sensitive_blurred(blurred)
                         .sub_focused(is_sub),
@@ -1912,14 +1917,18 @@ fn render_egui_nested_nodes_with_widths(
                                 let dims =
                                     att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
                                 let tk = tab.media_thumbs.get(&att.media_id).cloned();
-                                let fk = tab.media_origs.get(&att.media_id).cloned();
+                                let fk = tab
+                                    .media_origs
+                                    .get(&att.media_id)
+                                    .filter(|k| is_renderable_inline_orig_key(k))
+                                    .cloned();
                                 grid = grid.push_tile(
                                     CardMediaGridTile::new()
                                         .thumbnail_maybe(tk)
                                         .full_media_maybe(fk)
                                         .thumbnail_dims(dims)
                                         .natural_dims(dims)
-                                        .kind(to_core_tile_kind(att.kind))
+                                        .kind(attachment_tile_kind(att))
                                         .expansion_mode(exp)
                                         .sensitive_blurred(blurred)
                                         .sub_focused(is_tile_focused),

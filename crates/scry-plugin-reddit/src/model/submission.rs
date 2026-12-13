@@ -141,9 +141,19 @@ fn extract_gallery_items(d: &Value) -> Vec<RedditGalleryItem> {
             continue;
         };
         let s_obj = meta.get("s");
+        let is_animated = meta
+            .get("e")
+            .and_then(Value::as_str)
+            .is_some_and(|e| e.eq_ignore_ascii_case("AnimatedImage"));
         let full_url = clean_opt_url(
             s_obj
-                .and_then(|s| s.get("u").or_else(|| s.get("gif")))
+                .and_then(|s| {
+                    if is_animated {
+                        s.get("gif").or_else(|| s.get("u"))
+                    } else {
+                        s.get("u").or_else(|| s.get("gif"))
+                    }
+                })
                 .and_then(Value::as_str),
         );
         let Some(url) = full_url else {
@@ -467,5 +477,45 @@ pub fn parse_submission_listing(root: &Value) -> RedditListingPage {
         submissions,
         after,
         before,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn gallery_animated_image_prefers_gif_over_static_u() {
+        let data = json!({
+            "id": "abc123",
+            "subreddit": "test",
+            "title": "Gallery GIF",
+            "author": "tester",
+            "permalink": "/r/test/comments/abc123/gallery_gif/",
+            "is_gallery": true,
+            "gallery_data": {
+                "items": [{ "media_id": "m1" }]
+            },
+            "media_metadata": {
+                "m1": {
+                    "e": "AnimatedImage",
+                    "s": {
+                        "u": "https://preview.redd.it/static.jpg",
+                        "gif": "https://i.redd.it/animated.gif",
+                        "x": 320,
+                        "y": 240
+                    }
+                }
+            }
+        });
+        let sub = RedditSubmission::from_json_data(&data).expect("parse submission");
+        match sub.media {
+            RedditMediaKind::Gallery { items } => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].url, "https://i.redd.it/animated.gif");
+            }
+            other => panic!("expected Gallery, got {other:?}"),
+        }
     }
 }

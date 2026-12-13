@@ -269,56 +269,124 @@ impl XCore {
         is_private: bool,
         priority: RequestPriority,
     ) -> PluginTask<XMessage> {
-        if att.full_urls.is_empty() {
-            return PluginTask::none();
-        }
         let client = self.client.clone();
         let media_id = att.media_id.clone();
-        let urls = att.full_urls.clone();
         let store_opt = (!is_private && persist_to_disk)
             .then(|| self.store.clone())
             .flatten();
 
-        PluginTask::future(async move {
-            let Some((bytes, ext)) = fetch_verified_image_bytes(&client, &urls, priority).await
-            else {
-                return XMessage::Noop;
-            };
-            if is_private || store_opt.is_none() {
-                XMessage::MediaFetched {
-                    tab_id,
-                    media_id,
-                    is_orig: true,
-                    is_private: true,
-                    disk_path: None,
-                    bytes: Some(bytes),
-                }
-            } else if let Some(store) = store_opt {
-                let suffix = format!("orig.{ext}");
-                match persist_orig_async(
-                    store,
-                    owner_status_id,
-                    media_id.clone(),
-                    suffix,
-                    bytes,
-                    pinned,
-                )
-                .await
-                {
-                    Some(path) => XMessage::MediaFetched {
+        if !att.full_urls.is_empty() {
+            let urls = att.full_urls.clone();
+            return PluginTask::future(async move {
+                let Some((bytes, ext)) = fetch_verified_image_bytes(&client, &urls, priority).await
+                else {
+                    return XMessage::Noop;
+                };
+                if is_private || store_opt.is_none() {
+                    XMessage::MediaFetched {
                         tab_id,
                         media_id,
                         is_orig: true,
-                        is_private: false,
-                        disk_path: Some(path),
-                        bytes: None,
-                    },
-                    None => XMessage::Noop,
+                        is_private: true,
+                        disk_path: None,
+                        bytes: Some(bytes),
+                    }
+                } else if let Some(store) = store_opt {
+                    let suffix = format!("orig.{ext}");
+                    match persist_orig_async(
+                        store,
+                        owner_status_id,
+                        media_id.clone(),
+                        suffix,
+                        bytes,
+                        pinned,
+                    )
+                    .await
+                    {
+                        Some(path) => XMessage::MediaFetched {
+                            tab_id,
+                            media_id,
+                            is_orig: true,
+                            is_private: false,
+                            disk_path: Some(path),
+                            bytes: None,
+                        },
+                        None => XMessage::Noop,
+                    }
+                } else {
+                    XMessage::Noop
                 }
-            } else {
-                XMessage::Noop
-            }
-        })
+            });
+        }
+
+        if att.kind == XMediaKind::Gif
+            && let Some(mp4_url) = att.video_mp4_url.clone()
+        {
+            return PluginTask::future(async move {
+                let Some((mp4_bytes, _)) =
+                    fetch_verified_mp4_bytes(&client, &mp4_url, priority).await
+                else {
+                    return XMessage::Noop;
+                };
+                let allow_temp = !is_private;
+                let gif_res = tokio::task::spawn_blocking(move || {
+                    scry_runtime::media::transcode_mp4_to_gif_bytes(&mp4_bytes, allow_temp)
+                })
+                .await;
+                let bytes = match gif_res {
+                    Ok(Ok(gif_bytes)) => gif_bytes,
+                    Ok(Err(err)) => {
+                        tracing::warn!(
+                            media_id = %media_id,
+                            "X inline GIF transcode failed: {err}"
+                        );
+                        return XMessage::Noop;
+                    }
+                    Err(join_err) => {
+                        tracing::warn!(
+                            media_id = %media_id,
+                            "X inline GIF transcode task panicked/cancelled: {join_err}"
+                        );
+                        return XMessage::Noop;
+                    }
+                };
+                if is_private || store_opt.is_none() {
+                    XMessage::MediaFetched {
+                        tab_id,
+                        media_id,
+                        is_orig: true,
+                        is_private: true,
+                        disk_path: None,
+                        bytes: Some(bytes),
+                    }
+                } else if let Some(store) = store_opt {
+                    match persist_orig_async(
+                        store,
+                        owner_status_id,
+                        media_id.clone(),
+                        "orig.gif".to_string(),
+                        bytes,
+                        pinned,
+                    )
+                    .await
+                    {
+                        Some(path) => XMessage::MediaFetched {
+                            tab_id,
+                            media_id,
+                            is_orig: true,
+                            is_private: false,
+                            disk_path: Some(path),
+                            bytes: None,
+                        },
+                        None => XMessage::Noop,
+                    }
+                } else {
+                    XMessage::Noop
+                }
+            });
+        }
+
+        PluginTask::none()
     }
 
     pub(crate) fn spawn_pin_archive_media_downloads(
@@ -472,11 +540,29 @@ impl XCore {
                         let store = store_ref.clone();
                         let mid = att.media_id.clone();
                         let vurl = mp4_url.clone();
+                        let transcode_gif = att.kind == XMediaKind::Gif
+                            && scry_runtime::media::is_ffmpeg_available();
                         tasks.push(PluginTask::future(async move {
                             let Some((bytes, suffix)) =
                                 fetch_verified_mp4_bytes(&client, &vurl, priority).await
                             else {
                                 return XMessage::FullMediaItemFailed { tab_id };
+                            };
+                            let (bytes, suffix) = if transcode_gif {
+                                let mp4_for_transcode = bytes.clone();
+                                match tokio::task::spawn_blocking(move || {
+                                    scry_runtime::media::transcode_mp4_to_gif_bytes(
+                                        &mp4_for_transcode,
+                                        true,
+                                    )
+                                })
+                                .await
+                                {
+                                    Ok(Ok(gif_bytes)) => (gif_bytes, "orig.gif".to_string()),
+                                    _ => (bytes, suffix),
+                                }
+                            } else {
+                                (bytes, suffix)
                             };
                             match persist_orig_async(
                                 store,

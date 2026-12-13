@@ -143,6 +143,20 @@ const RSS_CLI_SUBCOMMANDS: &[PluginCliSubcommand] = &[
     },
 ];
 
+/// Classifies an RSS entry media URL as [`CardMediaTileKind::Gif`] or [`CardMediaTileKind::Image`].
+pub fn rss_media_tile_kind(url: &str) -> CardMediaTileKind {
+    let lower = url.to_ascii_lowercase();
+    let path_only = lower
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(lower.as_str());
+    if path_only.ends_with(".gif") || lower.contains("format=gif") {
+        CardMediaTileKind::Gif
+    } else {
+        CardMediaTileKind::Image
+    }
+}
+
 /// Per-tab state owned by [`RssCore`] for an open [`RssRoute`].
 #[derive(Debug, Clone)]
 pub struct RssTabSession {
@@ -348,6 +362,14 @@ pub enum RssMessage {
         viewport_width: f32,
         viewport_height: f32,
         content_height: f32,
+    },
+    ToggleMediaExpand {
+        tab_id: TabId,
+        entry_key: u64,
+    },
+    ToggleMediaZoom {
+        tab_id: TabId,
+        entry_key: u64,
     },
     OpenExternalUrl {
         tab_id: TabId,
@@ -622,7 +644,7 @@ impl RssCore {
                         vec![FeedMediaAttachment {
                             thumbnail: key.clone(),
                             full_media: key,
-                            kind: CardMediaTileKind::Image,
+                            kind: rss_media_tile_kind(url),
                             external_url: Some(url.clone()),
                             ..FeedMediaAttachment::default()
                         }]
@@ -1226,6 +1248,70 @@ impl PluginCore for RssCore {
                 }
                 if content_height > 0.0 {
                     sess.stream.content_height = content_height;
+                }
+            }
+            RssMessage::ToggleMediaExpand { tab_id, entry_key } => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(entry) = sess.entries.iter().find(|e| e.key == entry_key).cloned()
+                    && let Some(ref media_url) = entry.media_url
+                {
+                    let is_expanded = sess.stream.toggle_media_expanded(entry_key, None);
+                    if !is_expanded {
+                        sess.stream.set_media_expansion_mode(
+                            entry_key,
+                            None,
+                            scry_core::MediaExpansionMode::Thumbnail,
+                        );
+                    }
+                    if let Some(mk) = sess.media_key_for_url(media_url) {
+                        if is_expanded {
+                            state.media.pin_tab_expanded(tab_id, &mk);
+                        } else {
+                            state.media.notify_media_collapsed(Some(tab_id), &mk);
+                        }
+                    }
+                    out = out.with_scroll_intent(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::AlignItem {
+                            item_key: entry_key,
+                            sub_path: None,
+                            slot: ScrollSlot::for_media_attachment(0),
+                            mode: ScrollAlignMode::ExpandedMedia {
+                                is_expanded,
+                                is_selected: true,
+                            },
+                        },
+                    });
+                }
+            }
+            RssMessage::ToggleMediaZoom { tab_id, entry_key } => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(entry) = sess.entries.iter().find(|e| e.key == entry_key).cloned()
+                    && let Some(ref media_url) = entry.media_url
+                    && rss_media_tile_kind(media_url) == CardMediaTileKind::Image
+                {
+                    let mode = sess.stream.toggle_media_zoom(entry_key, None);
+                    if let Some(mk) = sess.media_key_for_url(media_url) {
+                        if mode.is_expanded() {
+                            state.media.pin_tab_expanded(tab_id, &mk);
+                        } else {
+                            state.media.notify_media_collapsed(Some(tab_id), &mk);
+                        }
+                    }
+                    out = out.with_scroll_intent(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::AlignItem {
+                            item_key: entry_key,
+                            sub_path: None,
+                            slot: ScrollSlot::for_media_attachment(0),
+                            mode: ScrollAlignMode::ExpandedMedia {
+                                is_expanded: mode.is_full_resolution(),
+                                is_selected: true,
+                            },
+                        },
+                    });
                 }
             }
             RssMessage::OpenExternalUrl { tab_id, url } => {

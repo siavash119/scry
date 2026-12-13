@@ -137,7 +137,7 @@ fn render_egui_reddit_media_grid(
         .tab_id(Some(tab_id))
         .layout_bounds(avail_w.max(200.0), 520.0)
         .after_body(true);
-    let mut tile_meta: Vec<(String, bool)> = Vec::new();
+    let mut tile_meta: Vec<(String, bool, bool)> = Vec::new();
     for tile in grid.tiles.iter().take(4) {
         let tk = sess.media_key_for_url(&tile.thumb_key);
         let fk = tile
@@ -157,7 +157,7 @@ fn render_egui_reddit_media_grid(
             .full_key
             .clone()
             .unwrap_or_else(|| tile.thumb_key.clone());
-        tile_meta.push((full_url, tile.is_video));
+        tile_meta.push((full_url, tile.is_video, tile.is_external_link));
         let mut t = CardMediaGridTile::new()
             .thumbnail_maybe(tk)
             .full_media_maybe(fk)
@@ -180,7 +180,7 @@ fn render_egui_reddit_media_grid(
                 submission_id: grid.submission_id.clone(),
             });
         } else if tile_resp.toggle_zoom_clicked
-            && let Some((full_url, _)) = tile_meta.get(idx)
+            && let Some((full_url, false, false)) = tile_meta.get(idx)
         {
             emit(RedditMessage::ToggleMediaZoom {
                 tab_id,
@@ -188,14 +188,21 @@ fn render_egui_reddit_media_grid(
                 full_url: full_url.clone(),
             });
         } else if tile_resp.clicked
-            && let Some((full_url, is_video)) = tile_meta.get(idx)
+            && let Some((full_url, is_video, is_external_link)) = tile_meta.get(idx)
         {
-            emit(RedditMessage::ActivateMediaTile {
-                tab_id,
-                item_key,
-                full_url: full_url.clone(),
-                is_video: *is_video,
-            });
+            if *is_external_link {
+                emit(RedditMessage::OpenLink {
+                    tab_id,
+                    target: crate::RedditLinkTarget::ExternalUrl(full_url.clone()),
+                });
+            } else {
+                emit(RedditMessage::ActivateMediaTile {
+                    tab_id,
+                    item_key,
+                    full_url: full_url.clone(),
+                    is_video: *is_video,
+                });
+            }
         }
     }
 }

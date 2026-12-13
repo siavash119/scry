@@ -429,6 +429,166 @@ impl GifAnimation {
     }
 }
 
+/// Maximum MP4 byte size (`25 MiB`) eligible for inline animated-GIF transcoding via `ffmpeg`.
+pub const MAX_MP4_GIF_TRANSCODE_BYTES: usize = 25 * 1024 * 1024;
+
+const FFMPEG_GIF_FILTER_GRAPH: &str = "fps=15,scale='min(640,iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3";
+
+/// Returns whether `ffmpeg` is available on `PATH` for inline MP4-to-GIF transcoding (cached once).
+pub fn is_ffmpeg_available() -> bool {
+    static AVAILABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    *AVAILABLE
+}
+
+struct TranscodeTempFileGuard(std::path::PathBuf);
+
+impl Drop for TranscodeTempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn run_ffmpeg_mp4_pipe_to_gif(mp4_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "mp4",
+            "-i",
+            "pipe:0",
+            "-vf",
+            FFMPEG_GIF_FILTER_GRAPH,
+            "-loop",
+            "0",
+            "-f",
+            "gif",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to open ffmpeg stdin".to_string())?;
+    let input_owned = mp4_bytes.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input_owned);
+        let _ = stdin.flush();
+    });
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for ffmpeg: {e}"))?;
+    let _ = writer.join();
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "ffmpeg pipe transcode failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    if !output.stdout.starts_with(b"GIF8") {
+        return Err("ffmpeg did not emit valid GIF8 header".to_string());
+    }
+    Ok(output.stdout)
+}
+
+fn run_ffmpeg_mp4_file_to_gif(mp4_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::AtomicU64;
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = std::env::temp_dir().join(format!(
+        "scry-gif-transcode-{}-{seq}.mp4",
+        std::process::id()
+    ));
+    let guard = TranscodeTempFileGuard(tmp_path.clone());
+    crate::verified_io::write_atomic_0600(&tmp_path, mp4_bytes)
+        .map_err(|e| format!("Failed to stage temp MP4 for ffmpeg: {e}"))?;
+
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&guard.0)
+        .args([
+            "-vf",
+            FFMPEG_GIF_FILTER_GRAPH,
+            "-loop",
+            "0",
+            "-f",
+            "gif",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to run ffmpeg on temp MP4: {e}"))?;
+
+    drop(guard);
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "ffmpeg file transcode failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    if !output.stdout.starts_with(b"GIF8") {
+        return Err("ffmpeg did not emit valid GIF8 header".to_string());
+    }
+    Ok(output.stdout)
+}
+
+/// Transcodes a short silent looping MP4 (such as X's `animated_gif` `tweet_video/*.mp4`) into
+/// animated GIF bytes for inline playback in [`MediaStore`]'s streaming GIF ring.
+///
+/// Attempts zero-disk-trace `pipe:0` first (honoring Private Tab isolation); only falls back to a
+/// `0600` auto-removed temp file for non-faststart MP4s when `allow_temp_file_fallback` is `true`.
+pub fn transcode_mp4_to_gif_bytes(
+    mp4_bytes: &[u8],
+    allow_temp_file_fallback: bool,
+) -> Result<Vec<u8>, String> {
+    if mp4_bytes.is_empty() {
+        return Err("MP4 payload is empty".to_string());
+    }
+    if mp4_bytes.len() > MAX_MP4_GIF_TRANSCODE_BYTES {
+        return Err(format!(
+            "MP4 payload ({} bytes) exceeds {} byte inline GIF limit",
+            mp4_bytes.len(),
+            MAX_MP4_GIF_TRANSCODE_BYTES
+        ));
+    }
+    if !is_ffmpeg_available() {
+        return Err("ffmpeg is not available on PATH".to_string());
+    }
+    match run_ffmpeg_mp4_pipe_to_gif(mp4_bytes) {
+        Ok(gif) => Ok(gif),
+        Err(pipe_err) if allow_temp_file_fallback => run_ffmpeg_mp4_file_to_gif(mp4_bytes)
+            .map_err(|file_err| format!("{pipe_err}; fallback: {file_err}")),
+        Err(pipe_err) => Err(pipe_err),
+    }
+}
+
 /// Monotonic generation token pairing `global` (incremented on `clear_private` and `clear_all`)
 /// with per-key `key` (incremented on `invalidate_key` and `store_private_bytes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -4211,5 +4371,38 @@ mod tests {
         let decoded = try_load_capped_rgba_from_path(&fake_jpeg_path)
             .expect("decoder must sniff magic bytes instead of failing on .jpeg extension");
         assert_eq!((decoded.width, decoded.height), (6, 4));
+    }
+
+    #[test]
+    fn test_transcode_mp4_to_gif_validation_and_roundtrip() {
+        assert!(transcode_mp4_to_gif_bytes(&[], false).is_err());
+        if !is_ffmpeg_available() {
+            return;
+        }
+        // Generate a tiny 2-frame faststart MP4 in memory via ffmpeg and verify transcoding to GIF.
+        let out = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=16x16:d=0.2:r=10",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "frag_keyframe+empty_moov",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ])
+            .output()
+            .expect("generate synthetic mp4");
+        assert!(out.status.success(), "ffmpeg synthetic mp4 generation failed");
+        let gif_bytes = transcode_mp4_to_gif_bytes(&out.stdout, false)
+            .expect("zero-disk pipe MP4-to-GIF transcode must succeed");
+        assert!(gif_bytes.starts_with(b"GIF8"));
+        let anim = GifAnimation::from_bytes(&gif_bytes).expect("transcoded GIF must decode");
+        assert!(anim.frame_count() >= 1);
     }
 }

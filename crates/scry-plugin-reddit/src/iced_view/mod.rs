@@ -286,22 +286,34 @@ fn render_iced_reddit_media_grid<'a>(
             .expansion_mode(exp_mode)
             .sensitive_blurred(blurred);
         if !for_screenshot {
-            t = t
-                .on_press(ViewEvent::Core(RedditMessage::ActivateMediaTile {
-                    tab_id,
-                    item_key,
-                    full_url: full_url.clone(),
-                    is_video: tile.is_video,
-                }))
-                .on_toggle_zoom(ViewEvent::Core(RedditMessage::ToggleMediaZoom {
-                    tab_id,
-                    item_key,
-                    full_url,
-                }))
-                .on_reveal_sensitive(ViewEvent::Core(RedditMessage::RevealSensitive {
-                    tab_id,
-                    submission_id: sub_id.clone(),
-                }));
+            if tile.is_external_link {
+                t = t
+                    .on_press(ViewEvent::Core(RedditMessage::OpenLink {
+                        tab_id,
+                        target: crate::RedditLinkTarget::ExternalUrl(full_url),
+                    }))
+                    .on_reveal_sensitive(ViewEvent::Core(RedditMessage::RevealSensitive {
+                        tab_id,
+                        submission_id: sub_id.clone(),
+                    }));
+            } else {
+                t = t
+                    .on_press(ViewEvent::Core(RedditMessage::ActivateMediaTile {
+                        tab_id,
+                        item_key,
+                        full_url: full_url.clone(),
+                        is_video: tile.is_video,
+                    }))
+                    .on_toggle_zoom(ViewEvent::Core(RedditMessage::ToggleMediaZoom {
+                        tab_id,
+                        item_key,
+                        full_url,
+                    }))
+                    .on_reveal_sensitive(ViewEvent::Core(RedditMessage::RevealSensitive {
+                        tab_id,
+                        submission_id: sub_id.clone(),
+                    }));
+            }
         }
         if let Some(badge) = tile.badge {
             t = t.badge_label(badge);

@@ -6,7 +6,9 @@ use scry_core::{
 };
 use scry_runtime::{PluginSnapshot, PluginStateRef};
 
-use crate::core::card_spec::{format_compact_count, to_core_tile_kind};
+use crate::core::card_spec::{
+    attachment_tile_kind, format_compact_count, is_renderable_inline_orig_key,
+};
 use crate::model::filter::{XFilterAction, evaluate_filter_rules};
 use crate::model::post::{ConversationDisplayMode, XPost, XStreamItem, XSubKey};
 use crate::model::route::{HomeTimelineMode, UserProfileTab, XRoute};
@@ -407,11 +409,12 @@ impl XCore {
                             .media_origs
                             .get(&att.media_id)
                             .filter(|k| {
-                                !k.is_ephemeral()
-                                    || self
-                                        .media_store
-                                        .as_ref()
-                                        .is_none_or(|ms| ms.has_private_bytes(k))
+                                is_renderable_inline_orig_key(k)
+                                    && (!k.is_ephemeral()
+                                        || self
+                                            .media_store
+                                            .as_ref()
+                                            .is_none_or(|ms| ms.has_private_bytes(k)))
                             })
                             .cloned();
                         let blurred = post.possibly_sensitive
@@ -428,7 +431,7 @@ impl XCore {
                         FeedMediaAttachment {
                             thumbnail: tk,
                             full_media: fk,
-                            kind: to_core_tile_kind(att.kind),
+                            kind: attachment_tile_kind(att),
                             thumb_dims: dims,
                             natural_dims: dims,
                             external_url: ext_url,

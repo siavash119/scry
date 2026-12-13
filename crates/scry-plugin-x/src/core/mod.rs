@@ -2129,62 +2129,62 @@ impl XCore {
             return PluginOutcome::none();
         }
 
-        match att.kind {
-            XMediaKind::Video | XMediaKind::Gif => {
-                self.initiate_post_or_media_playback(
-                    tab_id,
-                    post,
-                    Some(usize::from(tile_idx)),
-                    state,
-                )
-            }
-            XMediaKind::Image => {
-                let pinned = tab.is_archived();
-                let persist =
-                    pinned || self.effective_archive_settings().retention_policy.persists_unpinned();
-                let sub = XSubKey::MediaTile(tile_idx);
-                let _ = tab
-                    .stream
-                    .set_active_attachment_at_path(vec![status_id], usize::from(tile_idx));
-                let _ = tab.stream.set_focus(post_idx, Some(sub));
-                let is_expanded = tab
-                    .stream
-                    .toggle_media_expanded(clamp_stream_item_key(status_id), Some(sub));
-                if !is_expanded {
-                    tab.stream.set_media_expansion_mode(
-                        clamp_stream_item_key(status_id),
-                        Some(sub),
-                        scry_core::MediaExpansionMode::Thumbnail,
-                    );
-                }
-                let existing_orig = tab.media_origs.get(&att.media_id).cloned();
-                let need_orig = Self::sync_attachment_expansion_residency(
-                    state.media,
-                    tab_id,
-                    existing_orig.as_ref(),
-                    is_expanded,
-                );
-                let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                    tab_id,
-                    scroller: StreamScrollerKind::Primary,
-                    op: ScrollOp::AlignItem {
-                        item_key: clamp_stream_item_key(status_id),
-                        sub_path: Some(vec![u64::from(tile_idx)]),
-                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
-                        mode: ScrollAlignMode::ExpandedMedia {
-                            is_expanded,
-                            is_selected: true,
-                        },
-                    },
-                });
-                if need_orig {
-                    out = out.with_task(self.spawn_orig_download(
-                        tab_id, status_id, &att, persist, pinned, is_priv,
-                    ));
-                }
-                out
-            }
+        if !card_spec::attachment_is_inline_expandable(&att) {
+            return self.initiate_post_or_media_playback(
+                tab_id,
+                post,
+                Some(usize::from(tile_idx)),
+                state,
+            );
         }
+        let pinned = tab.is_archived();
+        let persist =
+            pinned || self.effective_archive_settings().retention_policy.persists_unpinned();
+        let sub = XSubKey::MediaTile(tile_idx);
+        let _ = tab
+            .stream
+            .set_active_attachment_at_path(vec![status_id], usize::from(tile_idx));
+        let _ = tab.stream.set_focus(post_idx, Some(sub));
+        let is_expanded = tab
+            .stream
+            .toggle_media_expanded(clamp_stream_item_key(status_id), Some(sub));
+        if !is_expanded {
+            tab.stream.set_media_expansion_mode(
+                clamp_stream_item_key(status_id),
+                Some(sub),
+                scry_core::MediaExpansionMode::Thumbnail,
+            );
+        }
+        let existing_orig = tab
+            .media_origs
+            .get(&att.media_id)
+            .filter(|k| card_spec::is_renderable_inline_orig_key(k))
+            .cloned();
+        let need_orig = Self::sync_attachment_expansion_residency(
+            state.media,
+            tab_id,
+            existing_orig.as_ref(),
+            is_expanded,
+        );
+        let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: clamp_stream_item_key(status_id),
+                sub_path: Some(vec![u64::from(tile_idx)]),
+                slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
+                mode: ScrollAlignMode::ExpandedMedia {
+                    is_expanded,
+                    is_selected: true,
+                },
+            },
+        });
+        if need_orig {
+            out = out.with_task(self.spawn_orig_download(
+                tab_id, status_id, &att, persist, pinned, is_priv,
+            ));
+        }
+        out
     }
 
     fn build_lightbox_request(
@@ -2232,14 +2232,15 @@ impl XCore {
                         .media_origs
                         .get(&att.media_id)
                         .filter(|k| {
-                            !k.is_ephemeral()
-                                || self
-                                    .media_store
-                                    .as_ref()
-                                    .is_none_or(|ms| ms.has_private_bytes(k))
+                            card_spec::is_renderable_inline_orig_key(k)
+                                && (!k.is_ephemeral()
+                                    || self
+                                        .media_store
+                                        .as_ref()
+                                        .is_none_or(|ms| ms.has_private_bytes(k)))
                         })
                         .cloned();
-                    let kind = card_spec::to_core_tile_kind(att.kind);
+                    let kind = card_spec::attachment_tile_kind(att);
                     let (media_key, original_fetcher) = if let Some(full_key) = fk {
                         (full_key, None)
                     } else if kind != scry_core::CardMediaTileKind::Video
@@ -2264,6 +2265,40 @@ impl XCore {
                         });
                         (
                             MediaKey::Ephemeral(format!("lightbox:x:{orig_url}")),
+                            Some(fetcher),
+                        )
+                    } else if att.kind == XMediaKind::Gif
+                        && scry_runtime::media::is_ffmpeg_available()
+                        && let Some(mp4_url) =
+                            att.video_mp4_url.as_deref().filter(|u| !u.trim().is_empty())
+                    {
+                        let client = self.client.clone();
+                        let mp4_url_owned = mp4_url.to_string();
+                        let allow_temp = !is_private;
+                        let fetcher = LightboxOriginalFetcher::new(move || {
+                            let client = client.clone();
+                            let vurl = mp4_url_owned.clone();
+                            async move {
+                                let (mp4_bytes, _) =
+                                    crate::model::store::fetch_verified_mp4_bytes(
+                                        &client,
+                                        &vurl,
+                                        RequestPriority::Interactive,
+                                    )
+                                    .await
+                                    .ok_or_else(|| "Failed to fetch GIF MP4".to_string())?;
+                                tokio::task::spawn_blocking(move || {
+                                    scry_runtime::media::transcode_mp4_to_gif_bytes(
+                                        &mp4_bytes,
+                                        allow_temp,
+                                    )
+                                })
+                                .await
+                                .map_err(|e| format!("GIF transcode task failed: {e}"))?
+                            }
+                        });
+                        (
+                            MediaKey::Ephemeral(format!("lightbox:x:gif:{mp4_url}")),
                             Some(fetcher),
                         )
                     } else if let Some(thumb_key) = tk.clone() {
@@ -2371,7 +2406,7 @@ impl XCore {
         let Some(att) = post.media.get(usize::from(tile_idx)).cloned() else {
             return PluginOutcome::none();
         };
-        if !matches!(att.kind, XMediaKind::Image) {
+        if card_spec::attachment_tile_kind(&att) != scry_core::CardMediaTileKind::Image {
             return PluginOutcome::none();
         }
         let sub = XSubKey::MediaTile(tile_idx);
@@ -2862,65 +2897,65 @@ impl XCore {
             tab.stream.reveal_sensitive_media(root_sid, Some(sub_key));
             return PluginOutcome::none();
         }
-        match att.kind {
-            XMediaKind::Video | XMediaKind::Gif => {
-                self.initiate_post_or_media_playback(
-                    tab_id,
-                    post,
-                    Some(usize::from(tile_idx)),
-                    state,
-                )
-            }
-            XMediaKind::Image => {
-                let pinned = tab.is_archived();
-                let persist = pinned
-                    || self
-                        .effective_archive_settings()
-                        .retention_policy
-                        .persists_unpinned();
-                let _ = tab.stream.set_active_attachment_at_path(
-                    path.as_slice().to_vec(),
-                    usize::from(tile_idx),
-                );
-                tab.stream.sub_focus = Some(sub_key);
-                let is_expanded = tab
-                    .stream
-                    .toggle_media_expanded(clamp_stream_item_key(root_sid), Some(sub_key));
-                if !is_expanded {
-                    tab.stream.set_media_expansion_mode(
-                        clamp_stream_item_key(root_sid),
-                        Some(sub_key),
-                        scry_core::MediaExpansionMode::Thumbnail,
-                    );
-                }
-                let existing_orig = tab.media_origs.get(&att.media_id).cloned();
-                let need_orig = Self::sync_attachment_expansion_residency(
-                    state.media,
-                    tab_id,
-                    existing_orig.as_ref(),
-                    is_expanded,
-                );
-                let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                    tab_id,
-                    scroller: StreamScrollerKind::Primary,
-                    op: ScrollOp::AlignItem {
-                        item_key: clamp_stream_item_key(root_sid),
-                        sub_path: Some(path.as_slice().to_vec()),
-                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
-                        mode: ScrollAlignMode::ExpandedMedia {
-                            is_expanded,
-                            is_selected: true,
-                        },
-                    },
-                });
-                if need_orig {
-                    out = out.with_task(self.spawn_orig_download(
-                        tab_id, leaf_sid, &att, persist, pinned, is_priv,
-                    ));
-                }
-                out
-            }
+        if !card_spec::attachment_is_inline_expandable(&att) {
+            return self.initiate_post_or_media_playback(
+                tab_id,
+                post,
+                Some(usize::from(tile_idx)),
+                state,
+            );
         }
+        let pinned = tab.is_archived();
+        let persist = pinned
+            || self
+                .effective_archive_settings()
+                .retention_policy
+                .persists_unpinned();
+        let _ = tab.stream.set_active_attachment_at_path(
+            path.as_slice().to_vec(),
+            usize::from(tile_idx),
+        );
+        tab.stream.sub_focus = Some(sub_key);
+        let is_expanded = tab
+            .stream
+            .toggle_media_expanded(clamp_stream_item_key(root_sid), Some(sub_key));
+        if !is_expanded {
+            tab.stream.set_media_expansion_mode(
+                clamp_stream_item_key(root_sid),
+                Some(sub_key),
+                scry_core::MediaExpansionMode::Thumbnail,
+            );
+        }
+        let existing_orig = tab
+            .media_origs
+            .get(&att.media_id)
+            .filter(|k| card_spec::is_renderable_inline_orig_key(k))
+            .cloned();
+        let need_orig = Self::sync_attachment_expansion_residency(
+            state.media,
+            tab_id,
+            existing_orig.as_ref(),
+            is_expanded,
+        );
+        let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: clamp_stream_item_key(root_sid),
+                sub_path: Some(path.as_slice().to_vec()),
+                slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
+                mode: ScrollAlignMode::ExpandedMedia {
+                    is_expanded,
+                    is_selected: true,
+                },
+            },
+        });
+        if need_orig {
+            out = out.with_task(self.spawn_orig_download(
+                tab_id, leaf_sid, &att, persist, pinned, is_priv,
+            ));
+        }
+        out
     }
 
     fn handle_nested_media_zoom_toggle(
@@ -2948,7 +2983,7 @@ impl XCore {
         let Some(att) = post.media.get(usize::from(tile_idx)).cloned() else {
             return PluginOutcome::none();
         };
-        if !matches!(att.kind, XMediaKind::Image) {
+        if card_spec::attachment_tile_kind(&att) != scry_core::CardMediaTileKind::Image {
             return PluginOutcome::none();
         }
         let sub_key = XSubKey::NestedPost {
@@ -3020,7 +3055,7 @@ impl XCore {
                 .iter()
                 .take(4)
                 .enumerate()
-                .filter(|(_, m)| matches!(m.kind, XMediaKind::Image))
+                .filter(|(_, m)| card_spec::attachment_is_inline_expandable(m))
                 .map(|(i, m)| (i as u8, m.clone()))
                 .collect();
             if img_tiles.is_empty() {
@@ -3064,7 +3099,9 @@ impl XCore {
                 if Self::sync_attachment_expansion_residency(
                     &media_ref,
                     tab_id,
-                    tab.media_origs.get(&att.media_id),
+                    tab.media_origs
+                        .get(&att.media_id)
+                        .filter(|k| card_spec::is_renderable_inline_orig_key(k)),
                     !all_expanded,
                 ) {
                     tasks.push(self.spawn_orig_download(
@@ -3097,7 +3134,7 @@ impl XCore {
             .iter()
             .take(4)
             .enumerate()
-            .filter(|(_, m)| matches!(m.kind, XMediaKind::Image))
+            .filter(|(_, m)| card_spec::attachment_is_inline_expandable(m))
             .map(|(i, m)| (i as u8, m.clone()))
             .collect();
         if img_tiles.is_empty() {
@@ -3131,7 +3168,9 @@ impl XCore {
             if Self::sync_attachment_expansion_residency(
                 &media_ref,
                 tab_id,
-                tab.media_origs.get(&att.media_id),
+                tab.media_origs
+                    .get(&att.media_id)
+                    .filter(|k| card_spec::is_renderable_inline_orig_key(k)),
                 !all_expanded,
             ) {
                 tasks.push(self.spawn_orig_download(
@@ -3187,7 +3226,7 @@ impl XCore {
         for item in items.iter() {
             if let XStreamItem::Post { post, .. } = item {
                 for (i, att) in post.media.iter().take(4).enumerate() {
-                    if matches!(att.kind, XMediaKind::Image) {
+                    if card_spec::attachment_is_inline_expandable(att) {
                         targets.push((
                             post.status_id,
                             post.status_id,
@@ -3199,7 +3238,7 @@ impl XCore {
                 for nested_path in nested_replies::collect_dfs_nested_paths(tab, post.status_id) {
                     if let Some(np) = tab.find_post(nested_path.leaf_id()).cloned() {
                         for (i, att) in np.media.iter().take(4).enumerate() {
-                            if matches!(att.kind, XMediaKind::Image) {
+                            if card_spec::attachment_is_inline_expandable(att) {
                                 targets.push((
                                     post.status_id,
                                     np.status_id,
@@ -3243,7 +3282,9 @@ impl XCore {
             let need_orig = Self::sync_attachment_expansion_residency(
                 &media_ref,
                 tab_id,
-                tab.media_origs.get(&att.media_id),
+                tab.media_origs
+                    .get(&att.media_id)
+                    .filter(|k| card_spec::is_renderable_inline_orig_key(k)),
                 !all_expanded,
             );
             if need_orig && scheduled_ids.insert(att.media_id.clone()) {
@@ -3335,7 +3376,7 @@ impl XCore {
             let mut now_expanded = false;
             if any_was_expanded {
                 for (i, att) in post.media.iter().enumerate().take(count) {
-                    let m = if i == next_tile && matches!(att.kind, XMediaKind::Image) {
+                    let m = if i == next_tile && card_spec::attachment_is_inline_expandable(att) {
                         now_expanded = true;
                         scry_core::MediaExpansionMode::Fit
                     } else {
@@ -3350,10 +3391,11 @@ impl XCore {
                         m,
                     );
                 }
-                if matches!(post.media[next_tile].kind, XMediaKind::Image)
+                if card_spec::attachment_is_inline_expandable(&post.media[next_tile])
                     && !tab
                         .media_origs
                         .get(&post.media[next_tile].media_id)
+                        .filter(|k| card_spec::is_renderable_inline_orig_key(k))
                         .is_some_and(|k| media_ref.is_key_resident(k))
                 {
                     need_orig_att = Some((leaf_sid, post.media[next_tile].clone()));
@@ -3412,7 +3454,7 @@ impl XCore {
         let mut now_expanded = false;
         if any_was_expanded {
             for (i, att) in post.media.iter().enumerate().take(count) {
-                let m = if i == next_tile && matches!(att.kind, XMediaKind::Image) {
+                let m = if i == next_tile && card_spec::attachment_is_inline_expandable(att) {
                     now_expanded = true;
                     scry_core::MediaExpansionMode::Fit
                 } else {
@@ -3424,10 +3466,11 @@ impl XCore {
                     m,
                 );
             }
-            if matches!(post.media[next_tile].kind, XMediaKind::Image)
+            if card_spec::attachment_is_inline_expandable(&post.media[next_tile])
                 && !tab
                     .media_origs
                     .get(&post.media[next_tile].media_id)
+                    .filter(|k| card_spec::is_renderable_inline_orig_key(k))
                     .is_some_and(|k| media_ref.is_key_resident(k))
             {
                 need_orig_att = Some((post.status_id, post.media[next_tile].clone()));

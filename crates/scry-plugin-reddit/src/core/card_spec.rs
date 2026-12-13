@@ -69,6 +69,7 @@ pub struct RedditMediaTile {
     pub badge: Option<String>,
     pub is_video: bool,
     pub is_gif: bool,
+    pub is_external_link: bool,
     pub alt_text: Option<String>,
 }
 
@@ -442,6 +443,7 @@ fn build_submission_media_grid(
                     },
                     is_video: false,
                     is_gif: gif,
+                    is_external_link: false,
                     alt_text: None,
                 }],
                 expansion_mode: expanded_mode,
@@ -464,6 +466,7 @@ fn build_submission_media_grid(
                     badge: Some(format!("{}/{}", i + 1, items.len())),
                     is_video: false,
                     is_gif: is_gif_url(&item.url),
+                    is_external_link: false,
                     alt_text: item.caption.clone(),
                 })
                 .collect();
@@ -502,6 +505,7 @@ fn build_submission_media_grid(
                     badge: Some(dur_badge.unwrap_or_else(|| "▶ Video".to_string())),
                     is_video: true,
                     is_gif: false,
+                    is_external_link: false,
                     alt_text: Some("Play in external player".to_string()),
                 }],
                 expansion_mode: expanded_mode,
@@ -526,6 +530,7 @@ fn build_submission_media_grid(
                     badge: Some(domain.clone()),
                     is_video: false,
                     is_gif: false,
+                    is_external_link: true,
                     alt_text: Some(url.clone()),
                 }],
                 expansion_mode: MediaExpansionMode::Thumbnail,
@@ -787,6 +792,7 @@ pub fn project_comment_card(
                     },
                     is_video: false,
                     is_gif: m.is_gif,
+                    is_external_link: false,
                     alt_text: None,
                 })
                 .collect(),
