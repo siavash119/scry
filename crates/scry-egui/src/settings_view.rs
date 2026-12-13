@@ -1274,51 +1274,21 @@ pub fn ui_settings_button_spec<M: Clone>(
         }
         return;
     };
-    let clicked = if let Some(icon_id) = btn.icon {
+    let resp = if let Some(icon_id) = btn.icon {
         if btn.label.is_empty() {
-            let style = match btn.kind {
-                SettingsButtonKind::Danger => {
-                    let fg = contrast_text_on_color(palette, palette.danger);
-                    crate::icons::IconButtonStyle {
-                        fill: palette.danger,
-                        hover_fill: palette.danger_hover,
-                        stroke: Stroke::new(1.0, palette.danger),
-                        hover_stroke: Stroke::new(1.0, palette.danger_hover),
-                        fg,
-                        hover_fg: fg,
-                        pad: egui::vec2(6.0, 3.0),
-                        corner_radius: 4,
-                    }
-                }
+            let mut style = match btn.kind {
+                SettingsButtonKind::Danger => crate::icons::IconButtonStyle::danger(palette),
                 _ => crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
             };
-            crate::icons::egui_icon_button(ui, icon_id, 11.0, &style).clicked()
+            style.pad = egui::vec2(6.0, 3.0);
+            crate::icons::egui_icon_button(ui, icon_id, 11.0, &style)
         } else {
             let (text_sz, style) = match btn.kind {
-                SettingsButtonKind::Danger => {
-                    let fg = contrast_text_on_color(palette, palette.danger);
-                    (
-                        ctrl_pt,
-                        crate::icons::IconButtonStyle {
-                            fill: palette.danger,
-                            hover_fill: palette.danger_hover,
-                            stroke: Stroke::new(1.0, palette.danger),
-                            hover_stroke: Stroke::new(1.0, palette.danger_hover),
-                            fg,
-                            hover_fg: fg,
-                            pad: egui::vec2(8.0, 4.0),
-                            corner_radius: 4,
-                        },
-                    )
-                }
+                SettingsButtonKind::Danger => (ctrl_pt, crate::icons::IconButtonStyle::danger(palette)),
                 SettingsButtonKind::Chip => {
                     (small_pt, crate::icons::IconButtonStyle::toolbar(palette, false))
                 }
-                SettingsButtonKind::Primary => (
-                    ctrl_pt,
-                    crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
-                ),
-                SettingsButtonKind::Secondary => (
+                SettingsButtonKind::Primary | SettingsButtonKind::Secondary => (
                     ctrl_pt,
                     crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
                 ),
@@ -1332,25 +1302,29 @@ pub fn ui_settings_button_spec<M: Clone>(
                 true,
                 &style,
             )
-            .clicked()
         }
     } else {
         match btn.kind {
-            SettingsButtonKind::Danger => ui_settings_danger_button(ui, &btn.label, palette).clicked(),
-            SettingsButtonKind::Chip => ui_settings_reset_chip(ui, &btn.label, palette).clicked(),
+            SettingsButtonKind::Danger => ui_settings_danger_button(ui, &btn.label, palette),
+            SettingsButtonKind::Chip => ui_settings_reset_chip(ui, &btn.label, palette),
             SettingsButtonKind::Primary => {
-                ui_settings_toggle_button(ui, &btn.label, btn.is_active, palette).clicked()
+                ui_settings_toggle_button(ui, &btn.label, btn.is_active, palette)
             }
             SettingsButtonKind::Secondary => {
                 if btn.is_active {
-                    ui_settings_toggle_button(ui, &btn.label, true, palette).clicked()
+                    ui_settings_toggle_button(ui, &btn.label, true, palette)
                 } else {
-                    ui_settings_button(ui, &btn.label, palette).clicked()
+                    ui_settings_button(ui, &btn.label, palette)
                 }
             }
         }
     };
-    if clicked {
+    let resp = if let Some(ref tip) = btn.tooltip {
+        resp.on_hover_text(tip)
+    } else {
+        resp
+    };
+    if resp.clicked() {
         out_msgs.push(msg.clone());
     }
 }

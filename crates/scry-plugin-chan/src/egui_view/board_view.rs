@@ -571,7 +571,7 @@ pub fn ui_board_view(
                         .sense_click(true)
                         .sense_middle_click(true);
 
-                    let stats_owned = stats_label;
+                    let _ = stats_label;
                     card = card.header_left(move |ui| {
                         ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                         if let Some(ref origin_lbl) = origin_pill_lbl {
@@ -693,7 +693,6 @@ pub fn ui_board_view(
                         ) {
                             ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
                         }
-                        let _ = stats_owned;
                         scry_egui::icons::egui_icon_label(
                             ui,
                             scry_core::IconId::Comment,

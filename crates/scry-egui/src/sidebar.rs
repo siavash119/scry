@@ -314,9 +314,15 @@ pub fn ui_sidebar_for_window(
                         let idx = entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui
-                                .small_button(RichText::new("✕").color(p.danger))
-                                .clicked()
+                            if crate::icons::egui_ghost_icon_button(
+                                ui,
+                                scry_core::IconId::Xmark,
+                                10.0,
+                                &p,
+                                Some(p.danger),
+                                "Remove from History",
+                            )
+                            .clicked()
                             {
                                 ops.push(DeferredSidebarOp::DeleteClosedTab(idx));
                             }
@@ -338,9 +344,15 @@ pub fn ui_sidebar_for_window(
                         let idx = win_entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui
-                                .small_button(RichText::new("✕").color(p.danger))
-                                .clicked()
+                            if crate::icons::egui_ghost_icon_button(
+                                ui,
+                                scry_core::IconId::Xmark,
+                                10.0,
+                                &p,
+                                Some(p.danger),
+                                "Remove from History",
+                            )
+                            .clicked()
                             {
                                 ops.push(DeferredSidebarOp::DeleteClosedWindow(idx));
                             }
