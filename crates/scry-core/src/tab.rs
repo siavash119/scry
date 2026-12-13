@@ -727,6 +727,25 @@ impl<R> TabTree<R> {
         }
     }
 
+    /// Expands every collapsed ancestor of `id` so the tab is visible in the sidebar tree.
+    pub fn expand_ancestors(&mut self, id: TabId) {
+        let mut cur = self.nodes.get(&id).and_then(|n| n.parent_id);
+        let mut steps = 0usize;
+        let max_steps = self.nodes.len();
+        while let Some(pid) = cur {
+            if steps >= max_steps {
+                break;
+            }
+            steps += 1;
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                parent.is_collapsed = false;
+                cur = parent.parent_id;
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn rename_tab(&mut self, id: TabId, new_title: String) {
         let clean_title = sanitize_tab_title(&new_title);
         if let Some(node) = self.nodes.get_mut(&id) {

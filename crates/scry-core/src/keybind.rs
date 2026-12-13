@@ -1680,6 +1680,9 @@ pub fn parse_action_with_compiled<C: KeybindAction>(
 pub enum ShellCommand {
     SelectNextTab,
     SelectPrevTab,
+    TabJumpBack,
+    TabJumpForward,
+    SwitchLastActiveTab,
     SwitchParentTab,
     SwitchChildTab,
     SwitchPrevSiblingTab,
@@ -1727,6 +1730,9 @@ impl ShellCommand {
     pub const ALL: &'static [Self] = &[
         Self::SelectNextTab,
         Self::SelectPrevTab,
+        Self::TabJumpBack,
+        Self::TabJumpForward,
+        Self::SwitchLastActiveTab,
         Self::SwitchParentTab,
         Self::SwitchChildTab,
         Self::SwitchPrevSiblingTab,
@@ -1774,6 +1780,9 @@ impl ShellCommand {
         match self {
             Self::SelectNextTab => "select_next_tab",
             Self::SelectPrevTab => "select_prev_tab",
+            Self::TabJumpBack => "tab_jump_back",
+            Self::TabJumpForward => "tab_jump_forward",
+            Self::SwitchLastActiveTab => "switch_last_active_tab",
             Self::SwitchParentTab => "switch_parent_tab",
             Self::SwitchChildTab => "switch_child_tab",
             Self::SwitchPrevSiblingTab => "switch_prev_sibling_tab",
@@ -1822,6 +1831,9 @@ impl ShellCommand {
         match self {
             Self::SelectNextTab => "Next Tab",
             Self::SelectPrevTab => "Previous Tab",
+            Self::TabJumpBack => "Jump Back in Tab Jump List",
+            Self::TabJumpForward => "Jump Forward in Tab Jump List",
+            Self::SwitchLastActiveTab => "Switch to Last Active Tab",
             Self::SwitchParentTab => "Switch to Parent Tab",
             Self::SwitchChildTab => "Switch to Child Tab",
             Self::SwitchPrevSiblingTab => "Switch to Previous Sibling Tab",
@@ -1875,6 +1887,9 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::NavigateForward
         | ShellCommand::SelectNextTab
         | ShellCommand::SelectPrevTab
+        | ShellCommand::TabJumpBack
+        | ShellCommand::TabJumpForward
+        | ShellCommand::SwitchLastActiveTab
         | ShellCommand::ReopenClosedTab
         | ShellCommand::ReopenClosedWindow
         | ShellCommand::ClearClosedHistory => "Navigation & History",
@@ -1926,6 +1941,18 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "select_prev_tab".to_string(),
         vec!["Ctrl+Shift+Tab".to_string(), "Ctrl+PageUp".to_string()],
+    );
+    m.insert(
+        "tab_jump_back".to_string(),
+        vec!["Ctrl+Shift+o".to_string()],
+    );
+    m.insert(
+        "tab_jump_forward".to_string(),
+        vec!["Ctrl+Shift+i".to_string()],
+    );
+    m.insert(
+        "switch_last_active_tab".to_string(),
+        vec!["Ctrl+6".to_string()],
     );
     m.insert(
         "switch_parent_tab".to_string(),
@@ -2884,6 +2911,9 @@ impl KeybindAction for ShellCommand {
         match name.trim().to_lowercase().as_str() {
             "select_next_tab" => Some(Self::SelectNextTab),
             "select_prev_tab" => Some(Self::SelectPrevTab),
+            "tab_jump_back" => Some(Self::TabJumpBack),
+            "tab_jump_forward" => Some(Self::TabJumpForward),
+            "switch_last_active_tab" => Some(Self::SwitchLastActiveTab),
             "switch_parent_tab" => Some(Self::SwitchParentTab),
             "switch_child_tab" => Some(Self::SwitchChildTab),
             "switch_prev_sibling_tab" => Some(Self::SwitchPrevSiblingTab),

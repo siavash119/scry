@@ -135,6 +135,11 @@ A modal fuzzy-search palette over four live sources, ranked by match score and r
 ## 7. Unread Jump & Desktop Notifications
 
 - **Next Unread Tab (`Ctrl+Alt+u`):** Cycles through open tabs in visible tree order that have `badge.highlight_count > 0` (prioritized first) or `badge.primary_count > 0`.
+- **`TabJumpList` & Last Active Tab (`Ctrl+Shift+o` / `Ctrl+Shift+i` / `Ctrl+6`):**
+  - Each `AppWindowState` maintains a bounded, ephemeral, RAM-only **`TabJumpList`** (max `64` entries, strictly per-window and never persisted to disk) plus an independent `last_active_tab` pointer.
+  - Every active-tab change within the window (clicks, foreground opens, `QuickSwitcher`, `NextUnreadTab`, `Ctrl+Tab`/`Ctrl+Shift+Tab`, `Alt+h/l/j/k`, `Ctrl+6`, `Ctrl+Shift+t`, and close fallbacks) records at the cursor tip (truncating any forward tail and suppressing consecutive duplicates, while preserving non-consecutive revisits); background opens (`Alt+o`) do not record.
+  - `tab_jump_back` (`Ctrl+Shift+o`) and `tab_jump_forward` (`Ctrl+Shift+i`) step the cursor by `[N]` (`CountPrefix`, default `1`, clamped) without recording new entries; `switch_last_active_tab` (`Ctrl+6`) always ping-pongs to `last_active_tab` and records the switch.
+  - Closing or moving tabs out of a window prunes removed tab IDs from `TabJumpList` (collapsing resulting adjacent duplicates) and clears `last_active_tab` if removed. Jumping to a tab inside a collapsed parent branch auto-expands its collapsed ancestors and reveals it in the sidebar.
 - **Desktop Notifications (`desktop_notifications` setting):**
   - `"off"`: Never emit OS notifications.
   - `"highlights_only"`: Emit only when `highlight_count` increases (e.g., new `(You)` reply or direct mention).

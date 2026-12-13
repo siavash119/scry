@@ -84,6 +84,10 @@ _Avoid_: WindowBackup, SavedWindowState
 The per-tab back and forward stack of prior routes visited when a tab navigates in-place rather than opening a child tab.
 _Avoid_: JumpList, BrowserBackStack
 
+**TabJumpList**:
+The bounded, per-window ephemeral back and forward focus history of open tabs visited within an `AppWindowState`, pruned when tabs are closed or moved between windows and distinct from in-tab `RouteHistory`, `VisitHistory`, and in-stream `StreamJumpList`.
+_Avoid_: TabHistory, MruStack
+
 **Bookmark**:
 A user-saved destination (board, subreddit, user profile, thread, or search) with an optional title and tags stored locally for quick reopening, distinct from open tabs in `TabTree` and offline `ThreadArchive` snapshots.
 _Avoid_: Favorite, SavedPin, StarredTab

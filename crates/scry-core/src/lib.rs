@@ -169,9 +169,9 @@ pub use tab::{
 pub use tab_store::PluginTabStore;
 pub use tab_view_cache::TabViewCache;
 pub use workspace::{
-    ClosedHistorySlice, HistoryDirection, HistoryPruneOp, SubtreeDropPos, TabModifyOp, TabStep,
-    TreeArrange, WindowGeometry, WindowWorkspace, WorkspaceEffects, WorkspaceSession,
-    WorkspaceWindow,
+    ClosedHistorySlice, DEFAULT_MAX_TAB_JUMP_LIST_LEN, HistoryDirection, HistoryPruneOp,
+    SubtreeDropPos, TabJumpList, TabModifyOp, TabStep, TreeArrange, WindowGeometry,
+    WindowWorkspace, WorkspaceEffects, WorkspaceSession, WorkspaceWindow,
 };
 
 #[cfg(test)]
