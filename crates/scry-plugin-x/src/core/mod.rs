@@ -5563,11 +5563,49 @@ impl PluginCore for XCore {
             }
             XMessage::StoreStatsLoaded(stats) => {
                 self.cached_store_stats = stats;
+                let media_ref = state.media.shallow_static_clone();
+                let mut dead_keys = Vec::new();
+                for (_, tab) in state.tabs.iter_live_mut() {
+                    for map in [&mut tab.media_thumbs, &mut tab.media_origs] {
+                        map.retain(|_, key| {
+                            let alive = match key {
+                                MediaKey::Disk(p) => p.is_file(),
+                                MediaKey::Ephemeral(_) => true,
+                            };
+                            if !alive {
+                                dead_keys.push(key.clone());
+                            }
+                            alive
+                        });
+                    }
+                }
+                for dk in dead_keys {
+                    media_ref.invalidate_key(dk);
+                }
                 PluginOutcome::none()
             }
             XMessage::RollingCachePruned(res) => match res {
                 Ok(stats) => {
                     self.cached_store_stats = stats;
+                    let media_ref = state.media.shallow_static_clone();
+                    let mut dead_keys = Vec::new();
+                    for (_, tab) in state.tabs.iter_live_mut() {
+                        for map in [&mut tab.media_thumbs, &mut tab.media_origs] {
+                            map.retain(|_, key| {
+                                let alive = match key {
+                                    MediaKey::Disk(p) => p.is_file(),
+                                    MediaKey::Ephemeral(_) => true,
+                                };
+                                if !alive {
+                                    dead_keys.push(key.clone());
+                                }
+                                alive
+                            });
+                        }
+                    }
+                    for dk in dead_keys {
+                        media_ref.invalidate_key(dk);
+                    }
                     PluginOutcome::none().with_settings_status(SettingsStatus::Success(
                         "Pruned unarchived RollingCache entries within configured limits."
                             .to_string(),

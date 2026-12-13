@@ -685,6 +685,8 @@ impl RssCore {
             {
                 if self.store.has_persisted_media(url) {
                     sess.archived_media_urls.insert(url.clone());
+                    sess.downloaded_media
+                        .insert(url.clone(), MediaKey::disk(self.store.media_path_for_url(url)));
                 } else {
                     urls.push(url.clone());
                 }
@@ -1331,20 +1333,46 @@ impl PluginCore for RssCore {
                 url,
                 persisted_path,
             } => {
+                let media_ref = state.media.shallow_static_clone();
                 if let Some(sess) = state.tab_mut(tab_id) {
+                    if !sess.archive_state.is_archived {
+                        return PluginOutcome::none();
+                    }
                     sess.full_media_inflight = sess.full_media_inflight.saturating_sub(1);
-                    if let Some(path) = persisted_path {
+                    if let Some(path) = persisted_path
+                        && path.is_file()
+                    {
                         sess.archived_media_urls.insert(url.clone());
-                        sess.downloaded_media.insert(url, MediaKey::disk(path));
+                        let disk_key = MediaKey::disk(path);
+                        media_ref.invalidate_key(disk_key.clone());
+                        sess.downloaded_media.insert(url, disk_key);
                     }
                     if sess.full_media_inflight == 0 {
-                        sess.archive_state.finish_full_media_download(true);
+                        let all_verified = !sess.has_missing_archive_media();
+                        sess.archive_state.finish_full_media_download(all_verified);
                         out.tasks = self.spawn_refresh_store_stats();
                     }
                 }
             }
             RssMessage::StoreStatsLoaded(stats) => {
                 self.cached_store_stats = stats;
+                let media_ref = state.media.shallow_static_clone();
+                let mut dead_keys = Vec::new();
+                for (_, sess) in state.tabs.iter_live_mut() {
+                    sess.downloaded_media.retain(|_, key| {
+                        let alive = match key {
+                            MediaKey::Disk(p) => p.is_file(),
+                            MediaKey::Ephemeral(_) => true,
+                        };
+                        if !alive {
+                            dead_keys.push(key.clone());
+                        }
+                        alive
+                    });
+                }
+                for dk in dead_keys {
+                    media_ref.invalidate_key(dk);
+                }
             }
             RssMessage::PruneRollingCache => {
                 let store = self.store.clone();

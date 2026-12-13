@@ -1031,6 +1031,9 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 let state = tabs.entry_or_default(tab_id, false);
+                if !state.archive_state().is_archived {
+                    return PluginTask::none();
+                }
                 match result {
                     Ok(outcome) => {
                         let arch = state.archive_state_mut();
