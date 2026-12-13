@@ -1094,6 +1094,10 @@ pub fn view_container_unified_feed<'a>(
     let mut toolbar_builder = Toolbar::new(&p)
         .title(title_str)
         .push_pill(format!("{} items", items.len()))
+        .refresh_wave(
+            ctx.refresh_wave,
+            DefaultViewMessage::RefreshUnifiedFeed(container_id),
+        )
         .push_toggle_button(
             "🖼 Media Only",
             media_only,
@@ -1106,7 +1110,7 @@ pub fn view_container_unified_feed<'a>(
                 selected_only,
                 DefaultViewMessage::ToggleFeedSelectedOnly(container_id),
             )
-            .push_button(
+            .push_right_button(
                 "✕ Clear",
                 DefaultViewMessage::ClearFeedSelection(container_id),
             );
@@ -1114,11 +1118,7 @@ pub fn view_container_unified_feed<'a>(
     let filter_query = ctx.filter_query;
     let collapsed_stub_reasons = ctx.collapsed_stub_reasons;
     let toolbar = toolbar_builder
-        .push_fixed_button(sort_label, 92.0, DefaultViewMessage::ToggleFeedSortOrder)
-        .refresh_wave(
-            ctx.refresh_wave,
-            DefaultViewMessage::RefreshUnifiedFeed(container_id),
-        )
+        .push_right_fixed_button(sort_label, 92.0, DefaultViewMessage::ToggleFeedSortOrder)
         .search_for_tab(
             container_id,
             "Filter (/regex/i)…",

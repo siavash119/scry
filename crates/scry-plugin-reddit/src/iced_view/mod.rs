@@ -732,6 +732,10 @@ impl PluginView<RedditCore> for RedditIcedView {
         if let Some(refreshed) = sess.formatted_refreshed_pill(ctx.timestamp_display_mode) {
             tb = tb.push_pill(refreshed);
         }
+        tb = tb.refresh(
+            sess.loading,
+            ViewEvent::Core(RedditMessage::RefreshTab(tab_id)),
+        );
         let selected_count = sess.stream.selected_count();
         if selected_count > 0 || sess.stream.is_selected_only() {
             tb = tb.push_right(toolbar_toggle_button(
@@ -859,10 +863,6 @@ impl PluginView<RedditCore> for RedditIcedView {
             .search_for_tab(tab_id, "Filter", &sess.filter_query, move |q| {
                 ViewEvent::Core(RedditMessage::SetFilterQuery { tab_id, query: q })
             })
-            .refresh(
-                sess.loading,
-                ViewEvent::Core(RedditMessage::RefreshTab(tab_id)),
-            )
             .view();
 
         let mut list_col: iced::widget::Column<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =

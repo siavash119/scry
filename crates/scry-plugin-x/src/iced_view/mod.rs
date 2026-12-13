@@ -2174,6 +2174,13 @@ impl PluginView<XCore> for XIcedView {
                 toolbar = toolbar.push_pill(refreshed_lbl);
             }
         }
+        toolbar = toolbar.refresh_wave(
+            tab_opt.map_or_else(
+                scry_core::RefreshWave::default,
+                XTabSession::effective_manual_refresh_wave,
+            ),
+            ViewEvent::Core(XMessage::RefreshTab(tab_id)),
+        );
         match route {
             XRoute::ConversationThread { .. } => {
                 let is_priv = snap.is_tab_private(tab_id);
@@ -2336,7 +2343,7 @@ impl PluginView<XCore> for XIcedView {
                     tab.stream.is_selected_only(),
                     ViewEvent::Core(XMessage::ToggleSelectedOnly(tab_id)),
                 )
-                .push_button(
+                .push_right_button(
                     "✕ Clear",
                     ViewEvent::Core(XMessage::ClearPostSelection(tab_id)),
                 );
@@ -2351,13 +2358,6 @@ impl PluginView<XCore> for XIcedView {
                 "✍ Compose",
                 snap.is_panel_open(X_COMPOSER_PANEL_KEY),
                 ViewEvent::Core(XMessage::ToggleComposerPanel),
-            )
-            .refresh_wave(
-                tab_opt.map_or_else(
-                    scry_core::RefreshWave::default,
-                    XTabSession::effective_manual_refresh_wave,
-                ),
-                ViewEvent::Core(XMessage::RefreshTab(tab_id)),
             );
 
         let mut outer_col: Vec<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> = Vec::new();
@@ -2410,6 +2410,26 @@ impl PluginView<XCore> for XIcedView {
         {
             toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
         }
+        let bg_wave = tab_opt.map_or_else(
+            scry_core::RefreshWave::default,
+            XTabSession::effective_background_refresh_wave,
+        );
+        let manual_wave = tab_opt.map_or_else(
+            scry_core::RefreshWave::default,
+            XTabSession::effective_manual_refresh_wave,
+        );
+        toolbar = toolbar
+            .refresh_wave(manual_wave, ViewEvent::Core(XMessage::RefreshTab(container_id)))
+            .push_toggle_button(
+                "🔁 Hide Reposts",
+                tab_opt.is_some_and(XTabSession::hide_reposts),
+                ViewEvent::Core(XMessage::ToggleHideReposts(container_id)),
+            )
+            .push_toggle_button(
+                "🖼 Media Only",
+                tab_opt.is_some_and(XTabSession::media_only),
+                ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
+            );
         if let Some(tab) = tab_opt
             && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
         {
@@ -2420,30 +2440,12 @@ impl PluginView<XCore> for XIcedView {
                     tab.stream.is_selected_only(),
                     ViewEvent::Core(XMessage::ToggleSelectedOnly(container_id)),
                 )
-                .push_button(
+                .push_right_button(
                     "✕ Clear",
                     ViewEvent::Core(XMessage::ClearPostSelection(container_id)),
                 );
         }
-        let bg_wave = tab_opt.map_or_else(
-            scry_core::RefreshWave::default,
-            XTabSession::effective_background_refresh_wave,
-        );
-        let manual_wave = tab_opt.map_or_else(
-            scry_core::RefreshWave::default,
-            XTabSession::effective_manual_refresh_wave,
-        );
         toolbar = toolbar
-            .push_toggle_button(
-                "🔁 Hide Reposts",
-                tab_opt.is_some_and(XTabSession::hide_reposts),
-                ViewEvent::Core(XMessage::ToggleHideReposts(container_id)),
-            )
-            .push_toggle_button(
-                "🖼 Media Only",
-                tab_opt.is_some_and(XTabSession::media_only),
-                ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
-            )
             .push_toggle_button(
                 bg_wave.auto_button_label("🔄 Auto"),
                 tab_opt.is_some_and(|t| t.auto_refresh) || bg_wave.is_active(),
@@ -2453,8 +2455,7 @@ impl PluginView<XCore> for XIcedView {
                 "✍ Compose",
                 snap.is_panel_open(X_COMPOSER_PANEL_KEY),
                 ViewEvent::Core(XMessage::ToggleComposerPanel),
-            )
-            .refresh_wave(manual_wave, ViewEvent::Core(XMessage::RefreshTab(container_id)));
+            );
 
         Some(self.render_stream_surface(
             core,

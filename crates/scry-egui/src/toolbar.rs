@@ -133,24 +133,23 @@ pub fn ui_responsive_toolbar<T>(
     frame_resp.response.rect
 }
 
-/// Convenience wrapper over [`ui_responsive_toolbar`] for toolbars with a bold title, optional
-/// count/status pills on the left, and a right-aligned control strip.
-pub fn ui_responsive_toolbar_titled(
+fn ui_responsive_toolbar_titled_inner(
     ui: &mut Ui,
     id_salt: impl Hash + std::fmt::Debug,
     title: &str,
     pills: &[&str],
+    refresh_wave: Option<scry_core::RefreshWave>,
     palette: &AppPalette,
     render_controls: impl FnOnce(&mut Ui, &mut dyn FnMut(&egui::Response)),
-) -> egui::Rect {
+) -> (egui::Rect, bool) {
     let p = *palette;
-    let mut dummy = ();
-    ui_responsive_toolbar(
+    let mut refresh_clicked = false;
+    let rect = ui_responsive_toolbar(
         ui,
         id_salt,
         &p,
-        &mut dummy,
-        |row_ui, _| {
+        &mut refresh_clicked,
+        |row_ui, clicked| {
             row_ui.add(
                 egui::Label::new(
                     RichText::new(title)
@@ -161,16 +160,12 @@ pub fn ui_responsive_toolbar_titled(
                 .wrap(),
             );
             for lbl in pills {
-                universal_card_colored_pill(
-                    row_ui,
-                    lbl,
-                    11.0,
-                    Vec2::new(7.0, 2.0),
-                    8,
-                    p.bg_input,
-                    Stroke::new(1.0, p.border_subtle),
-                    p.text_secondary,
-                );
+                let _ = ui_toolbar_pill(row_ui, lbl, &p);
+            }
+            if let Some(wave) = refresh_wave
+                && ui_toolbar_refresh_button(row_ui, wave, &p).clicked()
+            {
+                *clicked = true;
             }
         },
         |row_ui, _| {
@@ -179,7 +174,45 @@ pub fn ui_responsive_toolbar_titled(
                 record_toolbar_item_width_ctx(&ctx, resp.rect.width());
             });
         },
+    );
+    (rect, refresh_clicked)
+}
+
+/// Convenience wrapper over [`ui_responsive_toolbar`] for toolbars with a bold title, optional
+/// count/status pills on the left, and a right-aligned control strip.
+pub fn ui_responsive_toolbar_titled(
+    ui: &mut Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    title: &str,
+    pills: &[&str],
+    palette: &AppPalette,
+    render_controls: impl FnOnce(&mut Ui, &mut dyn FnMut(&egui::Response)),
+) -> egui::Rect {
+    ui_responsive_toolbar_titled_inner(ui, id_salt, title, pills, None, palette, render_controls).0
+}
+
+/// Convenience wrapper over [`ui_responsive_toolbar`] for toolbars with a bold title, optional
+/// count/status pills, and the fixed-width `104px` manual refresh button in the left group,
+/// paired with a right-aligned control strip. Returns `true` when the refresh button is clicked.
+pub fn ui_responsive_toolbar_titled_with_refresh(
+    ui: &mut Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    title: &str,
+    pills: &[&str],
+    refresh_wave: scry_core::RefreshWave,
+    palette: &AppPalette,
+    render_controls: impl FnOnce(&mut Ui, &mut dyn FnMut(&egui::Response)),
+) -> bool {
+    ui_responsive_toolbar_titled_inner(
+        ui,
+        id_salt,
+        title,
+        pills,
+        Some(refresh_wave),
+        palette,
+        render_controls,
     )
+    .1
 }
 
 /// Renders a themed toolbar status/count pill and records its width when inside a toolbar.

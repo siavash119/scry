@@ -578,24 +578,43 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         self
     }
 
+    fn build_fixed_button(
+        palette: AppPalette,
+        label: impl Into<String>,
+        width_px: f32,
+        on_press: Message,
+    ) -> Element<'a, Message> {
+        button(
+            container(text(label.into()).size(12).color(palette.text_primary))
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+        )
+        .width(Length::Fixed(width_px))
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_button_style(&palette, status))
+        .on_press(on_press)
+        .boxed()
+    }
+
     pub fn push_fixed_button(
         mut self,
         label: impl Into<String>,
         width_px: f32,
         on_press: Message,
     ) -> Self {
-        let p = self.palette;
-        let btn = button(
-            container(text(label.into()).size(12).color(p.text_primary))
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-        )
-        .width(Length::Fixed(width_px))
-        .padding([4, 8])
-        .style(move |_theme, status| toolbar_button_style(&p, status))
-        .on_press(on_press)
-        .boxed();
-        self.left_items.push(btn);
+        self.left_items
+            .push(Self::build_fixed_button(self.palette, label, width_px, on_press));
+        self
+    }
+
+    pub fn push_right_fixed_button(
+        mut self,
+        label: impl Into<String>,
+        width_px: f32,
+        on_press: Message,
+    ) -> Self {
+        self.right_items
+            .push(Self::build_fixed_button(self.palette, label, width_px, on_press));
         self
     }
 
@@ -616,14 +635,18 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         self
     }
 
+    /// Appends the fixed-width (`104px`) manual refresh button to the left toolbar group so it
+    /// sits directly adjacent to the title / `"Refreshed …"` status pill near the left tab bar.
     pub fn refresh(mut self, is_refreshing: bool, on_press: Message) -> Self {
-        self.right_items
+        self.left_items
             .push(toolbar_refresh_button(is_refreshing, &self.palette, on_press));
         self
     }
 
+    /// Appends the fixed-width (`104px`) `RefreshWave`-driven manual refresh button to the left
+    /// toolbar group next to the title / `"Refreshed …"` status pill.
     pub fn refresh_wave(mut self, wave: scry_core::RefreshWave, on_press: Message) -> Self {
-        self.right_items
+        self.left_items
             .push(toolbar_refresh_button_wave(wave, &self.palette, on_press));
         self
     }

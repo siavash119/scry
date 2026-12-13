@@ -9,8 +9,9 @@ Every browser window consists of:
    - Sidebar tab style: `"filled"` (highlighted active pill) or `"minimal"` (subtle left accent bar).
 2. **Top Navigation / Stream Toolbar:**
    - Back (`Alt+[`), Forward (`Alt+]`), URL / ShortProtocol input (`Ctrl+l`), Bookmark star (`Ctrl+Shift+d`), Refresh button, Auto-Refresh toggle (`u`), Filter input (`Ctrl+f`), View-specific controls, and Archive/Media toolbar controls.
-   - **Fixed-Width Refresh Button Invariant (Zero Layout Shift):**
+   - **Fixed-Width Refresh Button Invariant (Zero Layout Shift & Left-Group Proximity):**
      - The primary Refresh button **MUST** reserve a minimum width of **`104 px`** (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`) with centered content so toggling between `"Refresh"`, `"Refreshing..."`, and `"Refreshing (k/n)"` **NEVER** shifts adjacent toolbar buttons horizontally.
+     - Across stream and archive toolbars, the Refresh button sits in the **left toolbar group** directly after the `"Refreshed …"` status pill (or after the count pill when no refreshed pill is shown), keeping the freshness readout and manual refresh action paired near the left tab sidebar.
    - **CountPrefix HUD Pill:**
      - Whenever a Vim-style numeric prefix is active (see `04-keybindings-count-prefix-and-filters.md`), render a compact non-interactive overlay pill in the bottom-right corner displaying the accumulated digits (e.g., `12`).
 3. **Main Content Area:** Hosts the active tab's view (a virtualized stream, container view, article/note reader, `scry://settings`, `scry://archive`, or `scry://unclaimed`).

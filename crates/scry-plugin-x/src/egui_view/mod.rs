@@ -2519,13 +2519,18 @@ impl PluginView<XCore> for XEguiView {
                 toolbar_pills.push(refreshed_lbl);
             }
         }
+        let route_title = format!("𝕏 {}", route.default_title());
         let toolbar_pill_refs: Vec<&str> = toolbar_pills.iter().map(String::as_str).collect();
-
-        ui_x_responsive_toolbar_with_pills(
+        let manual_wave = tab_opt.map_or_else(
+            scry_core::RefreshWave::default,
+            XTabSession::effective_manual_refresh_wave,
+        );
+        if scry_egui::ui_responsive_toolbar_titled_with_refresh(
             ui,
-            ("x_route_toolbar", tab_id),
-            &format!("𝕏 {}", route.default_title()),
+            ("x_egui_toolbar", ("x_route_toolbar", tab_id)),
+            &route_title,
             &toolbar_pill_refs,
+            manual_wave,
             &p,
             |ui, _record_w| {
                 match route {
@@ -2734,17 +2739,10 @@ impl PluginView<XCore> for XEguiView {
                 {
                     emit(XMessage::ToggleComposerPanel);
                 }
-
-                let manual_wave = tab_opt.map_or_else(
-                    scry_core::RefreshWave::default,
-                    XTabSession::effective_manual_refresh_wave,
-                );
-                let r_ref = scry_egui::ui_toolbar_refresh_button(ui, manual_wave, &p);
-                if r_ref.clicked() {
-                    emit(XMessage::RefreshTab(tab_id));
-                }
             },
-        );
+        ) {
+            emit(XMessage::RefreshTab(tab_id));
+        }
 
         if let Some(tab) = tab_opt
             && matches!(route, XRoute::UserProfile { .. })
@@ -2796,14 +2794,28 @@ impl PluginView<XCore> for XEguiView {
         let container_pill = tab_opt
             .and_then(XTabSession::timeline)
             .map(|tl| format!("{} posts", tl.posts.len()));
-
-        ui_x_responsive_toolbar(
+        let container_pills: Vec<&str> = container_pill.as_deref().into_iter().collect();
+        let container_title = format!("𝕏 Merged Stream ({} tabs)", descendants.len());
+        let manual_wave = tab_opt.map_or_else(
+            scry_core::RefreshWave::default,
+            XTabSession::effective_manual_refresh_wave,
+        );
+        if scry_egui::ui_responsive_toolbar_titled_with_refresh(
             ui,
-            ("x_container_toolbar", container_id),
-            &format!("𝕏 Merged Stream ({} tabs)", descendants.len()),
-            container_pill.as_deref(),
+            ("x_egui_toolbar", ("x_container_toolbar", container_id)),
+            &container_title,
+            &container_pills,
+            manual_wave,
             &p,
             |ui, _record_w| {
+                let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
+                if scry_egui::ui_toolbar_toggle_button(ui, "🔁 Hide Reposts", hr, &p).clicked() {
+                    emit(XMessage::ToggleHideReposts(container_id));
+                }
+                let mo = tab_opt.is_some_and(XTabSession::media_only);
+                if scry_egui::ui_toolbar_toggle_button(ui, "🖼 Media Only", mo, &p).clicked() {
+                    emit(XMessage::ToggleMediaOnly(container_id));
+                }
                 if let Some(tab) = tab_opt
                     && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
                 {
@@ -2821,14 +2833,6 @@ impl PluginView<XCore> for XEguiView {
                     if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
                         emit(XMessage::ClearPostSelection(container_id));
                     }
-                }
-                let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-                if scry_egui::ui_toolbar_toggle_button(ui, "🔁 Hide Reposts", hr, &p).clicked() {
-                    emit(XMessage::ToggleHideReposts(container_id));
-                }
-                let mo = tab_opt.is_some_and(XTabSession::media_only);
-                if scry_egui::ui_toolbar_toggle_button(ui, "🖼 Media Only", mo, &p).clicked() {
-                    emit(XMessage::ToggleMediaOnly(container_id));
                 }
 
                 let bg_wave = tab_opt.map_or_else(
@@ -2851,16 +2855,10 @@ impl PluginView<XCore> for XEguiView {
                 {
                     emit(XMessage::ToggleComposerPanel);
                 }
-                let manual_wave = tab_opt.map_or_else(
-                    scry_core::RefreshWave::default,
-                    XTabSession::effective_manual_refresh_wave,
-                );
-                let r_ref = scry_egui::ui_toolbar_refresh_button(ui, manual_wave, &p);
-                if r_ref.clicked() {
-                    emit(XMessage::RefreshTab(container_id));
-                }
             },
-        );
+        ) {
+            emit(XMessage::RefreshTab(container_id));
+        }
 
         self.render_egui_stream_surface(ui, core, container_id, tab_opt, snap, ctx, emit);
         true

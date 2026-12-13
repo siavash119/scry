@@ -29,8 +29,6 @@ use crate::virtual_stream::{
     CardSlotRects, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
 };
 
-use crate::toolbar::ui_toolbar_refresh_button;
-
 /// Per-container scroll offset and middle-click auto-scroll state for `FolderOverview`.
 #[derive(Debug, Clone, Default)]
 pub struct FolderOverviewState {
@@ -960,11 +958,12 @@ fn render_unified_feed(
     };
     let refresh_wave = shell.core.unified_feed_refresh_wave(container_id);
     let items_pill = format!("{} items", feed_items.len());
-    crate::toolbar::ui_responsive_toolbar_titled(
+    if crate::toolbar::ui_responsive_toolbar_titled_with_refresh(
         ui,
         ("scry_uf_toolbar", container_id),
         &title_str,
         &[items_pill.as_str()],
+        refresh_wave,
         &p,
         |ui, _| {
             if crate::toolbar::ui_toolbar_toggle_button(ui, "🖼 Media Only", media_only, &p)
@@ -995,9 +994,6 @@ fn render_unified_feed(
             if crate::toolbar::ui_toolbar_button_sized(ui, sort_label, 92.0, &p).clicked() {
                 toggle_sort = true;
             }
-            if ui_toolbar_refresh_button(ui, refresh_wave, &p).clicked() {
-                refresh_clicked = true;
-            }
             let flt_resp = ui.add(
                 egui::TextEdit::singleline(&mut filter_buf)
                     .id(egui::Id::unique(("scry_uf_filter", container_id)))
@@ -1016,7 +1012,9 @@ fn render_unified_feed(
                 add_child = true;
             }
         },
-    );
+    ) {
+        refresh_clicked = true;
+    }
 
     if let Some(new_filter) = filter_changed {
         let _ = shell.dispatch_shell(ShellAction::SetUnifiedFeedFilterQuery {
@@ -1590,7 +1588,7 @@ fn render_folder_overview(
                                                 egui::vec2(6.0, 2.0),
                                                 8,
                                                 badge_bg,
-                                                Stroke::NONE,
+                                                badge_stroke,
                                                 badge_fg,
                                             );
                                         }

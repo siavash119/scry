@@ -379,6 +379,15 @@ impl PluginView<RssCore> for RssEguiView {
                 if let Some(ref refreshed) = refreshed_pill {
                     let _ = scry_egui::ui_toolbar_pill(ui, refreshed, &p);
                 }
+                if scry_egui::ui_toolbar_refresh_button(
+                    ui,
+                    scry_core::RefreshWave::from_active(sess.loading),
+                    &p,
+                )
+                .clicked()
+                {
+                    msgs.push(RssMessage::RefreshTab(tab_id));
+                }
                 if matches!(route, RssRoute::Subscriptions | RssRoute::Feed { .. }) {
                     if scry_egui::ui_toolbar_toggle_button(ui, "Unread Only", sess.unread_only, &p)
                         .clicked()
@@ -470,15 +479,6 @@ impl PluginView<RssCore> for RssEguiView {
                     &p,
                 ) {
                     msgs.push(RssMessage::SetFilterQuery { tab_id, query });
-                }
-                if scry_egui::ui_toolbar_refresh_button(
-                    ui,
-                    scry_core::RefreshWave::from_active(sess.loading),
-                    &p,
-                )
-                .clicked()
-                {
-                    msgs.push(RssMessage::RefreshTab(tab_id));
                 }
             },
         );
