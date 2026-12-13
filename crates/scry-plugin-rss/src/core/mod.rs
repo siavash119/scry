@@ -508,23 +508,14 @@ impl RssCore {
     }
 
     fn seed_persisted_entry_media(&self, sess: &mut RssTabSession, entries: &[RssEntry]) {
-        for entry in entries {
-            let Some(murl) = entry.media_url.as_deref() else {
-                continue;
-            };
-            let perm = self.store.media_path_for_url(murl);
-            if perm.is_file() {
-                sess.downloaded_media
-                    .insert(murl.to_string(), scry_core::MediaKey::Disk(perm));
-                sess.archived_media_urls.insert(murl.to_string());
-            } else {
-                let rolling = self.store.rolling_media_path_for_url(murl);
-                if rolling.is_file() {
-                    sess.downloaded_media
-                        .insert(murl.to_string(), scry_core::MediaKey::Disk(rolling));
-                }
-            }
-        }
+        scry_runtime::media_hydration::seed_persisted_disk_media_urls(
+            false,
+            entries.iter().filter_map(|e| e.media_url.as_deref()),
+            |u| self.store.media_path_for_url(u),
+            |u| self.store.rolling_media_path_for_url(u),
+            &mut sess.downloaded_media,
+            &mut sess.archived_media_urls,
+        );
     }
 
     fn load_route_for_tab(

@@ -2436,10 +2436,7 @@ impl XCore {
     ) -> PluginTask<XMessage> {
         // Prune disk keys whose rolling-cache files were evicted while the tab remained open
         // (e.g., across in-tab `SwitchHomeMode` / `SwitchUserProfileTab` route switches).
-        tab.media_thumbs.retain(|_, k| match k {
-            MediaKey::Disk(p) => p.is_file(),
-            MediaKey::Ephemeral(_) => true,
-        });
+        scry_runtime::media_hydration::prune_missing_disk_media_keys(&mut tab.media_thumbs);
         let mut atts = Vec::new();
         for post in tab.collect_all_posts() {
             for att in &post.media {
@@ -2499,8 +2496,14 @@ impl XCore {
             let Some(tab) = state.tab_mut(tab_id) else {
                 return PluginTask::none();
             };
-            tab.media_thumbs.retain(|_, k| media_ref.is_key_resident(k));
-            tab.media_origs.retain(|_, k| media_ref.is_key_resident(k));
+            scry_runtime::media_hydration::prune_evicted_media_keys(
+                &mut tab.media_thumbs,
+                &media_ref,
+            );
+            scry_runtime::media_hydration::prune_evicted_media_keys(
+                &mut tab.media_origs,
+                &media_ref,
+            );
             self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_priv)
         };
         let orig_task = self.rehydrate_evicted_expanded_originals(tab_id, is_priv, state);

@@ -10,6 +10,7 @@ pub mod host_effects;
 pub mod http;
 pub mod ipc;
 pub mod media;
+pub mod media_hydration;
 pub mod player;
 pub mod plugin;
 pub mod profile;
