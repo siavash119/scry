@@ -49,6 +49,20 @@ pub fn ui_archive_toolbar_controls(
             p.border_color
         },
     );
+    let arch_style = crate::icons::IconButtonStyle {
+        fill: p.bg_card,
+        hover_fill: p.bg_card_hover,
+        stroke: arch_stroke,
+        hover_stroke: Stroke::new(1.0, p.accent),
+        fg: arch_fg,
+        hover_fg: if state.is_archived {
+            p.accent
+        } else {
+            p.text_primary
+        },
+        pad: egui::vec2(8.0, 4.0),
+        corner_radius: 4,
+    };
     let arch_resp = crate::icons::egui_toolbar_icon_label_button_sized(
         ui,
         state.archive_button_icon(),
@@ -56,16 +70,7 @@ pub fn ui_archive_toolbar_controls(
         ARCHIVE_BUTTON_WIDTH,
         ctrl_pt,
         true,
-        p.bg_card,
-        p.bg_card_hover,
-        arch_stroke,
-        Stroke::new(1.0, p.accent),
-        arch_fg,
-        if state.is_archived {
-            p.accent
-        } else {
-            p.text_primary
-        },
+        &arch_style,
     );
     crate::toolbar::record_toolbar_item_width(ui, arch_resp.rect.width());
     if arch_resp.clicked() {
@@ -96,6 +101,16 @@ pub fn ui_archive_toolbar_controls(
             p.border_color
         },
     );
+    let full_style = crate::icons::IconButtonStyle {
+        fill: full_fill,
+        hover_fill: p.bg_card_hover,
+        stroke: full_stroke,
+        hover_stroke: Stroke::new(1.0, p.accent),
+        fg: full_fg,
+        hover_fg: p.text_primary,
+        pad: egui::vec2(8.0, 4.0),
+        corner_radius: 4,
+    };
     let full_resp = crate::icons::egui_toolbar_icon_label_button_sized(
         ui,
         full_state.icon(),
@@ -103,12 +118,7 @@ pub fn ui_archive_toolbar_controls(
         ARCHIVE_FULL_BUTTON_WIDTH,
         ctrl_pt,
         full_state.is_enabled(),
-        full_fill,
-        p.bg_card_hover,
-        full_stroke,
-        Stroke::new(1.0, p.accent),
-        full_fg,
-        p.text_primary,
+        &full_style,
     );
     crate::toolbar::record_toolbar_item_width(ui, full_resp.rect.width());
     if full_resp.clicked() {

@@ -216,7 +216,14 @@ pub fn ui_composer_panel(
                         .size(11.5)
                         .color(p.text_primary),
                     );
-                    if scry_egui::ui_toolbar_button(ui, "✕ Remove", &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_label_button(
+                        ui,
+                        scry_core::IconId::Xmark,
+                        "Remove",
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit(XMessage::RemoveDraftAttachment {
                             is_private: is_priv,
                             index: idx,
@@ -351,6 +358,16 @@ pub fn render_egui_post_footer(
                           tip: &str| {
             let fg = active_color.unwrap_or(p.text_secondary);
             let border = active_color.unwrap_or(p.border_subtle);
+            let style = scry_egui::icons::IconButtonStyle {
+                fill: p.bg_input,
+                hover_fill: p.bg_card_hover,
+                stroke: egui::Stroke::new(1.0, border),
+                hover_stroke: egui::Stroke::new(1.0, active_color.unwrap_or(p.border_color)),
+                fg,
+                hover_fg: active_color.unwrap_or(p.text_primary),
+                pad: egui::vec2(8.0, 4.0),
+                corner_radius: 4,
+            };
             scry_egui::icons::egui_toolbar_icon_label_button_sized(
                 ui,
                 id,
@@ -358,12 +375,7 @@ pub fn render_egui_post_footer(
                 0.0,
                 count_pt,
                 true,
-                p.bg_input,
-                p.bg_card_hover,
-                egui::Stroke::new(1.0, border),
-                egui::Stroke::new(1.0, active_color.unwrap_or(p.border_color)),
-                fg,
-                active_color.unwrap_or(p.text_primary),
+                &style,
             )
             .on_hover_text(tip)
         };

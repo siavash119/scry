@@ -20,6 +20,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 - **`MeasuredLayoutCache` Locking Discipline:** Never hold a `MeasuredLayoutCache` `RwLock` guard across child widget construction, `view()`, or `layout()`. Snapshot needed dimensions inside a short scoped read lock and drop the guard first.
 - **Rich Text & Click Yielding:** Use `scry_iced::rich_text::build_iced_rich_text_spans` + `link_yielding_click_area` so inner `@mention`/`#hashtag`/URL links yield cleanly ahead of outer card click handlers.
 - **Toolbar & Sidebar Badge Helpers:** Use `Toolbar::new(palette)` with `toolbar_button`, `toolbar_toggle_button`, `toolbar_toggle_button_fixed` (for Zero-Shift fixed-width toggles), `Toolbar::push_right_fixed_button`, and `Toolbar::refresh` / `Toolbar::refresh_wave` (left-group placement, backed by `toolbar_refresh_button` with `TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`); inside `scry-iced`, resolve `SidebarBadgeKind` colors via crate-internal `sidebar::sidebar_badge_style`.
+- **Vector Iconography (`scry_iced::icons`):** Render UI icons from `scry_core::IconId` via lazily cached `OnceLock<svg::Handle>` helpers (`icon`, `icon_label`, `ghost_icon_button`, `toolbar_icon_button`, `toolbar_icon_label_button`, `toolbar_icon_toggle_button`) tinted with `AppPalette` tokens rather than raw Unicode emojis.
 
 ---
 

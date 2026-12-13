@@ -786,26 +786,28 @@ impl Sidebar {
                     .boxed(),
                 )
             } else if is_target_before || is_target_into || is_target_after {
-                let badge_text = if is_target_before {
-                    "▲ before"
+                let (badge_icon, badge_text) = if is_target_before {
+                    (scry_core::IconId::ChevronUp, "before")
                 } else if is_target_after {
-                    "▼ after"
+                    (scry_core::IconId::ChevronDown, "after")
                 } else {
-                    "📥 nest into"
+                    (scry_core::IconId::Inbox, "nest into")
                 };
                 Some(
-                    container(text(badge_text).size(9).color(p.accent))
-                        .padding([1, 4])
-                        .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.bg_input.into()),
-                            border: iced::Border {
-                                color: p.accent,
-                                width: 1.0,
-                                radius: 3.0.into(),
-                            },
-                            ..Default::default()
-                        })
-                        .boxed(),
+                    container(crate::icons::icon_label(
+                        badge_icon, 8.5, p.accent, badge_text, 9.0, p.accent,
+                    ))
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_input.into()),
+                        border: iced::Border {
+                            color: p.accent,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
                 )
             } else if show_close_btn {
                 tab.badge.as_ref().map(|badge| {
@@ -969,7 +971,11 @@ impl Sidebar {
                     .width(Length::Fill)
                     .style(move |_theme, status| text_input_style(&p, status));
 
-                let save_btn = button(text("✓").size(11).color(p.accent_green))
+                let save_btn = button(crate::icons::icon(
+                    scry_core::IconId::Check,
+                    10.0,
+                    p.accent_green,
+                ))
                     .padding([2, 5])
                     .style(move |_theme, status| {
                         let hov = matches!(
@@ -991,7 +997,11 @@ impl Sidebar {
                     })
                     .on_press(SidebarMessage::RenameSubmitted);
 
-                let cancel_btn = button(text("✕").size(10).color(p.danger))
+                let cancel_btn = button(crate::icons::icon(
+                    scry_core::IconId::Xmark,
+                    10.0,
+                    p.danger,
+                ))
                     .padding([2, 5])
                     .style(move |_theme, status| {
                         let hov = matches!(

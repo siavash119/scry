@@ -95,25 +95,15 @@ pub fn ui_catalog_view(
             if ui_toolbar_button(left_ui, "Index", &p).clicked() {
                 out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
             }
-            let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(left_ui);
-            let nt_open = session.draft().is_open;
-            let nt_fg = if nt_open { p.accent } else { p.text_primary };
-            let nt_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                 left_ui,
                 scry_core::IconId::Pen,
                 "New Thread",
-                0.0,
-                ctrl_pt,
-                true,
-                p.bg_card,
-                p.bg_card_hover,
-                Stroke::new(1.0, if nt_open { p.accent } else { p.border_color }),
-                Stroke::new(1.0, p.accent),
-                nt_fg,
-                nt_fg,
-            );
-            scry_egui::toolbar::record_toolbar_item_width(left_ui, nt_resp.rect.width());
-            if nt_resp.clicked() {
+                session.draft().is_open,
+                &p,
+            )
+            .clicked()
+            {
                 out_messages.push(Message::Catalog(CatalogMessage::ToggleQuickReply));
             }
         },
@@ -199,14 +189,30 @@ pub fn ui_catalog_view(
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 8.0;
-                            ui.label(
-                                RichText::new("⚠ Unable to load catalog")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(p.danger),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                scry_egui::icons::egui_icon(
+                                    ui,
+                                    scry_core::IconId::TriangleExclamation,
+                                    13.5,
+                                    p.danger,
+                                );
+                                ui.label(
+                                    RichText::new("Unable to load catalog")
+                                        .size(14.0)
+                                        .strong()
+                                        .color(p.danger),
+                                );
+                            });
                             ui.label(RichText::new(err).size(12.0).color(p.text_secondary));
-                            if ui_toolbar_button(ui, "↻ Retry", &p).clicked() {
+                            if scry_egui::icons::egui_toolbar_icon_label_button(
+                                ui,
+                                scry_core::IconId::RotateRight,
+                                "Retry",
+                                &p,
+                            )
+                            .clicked()
+                            {
                                 out_messages.push(Message::Catalog(CatalogMessage::Refresh));
                             }
                         });
@@ -435,13 +441,11 @@ fn render_catalog_card(
             let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
             let replies_count = thread.replies.unwrap_or(0);
             let images_count = thread.images.unwrap_or(0);
-            let mut stats_text = format!("R: {replies_count} / I: {images_count}");
-            if thread.is_sticky() {
-                stats_text.push_str(" 📌");
-            }
-            if thread.is_closed() {
-                stats_text.push_str(" 🔒");
-            }
+            let is_sticky = thread.is_sticky();
+            let is_closed = thread.is_closed();
+            let stats_text = format!("R: {replies_count} / I: {images_count}");
+            let badge_icons_w = (if is_sticky { 13.0 } else { 0.0 })
+                + (if is_closed { 13.0 } else { 0.0 });
 
             let (stats_rect, _) =
                 cui.allocate_exact_size(Vec2::new(inner_w, stats_h), Sense::hover());
@@ -470,7 +474,8 @@ fn render_catalog_card(
             let match_pill_w = match_galley
                 .as_ref()
                 .map_or(0.0, |g| (g.size().x + 8.0).ceil() + 4.0);
-            let avail_stats_w = (text_wrap_w - board_pill_w - match_pill_w).max(40.0);
+            let avail_stats_w =
+                (text_wrap_w - board_pill_w - badge_icons_w - match_pill_w).max(40.0);
 
             let mut stats_job = egui::text::LayoutJob::single_section(
                 stats_text,
@@ -484,7 +489,7 @@ fn render_catalog_card(
             stats_job.wrap.max_rows = 1;
             stats_job.wrap.overflow_character = Some('…');
             let stats_galley = cui.fonts_mut(|f| f.layout_job(stats_job));
-            let group_w = board_pill_w + stats_galley.size().x + match_pill_w;
+            let group_w = board_pill_w + stats_galley.size().x + badge_icons_w + match_pill_w;
             let group_left = (stats_rect.center().x - group_w * 0.5).max(stats_rect.min.x);
             let mut cursor_x = group_left;
             if let Some(bg) = board_galley {
@@ -517,13 +522,42 @@ fn render_catalog_card(
                 stats_galley.clone(),
                 p.text_muted,
             );
+            cursor_x += stats_galley.size().x;
+            if is_sticky {
+                cursor_x += 3.0;
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(cursor_x + 5.0, stats_rect.center().y),
+                    Vec2::new(10.0, 10.0),
+                );
+                scry_egui::icons::paint_icon(
+                    cui,
+                    icon_rect,
+                    scry_core::IconId::Thumbtack,
+                    p.accent_orange,
+                );
+                cursor_x += 10.0;
+            }
+            if is_closed {
+                cursor_x += 3.0;
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(cursor_x + 5.0, stats_rect.center().y),
+                    Vec2::new(10.0, 10.0),
+                );
+                scry_egui::icons::paint_icon(
+                    cui,
+                    icon_rect,
+                    scry_core::IconId::Lock,
+                    p.text_muted,
+                );
+                cursor_x += 10.0;
+            }
             if let Some(mg) = match_galley {
                 let fg = contrast_text_on_highlight(&p);
                 let pill_w = (mg.size().x + 8.0).ceil();
                 let pill_h = (mg.size().y + 2.0).ceil().min(stats_h);
                 let pill_rect = Rect::from_min_size(
                     Pos2::new(
-                        (cursor_x + stats_galley.size().x + 4.0).min(stats_rect.max.x - pill_w),
+                        (cursor_x + 4.0).min(stats_rect.max.x - pill_w),
                         stats_rect.center().y - pill_h * 0.5,
                     ),
                     Vec2::new(pill_w, pill_h),

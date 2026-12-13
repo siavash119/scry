@@ -399,9 +399,10 @@ impl PluginView<RssCore> for RssEguiView {
                     }
                     if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
                         let sel_n = sess.stream.selected_count();
-                        if scry_egui::ui_toolbar_toggle_button(
+                        if scry_egui::icons::egui_toolbar_icon_toggle_button(
                             ui,
-                            &format!("☑ Selected ({sel_n})"),
+                            scry_core::IconId::Check,
+                            &format!("Selected ({sel_n})"),
                             sess.stream.is_selected_only(),
                             &p,
                         )
@@ -409,23 +410,14 @@ impl PluginView<RssCore> for RssEguiView {
                         {
                             msgs.push(RssMessage::ToggleSelectedOnly(tab_id));
                         }
-                        let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(ui);
-                        let clr_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                        if scry_egui::icons::egui_toolbar_icon_label_button(
                             ui,
                             scry_core::IconId::Xmark,
                             "Clear",
-                            0.0,
-                            ctrl_pt,
-                            true,
-                            p.bg_card,
-                            p.bg_card_hover,
-                            egui::Stroke::new(1.0, p.border_color),
-                            egui::Stroke::new(1.0, p.accent),
-                            p.text_primary,
-                            p.text_primary,
-                        );
-                        scry_egui::toolbar::record_toolbar_item_width(ui, clr_resp.rect.width());
-                        if clr_resp.clicked() {
+                            &p,
+                        )
+                        .clicked()
+                        {
                             msgs.push(RssMessage::ClearEntrySelection(tab_id));
                         }
                     }

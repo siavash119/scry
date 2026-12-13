@@ -5073,7 +5073,7 @@ mod tests {
         });
         assert_eq!(
             core.tab_screenshot_status(archived_tid),
-            Some("⏳ Capturing screenshot...")
+            Some("Capturing screenshot...")
         );
         assert_eq!(fx_arch.screenshot_requests.len(), 1);
         for (_pid, req) in fx_arch.screenshot_requests {
@@ -5256,7 +5256,7 @@ mod tests {
         );
         assert_eq!(
             core.tab_screenshot_status(priv_tid),
-            Some("📸 Copied to clipboard")
+            Some("Copied to clipboard")
         );
 
         // Explicit Save Screenshot As (`Alt+Shift+p`) in PrivateTab saves ONLY to staged path

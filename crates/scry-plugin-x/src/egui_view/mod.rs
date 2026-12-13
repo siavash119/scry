@@ -2558,22 +2558,40 @@ impl PluginView<XCore> for XEguiView {
                             }
                         }
                         let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
-                        if scry_egui::ui_toolbar_toggle_button(ui, "🌳 Nested", threaded_active, &p)
-                            .clicked()
+                        if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                            ui,
+                            scry_core::IconId::Sitemap,
+                            "Nested",
+                            threaded_active,
+                            &p,
+                        )
+                        .clicked()
                             && !threaded_active
                         {
                             emit(XMessage::ToggleConversationMode(tab_id));
                         }
                         let flat_active = mode == ConversationDisplayMode::FlatChronological;
-                        if scry_egui::ui_toolbar_toggle_button(ui, "🕒 Flat", flat_active, &p)
-                            .clicked()
+                        if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                            ui,
+                            scry_core::IconId::Clock,
+                            "Flat",
+                            flat_active,
+                            &p,
+                        )
+                        .clicked()
                             && !flat_active
                         {
                             emit(XMessage::ToggleConversationMode(tab_id));
                         }
                         let hide_pre_op = core.settings.hide_posts_before_op;
-                        if scry_egui::ui_toolbar_toggle_button(ui, "🚫 Pre-OP", hide_pre_op, &p)
-                            .clicked()
+                        if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                            ui,
+                            scry_core::IconId::EyeSlash,
+                            "Pre-OP",
+                            hide_pre_op,
+                            &p,
+                        )
+                        .clicked()
                         {
                             emit(XMessage::ToggleHidePostsBeforeOp(!hide_pre_op));
                         }
@@ -2656,9 +2674,10 @@ impl PluginView<XCore> for XEguiView {
                                     }
                                 });
                             let picker_open = tab_opt.is_some_and(|t| t.location_picker_open);
-                            if scry_egui::ui_toolbar_toggle_button(
+                            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                                 ui,
-                                &format!("🌐 Location: {loc_name}"),
+                                scry_core::IconId::Globe,
+                                &format!("Location: {loc_name}"),
                                 picker_open,
                                 &p,
                             )
@@ -2667,8 +2686,14 @@ impl PluginView<XCore> for XEguiView {
                                 emit(XMessage::ToggleTrendLocationPicker(tab_id));
                             }
                         }
-                        if scry_egui::ui_toolbar_toggle_button(ui, "📍 Regional", reg_active, &p)
-                            .clicked()
+                        if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                            ui,
+                            scry_core::IconId::Thumbtack,
+                            "Regional",
+                            reg_active,
+                            &p,
+                        )
+                        .clicked()
                             && !reg_active
                         {
                             emit(XMessage::SwitchExploreCategory {

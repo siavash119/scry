@@ -154,7 +154,14 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         active_section_title(ctx.active_section, ctx.plugins)
     };
     let mut tb = Toolbar::new(palette)
-        .title("⚙ Settings")
+        .push_left(crate::icons::icon_label(
+            scry_core::IconId::Gear,
+            14.0,
+            p.text_primary,
+            "Settings",
+            14.0,
+            p.text_primary,
+        ))
         .push_pill(header_pill);
 
     let search_w = if use_top_nav { 148.0 } else { 196.0 };
@@ -242,9 +249,13 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     let body_content: Element<'a, M> = if !ctx.search_results_active && !ctx.search_query.trim().is_empty() {
         let back_banner = container(
             row![
-                toolbar_button(
-                    "↩ Back to search results",
+                crate::icons::toolbar_icon_label_button(
+                    scry_core::IconId::ArrowLeft,
+                    11.0,
+                    "Back to search results",
+                    12.0,
                     &p,
+                    None,
                     map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults),
                 ),
                 text(format!("Query: \"{}\"", ctx.search_query.trim()))

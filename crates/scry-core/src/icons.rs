@@ -253,6 +253,67 @@ impl IconId {
         }
     }
 
+    /// Plain-text accessible fallback label for headless, CLI, or text-only contexts.
+    pub const fn fallback_label(self) -> &'static str {
+        match self {
+            IconId::BoxArchive => "Archive",
+            IconId::Download => "Download",
+            IconId::HardDrive => "Full Media",
+            IconId::RotateRight => "Refresh",
+            IconId::Gear => "Settings",
+            IconId::MagnifyingGlass => "Search",
+            IconId::Folder => "Folder",
+            IconId::FolderOpen => "Open Folder",
+            IconId::Thumbtack => "Pin",
+            IconId::Trash => "Delete",
+            IconId::Pen => "Edit",
+            IconId::Camera => "Screenshot",
+            IconId::Copy => "Copy",
+            IconId::VolumeHigh => "Audio",
+            IconId::VolumeXmark => "Muted",
+            IconId::UserSecret => "Private",
+            IconId::Bookmark => "Bookmark",
+            IconId::Inbox => "Inbox",
+            IconId::NoteSticky => "Notes",
+            IconId::Newspaper => "Feed",
+            IconId::Globe => "Web",
+            IconId::FileLines => "Document",
+            IconId::Clock => "Auto",
+            IconId::Lock => "Locked",
+            IconId::ShieldHalved => "Security",
+            IconId::Eye => "Show",
+            IconId::EyeSlash => "Hide",
+            IconId::Comment => "Replies",
+            IconId::Reply => "Reply",
+            IconId::Retweet => "Repost",
+            IconId::QuoteRight => "Quote",
+            IconId::Heart => "Like",
+            IconId::Play => "Play",
+            IconId::Image => "Media",
+            IconId::ChartColumn => "Poll",
+            IconId::Cookie => "Cookies",
+            IconId::Plug => "Plugin",
+            IconId::Flask => "Diagnostics",
+            IconId::Sitemap => "Tree",
+            IconId::Plus => "Add",
+            IconId::Xmark => "Close",
+            IconId::Check => "Selected",
+            IconId::TriangleExclamation => "Warning",
+            IconId::Spinner => "Loading",
+            IconId::ArrowLeft => "Back",
+            IconId::ArrowRight => "Forward",
+            IconId::ArrowUpRightFromSquare => "Open External",
+            IconId::WindowRestore => "Detach",
+            IconId::ChevronRight => "Expand",
+            IconId::ChevronDown => "Collapse",
+            IconId::ChevronUp => "Previous",
+            IconId::ChevronLeft => "Previous",
+            IconId::AnglesLeft => "First",
+            IconId::AnglesRight => "Last",
+            IconId::Clover => "Chan",
+        }
+    }
+
     /// Maps legacy emoji/symbol strings (e.g. from plugin badges or settings sections) to a
     /// canonical [`IconId`], enabling incremental migration without breaking legacy strings.
     pub fn from_legacy_glyph(s: &str) -> Option<Self> {

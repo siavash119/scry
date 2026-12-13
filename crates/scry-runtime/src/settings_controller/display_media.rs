@@ -1964,10 +1964,13 @@ impl SettingsController {
                     ShellSettingsMessage::ToggleUnifiedFeedFilterRule(idx),
                 )],
                 trailing_badges: Vec::new(),
-                reset: Some(SettingsButtonSpec::chip(
-                    "✕ Remove",
-                    ShellSettingsMessage::RemoveUnifiedFeedFilterRule(idx),
-                )),
+                reset: Some(
+                    SettingsButtonSpec::chip(
+                        "Remove",
+                        ShellSettingsMessage::RemoveUnifiedFeedFilterRule(idx),
+                    )
+                    .with_icon(scry_core::IconId::Xmark),
+                ),
             });
         }
         uf_filter_controls.push(SettingsControlSpec::section_header(

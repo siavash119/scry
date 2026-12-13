@@ -346,7 +346,7 @@ where
             Err(err) => {
                 let seq = self.next_screenshot_seq;
                 self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
-                let msg = format!("⚠ {err}");
+                let msg = err.to_string();
                 if let Some(pid) = preferred_plugin_id {
                     self.router
                         .as_mut()
@@ -387,7 +387,7 @@ where
             Err(err) => {
                 let seq = self.next_screenshot_seq;
                 self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
-                let msg = format!("⚠ {err}");
+                let msg = err.to_string();
                 if let Some(pid) = preferred_plugin_id {
                     self.router
                         .as_mut()
@@ -424,9 +424,9 @@ where
 
         if !save_to_disk && !copy_to_clipboard {
             let msg = if is_private {
-                "⚠ Enable Copy to Clipboard or use Save Screenshot As… in Private Tabs".to_string()
+                "Enable Copy to Clipboard or use Save Screenshot As… in Private Tabs".to_string()
             } else {
-                "⚠ Screenshot outputs are disabled in Settings → Screenshots".to_string()
+                "Screenshot outputs are disabled in Settings → Screenshots".to_string()
             };
             self.router.as_mut().notify_plugin_screenshot_status(
                 &prep.plugin_id,
@@ -442,7 +442,7 @@ where
         }
 
         if !self.capabilities.offscreen_capture {
-            let msg = "⚠ Offscreen screenshot capture disabled by host capabilities".to_string();
+            let msg = "Offscreen screenshot capture disabled by host capabilities".to_string();
             self.router.as_mut().notify_plugin_screenshot_status(
                 &prep.plugin_id,
                 tab_id,
@@ -461,11 +461,11 @@ where
             self.clipboard_holds_private_screenshot = true;
         }
         self.tab_screenshot_statuses
-            .insert(tab_id, ("⏳ Capturing screenshot...".to_string(), None, seq));
+            .insert(tab_id, ("Capturing screenshot...".to_string(), None, seq));
         self.router.as_mut().notify_plugin_screenshot_status(
             &prep.plugin_id,
             tab_id,
-            Some("⏳ Capturing screenshot..."),
+            Some("Capturing screenshot..."),
             true,
         );
 
@@ -607,7 +607,7 @@ where
             self.latest_toast_screenshot_seq
                 .insert(comp.tab_id, comp.seq);
             let status_msg = if let Some(err) = comp.render_err.or(comp.persist_err) {
-                format!("⚠ Screenshot failed: {err}")
+                format!("Screenshot failed: {err}")
             } else {
                 let fname = comp
                     .saved_path
@@ -616,10 +616,10 @@ where
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "screenshot.png".to_string());
                 match (comp.saved_path.is_some(), comp.copy_to_clipboard) {
-                    (true, true) => format!("📸 Saved & Copied ({fname})"),
-                    (true, false) => format!("📸 Saved {fname}"),
-                    (false, true) => "📸 Copied to clipboard".to_string(),
-                    (false, false) => "📸 Screenshot complete".to_string(),
+                    (true, true) => format!("Saved & Copied ({fname})"),
+                    (true, false) => format!("Saved {fname}"),
+                    (false, true) => "Copied to clipboard".to_string(),
+                    (false, false) => "Screenshot complete".to_string(),
                 }
             };
             self.router.as_mut().notify_plugin_screenshot_status(

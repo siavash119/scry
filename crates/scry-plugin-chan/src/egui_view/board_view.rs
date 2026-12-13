@@ -87,45 +87,27 @@ pub fn ui_board_view(
                     board_code.to_string(),
                 )));
             }
-            let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(left_ui);
-            let arch_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if scry_egui::icons::egui_toolbar_icon_label_button(
                 left_ui,
                 scry_core::IconId::BoxArchive,
                 "Archive",
-                0.0,
-                ctrl_pt,
-                true,
-                p.bg_card,
-                p.bg_card_hover,
-                Stroke::new(1.0, p.border_color),
-                Stroke::new(1.0, p.accent),
-                p.text_primary,
-                p.text_primary,
-            );
-            scry_egui::toolbar::record_toolbar_item_width(left_ui, arch_resp.rect.width());
-            if arch_resp.clicked() {
+                &p,
+            )
+            .clicked()
+            {
                 out_messages.push(Message::Board(BoardMessage::OpenArchive(
                     board_code.to_string(),
                 )));
             }
-            let nt_open = session.draft().is_open;
-            let nt_fg = if nt_open { p.accent } else { p.text_primary };
-            let nt_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                 left_ui,
                 scry_core::IconId::Pen,
                 "New Thread",
-                0.0,
-                ctrl_pt,
-                true,
-                p.bg_card,
-                p.bg_card_hover,
-                Stroke::new(1.0, if nt_open { p.accent } else { p.border_color }),
-                Stroke::new(1.0, p.accent),
-                nt_fg,
-                nt_fg,
-            );
-            scry_egui::toolbar::record_toolbar_item_width(left_ui, nt_resp.rect.width());
-            if nt_resp.clicked() {
+                session.draft().is_open,
+                &p,
+            )
+            .clicked()
+            {
                 out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
             }
         },
@@ -214,14 +196,30 @@ pub fn ui_board_view(
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 8.0;
-                            ui.label(
-                                RichText::new("⚠ Unable to load board index")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(p.danger),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                scry_egui::icons::egui_icon(
+                                    ui,
+                                    scry_core::IconId::TriangleExclamation,
+                                    13.5,
+                                    p.danger,
+                                );
+                                ui.label(
+                                    RichText::new("Unable to load board index")
+                                        .size(14.0)
+                                        .strong()
+                                        .color(p.danger),
+                                );
+                            });
                             ui.label(RichText::new(err).size(12.0).color(p.text_secondary));
-                            if ui_toolbar_button(ui, "↻ Retry", &p).clicked() {
+                            if scry_egui::icons::egui_toolbar_icon_label_button(
+                                ui,
+                                scry_core::IconId::RotateRight,
+                                "Retry",
+                                &p,
+                            )
+                            .clicked()
+                            {
                                 out_messages.push(Message::Board(BoardMessage::Refresh));
                             }
                         });
@@ -644,13 +642,28 @@ pub fn ui_board_view(
                         }
 
                         if op.is_sticky() {
-                            render_scaled_status_pill(
-                                ui,
-                                "📌 Sticky",
-                                scale,
-                                p.accent_orange,
-                                contrast_text_on_color(&p, p.accent_orange),
-                            );
+                            let fg = contrast_text_on_color(&p, p.accent_orange);
+                            egui::Frame::new()
+                                .fill(p.accent_orange)
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        scry_egui::icons::egui_icon(
+                                            ui,
+                                            scry_core::IconId::Thumbtack,
+                                            (9.5 * scale).round(),
+                                            fg,
+                                        );
+                                        ui.label(
+                                            RichText::new("Sticky")
+                                                .size((10.0 * scale).round())
+                                                .strong()
+                                                .color(fg),
+                                        );
+                                    });
+                                });
                         }
 
                         if op.flag_ref().is_some() || op.country.is_some() {
@@ -680,7 +693,25 @@ pub fn ui_board_view(
                         ) {
                             ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
                         }
-                        ui.label(RichText::new(stats_owned).size(11.0).color(p.text_muted));
+                        let _ = stats_owned;
+                        scry_egui::icons::egui_icon_label(
+                            ui,
+                            scry_core::IconId::Comment,
+                            10.5,
+                            p.text_muted,
+                            &replies_count.to_string(),
+                            11.0,
+                            p.text_muted,
+                        );
+                        scry_egui::icons::egui_icon_label(
+                            ui,
+                            scry_core::IconId::Image,
+                            10.5,
+                            p.text_muted,
+                            &images_count.to_string(),
+                            11.0,
+                            p.text_muted,
+                        );
                     });
 
                     card = card.header_right(move |ui| {
@@ -716,14 +747,15 @@ pub fn ui_board_view(
                         }
 
                         if is_you && !op.is_deleted() {
-                            ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
-                            let del_btn = egui::Button::new(
-                                RichText::new("🗑").size(11.0).color(p.text_muted),
-                            )
-                            .small()
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE);
-                            if ui.add(del_btn).clicked() {
+                            let del_resp = scry_egui::icons::egui_ghost_icon_button(
+                                ui,
+                                scry_core::IconId::Trash,
+                                11.0,
+                                &p,
+                                None,
+                                "Delete Post",
+                            );
+                            if del_resp.clicked() {
                                 mark_card_pointer_consumed(ui.ctx());
                                 if let Ok(mut g) = msg_ref.try_borrow_mut() {
                                     g.push(Message::Board(BoardMessage::OpenDeletePost {

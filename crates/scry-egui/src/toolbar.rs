@@ -417,6 +417,16 @@ pub fn ui_toolbar_refresh_button(
     let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let resp = if is_active {
         let fg = contrast_text_on_color(palette, palette.accent);
+        let style = crate::icons::IconButtonStyle {
+            fill: palette.accent,
+            hover_fill: palette.accent,
+            stroke: Stroke::new(1.0, palette.accent),
+            hover_stroke: Stroke::new(1.0, palette.accent),
+            fg,
+            hover_fg: fg,
+            pad: egui::vec2(8.0, 4.0),
+            corner_radius: 4,
+        };
         crate::icons::egui_toolbar_icon_label_button_sized(
             ui,
             wave.refresh_button_icon(),
@@ -424,12 +434,7 @@ pub fn ui_toolbar_refresh_button(
             scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
             ctrl_pt,
             false,
-            palette.accent,
-            palette.accent,
-            Stroke::new(1.0, palette.accent),
-            Stroke::new(1.0, palette.accent),
-            fg,
-            fg,
+            &style,
         )
     } else {
         crate::icons::egui_toolbar_icon_label_button_sized(
@@ -439,12 +444,7 @@ pub fn ui_toolbar_refresh_button(
             scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
             ctrl_pt,
             true,
-            palette.bg_card,
-            palette.bg_card_hover,
-            Stroke::new(1.0, palette.border_color),
-            Stroke::new(1.0, palette.accent),
-            palette.text_primary,
-            palette.text_primary,
+            &crate::icons::IconButtonStyle::toolbar(palette, false),
         )
     };
     record_toolbar_item_width(ui, resp.rect.width());

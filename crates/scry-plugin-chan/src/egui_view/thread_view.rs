@@ -193,7 +193,25 @@ pub fn ui_post_stream(
                         .thread_data()
                         .and_then(|t| t.external_archive_source.as_deref())
                     {
-                        ui_toolbar_pill(left_ui, &format!("🏛 {domain}"), &p);
+                        egui::Frame::new()
+                            .fill(p.bg_card)
+                            .stroke(egui::Stroke::new(1.0, p.border_color))
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(7, 3))
+                            .show(left_ui, |pill_ui| {
+                                pill_ui.horizontal(|row_ui| {
+                                    row_ui.spacing_mut().item_spacing.x = 5.0;
+                                    scry_egui::icons::egui_icon(
+                                        row_ui,
+                                        scry_core::IconId::BoxArchive,
+                                        10.5,
+                                        p.text_muted,
+                                    );
+                                    row_ui.label(
+                                        RichText::new(domain).size(11.0).color(p.text_muted),
+                                    );
+                                });
+                            });
                     }
 
                     if let Some(action) = scry_egui::ui_archive_toolbar_controls(
@@ -246,8 +264,14 @@ pub fn ui_post_stream(
                     container_title,
                     child_thread_count,
                 } => {
+                    scry_egui::icons::egui_icon(
+                        left_ui,
+                        scry_core::IconId::Folder,
+                        13.5,
+                        p.text_primary,
+                    );
                     left_ui.label(
-                        RichText::new(format!("📁 {container_title}"))
+                        RichText::new(container_title)
                             .size(14.0)
                             .strong()
                             .color(p.text_primary),
@@ -269,30 +293,26 @@ pub fn ui_post_stream(
                 .visible_you_reply_indices(&tab_kind, &core.compiled_filters)
                 .len();
             if you_reply_count > 0
-                && ui_toolbar_button(left_ui, &format!("↩ {you_reply_count} (You)"), &p).clicked()
+                && scry_egui::icons::egui_toolbar_icon_label_button(
+                    left_ui,
+                    scry_core::IconId::Reply,
+                    &format!("{you_reply_count} (You)"),
+                    &p,
+                )
+                .clicked()
             {
                 out_messages.push(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
             }
 
-            let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(left_ui);
-            let reply_open = session.draft().is_open;
-            let reply_fg = if reply_open { p.accent } else { p.text_primary };
-            let reply_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                 left_ui,
                 scry_core::IconId::Pen,
                 "Reply",
-                0.0,
-                ctrl_pt,
-                true,
-                p.bg_card,
-                p.bg_card_hover,
-                egui::Stroke::new(1.0, if reply_open { p.accent } else { p.border_color }),
-                egui::Stroke::new(1.0, p.accent),
-                reply_fg,
-                reply_fg,
-            );
-            scry_egui::toolbar::record_toolbar_item_width(left_ui, reply_resp.rect.width());
-            if reply_resp.clicked() {
+                session.draft().is_open,
+                &p,
+            )
+            .clicked()
+            {
                 out_messages.push(Message::PostStream(PostStreamMessage::ToggleQuickReply));
             }
 
@@ -301,63 +321,38 @@ pub fn ui_post_stream(
             } else {
                 "Post".to_string()
             };
-            let shot_post_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if scry_egui::icons::egui_toolbar_icon_label_button(
                 left_ui,
                 scry_core::IconId::Camera,
                 &shot_lbl,
-                0.0,
-                ctrl_pt,
-                true,
-                p.bg_card,
-                p.bg_card_hover,
-                egui::Stroke::new(1.0, p.border_color),
-                egui::Stroke::new(1.0, p.accent),
-                p.text_primary,
-                p.text_primary,
-            );
-            scry_egui::toolbar::record_toolbar_item_width(left_ui, shot_post_resp.rect.width());
-            if shot_post_resp.clicked() {
+                &p,
+            )
+            .clicked()
+            {
                 out_messages.push(Message::PostStream(
                     PostStreamMessage::ScreenshotSelectedPosts,
                 ));
             }
-            let shot_thread_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if scry_egui::icons::egui_toolbar_icon_label_button(
                 left_ui,
                 scry_core::IconId::Camera,
                 "Thread",
-                0.0,
-                ctrl_pt,
-                true,
-                p.bg_card,
-                p.bg_card_hover,
-                egui::Stroke::new(1.0, p.border_color),
-                egui::Stroke::new(1.0, p.accent),
-                p.text_primary,
-                p.text_primary,
-            );
-            scry_egui::toolbar::record_toolbar_item_width(left_ui, shot_thread_resp.rect.width());
-            if shot_thread_resp.clicked() {
+                &p,
+            )
+            .clicked()
+            {
                 out_messages.push(Message::PostStream(PostStreamMessage::ScreenshotThread));
             }
-            if selected_count > 0 {
-                let clear_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+            if selected_count > 0
+                && scry_egui::icons::egui_toolbar_icon_label_button(
                     left_ui,
                     scry_core::IconId::Xmark,
                     &format!("Clear ({selected_count})"),
-                    0.0,
-                    ctrl_pt,
-                    true,
-                    p.bg_card,
-                    p.bg_card_hover,
-                    egui::Stroke::new(1.0, p.border_color),
-                    egui::Stroke::new(1.0, p.accent),
-                    p.text_primary,
-                    p.text_primary,
-                );
-                scry_egui::toolbar::record_toolbar_item_width(left_ui, clear_resp.rect.width());
-                if clear_resp.clicked() {
-                    out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
-                }
+                    &p,
+                )
+                .clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
             }
             if let Some(status) = session.screenshot_status() {
                 ui_toolbar_pill(left_ui, status, &p);
@@ -479,12 +474,7 @@ pub fn ui_post_stream(
                         0.0,
                         ctrl_pt,
                         false,
-                        p.bg_input,
-                        p.bg_input,
-                        egui::Stroke::new(1.0, p.border_subtle),
-                        egui::Stroke::new(1.0, p.border_subtle),
-                        p.text_muted,
-                        p.text_muted,
+                        &scry_egui::icons::IconButtonStyle::toolbar_disabled(&p),
                     );
                     scry_egui::toolbar::record_toolbar_item_width(right_ui, r.rect.width());
                 } else {

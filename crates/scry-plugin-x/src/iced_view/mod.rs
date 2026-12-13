@@ -2209,23 +2209,35 @@ impl PluginView<XCore> for XIcedView {
                     toolbar = toolbar.push_right(archive_controls);
                 }
                 toolbar = toolbar
-                    .push_toggle_button(
-                        "🌳 Nested",
+                    .push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                        scry_core::IconId::Sitemap,
+                        11.5,
+                        "Nested",
+                        12.0,
                         mode == ConversationDisplayMode::ThreadedTree,
+                        &p,
                         ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
-                    )
-                    .push_toggle_button(
-                        "🕒 Flat",
+                    ))
+                    .push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                        scry_core::IconId::Clock,
+                        11.5,
+                        "Flat",
+                        12.0,
                         mode == ConversationDisplayMode::FlatChronological,
+                        &p,
                         ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
-                    )
-                    .push_toggle_button(
-                        "🚫 Pre-OP",
+                    ))
+                    .push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                        scry_core::IconId::EyeSlash,
+                        11.5,
+                        "Pre-OP",
+                        12.0,
                         core.settings.hide_posts_before_op,
+                        &p,
                         ViewEvent::Core(XMessage::ToggleHidePostsBeforeOp(
                             !core.settings.hide_posts_before_op,
                         )),
-                    );
+                    ));
             }
             XRoute::HomeTimeline { mode: hmode } => {
                 toolbar = toolbar
@@ -2298,20 +2310,28 @@ impl PluginView<XCore> for XIcedView {
                                 format!("WOEID {woeid}")
                             }
                         });
-                    toolbar = toolbar.push_toggle_button(
-                        format!("🌐 Location: {loc_name}"),
+                    toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                        scry_core::IconId::Globe,
+                        11.5,
+                        format!("Location: {loc_name}"),
+                        12.0,
                         tab_opt.is_some_and(|t| t.location_picker_open),
+                        &p,
                         ViewEvent::Core(XMessage::ToggleTrendLocationPicker(tab_id)),
-                    );
+                    ));
                 }
-                toolbar = toolbar.push_toggle_button(
-                    "📍 Regional",
+                toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                    scry_core::IconId::Thumbtack,
+                    11.5,
+                    "Regional",
+                    12.0,
                     explore_tab.is_none(),
+                    &p,
                     ViewEvent::Core(XMessage::SwitchExploreCategory {
                         tab_id,
                         category: None,
                     }),
-                );
+                ));
                 for cat in ExploreCategory::ALL {
                     toolbar = toolbar.push_toggle_button(
                         cat.label(),

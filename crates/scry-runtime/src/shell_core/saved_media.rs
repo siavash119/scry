@@ -175,11 +175,7 @@ where
             });
         }
         if let Some(tid) = tab_id {
-            let toast_msg = if is_ok {
-                format!("✓ {msg}")
-            } else {
-                format!("⚠ {msg}")
-            };
+            let toast_msg = msg.clone();
             let seq = self.next_screenshot_seq;
             self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
             self.tab_screenshot_statuses.insert(

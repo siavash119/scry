@@ -392,7 +392,11 @@ impl BrowserShell {
             let is_err = shot_msg.starts_with("Screenshot failed")
                 || shot_msg.starts_with("Screenshot error")
                 || shot_msg.contains("failed");
-            let dot = if is_err { "⚠" } else { "✓" };
+            let toast_icon = if is_err {
+                scry_core::IconId::TriangleExclamation
+            } else {
+                scry_core::IconId::Check
+            };
             let fg = if is_err {
                 content_p.danger
             } else {
@@ -410,41 +414,25 @@ impl BrowserShell {
                     toast_ui.with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
                         |row_ui| {
-                            let prev_widgets = row_ui.visuals().widgets.clone();
+                            if crate::icons::egui_ghost_icon_button(
+                                row_ui,
+                                scry_core::IconId::Xmark,
+                                11.0,
+                                &content_p,
+                                None,
+                                "Dismiss",
+                            )
+                            .clicked()
                             {
-                                let w = &mut row_ui.visuals_mut().widgets;
-                                w.inactive.weak_bg_fill = content_p.bg_surface;
-                                w.inactive.bg_fill = content_p.bg_surface;
-                                w.inactive.bg_stroke =
-                                    Stroke::new(1.0, content_p.border_subtle);
-                                w.inactive.fg_stroke.color = content_p.text_secondary;
-                                w.hovered.weak_bg_fill = content_p.bg_card_hover;
-                                w.hovered.bg_fill = content_p.bg_card_hover;
-                                w.hovered.bg_stroke = Stroke::new(1.0, content_p.border_color);
-                                w.hovered.fg_stroke.color = content_p.text_primary;
-                                w.hovered.expansion = 0.0;
-                                w.active.weak_bg_fill = content_p.bg_card_hover;
-                                w.active.bg_fill = content_p.bg_card_hover;
-                                w.active.bg_stroke = Stroke::new(1.0, content_p.border_color);
-                                w.active.fg_stroke.color = content_p.text_primary;
-                                w.active.expansion = 0.0;
-                            }
-                            let close_clicked = row_ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("✕").size(ctrl_pt))
-                                        .corner_radius(CornerRadius::same(4)),
-                                )
-                                .clicked();
-                            row_ui.visuals_mut().widgets = prev_widgets;
-                            if close_clicked {
                                 dismiss_toast = true;
                             }
                             row_ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |l_ui| {
+                                    crate::icons::egui_icon(l_ui, toast_icon, 12.0, fg);
                                     l_ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(format!("{dot} {shot_msg}"))
+                                            egui::RichText::new(shot_msg)
                                                 .size(ctrl_pt)
                                                 .color(fg),
                                         )

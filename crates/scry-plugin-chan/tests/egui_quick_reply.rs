@@ -1534,7 +1534,7 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
         find_text_center(&out, "🔐 Auth Settings").expect("🔐 Auth Settings button");
     let out_settings = click_at(&mut shell, &ctx, screen, auth_settings_pos);
     assert!(
-        contains_rendered_substr(&out_settings, "🌐 Open sys.customboard.example/signin"),
+        contains_rendered_substr(&out_settings, "Open sys.customboard.example/signin"),
         "Auth Settings sign-in button must derive host from ChanSite::signin_url(), got texts: {:?}",
         rendered_texts(&out_settings)
     );

@@ -219,10 +219,14 @@ pub fn view_keybind_help<'a>(
         .style(move |_theme, status| toolbar_button_style(&p, status))
         .on_press(KeybindCheatSheetAction::OpenKeybindSettings);
 
-    let close_btn = button(text("✕").size(12).wrapping(Wrapping::None))
-        .padding([4, 8])
-        .style(move |_theme, status| toolbar_button_style(&p, status))
-        .on_press(KeybindCheatSheetAction::Close);
+    let close_btn = crate::icons::toolbar_icon_button(
+        scry_core::IconId::Xmark,
+        11.0,
+        &p,
+        None,
+        "Close",
+        KeybindCheatSheetAction::Close,
+    );
 
     let header_bar = row![
         column![

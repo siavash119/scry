@@ -3365,7 +3365,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
              let _ = app.cmd(cmd);
              assert_eq!(
                  app.tab(tab_id).screenshot_status(),
-                 Some("⏳ Capturing screenshot..."),
+                 Some("Capturing screenshot..."),
                  "Triggering screenshot must immediately set non-blocking in-progress status"
              );
              assert!(
@@ -3405,7 +3405,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     );
     assert_eq!(
         app.tab(t_id).screenshot_status(),
-        Some(format!("📸 Saved & Copied ({})", single_filename).as_str())
+        Some(format!("Saved & Copied ({})", single_filename).as_str())
     );
     assert!(app.tab(t_id).screenshot_status_set_at().is_some());
     let single_bytes = std::fs::read(&single_path).unwrap();
@@ -8443,7 +8443,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
     );
     assert_eq!(
         app.tab(t_id).screenshot_status(),
-        Some("⏳ Capturing screenshot..."),
+        Some("Capturing screenshot..."),
         "Pressing Shift+S in scry-iced must immediately set in-progress status before worker completion drains"
     );
     assert!(
@@ -8464,7 +8464,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
 
     let status = app.tab(t_id).screenshot_status().unwrap_or_default().to_string();
     assert!(
-        status.starts_with("📸 Saved & Copied ("),
+        status.starts_with("Saved & Copied ("),
         "Tab screenshot_status must update to Saved & Copied after drain, got {status:?}"
     );
     assert!(app.tab(t_id).screenshot_status_set_at().is_some());

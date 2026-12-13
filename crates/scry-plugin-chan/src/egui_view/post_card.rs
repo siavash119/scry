@@ -497,17 +497,21 @@ pub fn render_stream_post_card(
 
         if !for_screenshot && is_you && !post.is_deleted() {
             card = card.header_right(move |ui| {
+                let delete_style = scry_egui::icons::IconButtonStyle {
+                    fill: egui::Color32::TRANSPARENT,
+                    hover_fill: p.bg_card_hover,
+                    stroke: Stroke::NONE,
+                    hover_stroke: Stroke::NONE,
+                    fg: p.text_muted,
+                    hover_fg: p.danger,
+                    pad: egui::vec2((3.0 * scale).round(), 1.0),
+                    corner_radius: 3,
+                };
                 let resp = scry_egui::icons::egui_icon_button(
                     ui,
                     scry_core::IconId::Trash,
                     (11.0 * scale).round(),
-                    egui::vec2((3.0 * scale).round(), 1.0),
-                    egui::Color32::TRANSPARENT,
-                    p.bg_card_hover,
-                    Stroke::NONE,
-                    3,
-                    p.text_muted,
-                    p.danger,
+                    &delete_style,
                 )
                 .on_hover_text("Delete Post");
                 note_inner_response_consumption(ui.ctx(), &resp);
@@ -545,18 +549,22 @@ pub fn render_stream_post_card(
                             .color(p.text_muted),
                     );
                     if !for_screenshot {
+                        let inline_icon_style = scry_egui::icons::IconButtonStyle {
+                            fill: egui::Color32::TRANSPARENT,
+                            hover_fill: p.bg_card_hover,
+                            stroke: egui::Stroke::NONE,
+                            hover_stroke: egui::Stroke::NONE,
+                            fg: p.text_muted,
+                            hover_fg: p.text_primary,
+                            pad: egui::vec2(4.0, 1.0),
+                            corner_radius: 3,
+                        };
                         if has_soundpost {
                             let sound_btn = scry_egui::icons::egui_icon_button(
                                 ui,
                                 scry_core::IconId::VolumeHigh,
                                 (11.0 * scale).round(),
-                                egui::vec2(4.0, 1.0),
-                                egui::Color32::TRANSPARENT,
-                                p.bg_card_hover,
-                                egui::Stroke::NONE,
-                                3,
-                                p.text_muted,
-                                p.text_primary,
+                                &inline_icon_style,
                             )
                             .on_hover_text("Play with Sound (mpv)");
                             note_inner_response_consumption(ui.ctx(), &sound_btn);
@@ -571,16 +579,11 @@ pub fn render_stream_post_card(
                                 ));
                             }
                         }
-                        let save_btn = scry_egui::icons::egui_download_icon_button(
+                        let save_btn = scry_egui::icons::egui_icon_button(
                             ui,
+                            scry_core::IconId::Download,
                             (11.0 * scale).round(),
-                            egui::vec2(4.0, 1.0),
-                            egui::Color32::TRANSPARENT,
-                            p.bg_card_hover,
-                            egui::Stroke::NONE,
-                            3,
-                            p.text_muted,
-                            p.text_primary,
+                            &inline_icon_style,
                         )
                         .on_hover_text("Save Media As…");
                         note_inner_response_consumption(ui.ctx(), &save_btn);

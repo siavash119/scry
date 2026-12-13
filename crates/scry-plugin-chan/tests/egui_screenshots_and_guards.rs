@@ -310,7 +310,7 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
             .and_then(|s| s.screenshot_status()),
-        Some("⏳ Capturing screenshot..."),
+        Some("Capturing screenshot..."),
         "Triggering screenshot in scry-egui must immediately set in-progress status before worker finishes"
     );
     assert!(

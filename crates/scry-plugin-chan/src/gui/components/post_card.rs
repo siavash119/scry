@@ -444,7 +444,11 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                     ));
                 }
                 if let Some(msg) = save_msg {
-                    let save_el = scry_iced::icons::download_icon((11.0 * scale).round(), text_muted);
+                    let save_el = scry_iced::icons::icon(
+                        scry_core::IconId::Download,
+                        (11.0 * scale).round(),
+                        text_muted,
+                    );
                     r = r.push(
                         container(scry_iced::icons::with_tooltip(
                             make_icon_btn(save_el, msg).boxed(),

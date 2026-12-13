@@ -32,11 +32,6 @@ pub fn icon<'a, Message: 'a>(id: IconId, size: f32, color: Color) -> Element<'a,
         .boxed()
 }
 
-/// Convenience wrapper for the solid download icon (`IconId::Download`).
-pub fn download_icon<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
-    icon(IconId::Download, size, color)
-}
-
 /// Renders an inline `IconId` SVG followed by a single-line text label.
 pub fn icon_label<'a, Message: 'a>(
     id: IconId,

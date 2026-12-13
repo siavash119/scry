@@ -152,10 +152,13 @@ impl XCore {
                                 },
                             )],
                             trailing_badges: Vec::new(),
-                            reset: Some(SettingsButtonSpec::chip(
-                                "✕ Remove",
-                                XMessage::RemoveFilterRule(idx),
-                            )),
+                            reset: Some(
+                                SettingsButtonSpec::chip(
+                                    "Remove",
+                                    XMessage::RemoveFilterRule(idx),
+                                )
+                                .with_icon(scry_core::IconId::Xmark),
+                            ),
                         });
                     }
                 }
@@ -576,7 +579,7 @@ impl XCore {
                         SettingsControlSpec::Stepper {
                             label: "Background Auto-Refresh Interval".to_string(),
                             description: Some(
-                                "Polling interval for tabs with opt-in 🔄 Auto enabled (15 – 3600s; uses RequestPriority::Background and skips polls when remaining <= 5)."
+                                "Polling interval for tabs with opt-in Auto refresh enabled (15 – 3600s; uses RequestPriority::Background and skips polls when remaining <= 5)."
                                     .to_string(),
                             ),
                             value_display: format!("{}s", self.settings.auto_refresh_interval_secs),
@@ -687,10 +690,13 @@ impl XCore {
                         "Configure your global external media player and yt-dlp commands in Shell → Media & Playback."
                             .to_string(),
                     ),
-                    buttons: vec![SettingsButtonSpec::secondary(
-                        "⚙ Open Media & Playback →",
-                        XMessage::OpenMediaPlaybackSettings,
-                    )],
+                    buttons: vec![
+                        SettingsButtonSpec::secondary(
+                            "Open Media & Playback",
+                            XMessage::OpenMediaPlaybackSettings,
+                        )
+                        .with_icon(scry_core::IconId::Gear),
+                    ],
                 });
                 let player_card =
                     SettingsCardSpec::new("External Video & Media Playback", player_controls);
