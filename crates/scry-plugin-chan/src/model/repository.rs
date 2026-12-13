@@ -2930,7 +2930,10 @@ impl ScopedChanRepo {
                     .client
                     .get_private_media(key)
                     .and_then(|bytes| image::load_from_memory(&bytes).ok()),
-                MediaKey::Disk(path) => image::open(path).ok(),
+                MediaKey::Disk(path) => image::ImageReader::open(path)
+                    .ok()
+                    .and_then(|r| r.with_guessed_format().ok())
+                    .and_then(|r| r.decode().ok()),
             };
             if let Some(dyn_img) = decoded {
                 let rgba = dyn_img.to_rgba8();

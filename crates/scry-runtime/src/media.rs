@@ -288,9 +288,21 @@ pub fn load_capped_rgba_from_bytes(bytes: &[u8]) -> Option<DecodedRgbaBuffer> {
     cap_rgba_buffer(rgba.width(), rgba.height(), rgba.into_raw())
 }
 
+/// Decodes an image file on disk by sniffing its magic bytes (`with_guessed_format`) rather than
+/// trusting the filename extension — handles CDN responses such as Reddit's `?auto=webp` saved
+/// under a `.jpeg` extension.
+fn decode_dynamic_image_from_path(path: &Path) -> Option<image::DynamicImage> {
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()
+}
+
 /// Decodes an image file on disk into a size-capped [`DecodedRgbaBuffer`].
 pub fn try_load_capped_rgba_from_path(path: &Path) -> Option<DecodedRgbaBuffer> {
-    let dyn_img = image::open(path).ok()?;
+    let dyn_img = decode_dynamic_image_from_path(path)?;
     let rgba = dyn_img.into_rgba8();
     cap_rgba_buffer(rgba.width(), rgba.height(), rgba.into_raw())
 }
@@ -1414,7 +1426,7 @@ impl MediaStoreShared {
                 .ok()
                 .and_then(|g| g.get(ephem).cloned())
                 .and_then(|bytes| image::load_from_memory(&bytes).ok()),
-            MediaKey::Disk(path) => image::open(path).ok(),
+            MediaKey::Disk(path) => decode_dynamic_image_from_path(path),
         }?;
         let rgba = decoded.into_rgba8();
         if rgba.width() == 0 || rgba.height() == 0 {
@@ -4188,5 +4200,23 @@ mod tests {
         );
         // 50/50 blend: (200/2 + 60/2, 100/2 + 80/2, 40/2 + 100/2, 255) = (130, 90, 70, 255)
         assert_eq!(&blurred[0..4], &[130, 90, 70, 255]);
+    }
+
+    #[test]
+    fn test_try_load_capped_rgba_sniffs_format_on_mismatched_extension() {
+        let sb = scry_core::TestSandbox::new("media_sniff_mismatched_ext");
+        // Write valid PNG bytes under a `.jpeg` extension (same failure mode as Reddit `?auto=webp`
+        // WebP bytes persisted under `.jpeg` where bare `image::open` fails on extension mismatch).
+        let img = image::RgbaImage::from_pixel(6, 4, image::Rgba([40, 120, 200, 255]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode png");
+        let fake_jpeg_path = sb.path().join("reddit_auto_webp.jpeg");
+        std::fs::write(&fake_jpeg_path, &png_bytes).expect("write mismatched ext");
+
+        let decoded = try_load_capped_rgba_from_path(&fake_jpeg_path)
+            .expect("decoder must sniff magic bytes instead of failing on .jpeg extension");
+        assert_eq!((decoded.width, decoded.height), (6, 4));
     }
 }
