@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use scry_core::{AuthRecoveryKind, AuthRecoveryState};
-use scry_runtime::http::{SandboxRedirectDecision, SandboxRedirectGuard};
+use scry_runtime::http::SandboxRedirectGuard;
 use scry_runtime::{EndpointRateLimiter, RequestPriority};
 
 use crate::model::cookie_store::XCookieStore;
@@ -144,18 +144,11 @@ impl XClient {
         limiter: EndpointRateLimiter,
     ) -> Self {
         let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
-        let redirect_guard = sandbox_guard.clone();
-        let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-            match redirect_guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
-                SandboxRedirectDecision::Follow => attempt.follow(),
-                SandboxRedirectDecision::Block(reason) => attempt.error(reason),
-            }
-        });
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(redirect_policy)
-            .build()
-            .unwrap_or_default();
+        let http = scry_runtime::http::build_origin_http_client(
+            Some(Duration::from_secs(20)),
+            Some(sandbox_guard.clone()),
+        )
+        .unwrap_or_default();
         Self {
             http,
             endpoints,

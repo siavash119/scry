@@ -313,3 +313,11 @@ _Avoid_: RouteCommand, OpenPolicy
 **IconId**:
 A toolkit-agnostic semantic identifier for a UI chrome or action icon backed by a single compile-time Font Awesome Classic Solid SVG asset registry in `scry-core`, rendered natively as vector SVG by `scry-iced` and cached `resvg` textures by `scry-egui` so core view models never embed raw emoji glyphs.
 _Avoid_: EmojiGlyph, RawIconStr, SvgPathName
+
+**TabToast**:
+A typed, per-tab transient status notification owned by `ShellCore` carrying a semantic tone (`Progress`, `Info`, `Success`, `Warning`, or `Error`), an `IconId`, a concise message, and an optional expiry deadline, rendered uniformly by `BrowserShell` for screenshots, `SavedMedia` exports, and plugin feedback.
+_Avoid_: StatusString, ScreenshotBanner, ToastTuple
+
+**ToolbarSpec**:
+A toolkit-free declarative specification of a view's top toolbar (title, metadata pills, `RefreshWave`, archive controls, icon-and-label buttons, zero-shift fixed-width toggles, semantic badges, and filter inputs) projected once per view and rendered identically by every `BrowserShell` frontend adapter.
+_Avoid_: ToolbarBuilder, ChromeRow, ActionStrip

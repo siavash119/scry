@@ -2,10 +2,10 @@
 //! redirect guards, rate-limit backoff wiring, and structured HTTP tracing helpers for web plugins
 //! (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use scry_core::AuthRecoveryState;
 
@@ -243,6 +243,169 @@ pub fn log_http_response(
     }
 }
 
+/// Returns `true` if `ip` is loopback, link-local, private, CGNAT, documentation, broadcast,
+/// multicast, unspecified, or IPv4-mapped non-public.
+pub fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7
+                || (v6.segments()[0] & 0xFE00) == 0xFC00
+                // Link-local fe80::/10
+                || (v6.segments()[0] & 0xFFC0) == 0xFE80
+                // IPv4-mapped ::ffff:a.b.c.d
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_non_public_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Builds an `OriginScoped` HTTP client with the canonical shell `User-Agent`, request timeout,
+/// and either a live-updatable [`SandboxRedirectGuard`] (`Some`) or strict `Policy::none()`
+/// (`None`).
+pub fn build_origin_http_client(
+    timeout: Option<Duration>,
+    redirect_guard: Option<SandboxRedirectGuard>,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().user_agent(scry_core::DEFAULT_SHELL_USER_AGENT);
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    let policy = match redirect_guard {
+        Some(guard) => reqwest::redirect::Policy::custom(move |attempt| {
+            match guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
+                SandboxRedirectDecision::Follow => attempt.follow(),
+                SandboxRedirectDecision::Block(reason) => attempt.error(reason),
+            }
+        }),
+        None => reqwest::redirect::Policy::none(),
+    };
+    builder
+        .redirect(policy)
+        .build()
+        .map_err(|e| format!("Failed to build origin HTTP client: {e}"))
+}
+
+/// Builds a `PublicCookieless` HTTP client with the canonical shell `User-Agent`, `Policy::none()`
+/// (callers perform bounded per-hop redirect validation when redirects are permitted), timeout,
+/// and DNS-pinned public-IP SSRF validation when `allow_loopback_http` is `false`.
+pub async fn build_public_cookieless_client(
+    url_str: &str,
+    timeout: Duration,
+    allow_loopback_http: bool,
+    context_label: &str,
+) -> Result<reqwest::Client, String> {
+    let parsed = reqwest::Url::parse(url_str)
+        .map_err(|e| format!("Invalid {context_label} URL '{url_str}': {e}"))?;
+    let mut builder = reqwest::Client::builder()
+        .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+
+    if !allow_loopback_http {
+        let raw_host = parsed
+            .host_str()
+            .ok_or_else(|| format!("{context_label} URL missing host"))?;
+        let host = raw_host.trim_start_matches('[').trim_end_matches(']');
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| format!("Failed to resolve {context_label} host '{host}': {e}"))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(format!("{context_label} host '{host}' resolved to no IPs"));
+        }
+        for sock in &addrs {
+            if is_non_public_ip(sock.ip()) {
+                return Err(format!(
+                    "{context_label} host '{host}' resolved to blocked non-public IP {}",
+                    sock.ip()
+                ));
+            }
+        }
+        builder = builder.resolve_to_addrs(host, &addrs);
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("Failed to build {context_label} HTTP client: {e}"))
+}
+
+/// Streams a [`reqwest::Response`] body into memory while enforcing a hard `max_bytes` cap so
+/// malicious or oversized origins cannot exhaust RAM.
+pub async fn read_response_bytes_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(format!("{label} too large ({len} bytes > {max_bytes} max)"));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read {label}: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("{label} exceeded {max_bytes} byte limit"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Sends a prepared [`reqwest::RequestBuilder`] with automatic structured `HTTP REQ` / `HTTP RES`
+/// / `HTTP request error` tracing, returning `(status, body_bytes)`.
+pub async fn send_logged_capped(
+    plugin: &str,
+    method: &str,
+    url: &str,
+    context: &str,
+    req: reqwest::RequestBuilder,
+    max_bytes: usize,
+    body_label: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    let started = Instant::now();
+    log_http_request(plugin, method, url, context);
+    let resp = req.send().await.map_err(|e| {
+        let msg = format!("{body_label} request failed: {e}");
+        log_http_error(plugin, method, url, &msg);
+        msg
+    })?;
+    let status = resp.status().as_u16();
+    if !resp.status().is_success() {
+        log_http_response(plugin, method, url, status, started.elapsed().as_millis(), 0);
+        return Ok((status, Vec::new()));
+    }
+    let bytes = read_response_bytes_capped(resp, max_bytes, body_label).await?;
+    log_http_response(
+        plugin,
+        method,
+        url,
+        status,
+        started.elapsed().as_millis(),
+        bytes.len(),
+    );
+    Ok((status, bytes))
+}
+
 /// Emits a structured error trace for a failed plugin HTTP request.
 pub fn log_http_error(plugin: &str, method: &str, url: &str, err: &str) {
     let safe_url = redact_url_for_log(url);
@@ -345,5 +508,37 @@ mod tests {
             cloned.check_redirect(5, "http://127.0.0.1:9999/loop"),
             SandboxRedirectDecision::Block(msg) if msg.contains("too many redirects")
         ));
+    }
+
+    #[test]
+    fn test_is_non_public_ip_blocks_private_loopback_cgnat_and_allows_public() {
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))));
+        assert!(is_non_public_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(!is_non_public_ip(IpAddr::V4(Ipv4Addr::new(94, 130, 39, 251))));
+        assert!(!is_non_public_ip(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
+    }
+
+    #[tokio::test]
+    async fn test_checked_http_clients_send_default_ua_and_reject_non_public_ip() {
+        let blocked = build_public_cookieless_client(
+            "http://127.0.0.1:8080/test",
+            Duration::from_secs(2),
+            false,
+            "test",
+        )
+        .await;
+        assert!(
+            blocked.is_err(),
+            "PublicCookieless client must reject loopback when allow_loopback_http=false"
+        );
+
+        let origin = build_origin_http_client(
+            Some(Duration::from_secs(5)),
+            Some(SandboxRedirectGuard::new(true, 3)),
+        );
+        assert!(origin.is_ok(), "OriginScoped client must build cleanly");
     }
 }

@@ -3106,7 +3106,7 @@ impl ScopedChanRepo {
         allow_loopback_http: bool,
     ) -> Result<(Vec<u8>, &'static str), String> {
         use crate::model::soundpost::{
-            MAX_SOUNDPOST_REDIRECT_HOPS, is_non_public_ip, validate_redirect_soundpost_url,
+            MAX_SOUNDPOST_REDIRECT_HOPS, validate_redirect_soundpost_url,
             validate_soundpost_url,
         };
 
@@ -3114,41 +3114,13 @@ impl ScopedChanRepo {
             .map_err(|(_, reason)| reason)?;
 
         for hop in 0..=MAX_SOUNDPOST_REDIRECT_HOPS {
-            let mut client_builder = reqwest::Client::builder()
-                .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(30));
-
-            if !allow_loopback_http {
-                let addrs: Vec<std::net::SocketAddr> =
-                    tokio::net::lookup_host((current.host.as_str(), 443))
-                        .await
-                        .map_err(|e| {
-                            format!("Failed to resolve soundpost host '{}': {e}", current.host)
-                        })?
-                        .collect();
-                if addrs.is_empty() {
-                    return Err(format!(
-                        "Soundpost host '{}' resolved to no IP addresses",
-                        current.host
-                    ));
-                }
-                for sock in &addrs {
-                    if is_non_public_ip(sock.ip()) {
-                        return Err(format!(
-                            "Soundpost host '{}' resolved to blocked non-public IP {}",
-                            current.host,
-                            sock.ip()
-                        ));
-                    }
-                }
-                // Pin validated public SocketAddrs to prevent DNS rebinding (TOCTOU).
-                client_builder = client_builder.resolve_to_addrs(&current.host, &addrs);
-            }
-
-            let client = client_builder
-                .build()
-                .map_err(|e| format!("Failed to build soundpost HTTP client: {e}"))?;
+            let client = scry_runtime::http::build_public_cookieless_client(
+                &current.normalized_url,
+                std::time::Duration::from_secs(30),
+                allow_loopback_http,
+                "soundpost",
+            )
+            .await?;
 
             let started = std::time::Instant::now();
             scry_runtime::http::log_http_request("chan", "GET", &current.normalized_url, "soundpost");
@@ -3239,27 +3211,11 @@ impl ScopedChanRepo {
     }
 
     async fn read_response_bytes_capped(
-        mut resp: reqwest::Response,
+        resp: reqwest::Response,
         max_bytes: usize,
         label: &str,
     ) -> Result<Vec<u8>, String> {
-        if let Some(cl) = resp.content_length()
-            && cl > max_bytes as u64
-        {
-            return Err(format!("{label} exceeds {} byte safety limit", max_bytes));
-        }
-        let mut buf = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Failed reading {label}: {e}"))?
-        {
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(format!("{label} exceeds {} byte safety limit", max_bytes));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Ok(buf)
+        scry_runtime::http::read_response_bytes_capped(resp, max_bytes, label).await
     }
 
     async fn build_extra_flags_http_client(
@@ -3267,44 +3223,14 @@ impl ScopedChanRepo {
         allow_loopback_http: bool,
     ) -> Result<reqwest::Client, String> {
         use crate::model::extra_flags::EXTRA_FLAGS_REQUEST_TIMEOUT_SECS;
-        use crate::model::soundpost::is_non_public_ip;
 
-        let parsed = reqwest::Url::parse(url_str)
-            .map_err(|e| format!("Invalid Extra Flags URL '{url_str}': {e}"))?;
-        let mut builder = reqwest::Client::builder()
-            .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(
-                EXTRA_FLAGS_REQUEST_TIMEOUT_SECS,
-            ));
-
-        if !allow_loopback_http {
-            let raw_host = parsed
-                .host_str()
-                .ok_or_else(|| "Extra Flags URL missing host".to_string())?;
-            let host = raw_host.trim_start_matches('[').trim_end_matches(']');
-            let port = parsed.port_or_known_default().unwrap_or(443);
-            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|e| format!("Failed to resolve Extra Flags host '{host}': {e}"))?
-                .collect();
-            if addrs.is_empty() {
-                return Err(format!("Extra Flags host '{host}' resolved to no IPs"));
-            }
-            for sock in &addrs {
-                if is_non_public_ip(sock.ip()) {
-                    return Err(format!(
-                        "Extra Flags host '{host}' resolved to blocked non-public IP {}",
-                        sock.ip()
-                    ));
-                }
-            }
-            builder = builder.resolve_to_addrs(host, &addrs);
-        }
-
-        builder
-            .build()
-            .map_err(|e| format!("Failed to build Extra Flags HTTP client: {e}"))
+        scry_runtime::http::build_public_cookieless_client(
+            url_str,
+            std::time::Duration::from_secs(EXTRA_FLAGS_REQUEST_TIMEOUT_SECS),
+            allow_loopback_http,
+            "Extra Flags",
+        )
+        .await
     }
 
     /// Cookie-less batch fetch against `POST {api_base}/int/get_flags_api2.php`.
