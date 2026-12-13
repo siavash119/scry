@@ -12,6 +12,8 @@ Every browser window consists of:
    - **Fixed-Width Refresh Button Invariant (Zero Layout Shift & Left-Group Proximity):**
      - The primary Refresh button **MUST** reserve a minimum width of **`104 px`** (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`) with centered content so toggling between `"Refresh"`, `"Refreshing..."`, and `"Refreshing (k/n)"` **NEVER** shifts adjacent toolbar buttons horizontally.
      - Across stream and archive toolbars, the Refresh button sits in the **left toolbar group** directly after the `"Refreshed …"` status pill (or after the count pill when no refreshed pill is shown), keeping the freshness readout and manual refresh action paired near the left tab sidebar.
+   - **Declarative `ToolbarSpec` Contract:** Top-level shell and plugin toolbars project into a toolkit-independent `ToolbarSpec` (optional icon+title, left-aligned pills/badges/refresh, right-aligned buttons/toggles/archive-controls/filter-input) rendered with automatic responsive wrapping and zero-shift fixed-width toggles.
+   - **Typed Per-Tab `TabToast` Contract:** Transient per-tab status banners (screenshots, media saves, exports, sync notices, and errors) emit a typed `TabToast` carrying an explicit semantic tone (`Progress`, `Info`, `Success`, `Warning`, `Error`), an explicit vector icon identifier, and a message string — frontends render the toast directly from its typed tone/icon without string-prefix heuristics.
    - **CountPrefix HUD Pill:**
      - Whenever a Vim-style numeric prefix is active (see `04-keybindings-count-prefix-and-filters.md`), render a compact non-interactive overlay pill in the bottom-right corner displaying the accumulated digits (e.g., `12`).
 3. **Main Content Area:** Hosts the active tab's view (a virtualized stream, container view, article/note reader, `scry://settings`, `scry://archive`, or `scry://unclaimed`).
@@ -72,7 +74,7 @@ All stream plugins project their items into a unified declarative `UniversalCard
    - Structured inline spans: `Plain`, `Bold`, `Italic`, `Code`, `Spoiler` (revealed on hover/click), `QuoteText` (greentext `>foo`), `QuoteLink` (`>>12345`, `>>>/board/12345`), `Hyperlink`, `Hashtag`, `Mention`, `SearchMatch` (highlighted with `match_highlight`), and `LineBreak`.
    - Supports selectable text copy and clickable link/quote hit-testing.
 5. **Optional Quote / Crosspost / Repost Embedded Sub-Card:** Renders quoted posts (X quote-tweets, Reddit crossposts) inside a bordered nested box.
-6. **Footer Row:** Backlinks (`>>reply_id`), inline-reply expansion toggle (`c`), and plugin-specific metrics (likes/reposts/replies/score).
+6. **Footer Row & Declarative Badges (`CardBadgeSpec` / `CardActionSpec`):** Backlinks (`>>reply_id`), inline-reply expansion toggle (`c`), declarative tone-aware metadata badges (`CardBadgeSpec`), and declarative icon+label action buttons (`CardActionSpec` with active/tooltip state) for plugin-specific metrics (likes/reposts/replies/score).
 
 ### Card Width Modes (`CardWidthMode`)
 - `"tight"`: Shrink-wraps content up to `max_card_width`.
