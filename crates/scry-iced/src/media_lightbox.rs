@@ -194,8 +194,8 @@ fn build_top_bar<'a>(
             &p,
             on_action(MediaLightboxAction::SaveQuick),
         ));
-        controls = controls.push(lightbox_bar_button(
-            "💾",
+        controls = controls.push(lightbox_bar_icon_button(
+            crate::icons::download_icon(12.0, p.text_primary),
             &p,
             on_action(MediaLightboxAction::SaveAs),
         ));
@@ -455,16 +455,28 @@ fn lightbox_bar_button<'a>(
     message: ShellMessage,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
-    button(
+    lightbox_bar_icon_button(
         text(label.into())
             .size(12)
             .wrapping(Wrapping::None)
-            .color(p.text_primary),
+            .color(p.text_primary)
+            .boxed(),
+        palette,
+        message,
     )
-    .padding([4, 10])
-    .on_press(message)
-    .style(move |_theme, status| toolbar_button_style(&p, status))
-    .boxed()
+}
+
+fn lightbox_bar_icon_button<'a>(
+    content: Element<'a, ShellMessage>,
+    palette: &AppPalette,
+    message: ShellMessage,
+) -> Element<'a, ShellMessage> {
+    let p = *palette;
+    button(content)
+        .padding([4, 10])
+        .on_press(message)
+        .style(move |_theme, status| toolbar_button_style(&p, status))
+        .boxed()
 }
 
 fn resolve_lightbox_handle(

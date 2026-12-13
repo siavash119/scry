@@ -5,6 +5,7 @@ pub mod collapsible;
 pub mod default_views;
 pub mod dockable_panel;
 pub(crate) mod expanded_media;
+pub mod icons;
 pub mod input_capture;
 pub mod ipc;
 pub mod keybind_help;

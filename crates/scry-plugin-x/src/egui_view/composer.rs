@@ -425,8 +425,18 @@ pub fn render_egui_post_footer(
         }
 
         if !post.media.is_empty() {
-            let save_btn = egui_compact_action_chip(ui, "💾", None, None, scale, p)
-                .on_hover_text("Save Media As…");
+            let save_btn = scry_egui::icons::egui_download_icon_button(
+                ui,
+                (11.5 * scale).round(),
+                egui::vec2(7.0, 2.0),
+                p.bg_input,
+                p.bg_card_hover,
+                egui::Stroke::new(1.0, p.border_subtle),
+                4,
+                p.text_secondary,
+                p.text_primary,
+            )
+            .on_hover_text("Save Media As…");
             note_inner_response_consumption(ui.ctx(), &save_btn);
             if save_btn.clicked() {
                 out_msgs.push(XMessage::SavePostMedia {

@@ -370,9 +370,24 @@ fn compact_action_chip<'a>(
     p: &AppPalette,
     msg: XMessage,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let fg = active_color.unwrap_or(p.text_secondary);
+    compact_action_chip_content(
+        text(label).size((11.5 * scale).round()).color(fg).boxed(),
+        active_color,
+        p,
+        msg,
+    )
+}
+
+fn compact_action_chip_content<'a>(
+    content: Element<'a, ViewEvent<XMessage, XIcedViewMsg>>,
+    active_color: Option<iced::Color>,
+    p: &AppPalette,
+    msg: XMessage,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
     let fg = active_color.unwrap_or(p.text_secondary);
-    button(text(label).size((11.5 * scale).round()).color(fg))
+    button(content)
         .padding([2, 7])
         .style(move |_theme, status| {
             let hov = matches!(status, iced::widget::button::Status::Hovered);
@@ -477,10 +492,9 @@ pub fn render_iced_post_footer<'a>(
         ));
     }
     if !post.media.is_empty() {
-        items.push(compact_action_chip(
-            "💾".to_string(),
+        items.push(compact_action_chip_content(
+            scry_iced::icons::download_icon((11.5 * scale).round(), p.text_secondary),
             None,
-            scale,
             p,
             XMessage::SavePostMedia {
                 tab_id,

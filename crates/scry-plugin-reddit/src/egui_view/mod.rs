@@ -493,7 +493,19 @@ fn render_egui_reddit_footer(
                 }
             }
             if let Some((url, suggested_name)) = save_media_action
-                && egui_scaled_card_button(ui, "💾", badge_pt, egui::vec2(8.0, 4.0), p).clicked()
+                && scry_egui::icons::egui_download_icon_button(
+                    ui,
+                    badge_pt,
+                    egui::vec2(8.0, 4.0),
+                    p.bg_input,
+                    p.bg_card_hover,
+                    Stroke::new(1.0, p.border_color),
+                    4,
+                    p.text_primary,
+                    p.text_primary,
+                )
+                .on_hover_text("Save Media As…")
+                .clicked()
                 && let Ok(mut q) = pending_msgs.try_borrow_mut()
             {
                 q.push(RedditMessage::SaveMedia {

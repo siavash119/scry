@@ -110,9 +110,19 @@ pub fn show_media_lightbox(
                         }
 
                         if current_item.is_some() {
-                            if crate::toolbar::ui_toolbar_button(bar_ui, "💾", palette)
-                                .on_hover_text("Save As")
-                                .clicked()
+                            if crate::icons::egui_download_icon_button(
+                                bar_ui,
+                                12.0,
+                                vec2(8.0, 4.0),
+                                palette.bg_input,
+                                palette.bg_card_hover,
+                                Stroke::new(1.0, palette.border_color),
+                                4,
+                                palette.text_primary,
+                                palette.text_primary,
+                            )
+                            .on_hover_text("Save As")
+                            .clicked()
                             {
                                 action = Some(MediaLightboxAction::SaveAs);
                             }
