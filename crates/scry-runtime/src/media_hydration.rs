@@ -84,9 +84,8 @@ pub fn seed_persisted_disk_media_urls<'a, I, FP, FR>(
         let perm = permanent_path(url);
         if perm.is_file() {
             archived_media_urls.insert(url.to_string());
-            downloaded_media
-                .entry(url.to_string())
-                .or_insert_with(|| MediaKey::Disk(perm));
+            // Permanent archive paths always supersede any previously seeded rolling-cache path.
+            downloaded_media.insert(url.to_string(), MediaKey::Disk(perm));
         } else {
             let rolling = rolling_path(url);
             if rolling.is_file() {
@@ -205,14 +204,38 @@ mod tests {
         );
         assert_eq!(
             downloaded.get("https://example.test/a.png"),
-            Some(&MediaKey::Disk(perm_file))
+            Some(&MediaKey::Disk(perm_file.clone()))
         );
         assert!(archived.contains("https://example.test/a.png"));
         assert_eq!(
             downloaded.get("https://example.test/b.png"),
-            Some(&MediaKey::Disk(roll_file))
+            Some(&MediaKey::Disk(roll_file.clone()))
         );
         assert!(!archived.contains("https://example.test/b.png"));
+
+        // Permanent archive promotion must upgrade an existing rolling-cache entry.
+        seed_persisted_disk_media_urls(
+            false,
+            ["https://example.test/b.png"],
+            |_| perm_file.clone(),
+            |_| roll_file.clone(),
+            &mut downloaded,
+            &mut archived,
+        );
+        assert_eq!(
+            downloaded.get("https://example.test/b.png"),
+            Some(&MediaKey::Disk(perm_file))
+        );
+        assert!(archived.contains("https://example.test/b.png"));
+    }
+
+    #[test]
+    fn batch_cached_hydration_with_refresh_combines_or_passes_through() {
+        let single: PluginTask<u8> = batch_cached_hydration_with_refresh(PluginTask::none(), None);
+        assert!(single.is_empty());
+        let batched: PluginTask<u8> =
+            batch_cached_hydration_with_refresh(PluginTask::done(1), Some(PluginTask::done(2)));
+        assert!(!batched.is_empty());
     }
 
     #[test]

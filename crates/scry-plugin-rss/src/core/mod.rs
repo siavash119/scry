@@ -507,9 +507,14 @@ impl RssCore {
         })
     }
 
-    fn seed_persisted_entry_media(&self, sess: &mut RssTabSession, entries: &[RssEntry]) {
+    fn seed_persisted_entry_media(
+        &self,
+        is_private: bool,
+        sess: &mut RssTabSession,
+        entries: &[RssEntry],
+    ) {
         scry_runtime::media_hydration::seed_persisted_disk_media_urls(
-            false,
+            is_private,
             entries.iter().filter_map(|e| e.media_url.as_deref()),
             |u| self.store.media_path_for_url(u),
             |u| self.store.rolling_media_path_for_url(u),
@@ -557,7 +562,7 @@ impl RssCore {
                     };
                     sess.last_refreshed_unix = feed.last_fetched_ts;
                     sess.feed = Some(feed);
-                    self.seed_persisted_entry_media(sess, &entries);
+                    self.seed_persisted_entry_media(is_private, sess, &entries);
                     sess.entries = entries;
                     sess.loading = false;
                     return PluginTask::none();
@@ -575,7 +580,7 @@ impl RssCore {
                         .collect();
                     sess.feed = Some(feed);
                     if !filtered.is_empty() {
-                        self.seed_persisted_entry_media(sess, &filtered);
+                        self.seed_persisted_entry_media(is_private, sess, &filtered);
                         sess.entries = filtered;
                         sess.loading = false;
                         return PluginTask::none();
@@ -951,7 +956,7 @@ impl PluginCore for RssCore {
                         sess.feed = Some(feed.clone());
                         if !is_priv {
                             let entries_snap = sess.entries.clone();
-                            self.seed_persisted_entry_media(sess, &entries_snap);
+                            self.seed_persisted_entry_media(is_priv, sess, &entries_snap);
                         }
 
                         // Strict PrivateTab zero-disk-write isolation:
@@ -1009,7 +1014,7 @@ impl PluginCore for RssCore {
                 sess.loading = false;
                 sess.subscriptions = subscriptions;
                 if !is_priv {
-                    self.seed_persisted_entry_media(sess, &entries);
+                    self.seed_persisted_entry_media(is_priv, sess, &entries);
                 }
                 sess.entries = entries;
             }

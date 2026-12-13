@@ -1673,15 +1673,19 @@ pub fn ui_universal_card_action_footer<M: Clone>(
                 corner_radius: 4,
             };
             let mut resp = if let Some(icon_id) = act.icon {
-                crate::icons::egui_toolbar_icon_label_button_sized(
-                    row_ui,
-                    icon_id,
-                    &act.label,
-                    0.0,
-                    12.0,
-                    act.on_press.is_some(),
-                    &style,
-                )
+                if act.label.is_empty() {
+                    crate::icons::egui_icon_button(row_ui, icon_id, 12.0, &style)
+                } else {
+                    crate::icons::egui_toolbar_icon_label_button_sized(
+                        row_ui,
+                        icon_id,
+                        &act.label,
+                        0.0,
+                        12.0,
+                        act.on_press.is_some(),
+                        &style,
+                    )
+                }
             } else {
                 row_ui.add_enabled(
                     act.on_press.is_some(),
