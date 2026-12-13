@@ -313,14 +313,18 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             .boxed()
     };
 
-    let body_with_banner: Element<'a, M> = if let Some(banner) = top_confirm_banner {
-        column![banner, main_area]
+    // Always keep `main_area` at child index 1 so toggling `top_confirm_banner` preserves
+    // `left_nav` and `right_pane` scrollable offsets in Iced's `Tree::diff`.
+    let banner_slot: Element<'a, M> = match top_confirm_banner {
+        Some(banner) => container(banner).width(Length::Fill).boxed(),
+        None => container(Space::new().height(Length::Fixed(0.0)))
             .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed()
-    } else {
-        main_area
+            .boxed(),
     };
+    let body_with_banner: Element<'a, M> = column![banner_slot, main_area]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed();
 
     let detail_pane = container(body_with_banner)
         .id(iced::widget::Id::new(SETTINGS_DETAIL_PANE_ID))

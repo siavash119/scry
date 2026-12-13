@@ -1273,16 +1273,26 @@ pub fn view_container_unified_feed<'a>(
         )
     };
 
-    let full_body = if let Some(bar) = ctx.mode_bar {
-        column![bar, body]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed()
-    } else {
-        body
-    };
+    let full_body = wrap_with_stable_mode_bar(ctx.mode_bar, body);
 
     PageLayout::view(toolbar, full_body, &p)
+}
+
+fn wrap_with_stable_mode_bar<'a>(
+    mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    body: Element<'a, DefaultViewMessage>,
+) -> Element<'a, DefaultViewMessage> {
+    // Always keep `body` at child index 1 so toggling `mode_bar` preserves `scrollable` state.
+    let mode_bar_slot: Element<'a, DefaultViewMessage> = match mode_bar {
+        Some(bar) => container(bar).width(Length::Fill).boxed(),
+        None => container(Space::new().height(Length::Fixed(0.0)))
+            .width(Length::Fill)
+            .boxed(),
+    };
+    column![mode_bar_slot, body]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
 }
 
 /// Builds chrome-free [`UniversalCard`] elements (`for_screenshot(true)`, no checkboxes, focus
@@ -1522,14 +1532,7 @@ pub fn view_container_overview_from_rows<'a>(
         )
     };
 
-    let full_body = if let Some(bar) = mode_bar {
-        column![bar, content_body]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed()
-    } else {
-        content_body
-    };
+    let full_body = wrap_with_stable_mode_bar(mode_bar, content_body);
 
     PageLayout::view(toolbar, full_body, palette)
 }

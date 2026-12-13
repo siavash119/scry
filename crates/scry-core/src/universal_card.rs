@@ -872,6 +872,9 @@ pub struct UniversalCardSpec<'a> {
     pub right_header_items: Vec<HeaderItemSpec<'a>>,
     pub is_matched: bool,
     pub sub_header_texts: Vec<Cow<'a, str>>,
+    /// Optional trailing inline control width (e.g. a save-media icon button) reserved on each
+    /// non-empty `sub_header_texts` row when sizing `Tight` cards and estimating wrapped height.
+    pub sub_header_trailing_width: f32,
     pub extra_header_height: f32,
     pub media_items: Vec<CardMediaSpec>,
     pub heading_text: Option<Cow<'a, str>>,
@@ -900,6 +903,7 @@ impl<'a> Default for UniversalCardSpec<'a> {
             right_header_items: Vec::new(),
             is_matched: false,
             sub_header_texts: Vec::new(),
+            sub_header_trailing_width: 0.0,
             extra_header_height: 0.0,
             media_items: Vec::new(),
             heading_text: None,
@@ -1198,12 +1202,20 @@ pub fn compute_universal_card_width_with_spacing(
     }
 
     let mut sub_header_max_w = 0.0f32;
+    let sub_trailing = spec.sub_header_trailing_width.max(0.0);
     for sub in &spec.sub_header_texts {
         if !sub.is_empty() {
-            let sw = measure_or_estimate_text(sub, 11.0 * scale, max_inner_w, 0.55, measurer)
-                .width
-                .ceil()
-                + 4.0;
+            let sw = measure_or_estimate_text(
+                sub,
+                11.0 * scale,
+                (max_inner_w - sub_trailing).max(40.0),
+                0.55,
+                measurer,
+            )
+            .width
+            .ceil()
+                + 4.0
+                + sub_trailing;
             sub_header_max_w = sub_header_max_w.max(sw);
         }
     }
@@ -1377,10 +1389,11 @@ pub fn compute_universal_card_geometry(
     });
 
     let mut top_header_h = base_header_h;
+    let sub_wrap_w = (inner_width - spec.sub_header_trailing_width.max(0.0)).max(40.0);
     for sub in &spec.sub_header_texts {
         if !sub.is_empty() {
             let sh = if let Some(m) = active_measurer {
-                m.measure_text(sub, 11.0 * scale, inner_width)
+                m.measure_text(sub, 11.0 * scale, sub_wrap_w)
                     .height
                     .max(15.0)
             } else {

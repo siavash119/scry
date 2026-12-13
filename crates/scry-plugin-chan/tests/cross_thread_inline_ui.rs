@@ -536,7 +536,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         if contains_rendered_substr(&out_bulk, "live same-board cross reply body")
             && contains_rendered_substr(
                 &out_bulk,
-                "↳ /v/#404999 — Not found on 4chan or external archives",
+                "↳ /v/#404999 — Not found on remote site or external archives",
             )
         {
             break;
@@ -553,7 +553,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     assert!(
         contains_rendered_substr(
             &out_bulk,
-            "↳ /v/#404999 — Not found on 4chan or external archives"
+            "↳ /v/#404999 — Not found on remote site or external archives"
         ),
         "Missing cross-thread quote must render dismissible Not-Found card"
     );
@@ -570,7 +570,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     assert!(
         !contains_rendered_substr(
             &out_dismissed,
-            "↳ /v/#404999 — Not found on 4chan or external archives"
+            "↳ /v/#404999 — Not found on remote site or external archives"
         ),
         "Clicking ✕ on Not-Found card must dismiss it"
     );

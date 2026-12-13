@@ -534,7 +534,7 @@ pub fn render_stream_post_card(
         for (att_idx, finfo) in file_info_lines.into_iter().enumerate() {
             let path_for_save = current_path.clone();
             card = card.push_sub_header(move |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(finfo)
                             .size((11.0 * scale).round())
@@ -542,16 +542,20 @@ pub fn render_stream_post_card(
                     );
                     if !for_screenshot {
                         let save_btn = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("💾")
-                                        .size((11.0 * scale).round())
-                                        .color(p.text_muted),
+                            .scope(|ui| {
+                                ui.visuals_mut().widgets.inactive.fg_stroke.color = p.text_muted;
+                                ui.visuals_mut().widgets.hovered.fg_stroke.color = p.text_primary;
+                                ui.visuals_mut().widgets.active.fg_stroke.color = p.text_primary;
+                                ui.add(
+                                    egui::Button::new(
+                                        RichText::new("💾").size((11.0 * scale).round()),
+                                    )
+                                    .small()
+                                    .frame(false),
                                 )
-                                .small()
-                                .frame(false),
-                            )
-                            .on_hover_text("Save Media As…");
+                                .on_hover_text("Save Media As…")
+                            })
+                            .inner;
                         note_inner_response_consumption(ui.ctx(), &save_btn);
                         if save_btn.clicked()
                             && let Ok(mut g) = msg_cell_ref.try_borrow_mut()

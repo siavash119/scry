@@ -35,6 +35,20 @@ use crate::model::session::CatalogSort;
 use crate::model::settings::GalleryLayoutMode;
 use crate::model::tab::ChanRoute;
 
+fn egui_catalog_card_border(
+    is_focused: bool,
+    is_matched: bool,
+    p: &scry_egui::AppPalette,
+) -> (egui::Color32, f32) {
+    if is_focused {
+        (p.accent, 2.0)
+    } else if is_matched {
+        (p.match_highlight, 2.0)
+    } else {
+        (p.border_color, 1.0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn ui_catalog_view(
     ui: &mut Ui,
@@ -325,14 +339,7 @@ fn render_catalog_card(
     let teaser_row_h = metrics.teaser_row_h;
     let max_text_h = metrics.max_text_h;
 
-    let border_col = if is_matched {
-        p.match_highlight
-    } else if is_focused {
-        p.accent
-    } else {
-        p.border_color
-    };
-    let border_w: f32 = if is_matched || is_focused { 2.0 } else { 1.0 };
+    let (border_col, border_w) = egui_catalog_card_border(is_focused, is_matched, &p);
     let custom_border = border_w > 1.0;
 
     let mut prepared = Frame::NONE
@@ -651,4 +658,24 @@ fn render_catalog_card(
     }
 
     card_rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egui_catalog_card_border_prefers_focus_over_search_match() {
+        let p = scry_egui::DARK_PALETTE;
+        assert_eq!(egui_catalog_card_border(true, true, &p), (p.accent, 2.0));
+        assert_eq!(egui_catalog_card_border(true, false, &p), (p.accent, 2.0));
+        assert_eq!(
+            egui_catalog_card_border(false, true, &p),
+            (p.match_highlight, 2.0)
+        );
+        assert_eq!(
+            egui_catalog_card_border(false, false, &p),
+            (p.border_color, 1.0)
+        );
+    }
 }

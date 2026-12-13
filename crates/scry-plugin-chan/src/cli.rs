@@ -458,7 +458,7 @@ USAGE:\n\
     {cmd_prefix} rebuild-db [OPTIONS]\n\n\
 COMMANDS:\n\
     download <TARGET>    Download a thread, all its thumbnails, and all original media\n\
-                         into the local archive. TARGET can be a full 4chan URL or shorthand:\n\
+                         into the local archive. TARGET can be a full imageboard URL or shorthand:\n\
                            - https://boards.4chan.org/g/thread/110203754\n\
                            - /g/110203754 or g/110203754\n\
                            - /g/thread/110203754\n\

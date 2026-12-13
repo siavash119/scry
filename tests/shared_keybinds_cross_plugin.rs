@@ -413,7 +413,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
             ("Jump to First New Post".to_string(), "⚠ Notes".to_string()),
             (
                 "Toggle Quick Note Scratchpad".to_string(),
-                "⚠ 4chan".to_string()
+                "⚠ Chan".to_string()
             ),
         ],
         "Factory defaults across Shell + Shared + Chan + X + Notes must have zero Shell/Shared/X overlaps and surface only the cross-plugin Panel('quick_note') Alt+n badge"

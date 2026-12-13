@@ -164,7 +164,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         false,
     ));
     let chan_core = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan plugin");
-    assert_eq!(chan_core.settings.auto_update_interval_secs, 35);
+    assert_eq!(chan_core.settings.auto_update_interval_secs, 65);
     assert_eq!(
         chan_core
             .settings

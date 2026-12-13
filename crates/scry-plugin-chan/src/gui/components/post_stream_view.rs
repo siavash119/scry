@@ -749,15 +749,18 @@ impl PostStreamView {
             })
             .boxed();
 
-        let body_with_overlay: Element<'a, ChanIcedEvent> =
-            if let Some(chip) = build_poster_id_overlay_chip(ctx.tab_state, palette) {
-                iced::widget::stack![body_content, chip]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .boxed()
-            } else {
-                body_content
-            };
+        // Always wrap `body_content` inside a `Stack` at child index 0 so toggling the
+        // floating Poster ID overlay chip never changes `body_content`'s widget path in
+        // Iced's `Tree::diff` (which would otherwise wipe `scrollable` state and jump to top).
+        let mut layers: Vec<Element<'a, ChanIcedEvent>> = Vec::with_capacity(2);
+        layers.push(body_content);
+        if let Some(chip) = build_poster_id_overlay_chip(ctx.tab_state, palette) {
+            layers.push(chip);
+        }
+        let body_with_overlay: Element<'a, ChanIcedEvent> = iced::widget::Stack::with_children(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed();
 
         PageLayout::view(toolbar_container, body_with_overlay, palette)
     }
