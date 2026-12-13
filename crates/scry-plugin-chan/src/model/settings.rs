@@ -3175,7 +3175,7 @@ fn build_external_archives_section_spec(
             SettingsControlSpec::TextInput {
                 label: "Trusted Soundpost Hosts".to_string(),
                 description: Some(
-                    "Comma-separated HTTPS-only hosts allowed for [sound=...] companion audio playback (25 MiB cap, cookie-less)."
+                    "Comma-separated HTTPS-only hosts allowed for [sound=...] companion audio playback (100 MiB cap, cookie-less)."
                         .to_string(),
                 ),
                 value: state.soundpost_trusted_hosts_input.clone(),
