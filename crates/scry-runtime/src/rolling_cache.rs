@@ -334,6 +334,35 @@ pub fn resolve_unique_saved_media_path(dir: &Path, filename: &str) -> std::path:
     dir.join(format!("{stem}_export"))
 }
 
+/// Reconciles a suggested filename's extension with the actual sniffed format of `bytes`
+/// (e.g. replacing `.jpeg` with `.webp` for Reddit `?auto=webp` responses while preserving
+/// `.jpg`/`.jpeg` equivalence).
+fn reconcile_filename_with_sniffed_bytes(suggested_filename: &str, bytes: &[u8]) -> String {
+    let Some(fmt) = crate::verified_io::sniff_media_format(bytes) else {
+        return suggested_filename.to_string();
+    };
+    let sniffed_dot = fmt.dot_extension();
+    let p = Path::new(suggested_filename);
+    let cur_ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let matches_cur = match (fmt, cur_ext.as_deref()) {
+        (crate::verified_io::SniffedMediaFormat::Jpeg, Some("jpg" | "jpeg")) => true,
+        (_, Some(cur)) => format!(".{cur}") == sniffed_dot,
+        (_, None) => false,
+    };
+    if matches_cur {
+        return suggested_filename.to_string();
+    }
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("media");
+    format!("{stem}{sniffed_dot}")
+}
+
 /// Atomically writes `bytes` into `dir` using a collision-safe filename (for Quick-Save `SavedMedia`).
 pub fn write_saved_media_unique(
     dir: &Path,
@@ -345,7 +374,8 @@ pub fn write_saved_media_unique(
     }
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("Failed to create saved media directory {}: {e}", dir.display()))?;
-    let dest = resolve_unique_saved_media_path(dir, suggested_filename);
+    let reconciled = reconcile_filename_with_sniffed_bytes(suggested_filename, bytes);
+    let dest = resolve_unique_saved_media_path(dir, &reconciled);
     crate::verified_io::write_atomic_0600(&dest, bytes)?;
     Ok(dest)
 }

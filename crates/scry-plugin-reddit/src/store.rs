@@ -653,17 +653,27 @@ impl RedditStore {
         }
     }
 
-    /// Computes the deterministic local path for an archived media URL inside `media_dir`.
-    pub fn media_path_for_url(&self, url: &str) -> PathBuf {
-        let (_, filename) = Self::url_hash_and_filename(url);
-        self.media_dir.join(filename)
+    fn probe_hashed_media_path(dir: &Path, url: &str) -> PathBuf {
+        let (url_hash, fallback_filename) = Self::url_hash_and_filename(url);
+        for ext in ["webp", "jpg", "jpeg", "png", "gif", "mp4"] {
+            let candidate = dir.join(format!("{url_hash}.{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        dir.join(fallback_filename)
     }
 
-    /// Computes the deterministic local path for an unarchived rolling media URL inside
-    /// `rolling_media_dir`.
+    /// Computes the local path for an archived media URL inside `media_dir`, preferring an existing
+    /// sniffed-extension file (`{hash}.{webp,jpg,...}`) before falling back to the URL-derived name.
+    pub fn media_path_for_url(&self, url: &str) -> PathBuf {
+        Self::probe_hashed_media_path(&self.media_dir, url)
+    }
+
+    /// Computes the local path for an unarchived rolling media URL inside `rolling_media_dir`,
+    /// preferring an existing sniffed-extension file before falling back to the URL-derived name.
     pub fn rolling_media_path_for_url(&self, url: &str) -> PathBuf {
-        let (_, filename) = Self::url_hash_and_filename(url);
-        self.rolling_media_dir.join(filename)
+        Self::probe_hashed_media_path(&self.rolling_media_dir, url)
     }
 
     /// Returns `true` if verified media bytes for `url` are already persisted on disk.
@@ -672,8 +682,8 @@ impl RedditStore {
     }
 
     /// Saves verified image bytes to the permanent archive media directory with `0600`
-    /// permissions and tracks them in `reddit_media` (protected while `submission_id` is
-    /// `archived = 1`).
+    /// permissions using the magic-byte-sniffed extension (e.g. `.webp` for Reddit `?auto=webp`),
+    /// and tracks them in `reddit_media` (protected while `submission_id` is `archived = 1`).
     pub fn persist_verified_image_for_submission(
         &self,
         submission_id: Option<&str>,
@@ -681,8 +691,9 @@ impl RedditStore {
         bytes: &[u8],
         now_unix: i64,
     ) -> Result<PathBuf, String> {
-        verify_media_payload(bytes, None)?;
-        let (url_hash, filename) = Self::url_hash_and_filename(url);
+        let fmt = verify_media_payload(bytes, None)?;
+        let (url_hash, _) = Self::url_hash_and_filename(url);
+        let filename = format!("{url_hash}{}", fmt.dot_extension());
         let path = self.media_dir.join(&filename);
         write_atomic_0600(&path, bytes).map_err(|e| e.to_string())?;
         let conn = self.open_rw()?;
@@ -700,9 +711,9 @@ impl RedditStore {
         Ok(path)
     }
 
-    /// Saves verified unarchived rolling media bytes under `rolling_media_dir` (`0600`) and
-    /// tracks them in `reddit_media` so `RollingPrunePlanner` accounts for their disk usage and
-    /// evicts them on age/size budget overflow.
+    /// Saves verified unarchived rolling media bytes under `rolling_media_dir` (`0600`) using the
+    /// magic-byte-sniffed extension and tracks them in `reddit_media` so `RollingPrunePlanner`
+    /// accounts for their disk usage and evicts them on age/size budget overflow.
     pub fn persist_rolling_media(
         &self,
         submission_id: Option<&str>,
@@ -710,8 +721,9 @@ impl RedditStore {
         bytes: &[u8],
         now_unix: i64,
     ) -> Result<PathBuf, String> {
-        verify_media_payload(bytes, None)?;
-        let (url_hash, filename) = Self::url_hash_and_filename(url);
+        let fmt = verify_media_payload(bytes, None)?;
+        let (url_hash, _) = Self::url_hash_and_filename(url);
+        let filename = format!("{url_hash}{}", fmt.dot_extension());
         let path = self.rolling_media_dir.join(&filename);
         write_atomic_0600(&path, bytes).map_err(|e| e.to_string())?;
         let rel_path = format!("rolling/{filename}");

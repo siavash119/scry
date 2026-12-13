@@ -2757,22 +2757,15 @@ impl MediaStore {
 
         let probed = match key {
             MediaKey::Disk(path) => {
-                if let Ok(dims) = image::image_dimensions(path) {
+                if let Some(dims) = image::ImageReader::open(path)
+                    .ok()
+                    .and_then(|r| r.with_guessed_format().ok())
+                    .and_then(|r| r.into_dimensions().ok())
+                {
                     Some(dims)
-                } else if let Ok(file) = File::open(path) {
-                    let reader = BufReader::new(file);
-                    if let Some(dims) = image::ImageReader::new(reader)
-                        .with_guessed_format()
-                        .ok()
-                        .and_then(|r| r.into_dimensions().ok())
-                    {
-                        Some(dims)
-                    } else {
-                        s.decode_or_get_full_image(key, epoch, !self.ephemeral_capture_scope, None)
-                            .map(|img| (img.width(), img.height()))
-                    }
                 } else {
-                    None
+                    s.decode_or_get_full_image(key, epoch, !self.ephemeral_capture_scope, None)
+                        .map(|img| (img.width(), img.height()))
                 }
             }
             MediaKey::Ephemeral(_) => {

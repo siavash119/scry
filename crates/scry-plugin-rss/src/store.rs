@@ -94,14 +94,23 @@ impl RssStore {
         (hex.clone(), format!("{hex}.{ext}"))
     }
 
+    fn probe_hashed_media_path(dir: &Path, url: &str) -> PathBuf {
+        let (url_hash, fallback_filename) = Self::url_hash_and_filename(url);
+        for ext in ["webp", "jpg", "jpeg", "png", "gif", "mp4"] {
+            let candidate = dir.join(format!("{url_hash}.{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        dir.join(fallback_filename)
+    }
+
     pub fn media_path_for_url(&self, url: &str) -> PathBuf {
-        let (_, filename) = Self::url_hash_and_filename(url);
-        self.media_dir.join(filename)
+        Self::probe_hashed_media_path(&self.media_dir, url)
     }
 
     pub fn rolling_media_path_for_url(&self, url: &str) -> PathBuf {
-        let (_, filename) = Self::url_hash_and_filename(url);
-        self.rolling_media_dir.join(filename)
+        Self::probe_hashed_media_path(&self.rolling_media_dir, url)
     }
 
     pub fn has_persisted_media(&self, url: &str) -> bool {
@@ -109,9 +118,10 @@ impl RssStore {
     }
 
     pub fn persist_verified_media(&self, url: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        let path = self.media_path_for_url(url);
-        verify_media_payload(bytes, None)
+        let fmt = verify_media_payload(bytes, None)
             .map_err(|e| format!("RSS media verification failed for {url}: {e}"))?;
+        let (url_hash, _) = Self::url_hash_and_filename(url);
+        let path = self.media_dir.join(format!("{url_hash}{}", fmt.dot_extension()));
         write_atomic_0600(&path, bytes)
             .map_err(|e| format!("Failed to persist RSS media {}: {e}", path.display()))?;
         Ok(path)
