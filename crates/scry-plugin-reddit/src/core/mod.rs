@@ -1685,25 +1685,18 @@ impl RedditCore {
         sess: &mut RedditTabSession,
         media: &scry_runtime::MediaStore,
     ) {
-        sess.downloaded_media
-            .retain(|_, key| media.is_key_resident(key));
+        scry_runtime::media_hydration::prune_evicted_media_keys(&mut sess.downloaded_media, media);
     }
 
     fn seed_disk_media_for_url(&self, sess: &mut RedditTabSession, url: &str) {
-        let perm = self.store.media_path_for_url(url);
-        if perm.is_file() {
-            sess.archived_media_urls.insert(url.to_string());
-            sess.downloaded_media
-                .entry(url.to_string())
-                .or_insert_with(|| MediaKey::Disk(perm));
-        } else {
-            let rolling = self.store.rolling_media_path_for_url(url);
-            if rolling.is_file() {
-                sess.downloaded_media
-                    .entry(url.to_string())
-                    .or_insert_with(|| MediaKey::Disk(rolling));
-            }
-        }
+        scry_runtime::media_hydration::seed_persisted_disk_media_urls(
+            false,
+            [url],
+            |u| self.store.media_path_for_url(u),
+            |u| self.store.rolling_media_path_for_url(u),
+            &mut sess.downloaded_media,
+            &mut sess.archived_media_urls,
+        );
     }
 
     fn seed_persisted_media_urls(&self, sess: &mut RedditTabSession, tree: &RedditCommentTree) {
