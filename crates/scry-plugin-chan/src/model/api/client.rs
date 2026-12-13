@@ -241,23 +241,9 @@ impl ChanClient {
 
     pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
         let sandbox_guard = scry_runtime::SandboxRedirectGuard::new(false, 10);
-        let redirect_guard = sandbox_guard.clone();
-        let client = reqwest::Client::builder()
-            .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                match redirect_guard
-                    .check_redirect(attempt.previous().len(), attempt.url().as_str())
-                {
-                    scry_runtime::SandboxRedirectDecision::Follow => attempt.follow(),
-                    scry_runtime::SandboxRedirectDecision::Block(reason) => attempt.error(reason),
-                }
-            }))
-            .build()
+        let client = scry_runtime::http::build_origin_http_client(None, Some(sandbox_guard.clone()))
             .unwrap_or_default();
-        let no_redirect = reqwest::Client::builder()
-            .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let no_redirect = scry_runtime::http::build_origin_http_client(None, None)
             .unwrap_or_else(|_| client.clone());
         let default_archives = default_external_archive_providers();
         let specs = site.all_cookie_domain_specs(&default_archives);

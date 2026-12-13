@@ -137,33 +137,8 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Returns `true` if `ip` is loopback, link-local, private, unspecified, or non-global.
-pub fn is_non_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                // CGNAT 100.64.0.0/10
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                // Unique local fc00::/7
-                || (v6.segments()[0] & 0xFE00) == 0xFC00
-                // Link-local fe80::/10
-                || (v6.segments()[0] & 0xFFC0) == 0xFE80
-                // IPv4-mapped ::ffff:a.b.c.d
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_non_public_ip(IpAddr::V4(v4)))
-        }
-    }
-}
+/// Re-export canonical non-public IP check from `scry_runtime::http`.
+pub use scry_runtime::http::is_non_public_ip;
 
 fn is_forbidden_hostname(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();

@@ -5241,6 +5241,7 @@ dependencies = [
  "image",
  "pbkdf2",
  "regex",
+ "reqwest",
  "rusqlite",
  "scry-core",
  "serde",

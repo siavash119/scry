@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, ETAG, LAST_MODIFIED, RETRY_AFTER, USER_AGENT};
 use scry_core::decode_html_entities;
 use scry_runtime::http::{
-    SandboxRedirectDecision, SandboxRedirectGuard, apply_rate_limit_backoff, log_http_error,
+    SandboxRedirectGuard, apply_rate_limit_backoff, log_http_error,
     log_http_request, log_http_response,
 };
 pub use scry_runtime::http::is_loopback_url;
@@ -51,18 +51,11 @@ pub struct RssClient {
 impl RssClient {
     pub fn new(request_min_interval_ms: u64, is_sandboxed: bool) -> Self {
         let sandbox_guard = SandboxRedirectGuard::new(is_sandboxed, 5);
-        let redirect_guard = sandbox_guard.clone();
-        let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-            match redirect_guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
-                SandboxRedirectDecision::Follow => attempt.follow(),
-                SandboxRedirectDecision::Block(reason) => attempt.error(reason),
-            }
-        });
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(redirect_policy)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = scry_runtime::http::build_origin_http_client(
+            Some(Duration::from_secs(20)),
+            Some(sandbox_guard.clone()),
+        )
+        .unwrap_or_else(|_| reqwest::Client::new());
 
         let cfg = EndpointRateLimitConfig {
             enforce_rate_limits: true,
