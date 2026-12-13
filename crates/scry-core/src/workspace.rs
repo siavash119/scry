@@ -38,23 +38,174 @@ impl WindowGeometry {
     }
 }
 
+/// Default maximum number of entries retained in a window's [`TabJumpList`].
+pub const DEFAULT_MAX_TAB_JUMP_LIST_LEN: usize = 64;
+
+/// Bounded, per-window ephemeral back/forward focus jump list of visited [`TabId`]s.
+///
+/// Mirrors [`crate::virtual_stream::StreamJumpList`] at the window tab level: every active-tab
+/// transition records at the cursor tip (truncating any forward tail), while `Back`/`Forward`
+/// jumps move the cursor without recording new entries. Closed or moved tabs are pruned and any
+/// resulting adjacent duplicates are collapsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabJumpList {
+    entries: Vec<TabId>,
+    cursor: usize,
+    max_len: usize,
+}
+
+impl Default for TabJumpList {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_TAB_JUMP_LIST_LEN)
+    }
+}
+
+impl TabJumpList {
+    pub fn new(max_len: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            cursor: 0,
+            max_len: max_len.max(1),
+        }
+    }
+
+    pub fn entries(&self) -> &[TabId] {
+        &self.entries
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn record(&mut self, tab_id: TabId) {
+        if self.entries.get(self.cursor) == Some(&tab_id) {
+            return;
+        }
+        if !self.entries.is_empty() {
+            let keep = (self.cursor + 1).min(self.entries.len());
+            self.entries.truncate(keep);
+        }
+        self.entries.push(tab_id);
+        if self.entries.len() > self.max_len {
+            let excess = self.entries.len() - self.max_len;
+            self.entries.drain(0..excess);
+        }
+        self.cursor = self.entries.len().saturating_sub(1);
+    }
+
+    pub fn jump(&mut self, direction: HistoryDirection, steps: usize) -> Option<TabId> {
+        if self.entries.is_empty() || steps == 0 {
+            return None;
+        }
+        let old_cursor = self.cursor.min(self.entries.len() - 1);
+        let new_cursor = match direction {
+            HistoryDirection::Back => old_cursor.saturating_sub(steps),
+            HistoryDirection::Forward => old_cursor
+                .saturating_add(steps)
+                .min(self.entries.len() - 1),
+        };
+        if new_cursor == old_cursor {
+            return None;
+        }
+        self.cursor = new_cursor;
+        self.entries.get(new_cursor).copied()
+    }
+
+    pub fn prune_removed(&mut self, mut is_live: impl FnMut(TabId) -> bool) {
+        if self.entries.is_empty() {
+            self.cursor = 0;
+            return;
+        }
+        let old_cursor = self.cursor.min(self.entries.len() - 1);
+        let mut kept: Vec<TabId> = Vec::with_capacity(self.entries.len());
+        let mut last_idx_le_cursor: Option<usize> = None;
+
+        for (idx, &tid) in self.entries.iter().enumerate() {
+            if !is_live(tid) {
+                continue;
+            }
+            if kept.last() == Some(&tid) {
+                if idx <= old_cursor {
+                    last_idx_le_cursor = Some(kept.len().saturating_sub(1));
+                }
+                continue;
+            }
+            let pos = kept.len();
+            kept.push(tid);
+            if idx <= old_cursor {
+                last_idx_le_cursor = Some(pos);
+            }
+        }
+
+        if kept.is_empty() {
+            self.entries.clear();
+            self.cursor = 0;
+            return;
+        }
+        self.entries = kept;
+        self.cursor = last_idx_le_cursor.unwrap_or(0).min(self.entries.len() - 1);
+    }
+}
+
 /// Read-only state of a single window inside a [`WindowWorkspace`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceWindow<R> {
     tab_tree: TabTree<R>,
     pub geometry: WindowGeometry,
+    tab_jump_list: TabJumpList,
+    last_active_tab: Option<TabId>,
 }
 
 impl<R> WorkspaceWindow<R> {
     pub fn new(tab_tree: TabTree<R>, geometry: WindowGeometry) -> Self {
+        let mut tab_jump_list = TabJumpList::default();
+        if let Some(active) = tab_tree.active_tab_id {
+            tab_jump_list.record(active);
+        }
         Self {
             tab_tree,
             geometry: geometry.normalized(),
+            tab_jump_list,
+            last_active_tab: None,
         }
     }
 
     pub fn tab_tree(&self) -> &TabTree<R> {
         &self.tab_tree
+    }
+
+    pub fn tab_jump_list(&self) -> &TabJumpList {
+        &self.tab_jump_list
+    }
+
+    pub fn last_active_tab(&self) -> Option<TabId> {
+        self.last_active_tab
+    }
+
+    fn sync_focus_history(&mut self, prev_active: Option<TabId>, record_jump: bool) {
+        let nodes = &self.tab_tree.nodes;
+        self.tab_jump_list.prune_removed(|id| nodes.contains_key(&id));
+        if self
+            .last_active_tab
+            .is_some_and(|id| !nodes.contains_key(&id))
+        {
+            self.last_active_tab = None;
+        }
+        let cur_active = self.tab_tree.active_tab_id;
+        if cur_active != prev_active {
+            if let Some(prev) = prev_active
+                && nodes.contains_key(&prev)
+            {
+                self.last_active_tab = Some(prev);
+            }
+            if record_jump && let Some(next) = cur_active {
+                self.tab_jump_list.record(next);
+            }
+        } else if self.tab_jump_list.entries().is_empty()
+            && let Some(cur) = cur_active
+        {
+            self.tab_jump_list.record(cur);
+        }
     }
 
     pub fn is_private_window(&self) -> bool {
@@ -157,6 +308,11 @@ pub enum HistoryPruneOp {
 pub enum TabModifyOp<R> {
     Select(TabId),
     Step(TabStep),
+    StepTabJumpList {
+        direction: HistoryDirection,
+        steps: usize,
+    },
+    SwitchLastActiveTab,
     Arrange(TreeArrange),
     ToggleCollapse(TabId),
     SetCollapsed {
@@ -1025,18 +1181,20 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
                     win.tab_tree
                         .add_tab(None, "New Tab".to_string(), ShellTabKind::Blank)
                 };
+                win.sync_focus_history(prev_active, true);
                 fx.affected_tab = Some(blank_id);
             }
             self.sync_next_tab_id();
-        } else if let Some(win) = self.windows.get(&wid)
-            && let Some(act_node) = win.tab_tree.get_active_tab()
-        {
-            let act_priv = win.tab_tree.is_private_window || act_node.is_private;
-            if Some(act_node.id) != prev_active {
-                fx.activated_tabs
-                    .push((wid, act_node.id, act_node.kind.clone(), act_priv));
-            } else if act_node.is_container() {
-                fx.dirty_containers.push((wid, act_node.id, act_priv));
+        } else if let Some(win) = self.windows.get_mut(&wid) {
+            win.sync_focus_history(prev_active, true);
+            if let Some(act_node) = win.tab_tree.get_active_tab() {
+                let act_priv = win.tab_tree.is_private_window || act_node.is_private;
+                if Some(act_node.id) != prev_active {
+                    fx.activated_tabs
+                        .push((wid, act_node.id, act_node.kind.clone(), act_priv));
+                } else if act_node.is_container() {
+                    fx.dirty_containers.push((wid, act_node.id, act_priv));
+                }
             }
         }
 
@@ -1233,8 +1391,10 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
         let restored_ids: Vec<TabId> = entry.subtree.nodes.iter().map(|n| n.id).collect();
         let mut root_restored = None;
         if let Some(win) = self.windows.get_mut(&wid) {
+            let prev_active = win.tab_tree.active_tab_id;
             win.tab_tree.bump_next_id(self.next_tab_id);
             root_restored = win.tab_tree.restore_closed_tab_entry(entry);
+            win.sync_focus_history(prev_active, true);
         }
         self.sync_next_tab_id();
 
@@ -1376,8 +1536,10 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
 
         // Cross-window subtree transfer
         let (subtree_opt, src_empty) = if let Some(src_win) = self.windows.get_mut(&src_wid) {
+            let src_prev = src_win.tab_tree.active_tab_id;
             let sub = src_win.tab_tree.extract_subtree(dragged_id);
             let empty = src_win.tab_tree.nodes.is_empty();
+            src_win.sync_focus_history(src_prev, true);
             (sub, empty)
         } else {
             (None, false)
@@ -1387,6 +1549,7 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
         };
 
         if let Some(dst_win) = self.windows.get_mut(&target_win) {
+            let dst_prev = dst_win.tab_tree.active_tab_id;
             dst_win.tab_tree.bump_next_id(self.next_tab_id);
             dst_win.tab_tree.insert_subtree(subtree, None, None);
             match pos {
@@ -1404,6 +1567,7 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
                 }
             }
             dst_win.tab_tree.select_tab(dragged_id);
+            dst_win.sync_focus_history(dst_prev, true);
             if let Some(node) = dst_win.tab_tree.nodes.get(&dragged_id) {
                 let is_priv = dst_win.tab_tree.is_private_window || node.is_private;
                 fx.activated_tabs
@@ -1444,9 +1608,11 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
 
         let (subtree_opt, geom, src_priv_win) =
             if let Some(src_win) = self.windows.get_mut(&src_wid) {
+                let src_prev = src_win.tab_tree.active_tab_id;
                 let g = src_win.geometry;
                 let pw = src_win.tab_tree.is_private_window;
                 let sub = src_win.tab_tree.extract_subtree(id);
+                src_win.sync_focus_history(src_prev, true);
                 (sub, g, pw)
             } else {
                 return fx;
@@ -1520,6 +1686,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
         };
 
         if let Some(win) = self.windows.get_mut(&wid) {
+            let prev_active = win.tab_tree.active_tab_id;
             win.tab_tree.bump_next_id(self.next_tab_id);
             let eff_src = source_tab.or_else(|| {
                 win.tab_tree
@@ -1581,6 +1748,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                 }
             }
 
+            win.sync_focus_history(prev_active, true);
             if let Some(node) = win.tab_tree.nodes.get(&nav_out.tab_id) {
                 let is_priv = win.tab_tree.is_private_window || node.is_private;
                 let is_now_active = win.tab_tree.active_tab_id == Some(nav_out.tab_id);
@@ -1668,6 +1836,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
             if let Some((match_wid, match_tid)) = matched {
                 if focus {
                     if let Some(win) = self.windows.get_mut(&match_wid) {
+                        let prev_active = win.tab_tree.active_tab_id;
                         let candidate_blank = win.tab_tree.active_tab_id.filter(|&aid| {
                             aid != match_tid
                                 && win.tab_tree.is_replaceable_blank_tab(aid)
@@ -1691,6 +1860,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                                 ShellTabKind::View(route.clone()),
                             );
                         }
+                        win.sync_focus_history(prev_active, true);
                     }
                     self.focused_id = Some(match_wid);
                     fx.focused_window = Some(match_wid);
@@ -1779,6 +1949,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
         // 3. Open tab in target_wid, replacing any active replaceable Blank tab of matching privacy
         if let Some(win) = self.windows.get_mut(&target_wid) {
             win.tab_tree.bump_next_id(self.next_tab_id);
+            let prev_active = win.tab_tree.active_tab_id;
             let replaceable_active = win.tab_tree.active_tab_id.filter(|&aid| {
                 win.tab_tree.is_replaceable_blank_tab(aid)
                     && (win.tab_tree.is_private_window
@@ -1826,6 +1997,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                 tid
             };
 
+            win.sync_focus_history(prev_active, true);
             fx.affected_tab = Some(tab_id);
             if focus {
                 self.focused_id = Some(target_wid);
@@ -1863,23 +2035,45 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
         win.tab_tree.bump_next_id(self.next_tab_id);
         let is_priv_win = win.tab_tree.is_private_window;
         let prev_active = win.tab_tree.active_tab_id;
+        let mut record_jump = true;
 
-        match op {
-            TabModifyOp::Select(tid) => {
-                if win.tab_tree.nodes.contains_key(&tid) {
-                    win.tab_tree.select_tab(tid);
-                    if let Some(node) = win.tab_tree.nodes.get(&tid) {
+        let activate_tab =
+            |win: &mut WorkspaceWindow<R>, fx: &mut WorkspaceEffects<W, R>, target_tid: TabId| {
+                if win.tab_tree.nodes.contains_key(&target_tid) {
+                    win.tab_tree.expand_ancestors(target_tid);
+                    win.tab_tree.select_tab(target_tid);
+                    if let Some(node) = win.tab_tree.nodes.get(&target_tid) {
                         fx.activated_tabs.push((
                             wid,
-                            tid,
+                            target_tid,
                             node.kind.clone(),
                             is_priv_win || node.is_private,
                         ));
-                        fx.affected_tab = Some(tid);
+                        fx.affected_tab = Some(target_tid);
                     }
                     if !is_priv_win {
                         fx.session_dirty = true;
                     }
+                }
+            };
+
+        match op {
+            TabModifyOp::Select(tid) => {
+                activate_tab(win, &mut fx, tid);
+            }
+            TabModifyOp::StepTabJumpList { direction, steps } => {
+                record_jump = false;
+                win.tab_jump_list
+                    .prune_removed(|id| win.tab_tree.nodes.contains_key(&id));
+                if let Some(target_tid) = win.tab_jump_list.jump(direction, steps.max(1)) {
+                    activate_tab(win, &mut fx, target_tid);
+                }
+            }
+            TabModifyOp::SwitchLastActiveTab => {
+                if let Some(target_tid) = win.last_active_tab
+                    && prev_active != Some(target_tid)
+                {
+                    activate_tab(win, &mut fx, target_tid);
                 }
             }
             TabModifyOp::Step(step) => {
@@ -2204,6 +2398,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                 }
             }
         }
+        win.sync_focus_history(prev_active, record_jump);
         self.sync_next_tab_id();
         fx
     }
@@ -2771,5 +2966,111 @@ mod tests {
         assert!(!win_fx.stashed_tabs.is_empty());
         assert!(ws.get_tab(other_root_dead).is_none());
         assert!(!ws.window(1).unwrap().tab_tree().has_any_dead_tabs());
+    }
+
+    #[test]
+    fn test_tab_jump_list_back_forward_count_cap_prune_and_last_active_ping_pong() {
+        let mut ws: WindowWorkspace<u64, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let tab_a = tree.add_tab(None, "Catalog".into(), ShellTabKind::View("cat".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+        let tab_b = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(tab_a),
+                    title: "Thread B".into(),
+                    kind: ShellTabKind::View("b".into()),
+                    force_private: false,
+                    select: true,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        // Background open must NOT record into TabJumpList or last_active_tab
+        let tab_bg = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(tab_a),
+                    title: "Bg".into(),
+                    kind: ShellTabKind::View("bg".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        assert_eq!(ws.window(1).unwrap().active_tab_id(), Some(tab_b));
+        assert_eq!(ws.window(1).unwrap().tab_jump_list().entries(), &[tab_a, tab_b]);
+        assert_eq!(ws.window(1).unwrap().last_active_tab(), Some(tab_a));
+
+        // Select bg tab, then revisit tab_a -> [A, B, BG, A]
+        let _ = ws.modify_tab(1, TabModifyOp::Select(tab_bg));
+        let _ = ws.modify_tab(1, TabModifyOp::Select(tab_a));
+        // Consecutive duplicate suppressed
+        let _ = ws.modify_tab(1, TabModifyOp::Select(tab_a));
+        assert_eq!(
+            ws.window(1).unwrap().tab_jump_list().entries(),
+            &[tab_a, tab_b, tab_bg, tab_a]
+        );
+
+        // Collapse tab_a so tab_b is hidden; stepping back 2 lands on tab_b and auto-expands tab_a!
+        let _ = ws.modify_tab(
+            1,
+            TabModifyOp::SetCollapsed {
+                tab_id: tab_a,
+                collapsed: true,
+            },
+        );
+        assert!(ws.get_tab(tab_a).unwrap().is_collapsed);
+        let back_fx = ws.modify_tab(
+            1,
+            TabModifyOp::StepTabJumpList {
+                direction: HistoryDirection::Back,
+                steps: 2,
+            },
+        );
+        assert_eq!(back_fx.affected_tab, Some(tab_b));
+        assert_eq!(ws.window(1).unwrap().active_tab_id(), Some(tab_b));
+        assert!(
+            !ws.get_tab(tab_a).unwrap().is_collapsed,
+            "Jumping to hidden child tab_b must auto-expand collapsed ancestor tab_a"
+        );
+        assert_eq!(
+            ws.window(1).unwrap().last_active_tab(),
+            Some(tab_a),
+            "Count-prefix jump back must set last_active_tab to origin tab_a (not skipped tab_bg)"
+        );
+
+        // Forward 1 -> tab_bg
+        let _ = ws.modify_tab(
+            1,
+            TabModifyOp::StepTabJumpList {
+                direction: HistoryDirection::Forward,
+                steps: 1,
+            },
+        );
+        assert_eq!(ws.window(1).unwrap().active_tab_id(), Some(tab_bg));
+
+        // SwitchLastActiveTab ping-pongs tab_bg <-> tab_b and truncates forward tail
+        let _ = ws.modify_tab(1, TabModifyOp::SwitchLastActiveTab);
+        assert_eq!(ws.window(1).unwrap().active_tab_id(), Some(tab_b));
+        let _ = ws.modify_tab(1, TabModifyOp::SwitchLastActiveTab);
+        assert_eq!(ws.window(1).unwrap().active_tab_id(), Some(tab_bg));
+
+        // Closing tab_b prunes it and collapses any adjacent duplicates
+        let _ = ws.close_tab(tab_b);
+        assert!(!ws.window(1).unwrap().tab_jump_list().entries().contains(&tab_b));
+        assert_ne!(ws.window(1).unwrap().last_active_tab(), Some(tab_b));
+
+        // 64-entry cap on TabJumpList
+        let mut jl = TabJumpList::default();
+        for i in 1..=100u64 {
+            jl.record(i);
+        }
+        assert_eq!(jl.entries().len(), DEFAULT_MAX_TAB_JUMP_LIST_LEN);
+        assert_eq!(jl.entries().first(), Some(&37));
+        assert_eq!(jl.entries().last(), Some(&100));
     }
 }

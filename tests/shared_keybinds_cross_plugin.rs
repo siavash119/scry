@@ -213,8 +213,8 @@ fn assert_no_cross_scope_conflicts(
 
 #[test]
 fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_all_plugins() {
-    // 1. Browser Shell (`ShellCommand` - 42 actions): zero internal sequence/prefix conflicts
-    assert_eq!(ShellCommand::ALL.len(), 43);
+    // 1. Browser Shell (`ShellCommand` - 46 actions): zero internal sequence/prefix conflicts
+    assert_eq!(ShellCommand::ALL.len(), 46);
     let shell_defaults = default_shell_keybinds();
     let shell_items: Vec<(String, Vec<String>)> = ShellCommand::ALL
         .iter()
@@ -3335,4 +3335,79 @@ async fn test_count_prefix_end_to_end_groups_1_to_3_escape_cancel_and_design_b2_
             "https://example.test/post/5".to_string()
         ))
     );
+}
+
+#[test]
+fn test_tab_jump_list_ctrl_shift_o_i_count_prefix_and_ctrl_6_ping_pong_in_shell_core() {
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("tab_jump_list_shell_core", build_all_plugins_router());
+    let wid = core.workspace().focused_id().expect("focused window");
+
+    let t1 = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("initial tab");
+    let r2 = parse_plugin_route(&mut core, "https://x.com/home");
+    let t2 = add_plugin_tab(&mut core, wid, Some(t1), "Tab 2", r2, true);
+    let r3 = parse_plugin_route(&mut core, "rss://subscriptions");
+    let t3 = add_plugin_tab(&mut core, wid, Some(t1), "Tab 3", r3, true);
+    assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t3));
+
+    // Collapse t1 so t2 and t3 are inside a collapsed branch, then test `2 Ctrl+Shift+o` -> t1
+    let _ = core.dispatch(ShellAction::ModifyTab {
+        window_id: wid,
+        op: TabModifyOp::SetCollapsed {
+            tab_id: t1,
+            collapsed: true,
+        },
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("2", DomainKeyCode::Digit2),
+        is_input_focused: false,
+    });
+    let fx_back = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert!(fx_back.key_consumed);
+    assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t1));
+
+    // `Ctrl+Shift+i` even while text input is focused -> steps forward to t2 & auto-expands t1!
+    let fx_fwd = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("I", DomainKeyCode::KeyI)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: true,
+    });
+    assert!(fx_fwd.key_consumed);
+    assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t2));
+    assert!(
+        !core
+            .workspace()
+            .get_tab(t1)
+            .expect("t1")
+            .is_collapsed,
+        "Ctrl+Shift+i into collapsed child t2 must expand ancestor t1"
+    );
+
+    // `Ctrl+6` even while text input is focused -> ping-pongs t2 <-> t1
+    let fx_last = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("6", DomainKeyCode::Digit6).with_ctrl(),
+        is_input_focused: true,
+    });
+    assert!(fx_last.key_consumed);
+    assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t1));
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("6", DomainKeyCode::Digit6).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t2));
 }

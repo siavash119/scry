@@ -33,6 +33,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
   - `[N]J` (`navigate_next_nested`) / `[N]K` (`navigate_prev_nested`): Move nested reply focus by `N`.
   - `[N]Ctrl+u` / `[N]Ctrl+d`: Scroll `N` pages.
   - `[N]ArrowUp` / `[N]ArrowDown`: Scroll `N` steps.
+  - `[N]Ctrl+Shift+o` (`tab_jump_back`) / `[N]Ctrl+Shift+i` (`tab_jump_forward`): Step `N` entries back/forward in the window's `TabJumpList` (clamped).
 - **Group 2 — Absolute Indexing:**
   - `[N]g` (`stream_top`) / `[N]G` (`stream_bottom`): Jump directly to 1-based stream item `#N` (clamped to `1..=len`). Without a prefix, `g` jumps to item `1` and `G` jumps to item `len`.
 - **Group 3 — Attachment Indexing:**
@@ -41,53 +42,56 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 3. All 43 `ShellCommand` Actions
+## 3. All 46 `ShellCommand` Actions
 
 | # | Action ID | Label | Category | Default Sequences |
 |---|---|---|---|---|
 | 1 | `select_next_tab` | Next Tab | Navigation & History | `Ctrl+Tab`, `Ctrl+PageDown` |
 | 2 | `select_prev_tab` | Previous Tab | Navigation & History | `Ctrl+Shift+Tab`, `Ctrl+PageUp` |
-| 3 | `switch_parent_tab` | Switch to Parent Tab | Tree Structure | `Alt+p`, `Alt+h`, `Ctrl+1` |
-| 4 | `switch_child_tab` | Switch to Child Tab | Tree Structure | `Alt+c`, `Alt+l`, `Ctrl+4` |
-| 5 | `switch_prev_sibling_tab` | Switch to Previous Sibling Tab | Tree Structure | `Alt+k`, `Ctrl+2` |
-| 6 | `switch_next_sibling_tab` | Switch to Next Sibling Tab | Tree Structure | `Alt+j`, `Ctrl+3` |
-| 7 | `new_tab` | New Tab | Tabs & Windows | `Ctrl+t` |
-| 8 | `new_private_tab` | New Private Tab | Tabs & Windows | `Ctrl+Alt+t` |
-| 9 | `new_window` | New Window | Tabs & Windows | `Ctrl+n` |
-| 10 | `new_private_window` | New Private Window | Tabs & Windows | `Ctrl+Alt+n` |
-| 11 | `new_container` | New Container Tab | Tabs & Windows | `Alt+t`, `Ctrl+Shift+g` |
-| 12 | `close_active_tab` | Close Active Tab | Tabs & Windows | `Ctrl+w`, `x` |
-| 13 | `close_child_tabs` | Close Child Tabs | Tabs & Windows | `X`, `Ctrl+Alt+w` |
-| 14 | `close_subtree_dead_tabs` | Close 404'd Threads in Subtree | Tabs & Windows | `Alt+x` |
-| 15 | `close_window_dead_tabs` | Close All 404'd Threads in Window | Tabs & Windows | *(unbound)* |
-| 16 | `reopen_closed_tab` | Reopen Closed Tab | Navigation & History | `Ctrl+Shift+t` |
-| 17 | `reopen_closed_window` | Reopen Closed Window | Navigation & History | `Ctrl+Shift+n` |
-| 18 | `move_tab_to_new_window` | Move Tab Subtree to New Window | Tabs & Windows | `Ctrl+Shift+w`, `Alt+w` |
-| 19 | `clear_closed_history` | Clear Closed Tabs & Windows History | Navigation & History | *(unbound)* |
-| 20 | `toggle_sidebar` | Toggle Sidebar | Search & Appearance | `Ctrl+b` |
-| 21 | `move_tab_up` | Move Tab Up | Tree Structure | `Alt+Shift+k`, `Ctrl+Shift+ArrowUp`, `Alt+ArrowUp` |
-| 22 | `move_tab_down` | Move Tab Down | Tree Structure | `Alt+Shift+j`, `Ctrl+Shift+ArrowDown`, `Alt+ArrowDown` |
-| 23 | `increase_indent` | Indent Tab (Make Child) | Tree Structure | `Alt+Shift+l`, `Ctrl+]`, `Ctrl+ArrowRight`, `Alt+ArrowRight` |
-| 24 | `decrease_indent` | Outdent Tab (Promote) | Tree Structure | `Alt+Shift+h`, `Ctrl+[`, `Ctrl+ArrowLeft`, `Alt+ArrowLeft` |
-| 25 | `collapse_active_tab` | Collapse Tree Branch | Tree Structure | `Ctrl+Alt+h`, `ArrowLeft` |
-| 26 | `expand_active_tab` | Expand Tree Branch | Tree Structure | `Ctrl+Alt+l`, `ArrowRight` |
-| 27 | `rename_active_tab` | Rename Active Tab | Tabs & Windows | `F2` |
-| 28 | `focus_url_input` | Focus URL Input | Navigation & History | `Ctrl+l` |
-| 29 | `navigate_back` | Navigate Back in Tab History | Navigation & History | `Alt+[` |
-| 30 | `navigate_forward` | Navigate Forward in Tab History | Navigation & History | `Alt+]` |
-| 31 | `open_search` | Open In-Page Search Bar | Search & Appearance | `/`, `Ctrl+Shift+f` |
-| 32 | `find_next` | Next Search Match | Search & Appearance | `n` |
-| 33 | `find_prev` | Previous Search Match | Search & Appearance | `N` |
-| 34 | `increase_ui_scale` | Increase UI & Font Scale | Search & Appearance | `Ctrl+=`, `Ctrl++` |
-| 35 | `decrease_ui_scale` | Decrease UI & Font Scale | Search & Appearance | `Ctrl+-`, `Ctrl+_` |
-| 36 | `reset_ui_scale` | Reset UI & Font Scale | Search & Appearance | `Ctrl+0` |
-| 37 | `open_settings` | Open Settings | Search & Appearance | `Ctrl+,` |
-| 38 | `open_archive` | Open Archive Explorer | Search & Appearance | `Ctrl+Shift+a` |
-| 39 | `open_quick_switcher` | Open Quick Switcher | Search & Appearance | `Ctrl+Shift+k` |
-| 40 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
-| 41 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
-| 42 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
-| 43 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
+| 3 | `tab_jump_back` | Jump Back in Tab Jump List | Navigation & History | `Ctrl+Shift+o` |
+| 4 | `tab_jump_forward` | Jump Forward in Tab Jump List | Navigation & History | `Ctrl+Shift+i` |
+| 5 | `switch_last_active_tab` | Switch to Last Active Tab | Navigation & History | `Ctrl+6` |
+| 6 | `switch_parent_tab` | Switch to Parent Tab | Tree Structure | `Alt+p`, `Alt+h`, `Ctrl+1` |
+| 7 | `switch_child_tab` | Switch to Child Tab | Tree Structure | `Alt+c`, `Alt+l`, `Ctrl+4` |
+| 8 | `switch_prev_sibling_tab` | Switch to Previous Sibling Tab | Tree Structure | `Alt+k`, `Ctrl+2` |
+| 9 | `switch_next_sibling_tab` | Switch to Next Sibling Tab | Tree Structure | `Alt+j`, `Ctrl+3` |
+| 10 | `new_tab` | New Tab | Tabs & Windows | `Ctrl+t` |
+| 11 | `new_private_tab` | New Private Tab | Tabs & Windows | `Ctrl+Alt+t` |
+| 12 | `new_window` | New Window | Tabs & Windows | `Ctrl+n` |
+| 13 | `new_private_window` | New Private Window | Tabs & Windows | `Ctrl+Alt+n` |
+| 14 | `new_container` | New Container Tab | Tabs & Windows | `Alt+t`, `Ctrl+Shift+g` |
+| 15 | `close_active_tab` | Close Active Tab | Tabs & Windows | `Ctrl+w`, `x` |
+| 16 | `close_child_tabs` | Close Child Tabs | Tabs & Windows | `X`, `Ctrl+Alt+w` |
+| 17 | `close_subtree_dead_tabs` | Close 404'd Threads in Subtree | Tabs & Windows | `Alt+x` |
+| 18 | `close_window_dead_tabs` | Close All 404'd Threads in Window | Tabs & Windows | *(unbound)* |
+| 19 | `reopen_closed_tab` | Reopen Closed Tab | Navigation & History | `Ctrl+Shift+t` |
+| 20 | `reopen_closed_window` | Reopen Closed Window | Navigation & History | `Ctrl+Shift+n` |
+| 21 | `move_tab_to_new_window` | Move Tab Subtree to New Window | Tabs & Windows | `Ctrl+Shift+w`, `Alt+w` |
+| 22 | `clear_closed_history` | Clear Closed Tabs & Windows History | Navigation & History | *(unbound)* |
+| 23 | `toggle_sidebar` | Toggle Sidebar | Search & Appearance | `Ctrl+b` |
+| 24 | `move_tab_up` | Move Tab Up | Tree Structure | `Alt+Shift+k`, `Ctrl+Shift+ArrowUp`, `Alt+ArrowUp` |
+| 25 | `move_tab_down` | Move Tab Down | Tree Structure | `Alt+Shift+j`, `Ctrl+Shift+ArrowDown`, `Alt+ArrowDown` |
+| 26 | `increase_indent` | Indent Tab (Make Child) | Tree Structure | `Alt+Shift+l`, `Ctrl+]`, `Ctrl+ArrowRight`, `Alt+ArrowRight` |
+| 27 | `decrease_indent` | Outdent Tab (Promote) | Tree Structure | `Alt+Shift+h`, `Ctrl+[`, `Ctrl+ArrowLeft`, `Alt+ArrowLeft` |
+| 28 | `collapse_active_tab` | Collapse Tree Branch | Tree Structure | `Ctrl+Alt+h`, `ArrowLeft` |
+| 29 | `expand_active_tab` | Expand Tree Branch | Tree Structure | `Ctrl+Alt+l`, `ArrowRight` |
+| 30 | `rename_active_tab` | Rename Active Tab | Tabs & Windows | `F2` |
+| 31 | `focus_url_input` | Focus URL Input | Navigation & History | `Ctrl+l` |
+| 32 | `navigate_back` | Navigate Back in Tab History | Navigation & History | `Alt+[` |
+| 33 | `navigate_forward` | Navigate Forward in Tab History | Navigation & History | `Alt+]` |
+| 34 | `open_search` | Open In-Page Search Bar | Search & Appearance | `/`, `Ctrl+Shift+f` |
+| 35 | `find_next` | Next Search Match | Search & Appearance | `n` |
+| 36 | `find_prev` | Previous Search Match | Search & Appearance | `N` |
+| 37 | `increase_ui_scale` | Increase UI & Font Scale | Search & Appearance | `Ctrl+=`, `Ctrl++` |
+| 38 | `decrease_ui_scale` | Decrease UI & Font Scale | Search & Appearance | `Ctrl+-`, `Ctrl+_` |
+| 39 | `reset_ui_scale` | Reset UI & Font Scale | Search & Appearance | `Ctrl+0` |
+| 40 | `open_settings` | Open Settings | Search & Appearance | `Ctrl+,` |
+| 41 | `open_archive` | Open Archive Explorer | Search & Appearance | `Ctrl+Shift+a` |
+| 42 | `open_quick_switcher` | Open Quick Switcher | Search & Appearance | `Ctrl+Shift+k` |
+| 43 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
+| 44 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
+| 45 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
+| 46 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
 
 ---
 

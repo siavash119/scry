@@ -290,6 +290,20 @@ where
                     fx.merge(self.commit_workspace_effects(ws_fx));
                 }
             }
+            ShellCommand::TabJumpBack => {
+                fx.merge(self.step_tab_jump_list_internal(eff_wid, HistoryDirection::Back, 1));
+            }
+            ShellCommand::TabJumpForward => {
+                fx.merge(self.step_tab_jump_list_internal(eff_wid, HistoryDirection::Forward, 1));
+            }
+            ShellCommand::SwitchLastActiveTab => {
+                if let Some(wid) = eff_wid {
+                    let ws_fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::SwitchLastActiveTab);
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
             ShellCommand::SwitchParentTab => {
                 if let Some(wid) = eff_wid {
                     let ws_fx = self
@@ -473,6 +487,21 @@ where
     /// Jumps to the next tab with unread activity, prioritizing `highlight_count > 0` before
     /// `primary_count > 0` and wrapping cleanly after the currently active tab.
     /// Strictly respects the normal vs. `PrivateWindow` privacy boundary.
+    fn step_tab_jump_list_internal(
+        &mut self,
+        target_wid: Option<RuntimeWindowId>,
+        direction: HistoryDirection,
+        steps: usize,
+    ) -> HostEffects {
+        let Some(wid) = target_wid else {
+            return HostEffects::none();
+        };
+        let ws_fx = self
+            .workspace
+            .modify_tab(wid, TabModifyOp::StepTabJumpList { direction, steps });
+        self.commit_workspace_effects(ws_fx)
+    }
+
     pub(super) fn jump_to_next_unread_tab_internal(
         &mut self,
         current_window: Option<RuntimeWindowId>,
@@ -1046,7 +1075,18 @@ where
                     self.settings.clear_key_sequence();
                     self.key_seq_state.clear();
                     let count = self.count_prefix.take().unwrap_or(1).max(1);
-                    if matches!(
+                    if matches!(cmd, ShellCommand::TabJumpBack | ShellCommand::TabJumpForward) {
+                        let direction = if cmd == ShellCommand::TabJumpBack {
+                            HistoryDirection::Back
+                        } else {
+                            HistoryDirection::Forward
+                        };
+                        fx.merge(self.step_tab_jump_list_internal(
+                            eff_wid,
+                            direction,
+                            count as usize,
+                        ));
+                    } else if matches!(
                         cmd,
                         ShellCommand::SelectNextTab
                             | ShellCommand::SelectPrevTab
