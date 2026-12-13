@@ -3672,7 +3672,7 @@ impl PluginCore for XCore {
             PluginKeybindSpec::tab(
                 ACTION_TOGGLE_HIDE_REPOSTS,
                 "Toggle Hide Reposts on Tab",
-                ["H"],
+                ["Alt+r"],
                 CAT,
             ),
             PluginKeybindSpec::tab(
@@ -3704,7 +3704,7 @@ impl PluginCore for XCore {
             PluginKeybindSpec::tab(
                 ACTION_TOGGLE_LOCATION_PICKER,
                 "Toggle Trend Location Picker",
-                ["L"],
+                ["Alt+Shift+t"],
                 CAT,
             ),
         ];

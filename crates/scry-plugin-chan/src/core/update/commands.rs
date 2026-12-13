@@ -1128,6 +1128,24 @@ impl ChanCore {
                     return PluginTask::batch(tasks);
                 }
             }
+            ChanCommand::NestRoot => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nest_root(&tab_kind);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                }
+            }
+            ChanCommand::NestExpandSubtree => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nest_expand_subtree(&tab_kind);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                }
+            }
             ChanCommand::ScrollViewUp
             | ChanCommand::ScrollViewDown
             | ChanCommand::ScrollViewPageUp

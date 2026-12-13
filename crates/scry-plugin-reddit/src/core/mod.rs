@@ -595,6 +595,124 @@ impl RedditTabSession {
         true
     }
 
+    /// Recursively expands all already-loaded direct/descendant replies beneath `start_path` in
+    /// Flat mode (`L` / `stream_nest_expand_subtree`), bounded by `MAX_FLAT_INLINE_NESTED_DEPTH`
+    /// and `DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES`. Strictly local-only (zero network calls).
+    pub fn expand_full_flat_subtree_at_path(
+        &mut self,
+        start_path: Vec<String>,
+        settings: &RedditSettings,
+    ) -> usize {
+        let Some(ref tree) = self.thread else {
+            return 0;
+        };
+        if start_path.is_empty() || start_path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+            return 0;
+        }
+        let all_comments = tree.flatten_chronological();
+        let mut children_by_parent: HashMap<&str, Vec<&crate::RedditComment>> = HashMap::new();
+        for c in &all_comments {
+            if let Some(pid) = c.parent_id.strip_prefix("t1_")
+                && !Self::is_comment_hidden_by_filter(c, settings)
+            {
+                children_by_parent.entry(pid).or_default().push(c);
+            }
+        }
+        let mut queue: std::collections::VecDeque<Vec<String>> = std::collections::VecDeque::new();
+        queue.push_back(start_path);
+        let mut newly_expanded = 0usize;
+        while let Some(path) = queue.pop_front() {
+            if newly_expanded >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
+                break;
+            }
+            if path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+                continue;
+            }
+            let Some(leaf_id) = path.last() else {
+                continue;
+            };
+            let Some(kids) = children_by_parent.get(leaf_id.as_str()) else {
+                continue;
+            };
+            if kids.is_empty() {
+                continue;
+            }
+            let card_key = Self::flat_card_key_for_path(&path);
+            if let Some(leaf_comment) = all_comments.iter().find(|c| c.id == *leaf_id)
+                && self.is_comment_stubbed_by_filter(&card_key, leaf_comment, settings)
+            {
+                continue;
+            }
+            if self.flat_expanded_replies.insert(path.clone()) {
+                newly_expanded = newly_expanded.saturating_add(1);
+            }
+            for child in kids {
+                if newly_expanded >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
+                    break;
+                }
+                if !path.iter().any(|p| p == &child.id) {
+                    let mut child_path = path.clone();
+                    child_path.push(child.id.clone());
+                    queue.push_back(child_path);
+                }
+            }
+        }
+        newly_expanded
+    }
+
+    /// Recursively uncollapses all already-loaded collapsed descendants of `root_comment_id` in
+    /// Threaded mode (`L` / `stream_nest_expand_subtree`), capped at
+    /// `DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES`. Strictly local-only (never fetches `more` stubs).
+    pub fn uncollapse_full_subtree(&mut self, root_comment_id: &str) -> usize {
+        let Some(ref tree) = self.thread else {
+            return 0;
+        };
+        let mut target_ids: Vec<String> = Vec::new();
+        let mut queue: std::collections::VecDeque<(&crate::RedditComment, &[RedditCommentNode])> =
+            std::collections::VecDeque::new();
+        fn find_comment<'a>(
+            nodes: &'a [RedditCommentNode],
+            target: &str,
+        ) -> Option<(&'a crate::RedditComment, &'a [RedditCommentNode])> {
+            for node in nodes {
+                if let RedditCommentNode::Comment { comment, replies } = node {
+                    if comment.id == target {
+                        return Some((comment, replies.as_slice()));
+                    }
+                    if let Some(found) = find_comment(replies, target) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        if let Some(root_c) = find_comment(&tree.roots, root_comment_id) {
+            queue.push_back(root_c);
+        }
+        while let Some((c, replies)) = queue.pop_front() {
+            if target_ids.len() >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
+                break;
+            }
+            target_ids.push(c.id.clone());
+            for child in replies {
+                if let RedditCommentNode::Comment {
+                    comment: cc,
+                    replies: cc_replies,
+                } = child
+                {
+                    queue.push_back((cc, cc_replies.as_slice()));
+                }
+            }
+        }
+        let mut uncollapsed = 0usize;
+        for id in target_ids {
+            if self.collapsed_comments.remove(&id) {
+                uncollapsed = uncollapsed.saturating_add(1);
+            }
+        }
+        uncollapsed
+    }
+
     /// Collapses all expanded inline replies in Flat mode if any are open; otherwise expands all
     /// visible, non-stubbed top-level comments that have visible direct replies.
     /// Returns `true` if expanded, `false` if collapsed.

@@ -206,7 +206,7 @@ impl XCore {
                         }
                         return PluginOutcome::none();
                     }
-                    NestedStreamCommand::NestParent => {
+                    NestedStreamCommand::NestParent | NestedStreamCommand::NestRoot => {
                         if matches!(tab.stream.sub_focus, Some(XSubKey::QuotedPost(_)))
                             && let Some(XStreamItem::Post { post, .. }) =
                                 items.get(tab.stream.focused_idx)
@@ -223,6 +223,9 @@ impl XCore {
                                 },
                             });
                         }
+                        return PluginOutcome::none();
+                    }
+                    NestedStreamCommand::NestExpandSubtree => {
                         return PluginOutcome::none();
                     }
                     NestedStreamCommand::NextNested => {

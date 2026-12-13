@@ -2098,6 +2098,8 @@ pub const STREAM_ACTION_CLOSE_NESTED: &str = "close_focused_nested_post";
 pub const STREAM_ACTION_JUMP_TO_NESTED_POST: &str = "jump_to_focused_nested_post";
 pub const STREAM_ACTION_NEST_PARENT: &str = "stream_nest_parent";
 pub const STREAM_ACTION_NEST_CHILD: &str = "stream_nest_child";
+pub const STREAM_ACTION_NEST_ROOT: &str = "stream_nest_root";
+pub const STREAM_ACTION_NEST_EXPAND_SUBTREE: &str = "stream_nest_expand_subtree";
 
 pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
 pub const STREAM_ACTION_OPEN_BACKGROUND: &str = "stream_open_background";
@@ -2140,7 +2142,7 @@ pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA: &str = "save_focused_media";
 pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS: &str = "save_focused_media_as";
 pub const STREAM_ACTION_OPEN_FILE_EXPLORER: &str = "open_file_explorer";
 
-/// Typed enum covering all 57 canonical `SharedKeybind` (`ShellSettings::stream_keybinds`)
+/// Typed enum covering all 59 canonical `SharedKeybind` (`ShellSettings::stream_keybinds`)
 /// `STREAM_ACTION_*` identifiers, enabling exhaustive `match` dispatch across `UnifiedFeed`,
 /// `ArchiveExplorer`, and stream-backed plugins (`ChanCore`, `XCore`, `RedditCore`, `RssCore`, `NotesCore`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2160,7 +2162,7 @@ pub enum SharedStreamAction {
     JumpBack,
     JumpForward,
 
-    // 2. Inline Reply Nesting (8)
+    // 2. Inline Reply Nesting (10)
     TogglePostNesting,
     ToggleRootNesting,
     NextNested,
@@ -2169,6 +2171,8 @@ pub enum SharedStreamAction {
     JumpToNestedPost,
     NestParent,
     NestChild,
+    NestRoot,
+    NestExpandSubtree,
 
     // 3. Media & Stream Actions (21)
     Activate,
@@ -2217,8 +2221,8 @@ pub enum SharedStreamAction {
 }
 
 impl SharedStreamAction {
-    /// All 57 canonical `SharedKeybind` stream actions in registry order.
-    pub const ALL: [Self; 57] = [
+    /// All 59 canonical `SharedKeybind` stream actions in registry order.
+    pub const ALL: [Self; 59] = [
         Self::Next,
         Self::Prev,
         Self::Top,
@@ -2239,6 +2243,8 @@ impl SharedStreamAction {
         Self::JumpToNestedPost,
         Self::NestParent,
         Self::NestChild,
+        Self::NestRoot,
+        Self::NestExpandSubtree,
         Self::Activate,
         Self::OpenBackground,
         Self::OpenPrivate,
@@ -2301,6 +2307,8 @@ impl SharedStreamAction {
             STREAM_ACTION_JUMP_TO_NESTED_POST => Some(Self::JumpToNestedPost),
             STREAM_ACTION_NEST_PARENT => Some(Self::NestParent),
             STREAM_ACTION_NEST_CHILD => Some(Self::NestChild),
+            STREAM_ACTION_NEST_ROOT => Some(Self::NestRoot),
+            STREAM_ACTION_NEST_EXPAND_SUBTREE => Some(Self::NestExpandSubtree),
             STREAM_ACTION_ACTIVATE => Some(Self::Activate),
             STREAM_ACTION_OPEN_BACKGROUND => Some(Self::OpenBackground),
             STREAM_ACTION_OPEN_PRIVATE => Some(Self::OpenPrivate),
@@ -2365,6 +2373,8 @@ impl SharedStreamAction {
             Self::JumpToNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
             Self::NestParent => STREAM_ACTION_NEST_PARENT,
             Self::NestChild => STREAM_ACTION_NEST_CHILD,
+            Self::NestRoot => STREAM_ACTION_NEST_ROOT,
+            Self::NestExpandSubtree => STREAM_ACTION_NEST_EXPAND_SUBTREE,
             Self::Activate => STREAM_ACTION_ACTIVATE,
             Self::OpenBackground => STREAM_ACTION_OPEN_BACKGROUND,
             Self::OpenPrivate => STREAM_ACTION_OPEN_PRIVATE,
@@ -2437,6 +2447,8 @@ impl SharedStreamAction {
         match self {
             Self::NestParent => Some(crate::NestedStreamCommand::NestParent),
             Self::NestChild => Some(crate::NestedStreamCommand::NestChild),
+            Self::NestRoot => Some(crate::NestedStreamCommand::NestRoot),
+            Self::NestExpandSubtree => Some(crate::NestedStreamCommand::NestExpandSubtree),
             Self::NextNested => Some(crate::NestedStreamCommand::NextNested),
             Self::PrevNested => Some(crate::NestedStreamCommand::PrevNested),
             Self::JumpToNestedPost => Some(crate::NestedStreamCommand::JumpToNestedPost),
@@ -2547,6 +2559,18 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             STREAM_ACTION_NEST_CHILD,
             "Go Deeper into Child Replies",
             ["l"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_NEST_ROOT,
+            "Return to Root Comment",
+            ["H"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_NEST_EXPAND_SUBTREE,
+            "Expand Full Nested Reply Tree",
+            ["L"],
             NEST,
         ),
         // 3. Media, Links & Stream Actions (17)

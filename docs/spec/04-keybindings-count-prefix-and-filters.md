@@ -91,7 +91,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 4. All 57 `SharedKeybind` Actions
+## 4. All 59 `SharedKeybind` Actions
 
 Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`, and `UnifiedFeed`):
 
@@ -117,43 +117,45 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 18 | `jump_to_focused_nested_post` | Jump to Focused Nested Post | Tab | `T` |
 | 19 | `stream_nest_parent` | Go to Parent Comment Level | Tab | `h` |
 | 20 | `stream_nest_child` | Go Deeper into Child Replies | Tab | `l` |
-| 21 | `stream_activate` | Open Focused Item | Tab | `Enter`, `o` |
-| 22 | `stream_open_background` | Open Focused Item in Background | Tab | `Alt+o` |
-| 23 | `stream_open_private` | Open Focused Item in Private Tab | Tab | `Ctrl+Alt+o` |
-| 24 | `stream_open_private_background` | Open Focused Item in Private Tab (Background) | Tab | `Alt+Shift+o`, `Ctrl+Alt+Shift+o` |
-| 25 | `toggle_inline_expand` | Expand Focused Media | Tab | `e` |
-| 26 | `toggle_post_attachments_expand` | Expand All Post Media | Tab | `Alt+e` |
-| 27 | `toggle_all_inline_expand` | Expand All Stream Media | Tab | `E` |
-| 28 | `stream_zoom_media` | Toggle 1:1 Media Zoom | Tab | `z` |
-| 29 | `stream_open_lightbox` | Open Media Lightbox | Tab | `Z` |
-| 30 | `navigate_prev_attachment` | Previous Media Attachment | Tab | `{` |
-| 31 | `navigate_next_attachment` | Next Media Attachment | Tab | `}` |
-| 32 | `open_external_media` | Open Media in External Player / Viewer | Tab | `O` |
-| 33 | `open_in_browser` | Open in External Web Browser | Tab | `w` |
-| 34 | `refresh_stream` | Refresh Stream | Tab | `r` |
-| 35 | `toggle_auto_refresh` | Toggle Auto-Refresh | Tab | `u` |
-| 36 | `toggle_media_only` | Toggle Media-Only Filter | Tab | `i` |
-| 37 | `copy_post_text` | Copy Focused Post Text | Tab | `y` |
-| 38 | `copy_post_media` | Copy Focused Media | Tab | `Y` |
-| 39 | `copy_post_url` | Copy Focused Post URL | Tab | `Alt+y` |
-| 40 | `focus_filter_input` | Focus Filter Input | Tab (input-allowed) | `Ctrl+f` |
-| 41 | `delete_focused_post` | Delete Focused Post | Tab | `D`, `Delete` |
-| 42 | `toggle_stream_selection` | Mark / Unmark Focused Card | Tab (input-allowed) | `Alt+s` |
-| 43 | `clear_stream_selection` | Clear Marked Cards | Tab (input-allowed) | `Ctrl+Alt+s` |
-| 44 | `toggle_selected_only` | Toggle Selected Cards Filter | Tab (input-allowed) | `Alt+Shift+v` |
-| 45 | `screenshot_selected` | Screenshot Focused / Selected Card(s) | Tab | `P` |
-| 46 | `screenshot_stream` | Screenshot Entire Stream | Tab (input-allowed) | `Ctrl+Shift+p` |
-| 47 | `screenshot_save_as` | Save Screenshot As… | Tab (input-allowed) | `Alt+Shift+p` |
-| 48 | `open_composer` | Open Composer / New Post | Tab | `a` |
-| 49 | `reply_focused_post` | Reply / Quote Focused Post | Tab | `q` |
-| 50 | `submit_composer` | Submit Composer Draft | AnyPanel (input-allowed) | `Ctrl+Enter`, `Ctrl+s` |
-| 51 | `paste_composer_clipboard` | Paste Clipboard into Composer | AnyPanel (input-allowed) | `Alt+v` |
-| 52 | `attach_composer_file` | Attach File to Composer | AnyPanel (input-allowed) | `Alt+a` |
-| 53 | `toggle_archive_thread` | Archive / Unarchive Current Thread | Tab | `A` |
-| 54 | `archive_thread_full_media` | Archive Full Media for Current Thread | Tab | `Alt+Shift+a` |
-| 55 | `save_focused_media` | Quick-Save Focused Media | Tab | `S` |
-| 56 | `save_focused_media_as` | Save Focused Media As… | Tab | `Alt+Shift+s` |
-| 57 | `open_file_explorer` | Open Archive / Cache Folder in File Manager | Tab | `Ctrl+e` |
+| 21 | `stream_nest_root` | Return to Root Comment | Tab | `H` |
+| 22 | `stream_nest_expand_subtree` | Expand Full Nested Reply Tree | Tab | `L` |
+| 23 | `stream_activate` | Open Focused Item | Tab | `Enter`, `o` |
+| 24 | `stream_open_background` | Open Focused Item in Background | Tab | `Alt+o` |
+| 25 | `stream_open_private` | Open Focused Item in Private Tab | Tab | `Ctrl+Alt+o` |
+| 26 | `stream_open_private_background` | Open Focused Item in Private Tab (Background) | Tab | `Alt+Shift+o`, `Ctrl+Alt+Shift+o` |
+| 27 | `toggle_inline_expand` | Expand Focused Media | Tab | `e` |
+| 28 | `toggle_post_attachments_expand` | Expand All Post Media | Tab | `Alt+e` |
+| 29 | `toggle_all_inline_expand` | Expand All Stream Media | Tab | `E` |
+| 30 | `stream_zoom_media` | Toggle 1:1 Media Zoom | Tab | `z` |
+| 31 | `stream_open_lightbox` | Open Media Lightbox | Tab | `Z` |
+| 32 | `navigate_prev_attachment` | Previous Media Attachment | Tab | `{` |
+| 33 | `navigate_next_attachment` | Next Media Attachment | Tab | `}` |
+| 34 | `open_external_media` | Open Media in External Player / Viewer | Tab | `O` |
+| 35 | `open_in_browser` | Open in External Web Browser | Tab | `w` |
+| 36 | `refresh_stream` | Refresh Stream | Tab | `r` |
+| 37 | `toggle_auto_refresh` | Toggle Auto-Refresh | Tab | `u` |
+| 38 | `toggle_media_only` | Toggle Media-Only Filter | Tab | `i` |
+| 39 | `copy_post_text` | Copy Focused Post Text | Tab | `y` |
+| 40 | `copy_post_media` | Copy Focused Media | Tab | `Y` |
+| 41 | `copy_post_url` | Copy Focused Post URL | Tab | `Alt+y` |
+| 42 | `focus_filter_input` | Focus Filter Input | Tab (input-allowed) | `Ctrl+f` |
+| 43 | `delete_focused_post` | Delete Focused Post | Tab | `D`, `Delete` |
+| 44 | `toggle_stream_selection` | Mark / Unmark Focused Card | Tab (input-allowed) | `Alt+s` |
+| 45 | `clear_stream_selection` | Clear Marked Cards | Tab (input-allowed) | `Ctrl+Alt+s` |
+| 46 | `toggle_selected_only` | Toggle Selected Cards Filter | Tab (input-allowed) | `Alt+Shift+v` |
+| 47 | `screenshot_selected` | Screenshot Focused / Selected Card(s) | Tab | `P` |
+| 48 | `screenshot_stream` | Screenshot Entire Stream | Tab (input-allowed) | `Ctrl+Shift+p` |
+| 49 | `screenshot_save_as` | Save Screenshot As… | Tab (input-allowed) | `Alt+Shift+p` |
+| 50 | `open_composer` | Open Composer / New Post | Tab | `a` |
+| 51 | `reply_focused_post` | Reply / Quote Focused Post | Tab | `q` |
+| 52 | `submit_composer` | Submit Composer Draft | AnyPanel (input-allowed) | `Ctrl+Enter`, `Ctrl+s` |
+| 53 | `paste_composer_clipboard` | Paste Clipboard into Composer | AnyPanel (input-allowed) | `Alt+v` |
+| 54 | `attach_composer_file` | Attach File to Composer | AnyPanel (input-allowed) | `Alt+a` |
+| 55 | `toggle_archive_thread` | Archive / Unarchive Current Thread | Tab | `A` |
+| 56 | `archive_thread_full_media` | Archive Full Media for Current Thread | Tab | `Alt+Shift+a` |
+| 57 | `save_focused_media` | Quick-Save Focused Media | Tab | `S` |
+| 58 | `save_focused_media_as` | Save Focused Media As… | Tab | `Alt+Shift+s` |
+| 59 | `open_file_explorer` | Open Archive / Cache Folder in File Manager | Tab | `Ctrl+e` |
 
 ### Plugin-Specific Keybinds (53 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
 
@@ -161,8 +163,8 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | Post & Thread Navigation | `jump_to_new_posts` | Tab | `Alt+n` | Jump to first unread post in active thread |
-| Post & Thread Navigation | `next_page` | Tab | `L` | Next board index page |
-| Post & Thread Navigation | `prev_page` | Tab | `H` | Previous board index page |
+| Post & Thread Navigation | `next_page` | Tab | `Alt+PageDown` | Next board index page |
+| Post & Thread Navigation | `prev_page` | Tab | `Alt+PageUp` | Previous board index page |
 | Post & Thread Navigation | `navigate_next_you_reply` | Tab | `]` | Jump to next `(You)` post or reply quoting `(You)` |
 | Post & Thread Navigation | `navigate_prev_you_reply` | Tab | `[` | Jump to previous `(You)` post or reply quoting `(You)` |
 | Post & Thread Navigation | `toggle_poster_id_highlight` | Tab | `I` | Toggle highlight on the focused post's `PosterId` (or clear active ID) |
@@ -192,14 +194,14 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | X Stream & Media | `activate_quoted_post` | Tab | `Alt+q` | Jump inline to quoted post (recording `StreamJumpList`) or open child conversation tab |
-| X Stream & Media | `toggle_hide_reposts` | Tab | `H` | Toggle hiding pure reposts on active tab |
+| X Stream & Media | `toggle_hide_reposts` | Tab | `Alt+r` | Toggle hiding pure reposts on active tab |
 | X Stream & Media | `toggle_hide_before_op` | Tab | `B` | Toggle hiding conversation replies written strictly before OP (filters platform ads) |
 | X Stream & Media | `toggle_thread_mode` | Tab | `v` | Toggle `ConversationThread` between `Nested` and `Flat` chronological mode |
 | X Stream & Media | `load_more_focal` | Tab | `m` | Load more posts for focal thread/timeline |
 | X Stream & Media | `load_more_selected` | Tab | `M` | Load more replies for focused root/nested post |
 | X Stream & Media | `prev_subtab` | Tab | `[` | Previous route sub-tab (`For You`/`Following`, `Posts`/`Replies`/`Media`, `Top`/`Latest`/`Media`, `Trends`/`Explore`) |
 | X Stream & Media | `next_subtab` | Tab | `]` | Next route sub-tab |
-| X Stream & Media | `toggle_location_picker` | Tab | `L` | Open/close searchable 467-WOEID location picker on Regional Trends tabs (auto-focusing filter input) |
+| X Stream & Media | `toggle_location_picker` | Tab | `Alt+Shift+t` | Open/close searchable 467-WOEID location picker on Regional Trends tabs (auto-focusing filter input) |
 | X Post Actions | `quote_focused_post` | Tab | `Q` | Open `"x_composer"` targeting Quote of focused post |
 | X Post Actions | `like_focused_post` | Tab | `f` | Optimistically like/unlike focused post |
 | X Post Actions | `bookmark_focused_post` | Tab | `s` | Optimistically bookmark/unbookmark focused post |

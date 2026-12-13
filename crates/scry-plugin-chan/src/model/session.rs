@@ -7719,6 +7719,64 @@ impl TabSession {
         (tr, cross_reqs)
     }
 
+    /// Jumps straight back to the root stream post from any inline-nested depth (`H` /
+    /// `stream_nest_root`) without collapsing any open inline replies.
+    pub fn navigate_nest_root(&mut self, tab_kind: &TabKind) -> SessionTransition {
+        if self.view_mode == ThreadViewMode::Gallery {
+            return SessionTransition::default();
+        }
+        self.execute_post_stream_nested_command(
+            tab_kind,
+            scry_core::NestedStreamCommand::NestRoot,
+            Vec::new(),
+        )
+        .0
+    }
+
+    /// Recursively expands all already-loaded local replies beneath the focused root or nested
+    /// post (`L` / `stream_nest_expand_subtree`) using BFS with per-pass post-ID deduplication
+    /// and a hard node cap (`DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES`). Strictly local-only
+    /// (never fires cross-thread network requests).
+    pub fn navigate_nest_expand_subtree(&mut self, tab_kind: &TabKind) -> SessionTransition {
+        if self.view_mode == ThreadViewMode::Gallery {
+            return SessionTransition::default();
+        }
+        let Some(root_no) = self
+            .post_stream(tab_kind)
+            .and_then(|s| s.get(self.stream.focused_idx))
+            .map(|item| item.post.stream_key())
+        else {
+            return SessionTransition::default();
+        };
+        let cur_path = self
+            .stream
+            .sub_focus
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(<[u64]>::to_vec);
+        let mut tree = std::mem::take(&mut self.stream.reply_tree);
+        let added = tree.expand_full_subtree(
+            root_no,
+            cur_path.as_deref(),
+            scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES,
+            true,
+            |parent_path| {
+                self.resolve_direct_nesting_targets(tab_kind, parent_path)
+                    .map(|(local, _cross)| local)
+                    .unwrap_or_default()
+            },
+        );
+        self.stream.reply_tree = tree;
+        if added == 0 {
+            return SessionTransition::default();
+        }
+        let start_path = cur_path.unwrap_or_else(|| vec![root_no]);
+        self.set_pending_expand_check(start_path);
+        self.bump_comments_for_posts(&[root_no]);
+        self.bump_focus_epoch();
+        SessionTransition::default()
+    }
+
     /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
     /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
     pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> SessionTransition {
