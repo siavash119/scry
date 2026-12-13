@@ -399,40 +399,31 @@ impl BrowserShell {
             let is_err = shot_msg.starts_with("Screenshot failed")
                 || shot_msg.starts_with("Screenshot error")
                 || shot_msg.contains("failed");
-            let dot = if is_err { "⚠" } else { "✓" };
+            let toast_icon = if is_err {
+                scry_core::IconId::TriangleExclamation
+            } else {
+                scry_core::IconId::Check
+            };
             let fg = if is_err { p.danger } else { p.accent_green };
-            let msg_owned = format!("{dot} {shot_msg}");
-            let dismiss_btn = iced::widget::button(
-                iced::widget::text("✕").size(11).color(p.text_secondary),
-            )
-            .padding([2, 6])
-            .style(move |_theme, st| iced::widget::button::Style {
-                background: Some(
-                    if matches!(st, iced::widget::button::Status::Hovered) {
-                        p.bg_card_hover
-                    } else {
-                        p.bg_surface
-                    }
-                    .into(),
-                ),
-                border: iced::Border {
-                    color: p.border_subtle,
-                    width: 1.0,
-                    radius: 3.0.into(),
-                },
-                text_color: p.text_secondary,
-                ..Default::default()
-            })
-            .on_press(ShellMessage::DismissTabScreenshotStatus(active_id));
+            let dismiss_btn = crate::icons::ghost_icon_button(
+                scry_core::IconId::Xmark,
+                11.0,
+                &p,
+                None,
+                "Dismiss",
+                ShellMessage::DismissTabScreenshotStatus(active_id),
+            );
 
             let toast_bar = container(
                 row![
-                    container(
-                        iced::widget::text(msg_owned)
-                            .size(12)
-                            .color(fg)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                    )
+                    container(crate::icons::icon_label(
+                        toast_icon,
+                        12.0,
+                        fg,
+                        shot_msg.to_string(),
+                        12.0,
+                        fg,
+                    ))
                     .width(Length::Fill)
                     .clip(true),
                     dismiss_btn,

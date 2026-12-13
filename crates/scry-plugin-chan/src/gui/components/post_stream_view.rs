@@ -252,7 +252,27 @@ impl PostStreamView {
                     .thread_data()
                     .and_then(|t| t.external_archive_source.as_deref())
                 {
-                    toolbar = toolbar.push_pill(format!("🏛 {}", domain));
+                    toolbar = toolbar.push_left(
+                        container(scry_iced::icons::icon_label(
+                            scry_core::IconId::BoxArchive,
+                            10.5,
+                            p.text_muted,
+                            domain.to_string(),
+                            11.0,
+                            p.text_muted,
+                        ))
+                        .padding([3, 7])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.bg_card.into()),
+                            border: iced::Border {
+                                color: p.border_color,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                    );
                 }
 
                 if let Some(archive_controls) = scry_iced::view_archive_toolbar_controls(
@@ -334,7 +354,14 @@ impl PostStreamView {
                 child_thread_count,
             } => {
                 toolbar = toolbar
-                    .title(format!("📁 {}", container_title))
+                    .push_left(scry_iced::icons::icon_label(
+                        scry_core::IconId::Folder,
+                        13.5,
+                        p.text_primary,
+                        container_title.to_string(),
+                        14.0,
+                        p.text_primary,
+                    ))
                     .push_pill(format!("{} threads", child_thread_count))
                     .push_pill(format!("{} posts", total_posts))
                     .push_pill(format!("{} images", total_images));
@@ -375,9 +402,13 @@ impl PostStreamView {
             .visible_you_reply_indices(&variant.tab_kind(), ctx.filters)
             .len();
         if you_reply_count > 0 {
-            let you_replies_btn = toolbar_button(
-                format!("↩ {} (You)", you_reply_count),
+            let you_replies_btn = scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Reply,
+                11.0,
+                format!("{} (You)", you_reply_count),
+                12.0,
                 palette,
+                None,
                 post_stream_event(PostStreamMessage::JumpToNextYouReply),
             );
             toolbar = toolbar.push_left(you_replies_btn);

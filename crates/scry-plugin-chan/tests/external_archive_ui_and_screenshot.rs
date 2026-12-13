@@ -332,8 +332,8 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         "Thread toolbar must render 404 badge"
     );
     assert!(
-        contains_rendered_substr(&settled_out, "🏛 desuarchive.org"),
-        "Thread toolbar must render 🏛 desuarchive.org provenance pill"
+        contains_rendered_substr(&settled_out, "desuarchive.org"),
+        "Thread toolbar must render desuarchive.org provenance pill"
     );
     assert!(
         contains_rendered_substr(&settled_out, "Auto: OFF (Dead)"),

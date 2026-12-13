@@ -2026,10 +2026,10 @@ mod tests {
             assert_eq!(state.is_warning_tone(), expected_warn);
             assert!(state.title().contains(expected_domain));
             assert!(!state.explanation().is_empty());
-            assert_eq!(state.open_browser_label(), "🌐 Open in Browser");
-            assert_eq!(state.import_cookies_label(), "📥 Import from Browser");
-            assert_eq!(state.paste_cookies_label(), "📋 Paste from Clipboard");
-            assert_eq!(state.retry_label(), "↻ Retry");
+            assert_eq!(state.open_browser_label(), "Open in Browser");
+            assert_eq!(state.import_cookies_label(), "Import from Browser");
+            assert_eq!(state.paste_cookies_label(), "Paste from Clipboard");
+            assert_eq!(state.retry_label(), "Retry");
 
             let json = serde_json::to_string(&state).expect("serialize AuthRecoveryState");
             let decoded: AuthRecoveryState =

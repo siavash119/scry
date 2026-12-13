@@ -1652,18 +1652,21 @@ impl SettingsController {
                         buttons: vec![
                             import_text_btn,
                             SettingsButtonSpec::secondary(
-                                "📋 Paste & Import Clipboard",
+                                "Paste & Import Clipboard",
                                 ShellSettingsMessage::PasteAndImportCookies,
                             )
+                            .with_icon(scry_core::IconId::Copy)
                             .with_id("scry_settings_privacy_paste_import_btn"),
                             SettingsButtonSpec::secondary(
-                                "📂 Import Cookie File…",
+                                "Import Cookie File…",
                                 ShellSettingsMessage::BrowseCookieImportFile,
-                            ),
+                            )
+                            .with_icon(scry_core::IconId::FolderOpen),
                             SettingsButtonSpec::secondary(
-                                "🌐 Import from Local Browser",
+                                "Import from Local Browser",
                                 ShellSettingsMessage::ImportCookiesFromLocalBrowser,
                             )
+                            .with_icon(scry_core::IconId::Globe)
                             .with_id("scry_settings_privacy_local_browser_import_btn"),
                         ],
                     },
@@ -1691,7 +1694,7 @@ impl SettingsController {
                 .map(|target| {
                     let is_active =
                         vm.active_plugin_id.as_deref() == Some(target.plugin_id.as_str());
-                    let warn_suffix = if target.has_warning { " ⚠" } else { "" };
+                    let warn_suffix = if target.has_warning { " (!)" } else { "" };
                     let lbl = format!(
                         "{} ({}){}",
                         target.plugin_name, target.total_cookies, warn_suffix
@@ -1734,9 +1737,9 @@ impl SettingsController {
                         let is_active =
                             vm.active_domain.as_deref() == Some(dom.domain_key.as_str());
                         let flag = if dom.is_cf_challenged {
-                            " ⚠ CF"
+                            " [CF]"
                         } else if dom.has_unverified_clearance_ua {
-                            " ⚠ UA"
+                            " [UA]"
                         } else {
                             ""
                         };
@@ -1763,15 +1766,21 @@ impl SettingsController {
             if let (Some(pid), Some(dom)) = (&vm.active_plugin_id, &vm.active_domain) {
                 let mut badges = vec![SettingsBadgeSpec::muted(dom.clone())];
                 if vm.active_domain_is_cf_challenged {
-                    badges.push(SettingsBadgeSpec::new("⚠ CF Challenge", SettingsTone::Danger));
+                    badges.push(
+                        SettingsBadgeSpec::new("CF Challenge", SettingsTone::Danger)
+                            .with_icon(scry_core::IconId::TriangleExclamation),
+                    );
                 }
                 if vm.active_domain_has_unverified_clearance_ua {
-                    badges.push(SettingsBadgeSpec::new("⚠ Unmatched UA", SettingsTone::Warning));
+                    badges.push(
+                        SettingsBadgeSpec::new("Unmatched UA", SettingsTone::Warning)
+                            .with_icon(scry_core::IconId::TriangleExclamation),
+                    );
                 } else if vm.active_domain_has_custom_ua {
-                    badges.push(SettingsBadgeSpec::new(
-                        "✓ Bound User-Agent",
-                        SettingsTone::Success,
-                    ));
+                    badges.push(
+                        SettingsBadgeSpec::new("Bound User-Agent", SettingsTone::Success)
+                            .with_icon(scry_core::IconId::Check),
+                    );
                 } else {
                     badges.push(SettingsBadgeSpec::muted("Global Default User-Agent"));
                 }
@@ -1781,7 +1790,7 @@ impl SettingsController {
                     insp_controls.push(SettingsControlSpec::InfoCallout {
                         id: Some("scry_settings_privacy_unmatched_ua_warning".to_string()),
                         text: format!(
-                            "⚠ cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
+                            "cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
                         ),
                         tone: SettingsTone::Warning,
                         trailing_button: None,
@@ -1833,7 +1842,7 @@ impl SettingsController {
                 } else {
                     for cookie in &vm.cookies {
                         let exp_txt = if cookie.is_expired {
-                            "⚠ Expired"
+                            "Expired"
                         } else {
                             cookie.expiry_label.as_str()
                         };
@@ -1857,13 +1866,14 @@ impl SettingsController {
                                 )
                                 .with_id(format!("scry_settings_cookie_class_{}", cookie.name)),
                                 SettingsButtonSpec::chip(
-                                    "✕",
+                                    "",
                                     ShellSettingsMessage::DeleteStoredCookie {
                                         plugin_id: pid.clone(),
                                         domain_key: dom.clone(),
                                         cookie_name: cookie.name.clone(),
                                     },
-                                ),
+                                )
+                                .with_icon(scry_core::IconId::Xmark),
                             ],
                         });
                     }

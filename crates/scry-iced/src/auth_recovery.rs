@@ -151,14 +151,19 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
         };
 
         let mut col = column![
-            text(self.state.title())
-                .size(s_title)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(border_col)
-                .boxed(),
+            row![
+                crate::icons::icon(self.state.title_icon(), s_title, border_col),
+                text(self.state.title())
+                    .size(s_title)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    })
+                    .color(border_col),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .boxed(),
             text(self.state.explanation())
                 .size(s_body)
                 .color(p.text_secondary)
@@ -168,9 +173,18 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
 
         if self.state.unmatched_user_agent {
             let ua_box = container(
-                text(self.state.unmatched_user_agent_warning())
-                    .size((11.5 * scale).round())
-                    .color(p.accent_orange),
+                row![
+                    crate::icons::icon(
+                        scry_core::IconId::TriangleExclamation,
+                        (12.0 * scale).round(),
+                        p.accent_orange
+                    ),
+                    text(self.state.unmatched_user_agent_warning())
+                        .size((11.5 * scale).round())
+                        .color(p.accent_orange),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             )
             .id(auth_recovery_unmatched_ua_id(&self.scope))
             .padding([8, 10])
@@ -334,43 +348,58 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
             );
         }
 
-        let make_btn = |id: Id, label: &'static str, primary: bool, msg: Option<Message>| {
-            let mut btn = button(text(label).size(s_btn).wrapping(Wrapping::None))
-                .padding([5, 10])
-                .style(move |_theme, status| {
-                    let hovered = matches!(
-                        status,
-                        iced::widget::button::Status::Hovered
-                            | iced::widget::button::Status::Pressed
-                    );
-                    let bg = if primary {
-                        if hovered { p.accent_hover } else { p.accent }
-                    } else if hovered {
-                        p.bg_card_hover
+        let make_btn = |id: Id,
+                        icon_id: scry_core::IconId,
+                        label: &'static str,
+                        primary: bool,
+                        msg: Option<Message>| {
+            let icon_fg = if primary {
+                crate::theme::contrast_text_on_color(&p, p.accent)
+            } else {
+                p.text_primary
+            };
+            let mut btn = button(crate::icons::icon_label(
+                icon_id,
+                (11.5 * scale).round(),
+                icon_fg,
+                label,
+                s_btn,
+                icon_fg,
+            ))
+            .padding([5, 10])
+            .style(move |_theme, status| {
+                let hovered = matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                );
+                let bg = if primary {
+                    if hovered { p.accent_hover } else { p.accent }
+                } else if hovered {
+                    p.bg_card_hover
+                } else {
+                    p.bg_input
+                };
+                iced::widget::button::Style {
+                    background: Some(bg.into()),
+                    text_color: if primary {
+                        crate::theme::contrast_text_on_color(&p, bg)
                     } else {
-                        p.bg_input
-                    };
-                    iced::widget::button::Style {
-                        background: Some(bg.into()),
-                        text_color: if primary {
-                            crate::theme::contrast_text_on_color(&p, bg)
+                        p.text_primary
+                    },
+                    border: iced::Border {
+                        color: if primary && hovered {
+                            p.accent_hover
+                        } else if primary || hovered {
+                            p.accent
                         } else {
-                            p.text_primary
+                            p.border_subtle
                         },
-                        border: iced::Border {
-                            color: if primary && hovered {
-                                p.accent_hover
-                            } else if primary || hovered {
-                                p.accent
-                            } else {
-                                p.border_subtle
-                            },
-                            width: 1.0,
-                            radius: 5.0.into(),
-                        },
-                        ..Default::default()
-                    }
-                });
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
             if let Some(m) = msg {
                 btn = btn.on_press(m);
             }
@@ -388,24 +417,28 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
         let btn_items = vec![
             make_btn(
                 auth_recovery_open_browser_btn_id(&self.scope),
+                scry_core::IconId::Globe,
                 self.state.open_browser_label(),
                 false,
                 open_msg,
             ),
             make_btn(
                 auth_recovery_import_cookies_btn_id(&self.scope),
+                scry_core::IconId::Inbox,
                 self.state.import_cookies_label(),
                 true,
                 import_msg,
             ),
             make_btn(
                 auth_recovery_paste_cookies_btn_id(&self.scope),
+                scry_core::IconId::Copy,
                 self.state.paste_cookies_label(),
                 true,
                 paste_msg,
             ),
             make_btn(
                 auth_recovery_retry_btn_id(&self.scope),
+                scry_core::IconId::RotateRight,
                 self.state.retry_label(),
                 false,
                 retry_msg,

@@ -73,6 +73,7 @@ pub fn should_stack_choice_or_button_row(
 pub struct SettingsButtonSpec<M> {
     pub id: Option<String>,
     pub label: String,
+    pub icon: Option<scry_core::IconId>,
     pub kind: SettingsButtonKind,
     /// When `None`, renders as a non-interactive disabled button.
     pub on_press: Option<M>,
@@ -85,6 +86,7 @@ impl<M: Clone> Clone for SettingsButtonSpec<M> {
         Self {
             id: self.id.clone(),
             label: self.label.clone(),
+            icon: self.icon,
             kind: self.kind,
             on_press: self.on_press.clone(),
             is_active: self.is_active,
@@ -97,6 +99,7 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsButtonSpec<M> {
         f.debug_struct("SettingsButtonSpec")
             .field("id", &self.id)
             .field("label", &self.label)
+            .field("icon", &self.icon)
             .field("kind", &self.kind)
             .field("on_press", &self.on_press)
             .field("is_active", &self.is_active)
@@ -109,6 +112,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Primary,
             on_press: Some(on_press),
             is_active: true,
@@ -119,6 +123,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Primary,
             on_press: Some(on_press),
             is_active,
@@ -129,6 +134,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Secondary,
             on_press: Some(on_press),
             is_active: false,
@@ -139,6 +145,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Danger,
             on_press: Some(on_press),
             is_active: false,
@@ -149,6 +156,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Chip,
             on_press: Some(on_press),
             is_active: false,
@@ -159,6 +167,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Chip,
             on_press: None,
             is_active: false,
@@ -181,6 +190,7 @@ impl<M> SettingsButtonSpec<M> {
         Self {
             id: None,
             label: label.into(),
+            icon: None,
             kind: SettingsButtonKind::Secondary,
             on_press: None,
             is_active: false,
@@ -192,10 +202,16 @@ impl<M> SettingsButtonSpec<M> {
         self
     }
 
+    pub fn with_icon(mut self, icon: scry_core::IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     pub fn map<N>(self, f: impl FnOnce(M) -> N) -> SettingsButtonSpec<N> {
         SettingsButtonSpec {
             id: self.id,
             label: self.label,
+            icon: self.icon,
             kind: self.kind,
             on_press: self.on_press.map(f),
             is_active: self.is_active,
@@ -207,6 +223,7 @@ impl<M> SettingsButtonSpec<M> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsBadgeSpec {
     pub label: String,
+    pub icon: Option<scry_core::IconId>,
     pub tone: SettingsTone,
     pub tooltip: Option<String>,
 }
@@ -215,6 +232,7 @@ impl SettingsBadgeSpec {
     pub fn new(label: impl Into<String>, tone: SettingsTone) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             tone,
             tooltip: None,
         }
@@ -222,6 +240,11 @@ impl SettingsBadgeSpec {
 
     pub fn muted(label: impl Into<String>) -> Self {
         Self::new(label, SettingsTone::Muted)
+    }
+
+    pub fn with_icon(mut self, icon: scry_core::IconId) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {

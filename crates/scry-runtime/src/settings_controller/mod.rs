@@ -2452,7 +2452,7 @@ mod tests {
                     ..
                 } if label == "Refresh Feed"
                     && badge.tone == SettingsTone::Warning
-                    && badge.label == "⚠ Shell"
+                    && badge.label == "Shell"
                     && badge.tooltip.as_deref().is_some_and(|t| t.contains("New Tab"))
             )
         });

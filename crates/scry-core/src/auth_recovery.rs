@@ -124,6 +124,17 @@ impl AuthRecoveryState {
         )
     }
 
+    pub fn title_icon(&self) -> crate::IconId {
+        match self.kind {
+            AuthRecoveryKind::MissingSession => crate::IconId::Lock,
+            AuthRecoveryKind::CloudflareChallenge | AuthRecoveryKind::SiteChallenge => {
+                crate::IconId::ShieldHalved
+            }
+            AuthRecoveryKind::AccountLocked => crate::IconId::TriangleExclamation,
+            AuthRecoveryKind::GuestPartialReplies => crate::IconId::Globe,
+        }
+    }
+
     pub fn title(&self) -> String {
         let suffix = if self.domain.trim().is_empty() {
             String::new()
@@ -131,18 +142,18 @@ impl AuthRecoveryState {
             format!(" ({})", self.domain.trim())
         };
         match self.kind {
-            AuthRecoveryKind::MissingSession => format!("🔒 Session Required{suffix}"),
+            AuthRecoveryKind::MissingSession => format!("Session Required{suffix}"),
             AuthRecoveryKind::CloudflareChallenge => {
-                format!("🛡 Security Verification Required{suffix}")
+                format!("Security Verification Required{suffix}")
             }
             AuthRecoveryKind::SiteChallenge => {
-                format!("🛡 Site Verification Required{suffix}")
+                format!("Site Verification Required{suffix}")
             }
             AuthRecoveryKind::AccountLocked => {
-                format!("⚠ Account Verification Required{suffix}")
+                format!("Account Verification Required{suffix}")
             }
             AuthRecoveryKind::GuestPartialReplies => {
-                format!("ℹ Viewing Guest Preview{suffix}")
+                format!("Viewing Guest Preview{suffix}")
             }
         }
     }
@@ -176,22 +187,22 @@ impl AuthRecoveryState {
     }
 
     pub fn unmatched_user_agent_warning(&self) -> &'static str {
-        "⚠ Unmatched User-Agent: clearance or session cookies are present without a verified matching User-Agent. Re-import from your local browser or via Copy as cURL."
+        "Unmatched User-Agent: clearance or session cookies are present without a verified matching User-Agent. Re-import from your local browser or via Copy as cURL."
     }
 
     pub fn open_browser_label(&self) -> &'static str {
-        "🌐 Open in Browser"
+        "Open in Browser"
     }
 
     pub fn import_cookies_label(&self) -> &'static str {
-        "📥 Import from Browser"
+        "Import from Browser"
     }
 
     pub fn paste_cookies_label(&self) -> &'static str {
-        "📋 Paste from Clipboard"
+        "Paste from Clipboard"
     }
 
     pub fn retry_label(&self) -> &'static str {
-        "↻ Retry"
+        "Retry"
     }
 }

@@ -2909,27 +2909,31 @@ fn domain_cookie_status_badge(
     let st = status.cloned().unwrap_or_default();
     if st.is_cf_challenged {
         SettingsBadgeSpec::new(
-            format!("{label_prefix}: ⚠ CF Challenge ({domain})"),
+            format!("{label_prefix}: CF Challenge ({domain})"),
             SettingsTone::Danger,
         )
+        .with_icon(scry_core::IconId::TriangleExclamation)
     } else if st.has_cf_clearance && st.has_unverified_ua {
         SettingsBadgeSpec::new(
-            format!("{label_prefix}: ⚠ Unmatched UA ({domain})"),
+            format!("{label_prefix}: Unmatched UA ({domain})"),
             SettingsTone::Warning,
         )
+        .with_icon(scry_core::IconId::TriangleExclamation)
     } else if st.has_cf_clearance {
         SettingsBadgeSpec::new(
-            format!("{label_prefix}: ✓ cf_clearance ({domain})"),
+            format!("{label_prefix}: cf_clearance ({domain})"),
             SettingsTone::Success,
         )
+        .with_icon(scry_core::IconId::Check)
     } else if st.cookie_count > 0 {
         SettingsBadgeSpec::new(
-            format!("{label_prefix}: ✓ {} Cookie(s) ({domain})", st.cookie_count),
+            format!("{label_prefix}: {} Cookie(s) ({domain})", st.cookie_count),
             SettingsTone::Info,
         )
+        .with_icon(scry_core::IconId::Check)
     } else {
         SettingsBadgeSpec::new(
-            format!("{label_prefix}: ○ No Cookies ({domain})"),
+            format!("{label_prefix}: No Cookies ({domain})"),
             SettingsTone::Muted,
         )
     }
@@ -3049,12 +3053,14 @@ fn build_external_archives_section_spec(
         || eff_arch_conc != DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
 
     let status_badge = if settings.enforce_rate_limits {
-        SettingsBadgeSpec::new("✓ Enforcing Per-Origin Pacing", SettingsTone::Success)
+        SettingsBadgeSpec::new("Enforcing Per-Origin Pacing", SettingsTone::Success)
+            .with_icon(scry_core::IconId::Check)
     } else {
         SettingsBadgeSpec::new(
-            "⚡ Bypassing Client Spacing (429 Retry-After Active)",
+            "Bypassing Client Spacing (429 Retry-After Active)",
             SettingsTone::Warning,
         )
+        .with_icon(scry_core::IconId::TriangleExclamation)
     };
 
     let mut pacing_card = SettingsCardSpec::new(
@@ -3255,21 +3261,24 @@ fn build_external_archives_section_spec(
         ),
         buttons: vec![
             SettingsButtonSpec::secondary(
-                "📋 Paste Cookies",
+                "Paste Cookies",
                 SettingsMessage::PasteDomainCookiesFromClipboard {
                     domain: cookie_target_domain.clone(),
                 },
-            ),
+            )
+            .with_icon(scry_core::IconId::Copy),
             SettingsButtonSpec::secondary(
-                "📥 Import from Browser",
+                "Import from Browser",
                 SettingsMessage::ImportDomainCookiesFromBrowser {
                     domain: cookie_target_domain,
                 },
-            ),
+            )
+            .with_icon(scry_core::IconId::Inbox),
             SettingsButtonSpec::secondary(
-                "🔒 Manage in Session & Privacy →",
+                "Manage in Session & Privacy",
                 SettingsMessage::OpenPrivacySettings,
-            ),
+            )
+            .with_icon(scry_core::IconId::Lock),
         ],
     });
 
@@ -4446,42 +4455,60 @@ fn build_auth_section_spec(
         vec![
             SettingsControlSpec::StatusBadges {
                 badges: vec![
-                    SettingsBadgeSpec::new(
+                    {
+                        let mut b = SettingsBadgeSpec::new(
+                            if state.has_posting_cookie {
+                                "Email Verified (4chan_pass)"
+                            } else {
+                                "Email Unverified"
+                            },
+                            if state.has_posting_cookie {
+                                SettingsTone::Success
+                            } else {
+                                SettingsTone::Warning
+                            },
+                        );
                         if state.has_posting_cookie {
-                            "✓ Email Verified (4chan_pass)"
-                        } else {
-                            "○ Email Unverified"
-                        },
-                        if state.has_posting_cookie {
-                            SettingsTone::Success
-                        } else {
-                            SettingsTone::Warning
-                        },
-                    ),
-                    SettingsBadgeSpec::new(
+                            b = b.with_icon(scry_core::IconId::Check);
+                        }
+                        b
+                    },
+                    {
+                        let mut b = SettingsBadgeSpec::new(
+                            if state.has_active_pass {
+                                "4chan Pass Active"
+                            } else {
+                                "No 4chan Pass"
+                            },
+                            if state.has_active_pass {
+                                SettingsTone::Success
+                            } else {
+                                SettingsTone::Muted
+                            },
+                        );
                         if state.has_active_pass {
-                            "✓ 4chan Pass Active"
-                        } else {
-                            "○ No 4chan Pass"
-                        },
-                        if state.has_active_pass {
-                            SettingsTone::Success
-                        } else {
-                            SettingsTone::Muted
-                        },
-                    ),
-                    SettingsBadgeSpec::new(
+                            b = b.with_icon(scry_core::IconId::Check);
+                        }
+                        b
+                    },
+                    {
+                        let mut b = SettingsBadgeSpec::new(
+                            if state.has_captcha_ticket {
+                                "Captcha Ticket Saved"
+                            } else {
+                                "No Captcha Ticket"
+                            },
+                            if state.has_captcha_ticket {
+                                SettingsTone::Success
+                            } else {
+                                SettingsTone::Muted
+                            },
+                        );
                         if state.has_captcha_ticket {
-                            "✓ Captcha Ticket Saved"
-                        } else {
-                            "○ No Captcha Ticket"
-                        },
-                        if state.has_captcha_ticket {
-                            SettingsTone::Success
-                        } else {
-                            SettingsTone::Muted
-                        },
-                    ),
+                            b = b.with_icon(scry_core::IconId::Check);
+                        }
+                        b
+                    },
                 ],
             },
             SettingsControlSpec::StatusBadges {
@@ -4503,40 +4530,45 @@ fn build_auth_section_spec(
                     .with_portion(1)
                     .with_submit(SettingsMessage::ImportRawCookies),
                 ],
-                trailing_buttons: vec![SettingsButtonSpec::primary_active(
-                    "📥 Import Cookies",
-                    !state.raw_cookie_input.trim().is_empty(),
-                    SettingsMessage::ImportRawCookies,
-                )],
+                trailing_buttons: vec![
+                    SettingsButtonSpec::primary_active(
+                        "Import Cookies",
+                        !state.raw_cookie_input.trim().is_empty(),
+                        SettingsMessage::ImportRawCookies,
+                    )
+                    .with_icon(scry_core::IconId::Inbox),
+                ],
             },
             SettingsControlSpec::ButtonRow {
                 label: None,
                 description: None,
                 buttons: vec![
                     SettingsButtonSpec::secondary(
-                        format!("🌐 Open {signin_display}"),
+                        format!("Open {signin_display}"),
                         SettingsMessage::OpenEmailVerificationSignIn,
-                    ),
+                    )
+                    .with_icon(scry_core::IconId::Globe),
                     SettingsButtonSpec::secondary(
-                        "📋 Paste Cookies",
+                        "Paste Cookies",
                         SettingsMessage::PasteDomainCookiesFromClipboard {
                             domain: site_domain.clone(),
                         },
-                    ),
+                    )
+                    .with_icon(scry_core::IconId::Copy),
                     SettingsButtonSpec::secondary(
-                        "📥 Import from Browser",
+                        "Import from Browser",
                         SettingsMessage::ImportDomainCookiesFromBrowser {
                             domain: site_domain,
                         },
-                    ),
+                    )
+                    .with_icon(scry_core::IconId::Inbox),
                     SettingsButtonSpec::secondary(
-                        "🔒 Manage in Session & Privacy →",
+                        "Manage in Session & Privacy",
                         SettingsMessage::OpenPrivacySettings,
-                    ),
-                    SettingsButtonSpec::danger(
-                        "🗑 Clear Cookies",
-                        SettingsMessage::ClearCookies,
-                    ),
+                    )
+                    .with_icon(scry_core::IconId::Lock),
+                    SettingsButtonSpec::danger("Clear Cookies", SettingsMessage::ClearCookies)
+                        .with_icon(scry_core::IconId::Trash),
                 ],
             },
         ],
@@ -4544,9 +4576,11 @@ fn build_auth_section_spec(
     .with_subtitle(cookies_subtitle);
 
     let login_pass_btn = if state.is_authenticating_pass {
-        SettingsButtonSpec::disabled("⏳ Authenticating...")
+        SettingsButtonSpec::disabled("Authenticating...")
+            .with_icon(scry_core::IconId::Spinner)
     } else {
-        SettingsButtonSpec::primary("🔑 Login 4chan Pass", SettingsMessage::LoginPass)
+        SettingsButtonSpec::primary("Login 4chan Pass", SettingsMessage::LoginPass)
+            .with_icon(scry_core::IconId::Lock)
     };
 
     let pass_card = SettingsCardSpec::new(
@@ -4745,12 +4779,13 @@ fn build_filters_section_spec(
                 description: None,
                 buttons: vec![
                     SettingsButtonSpec::chip(
-                        "✕ Remove",
+                        "Remove",
                         SettingsMessage::RemoveFilterLine {
                             category: cat_remove,
                             line_index,
                         },
                     )
+                    .with_icon(scry_core::IconId::Xmark)
                     .with_id(format!("chan_filter_rule_remove_{selected_key}_{line_index}")),
                 ],
             });

@@ -125,12 +125,25 @@ impl BoardView {
                     .boxed(),
             );
         } else if let Some(err) = ctx.tab_state.load_error() {
-            let retry_btn = toolbar_button("↻ Retry", palette, board_event(BoardMessage::Refresh));
+            let retry_btn = scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::RotateRight,
+                11.0,
+                "Retry",
+                12.0,
+                palette,
+                None,
+                board_event(BoardMessage::Refresh),
+            );
             let err_card = container(
                 column![
-                    text("⚠ Unable to load board index")
-                        .size(14)
-                        .color(p.danger),
+                    scry_iced::icons::icon_label(
+                        scry_core::IconId::TriangleExclamation,
+                        13.5,
+                        p.danger,
+                        "Unable to load board index",
+                        14.0,
+                        p.danger,
+                    ),
                     text(err.to_string()).size(12).color(p.text_secondary),
                     retry_btn,
                 ]
@@ -214,11 +227,27 @@ impl BoardView {
 
                     let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
                     let images_count = op.images.unwrap_or(0);
-                    let stats_label = format!("💬 {}  🖼 {}", replies_count, images_count);
-                    let stats_badge = text(stats_label.clone())
-                        .size(11)
-                        .wrapping(iced::widget::text::Wrapping::None)
-                        .color(p.text_muted);
+                    let stats_label = format!("   {}    {}", replies_count, images_count);
+                    let stats_badge = row![
+                        scry_iced::icons::icon_label(
+                            scry_core::IconId::Comment,
+                            10.5,
+                            p.text_muted,
+                            replies_count.to_string(),
+                            11.0,
+                            p.text_muted,
+                        ),
+                        scry_iced::icons::icon_label(
+                            scry_core::IconId::Image,
+                            10.5,
+                            p.text_muted,
+                            images_count.to_string(),
+                            11.0,
+                            p.text_muted,
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center);
 
                     let op_path = vec![op.no];
                     let is_media_expanded = ctx.tab_state.is_media_path_expanded(&op_path);

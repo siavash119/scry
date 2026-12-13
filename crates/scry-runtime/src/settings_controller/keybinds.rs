@@ -829,16 +829,15 @@ impl SettingsController {
                 }
             }
             if let Some((_, other, seq)) = best_match {
-                let badge = SettingsBadgeSpec::new(
-                    format!("⚠ {}", other.short_scope),
-                    SettingsTone::Warning,
-                )
-                .with_tooltip(format!(
-                    "Overlaps {} '{}' ({})",
-                    other.full_scope,
-                    other.action_label,
-                    seq.format_display()
-                ));
+                let badge =
+                    SettingsBadgeSpec::new(other.short_scope.clone(), SettingsTone::Warning)
+                    .with_icon(scry_core::IconId::TriangleExclamation)
+                    .with_tooltip(format!(
+                        "Overlaps {} '{}' ({})",
+                        other.full_scope,
+                        other.action_label,
+                        seq.format_display()
+                    ));
                 badges.insert(a.key.clone(), badge);
             }
         }

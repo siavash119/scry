@@ -87,6 +87,16 @@ pub fn ui_sidebar_for_window(
         let request_url_focus = std::mem::take(&mut ch.pending_focus_url);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            let nav_style = |fg: egui::Color32| crate::icons::IconButtonStyle {
+                fill: p.bg_input,
+                hover_fill: p.bg_card_hover,
+                stroke: Stroke::new(1.0, p.border_color),
+                hover_stroke: Stroke::new(1.0, p.border_color),
+                fg,
+                hover_fg: fg,
+                pad: egui::vec2(6.0, 4.0),
+                corner_radius: 4,
+            };
             let back_fg = if sb_model.can_go_back {
                 p.text_primary
             } else {
@@ -98,13 +108,7 @@ pub fn ui_sidebar_for_window(
                         ui,
                         scry_core::IconId::ArrowLeft,
                         tab_icon_pt,
-                        egui::vec2(6.0, 4.0),
-                        p.bg_input,
-                        p.bg_card_hover,
-                        Stroke::new(1.0, p.border_color),
-                        4,
-                        back_fg,
-                        back_fg,
+                        &nav_style(back_fg),
                     )
                     .on_hover_text("Back")
                 })
@@ -124,13 +128,7 @@ pub fn ui_sidebar_for_window(
                         ui,
                         scry_core::IconId::ArrowRight,
                         tab_icon_pt,
-                        egui::vec2(6.0, 4.0),
-                        p.bg_input,
-                        p.bg_card_hover,
-                        Stroke::new(1.0, p.border_color),
-                        4,
-                        fwd_fg,
-                        fwd_fg,
+                        &nav_style(fwd_fg),
                     )
                     .on_hover_text("Forward")
                 })
@@ -144,17 +142,21 @@ pub fn ui_sidebar_for_window(
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let idle_fg = contrast_text_on_color(&p, p.accent);
                 let hover_fg = contrast_text_on_color(&p, p.accent_hover);
+                let go_style = crate::icons::IconButtonStyle {
+                    fill: p.accent,
+                    hover_fill: p.accent_hover,
+                    stroke: Stroke::NONE,
+                    hover_stroke: Stroke::NONE,
+                    fg: idle_fg,
+                    hover_fg,
+                    pad: egui::vec2(8.0, 4.0),
+                    corner_radius: 4,
+                };
                 let go_clicked = crate::icons::egui_icon_button(
                     ui,
                     scry_core::IconId::ArrowRight,
                     tab_icon_pt,
-                    egui::vec2(8.0, 4.0),
-                    p.accent,
-                    p.accent_hover,
-                    Stroke::NONE,
-                    4,
-                    idle_fg,
-                    hover_fg,
+                    &go_style,
                 )
                 .on_hover_text("Go")
                 .clicked();
@@ -208,6 +210,20 @@ pub fn ui_sidebar_for_window(
                             p.border_color
                         },
                     );
+                    let hdr_style = crate::icons::IconButtonStyle {
+                        fill: p.bg_card,
+                        hover_fill: p.bg_card_hover,
+                        stroke,
+                        hover_stroke: Stroke::new(1.0, p.accent),
+                        fg,
+                        hover_fg: if is_active {
+                            p.accent
+                        } else {
+                            p.text_primary
+                        },
+                        pad: egui::vec2(8.0, 4.0),
+                        corner_radius: 4,
+                    };
                     crate::icons::egui_toolbar_icon_label_button_sized(
                         ui,
                         id,
@@ -215,16 +231,7 @@ pub fn ui_sidebar_for_window(
                         0.0,
                         ui_small_pt,
                         true,
-                        p.bg_card,
-                        p.bg_card_hover,
-                        stroke,
-                        Stroke::new(1.0, p.accent),
-                        fg,
-                        if is_active {
-                            p.accent
-                        } else {
-                            p.text_primary
-                        },
+                        &hdr_style,
                     )
                 } else {
                     render_header_action_button(ui, label, ui_small_pt, is_active, &p)
@@ -367,17 +374,21 @@ pub fn ui_sidebar_for_window(
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
+            let mini_btn_style = crate::icons::IconButtonStyle {
+                fill: p.bg_card,
+                hover_fill: p.bg_card_hover,
+                stroke: Stroke::new(1.0, p.border_subtle),
+                hover_stroke: Stroke::new(1.0, p.border_subtle),
+                fg: p.text_secondary,
+                hover_fg: p.text_primary,
+                pad: egui::vec2(5.0, 3.0),
+                corner_radius: 3,
+            };
             if crate::icons::egui_icon_button(
                 ui,
                 scry_core::IconId::UserSecret,
                 10.0,
-                egui::vec2(5.0, 3.0),
-                p.bg_card,
-                p.bg_card_hover,
-                Stroke::new(1.0, p.border_subtle),
-                3,
-                p.text_secondary,
-                p.text_primary,
+                &mini_btn_style,
             )
             .on_hover_text("New Private Tab")
             .clicked()
@@ -388,13 +399,7 @@ pub fn ui_sidebar_for_window(
                 ui,
                 scry_core::IconId::Folder,
                 10.0,
-                egui::vec2(5.0, 3.0),
-                p.bg_card,
-                p.bg_card_hover,
-                Stroke::new(1.0, p.border_subtle),
-                3,
-                p.text_secondary,
-                p.text_primary,
+                &mini_btn_style,
             )
             .on_hover_text("New Container Folder")
             .clicked()
@@ -405,13 +410,7 @@ pub fn ui_sidebar_for_window(
                 ui,
                 scry_core::IconId::Plus,
                 10.0,
-                egui::vec2(5.0, 3.0),
-                p.bg_card,
-                p.bg_card_hover,
-                Stroke::new(1.0, p.border_subtle),
-                3,
-                p.text_secondary,
-                p.text_primary,
+                &mini_btn_style,
             )
             .on_hover_text("New Tab")
             .clicked()
@@ -531,12 +530,24 @@ pub fn ui_sidebar_for_window(
                         |ui| {
                             ui.set_max_width(row_avail_w);
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            let cancel_clicked = ui
-                                .small_button(RichText::new("✕").size(10.0).color(p.danger))
-                                .clicked();
-                            let save_clicked = ui
-                                .small_button(RichText::new("✓").size(11.0).color(p.accent_green))
-                                .clicked();
+                            let cancel_clicked = crate::icons::egui_ghost_icon_button(
+                                ui,
+                                scry_core::IconId::Xmark,
+                                10.0,
+                                &p,
+                                Some(p.danger),
+                                "Cancel",
+                            )
+                            .clicked();
+                            let save_clicked = crate::icons::egui_ghost_icon_button(
+                                ui,
+                                scry_core::IconId::Check,
+                                10.0,
+                                &p,
+                                Some(p.accent_green),
+                                "Save",
+                            )
+                            .clicked();
                             let rem_after_btns = ui.available_width().max(24.0);
                             let effective_indent = indent_px.min((rem_after_btns - 32.0).max(0.0));
                             let edit_w = (rem_after_btns - effective_indent).max(24.0);
@@ -673,11 +684,14 @@ pub fn ui_sidebar_for_window(
                             } else {
                                 p.text_muted
                             };
-                            painter.text(
+                            let x_rect = egui::Rect::from_center_size(
                                 close_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "✕",
-                                egui::FontId::proportional(tab_small_pt),
+                                egui::vec2(tab_small_pt * 0.85, tab_small_pt * 0.85),
+                            );
+                            crate::icons::paint_icon(
+                                ui,
+                                x_rect,
+                                scry_core::IconId::Xmark,
                                 close_fg,
                             );
                         }

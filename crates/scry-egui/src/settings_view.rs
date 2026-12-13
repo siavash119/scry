@@ -636,8 +636,9 @@ pub fn ui_settings_surface(
         )
         .show(ui, |tb_ui| {
             tb_ui.horizontal(|ui| {
+                crate::icons::egui_icon(ui, scry_core::IconId::Gear, 14.0, p.text_primary);
                 ui.label(
-                    RichText::new("⚙ Settings")
+                    RichText::new("Settings")
                         .size(14.0)
                         .strong()
                         .color(p.text_primary),
@@ -649,7 +650,15 @@ pub fn ui_settings_surface(
                 };
                 ui_settings_pill(ui, &header_pill, &p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if from_window && ui_settings_button(ui, "✕ Close", &p).clicked() {
+                    if from_window
+                        && crate::icons::egui_toolbar_icon_label_button(
+                            ui,
+                            scry_core::IconId::Xmark,
+                            "Close",
+                            &p,
+                        )
+                        .clicked()
+                    {
                         shell_msgs.push(ShellSettingsMessage::CloseSettingsWindow);
                     }
                     if ui_settings_button(ui, "Reset All…", &p).clicked() {
@@ -883,9 +892,10 @@ pub fn ui_settings_surface(
                                         .inner_margin(Margin::symmetric(12, 8))
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
-                                                if ui_settings_button(
+                                                if crate::icons::egui_toolbar_icon_label_button(
                                                     ui,
-                                                    "↩ Back to search results",
+                                                    scry_core::IconId::ArrowLeft,
+                                                    "Back to search results",
                                                     &p,
                                                 )
                                                 .clicked()
@@ -1071,7 +1081,7 @@ pub fn ui_settings_badge_spec(
     badge: &scry_runtime::SettingsBadgeSpec,
     palette: &AppPalette,
 ) {
-    let resp = if badge.tone == SettingsTone::Muted {
+    let resp = if badge.tone == SettingsTone::Muted && badge.icon.is_none() {
         ui_settings_pill(ui, &badge.label, palette)
     } else {
         let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
@@ -1082,14 +1092,35 @@ pub fn ui_settings_badge_spec(
             SettingsTone::Info => palette.accent,
             SettingsTone::Muted => palette.text_muted,
         };
-        ui_settings_colored_pill(
-            ui,
-            &badge.label,
-            small_pt,
-            palette.bg_input,
-            Stroke::new(1.0, color),
-            color,
-        )
+        let border_col = if badge.tone == SettingsTone::Muted {
+            palette.border_subtle
+        } else {
+            color
+        };
+        if let Some(icon_id) = badge.icon {
+            Frame::NONE
+                .fill(palette.bg_input)
+                .stroke(Stroke::new(1.0, border_col))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        crate::icons::egui_icon(ui, icon_id, 10.5, color);
+                        ui.label(RichText::new(&badge.label).size(small_pt).color(color));
+                    });
+                })
+                .response
+        } else {
+            ui_settings_colored_pill(
+                ui,
+                &badge.label,
+                small_pt,
+                palette.bg_input,
+                Stroke::new(1.0, border_col),
+                color,
+            )
+        }
     };
     if let Some(ref tip) = badge.tooltip
         && !tip.is_empty()
@@ -1107,8 +1138,9 @@ fn ui_compact_collision_pill(
     let pad = egui::vec2(6.0, 2.0);
     let font_id = egui::FontId::proportional(11.0);
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(badge.label.clone(), font_id, color));
+    let icon_w = if badge.icon.is_some() { 14.0 } else { 0.0 };
     let desired = egui::vec2(
-        (galley.size().x + pad.x * 2.0).ceil(),
+        (icon_w + galley.size().x + pad.x * 2.0).ceil(),
         22.0_f32.max((galley.size().y + pad.y * 2.0).ceil()),
     );
     let (pill_rect, resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
@@ -1120,10 +1152,16 @@ fn ui_compact_collision_pill(
             Stroke::new(1.0, color),
             egui::StrokeKind::Inside,
         );
-        let text_pos = egui::pos2(
-            pill_rect.min.x + pad.x,
-            pill_rect.center().y - galley.size().y * 0.5,
-        );
+        let mut cursor_x = pill_rect.min.x + pad.x;
+        if let Some(icon_id) = badge.icon {
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(cursor_x + 5.0, pill_rect.center().y),
+                egui::vec2(10.0, 10.0),
+            );
+            crate::icons::paint_icon(ui, icon_rect, icon_id, color);
+            cursor_x += 14.0;
+        }
+        let text_pos = egui::pos2(cursor_x, pill_rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, color);
     }
     let tip = badge.tooltip.as_deref().unwrap_or(&badge.label);
@@ -1212,25 +1250,103 @@ pub fn ui_settings_button_spec<M: Clone>(
     out_msgs: &mut Vec<M>,
 ) {
     use scry_runtime::SettingsButtonKind;
+    let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
     let Some(ref msg) = btn.on_press else {
-        if btn.kind == SettingsButtonKind::Chip {
+        if let Some(icon_id) = btn.icon {
+            let text_sz = if btn.kind == SettingsButtonKind::Chip {
+                small_pt
+            } else {
+                ctrl_pt
+            };
+            crate::icons::egui_toolbar_icon_label_button_sized(
+                ui,
+                icon_id,
+                &btn.label,
+                0.0,
+                text_sz,
+                false,
+                &crate::icons::IconButtonStyle::toolbar_disabled(palette),
+            );
+        } else if btn.kind == SettingsButtonKind::Chip {
             ui_settings_disabled_chip(ui, &btn.label, palette);
         } else {
             ui_settings_disabled_button(ui, &btn.label, palette);
         }
         return;
     };
-    let clicked = match btn.kind {
-        SettingsButtonKind::Danger => ui_settings_danger_button(ui, &btn.label, palette).clicked(),
-        SettingsButtonKind::Chip => ui_settings_reset_chip(ui, &btn.label, palette).clicked(),
-        SettingsButtonKind::Primary => {
-            ui_settings_toggle_button(ui, &btn.label, btn.is_active, palette).clicked()
+    let clicked = if let Some(icon_id) = btn.icon {
+        if btn.label.is_empty() {
+            let style = match btn.kind {
+                SettingsButtonKind::Danger => {
+                    let fg = contrast_text_on_color(palette, palette.danger);
+                    crate::icons::IconButtonStyle {
+                        fill: palette.danger,
+                        hover_fill: palette.danger_hover,
+                        stroke: Stroke::new(1.0, palette.danger),
+                        hover_stroke: Stroke::new(1.0, palette.danger_hover),
+                        fg,
+                        hover_fg: fg,
+                        pad: egui::vec2(6.0, 3.0),
+                        corner_radius: 4,
+                    }
+                }
+                _ => crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
+            };
+            crate::icons::egui_icon_button(ui, icon_id, 11.0, &style).clicked()
+        } else {
+            let (text_sz, style) = match btn.kind {
+                SettingsButtonKind::Danger => {
+                    let fg = contrast_text_on_color(palette, palette.danger);
+                    (
+                        ctrl_pt,
+                        crate::icons::IconButtonStyle {
+                            fill: palette.danger,
+                            hover_fill: palette.danger_hover,
+                            stroke: Stroke::new(1.0, palette.danger),
+                            hover_stroke: Stroke::new(1.0, palette.danger_hover),
+                            fg,
+                            hover_fg: fg,
+                            pad: egui::vec2(8.0, 4.0),
+                            corner_radius: 4,
+                        },
+                    )
+                }
+                SettingsButtonKind::Chip => {
+                    (small_pt, crate::icons::IconButtonStyle::toolbar(palette, false))
+                }
+                SettingsButtonKind::Primary => (
+                    ctrl_pt,
+                    crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
+                ),
+                SettingsButtonKind::Secondary => (
+                    ctrl_pt,
+                    crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
+                ),
+            };
+            crate::icons::egui_toolbar_icon_label_button_sized(
+                ui,
+                icon_id,
+                &btn.label,
+                0.0,
+                text_sz,
+                true,
+                &style,
+            )
+            .clicked()
         }
-        SettingsButtonKind::Secondary => {
-            if btn.is_active {
-                ui_settings_toggle_button(ui, &btn.label, true, palette).clicked()
-            } else {
-                ui_settings_button(ui, &btn.label, palette).clicked()
+    } else {
+        match btn.kind {
+            SettingsButtonKind::Danger => ui_settings_danger_button(ui, &btn.label, palette).clicked(),
+            SettingsButtonKind::Chip => ui_settings_reset_chip(ui, &btn.label, palette).clicked(),
+            SettingsButtonKind::Primary => {
+                ui_settings_toggle_button(ui, &btn.label, btn.is_active, palette).clicked()
+            }
+            SettingsButtonKind::Secondary => {
+                if btn.is_active {
+                    ui_settings_toggle_button(ui, &btn.label, true, palette).clicked()
+                } else {
+                    ui_settings_button(ui, &btn.label, palette).clicked()
+                }
             }
         }
     };
@@ -2239,7 +2355,7 @@ pub fn render_settings_section_spec<M: Clone>(
                                     let (resp, clicked) = ui_put_fixed_keybind_button(
                                         ui,
                                         slot_a_rect,
-                                        "✓ Save",
+                                        "Save",
                                         can_save,
                                         can_save,
                                         p,
@@ -2255,7 +2371,7 @@ pub fn render_settings_section_spec<M: Clone>(
                                     let (resp, clicked) = ui_put_fixed_keybind_button(
                                         ui,
                                         slot_a_rect,
-                                        "✓ Save",
+                                        "Save",
                                         can_save,
                                         can_save,
                                         p,
@@ -2866,7 +2982,7 @@ mod tests {
         ctrl.begin_keybind_recording(target.clone(), false);
         let rec0 = measure(&ctrl, &router, Vec::new());
         assert!(
-            rec0.galleys.iter().any(|(_, t)| t == "✓ Save"),
+            rec0.galleys.iter().any(|(_, t)| t == "Save"),
             "Slot A must never be omitted even when 0 keys are recorded yet!"
         );
 
@@ -2881,7 +2997,7 @@ mod tests {
         let _ = ctrl.finish_keybind_recording(&mut router);
         let modif = measure(&ctrl, &router, Vec::new());
         assert!(
-            modif.galleys.iter().any(|(_, t)| t == "⚠ Shared"),
+            modif.galleys.iter().any(|(_, t)| t == "Shared"),
             "Expected inline '⚠ Shared' collision pill in Track 1"
         );
 

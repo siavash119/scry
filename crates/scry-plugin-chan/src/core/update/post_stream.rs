@@ -1463,7 +1463,7 @@ impl ChanCore {
             {
                 if let Some(state) = tabs.get_mut(tab_id)
                     && seq.is_none_or(|s| s >= state.latest_screenshot_seq())
-                    && state.screenshot_status() == Some("⏳ Capturing screenshot...")
+                    && state.screenshot_status() == Some("Capturing screenshot...")
                 {
                     state.set_screenshot_status(None);
                 }
@@ -1481,9 +1481,9 @@ impl ChanCore {
                         state.set_latest_screenshot_seq(s);
                     }
                     let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
-                        (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
-                        (true, false) => Some(format!("📸 Saved {}", filename)),
-                        (false, true) => Some("📸 Copied to clipboard".to_string()),
+                        (true, true) => Some(format!("Saved & Copied ({})", filename)),
+                        (true, false) => Some(format!("Saved {}", filename)),
+                        (false, true) => Some("Copied to clipboard".to_string()),
                         (false, false) => None,
                     };
                     state.set_screenshot_status(status);

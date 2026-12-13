@@ -612,23 +612,131 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
     use scry_runtime::SettingsButtonKind;
     let palette = *p;
     let btn_id = btn.id;
+    let icon = btn.icon;
     let el: Element<'a, E> = match (btn.kind, btn.on_press) {
         (SettingsButtonKind::Chip, None) => settings_disabled_reset_chip(btn.label, p),
-        (_, None) => button(text(btn.label).size(12).wrapping(Wrapping::None))
-            .padding([4, 8])
-            .style(move |_theme, _status| toolbar_disabled_button_style(&palette))
-            .boxed(),
+        (_, None) => {
+            let content: Element<'a, E> = if let Some(icon_id) = icon {
+                if btn.label.is_empty() {
+                    crate::icons::icon(icon_id, 11.5, palette.text_muted)
+                } else {
+                    crate::icons::icon_label(
+                        icon_id,
+                        11.5,
+                        palette.text_muted,
+                        btn.label,
+                        12.0,
+                        palette.text_muted,
+                    )
+                }
+            } else {
+                text(btn.label).size(12).wrapping(Wrapping::None).boxed()
+            };
+            button(content)
+                .padding([4, 8])
+                .style(move |_theme, _status| toolbar_disabled_button_style(&palette))
+                .boxed()
+        }
         (SettingsButtonKind::Danger, Some(msg)) => {
-            settings_danger_button(btn.label, p, wrap_plugin(msg))
+            if let Some(icon_id) = icon {
+                let fg = crate::theme::contrast_text_on_color(&palette, palette.danger);
+                let content: Element<'a, E> = if btn.label.is_empty() {
+                    crate::icons::icon(icon_id, 11.5, fg)
+                } else {
+                    crate::icons::icon_label(icon_id, 11.5, fg, btn.label, 12.0, fg)
+                };
+                button(content)
+                    .padding([4, 10])
+                    .style(move |_theme, status| {
+                        let hovered = matches!(
+                            status,
+                            iced::widget::button::Status::Hovered
+                                | iced::widget::button::Status::Pressed
+                        );
+                        let bg = if hovered {
+                            palette.danger_hover
+                        } else {
+                            palette.danger
+                        };
+                        iced::widget::button::Style {
+                            background: Some(bg.into()),
+                            text_color: crate::theme::contrast_text_on_color(&palette, bg),
+                            border: Border {
+                                color: bg,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(wrap_plugin(msg))
+                    .boxed()
+            } else {
+                settings_danger_button(btn.label, p, wrap_plugin(msg))
+            }
         }
         (SettingsButtonKind::Chip, Some(msg)) => {
-            settings_reset_chip(btn.label, p, wrap_plugin(msg))
+            if let Some(icon_id) = icon {
+                let content: Element<'a, E> = if btn.label.is_empty() {
+                    crate::icons::icon(icon_id, 10.5, palette.text_secondary)
+                } else {
+                    crate::icons::icon_label(
+                        icon_id,
+                        10.5,
+                        palette.text_secondary,
+                        btn.label,
+                        11.0,
+                        palette.text_secondary,
+                    )
+                };
+                button(content)
+                    .padding([3, 7])
+                    .style(move |_theme, status| toolbar_button_style(&palette, status))
+                    .on_press(wrap_plugin(msg))
+                    .boxed()
+            } else {
+                settings_reset_chip(btn.label, p, wrap_plugin(msg))
+            }
         }
         (SettingsButtonKind::Primary, Some(msg)) => {
-            toolbar_toggle_button(btn.label, btn.is_active, p, wrap_plugin(msg))
+            if let Some(icon_id) = icon {
+                crate::icons::toolbar_icon_toggle_button(
+                    icon_id,
+                    11.5,
+                    btn.label,
+                    12.0,
+                    btn.is_active,
+                    p,
+                    wrap_plugin(msg),
+                )
+            } else {
+                toolbar_toggle_button(btn.label, btn.is_active, p, wrap_plugin(msg))
+            }
         }
         (SettingsButtonKind::Secondary, Some(msg)) => {
-            if btn.is_active {
+            if let Some(icon_id) = icon {
+                if btn.is_active {
+                    crate::icons::toolbar_icon_toggle_button(
+                        icon_id,
+                        11.5,
+                        btn.label,
+                        12.0,
+                        true,
+                        p,
+                        wrap_plugin(msg),
+                    )
+                } else {
+                    crate::icons::toolbar_icon_label_button(
+                        icon_id,
+                        11.5,
+                        btn.label,
+                        12.0,
+                        p,
+                        None,
+                        wrap_plugin(msg),
+                    )
+                }
+            } else if btn.is_active {
                 toolbar_toggle_button(btn.label, true, p, wrap_plugin(msg))
             } else {
                 toolbar_button(btn.label, p, wrap_plugin(msg))
@@ -677,7 +785,7 @@ fn render_settings_badge_spec<'a, M: 'a>(
 ) -> Element<'a, M> {
     use scry_runtime::SettingsTone;
     let palette = *p;
-    let pill: Element<'a, M> = if badge.tone == SettingsTone::Muted {
+    let pill: Element<'a, M> = if badge.tone == SettingsTone::Muted && badge.icon.is_none() {
         toolbar_pill(badge.label.clone(), p)
     } else {
         let color = match badge.tone {
@@ -687,23 +795,32 @@ fn render_settings_badge_spec<'a, M: 'a>(
             SettingsTone::Info => palette.accent,
             SettingsTone::Muted => palette.text_muted,
         };
-        container(
+        let border_color = if badge.tone == SettingsTone::Muted {
+            palette.border_subtle
+        } else {
+            color
+        };
+        let content: Element<'a, M> = if let Some(icon_id) = badge.icon {
+            crate::icons::icon_label(icon_id, 10.5, color, badge.label.clone(), 11.0, color)
+        } else {
             text(badge.label.clone())
                 .size(11)
                 .wrapping(Wrapping::None)
-                .color(color),
-        )
-        .padding([3, 8])
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(palette.bg_input.into()),
-            border: Border {
-                color,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
-        .boxed()
+                .color(color)
+                .boxed()
+        };
+        container(content)
+            .padding([3, 8])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(palette.bg_input.into()),
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed()
     };
     if let Some(ref tip) = badge.tooltip {
         wrap_with_tooltip(pill, tip, p)
@@ -718,25 +835,29 @@ fn render_compact_collision_pill<'a, M: 'a>(
 ) -> Element<'a, M> {
     let palette = *p;
     let color = palette.accent_orange;
-    let pill = container(
+    let content: Element<'a, M> = if let Some(icon_id) = badge.icon {
+        crate::icons::icon_label(icon_id, 10.0, color, badge.label.clone(), 11.0, color)
+    } else {
         text(badge.label.clone())
             .size(11)
             .wrapping(Wrapping::None)
-            .color(color),
-    )
-    .height(Length::Fixed(22.0))
-    .padding([0, 6])
-    .align_y(Alignment::Center)
-    .style(move |_theme| container::Style {
-        background: Some(palette.bg_input.into()),
-        border: Border {
-            color,
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        ..Default::default()
-    })
-    .boxed();
+            .color(color)
+            .boxed()
+    };
+    let pill = container(content)
+        .height(Length::Fixed(22.0))
+        .padding([0, 6])
+        .align_y(Alignment::Center)
+        .style(move |_theme| container::Style {
+            background: Some(palette.bg_input.into()),
+            border: Border {
+                color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed();
     let tip = badge.tooltip.as_deref().unwrap_or(&badge.label);
     wrap_with_tooltip(pill, tip, p)
 }
@@ -1837,7 +1958,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     let slot_a: Element<'a, E> = if is_recording {
                         let can_save = on_commit_record.is_some();
                         render_fixed_keybind_slot_button(
-                            "✓ Save",
+                            "Save",
                             KEYBIND_TRACK3_RECORD_WIDTH,
                             can_save,
                             on_commit_record.map(wrap_plugin),
@@ -1849,7 +1970,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                             .flatten()
                             .map(wrap_plugin);
                         render_fixed_keybind_slot_button(
-                            "✓ Save",
+                            "Save",
                             KEYBIND_TRACK3_RECORD_WIDTH,
                             !is_invalid,
                             save_msg,

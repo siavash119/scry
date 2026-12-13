@@ -294,7 +294,7 @@ impl CatalogView {
             stats_row = stats_row.push(scry_iced::icons::icon(
                 scry_core::IconId::Thumbtack,
                 10.0,
-                p.accent,
+                p.accent_orange,
             ));
         }
         if thread.is_closed() {
@@ -596,8 +596,11 @@ impl CatalogView {
         };
 
         let total_count = threads.len();
-        let new_thread_btn = toolbar_toggle_button(
-            "✏ New Thread",
+        let new_thread_btn = scry_iced::icons::toolbar_icon_toggle_button(
+            scry_core::IconId::Pen,
+            11.5,
+            "New Thread",
+            12.0,
             ctx.tab_state.draft().is_open,
             palette,
             cat_ev(CatalogMessage::ToggleQuickReply),
@@ -643,12 +646,26 @@ impl CatalogView {
                     ),
                 )
             } else if let Some(err) = ctx.tab_state.load_error() {
-                let retry_btn =
-                    toolbar_button("↻ Retry", palette, cat_ev(CatalogMessage::Refresh));
+                let retry_btn = scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::RotateRight,
+                    11.0,
+                    "Retry",
+                    12.0,
+                    palette,
+                    None,
+                    cat_ev(CatalogMessage::Refresh),
+                );
                 Some(
                     container(
                         column![
-                            text("⚠ Unable to load catalog").size(14).color(p.danger),
+                            scry_iced::icons::icon_label(
+                                scry_core::IconId::TriangleExclamation,
+                                13.5,
+                                p.danger,
+                                "Unable to load catalog",
+                                14.0,
+                                p.danger,
+                            ),
                             text(err.to_string()).size(12).color(p.text_secondary),
                             retry_btn,
                         ]

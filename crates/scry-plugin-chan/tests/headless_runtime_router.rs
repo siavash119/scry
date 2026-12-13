@@ -1044,7 +1044,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tid))
             .and_then(|s| s.screenshot_status()),
-        Some("⏳ Capturing screenshot...")
+        Some("Capturing screenshot...")
     );
     assert_eq!(turn1_fx.screenshot_requests.len(), 1);
     let (_, req) = turn1_fx
@@ -1931,7 +1931,7 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tid))
             .and_then(|s| s.screenshot_status()),
-        Some(format!("📸 Saved & Copied ({job2_filename})").as_str()),
+        Some(format!("Saved & Copied ({job2_filename})").as_str()),
         "Older screenshot seq 1 completing second must NOT clobber newer seq 2 status banner"
     );
 }

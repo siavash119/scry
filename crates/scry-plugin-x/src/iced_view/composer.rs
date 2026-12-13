@@ -245,9 +245,13 @@ pub fn view_composer_panel<'a>(
             .size(11.5)
             .color(p.text_primary)
             .boxed(),
-            toolbar_button(
-                "✕ Remove",
+            scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Xmark,
+                11.0,
+                "Remove",
+                12.0,
                 &p,
+                None,
                 ViewEvent::Core(XMessage::RemoveDraftAttachment {
                     is_private: is_priv,
                     index: idx,

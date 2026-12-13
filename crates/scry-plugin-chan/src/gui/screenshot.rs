@@ -223,9 +223,9 @@ pub fn capture_tab_screenshot(
 
     if let Some(state) = tabs.get_mut(tab_id) {
         let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
-            (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
-            (true, false) => Some(format!("📸 Saved {}", filename)),
-            (false, true) => Some("📸 Copied to clipboard".to_string()),
+            (true, true) => Some(format!("Saved & Copied ({})", filename)),
+            (true, false) => Some(format!("Saved {}", filename)),
+            (false, true) => Some("Copied to clipboard".to_string()),
             (false, false) => None,
         };
         state.set_screenshot_status(status);

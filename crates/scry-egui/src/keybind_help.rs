@@ -184,7 +184,16 @@ pub fn show_keybind_help(
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if crate::toolbar::ui_toolbar_button(ui, "✕", palette).clicked() {
+                        if crate::icons::egui_toolbar_icon_button(
+                            ui,
+                            scry_core::IconId::Xmark,
+                            11.0,
+                            palette,
+                            None,
+                            "Close",
+                        )
+                        .clicked()
+                        {
                             action = Some(KeybindCheatSheetAction::Close);
                         }
                         if crate::toolbar::ui_toolbar_button(ui, "Edit in Settings", palette)

@@ -106,12 +106,16 @@ impl<'a> AuthRecoveryBanner<'a> {
                     ui.set_max_width(ui.available_width().clamp(240.0, 760.0));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                        ui.label(
-                            RichText::new(self.state.title())
-                                .size(s_title)
-                                .strong()
-                                .color(border_col),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            crate::icons::egui_icon(ui, self.state.title_icon(), s_title, border_col);
+                            ui.label(
+                                RichText::new(self.state.title())
+                                    .size(s_title)
+                                    .strong()
+                                    .color(border_col),
+                            );
+                        });
                         ui.label(
                             RichText::new(self.state.explanation())
                                 .size(s_body)
@@ -125,11 +129,20 @@ impl<'a> AuthRecoveryBanner<'a> {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 8))
                                 .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(self.state.unmatched_user_agent_warning())
-                                            .size((11.5 * scale).round())
-                                            .color(p.accent_orange),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        crate::icons::egui_icon(
+                                            ui,
+                                            scry_core::IconId::TriangleExclamation,
+                                            (12.0 * scale).round(),
+                                            p.accent_orange,
+                                        );
+                                        ui.label(
+                                            RichText::new(self.state.unmatched_user_agent_warning())
+                                                .size((11.5 * scale).round())
+                                                .color(p.accent_orange),
+                                        );
+                                    });
                                 });
                         }
 
@@ -254,77 +267,83 @@ impl<'a> AuthRecoveryBanner<'a> {
 
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                            let add_btn = |ui: &mut Ui, label: &str, primary: bool| {
-                                let prev_widgets = ui.visuals().widgets.clone();
-                                {
-                                    let w = &mut ui.visuals_mut().widgets;
-                                    if primary {
-                                        let fg = crate::theme::contrast_text_on_color(&p, p.accent);
-                                        let hov_fg = crate::theme::contrast_text_on_color(
-                                            &p,
-                                            p.accent_hover,
-                                        );
-                                        w.inactive.weak_bg_fill = p.accent;
-                                        w.inactive.bg_fill = p.accent;
-                                        w.inactive.bg_stroke = Stroke::new(1.0, p.accent);
-                                        w.inactive.fg_stroke.color = fg;
-                                        w.hovered.weak_bg_fill = p.accent_hover;
-                                        w.hovered.bg_fill = p.accent_hover;
-                                        w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
-                                        w.hovered.fg_stroke.color = hov_fg;
-                                        w.hovered.expansion = 0.0;
-                                        w.active.weak_bg_fill = p.accent_hover;
-                                        w.active.bg_fill = p.accent_hover;
-                                        w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
-                                        w.active.fg_stroke.color = hov_fg;
-                                        w.active.expansion = 0.0;
-                                    } else {
-                                        w.inactive.weak_bg_fill = p.bg_input;
-                                        w.inactive.bg_fill = p.bg_input;
-                                        w.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
-                                        w.inactive.fg_stroke.color = p.text_primary;
-                                        w.hovered.weak_bg_fill = p.bg_card_hover;
-                                        w.hovered.bg_fill = p.bg_card_hover;
-                                        w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
-                                        w.hovered.fg_stroke.color = p.text_primary;
-                                        w.hovered.expansion = 0.0;
-                                        w.active.weak_bg_fill = p.bg_card_hover;
-                                        w.active.bg_fill = p.bg_card_hover;
-                                        w.active.bg_stroke = Stroke::new(1.0, p.accent);
-                                        w.active.fg_stroke.color = p.text_primary;
-                                        w.active.expansion = 0.0;
+                            let add_btn = |ui: &mut Ui,
+                                           icon_id: scry_core::IconId,
+                                           label: &str,
+                                           primary: bool| {
+                                let style = if primary {
+                                    let fg = crate::theme::contrast_text_on_color(&p, p.accent);
+                                    let hov_fg =
+                                        crate::theme::contrast_text_on_color(&p, p.accent_hover);
+                                    crate::icons::IconButtonStyle {
+                                        fill: p.accent,
+                                        hover_fill: p.accent_hover,
+                                        stroke: Stroke::new(1.0, p.accent),
+                                        hover_stroke: Stroke::new(1.0, p.accent_hover),
+                                        fg,
+                                        hover_fg: hov_fg,
+                                        pad: egui::vec2(10.0, 5.0),
+                                        corner_radius: 5,
                                     }
-                                }
-                                let resp = ui.add(
-                                    egui::Button::new(RichText::new(label).size(s_btn))
-                                        .corner_radius(CornerRadius::same(5)),
-                                );
-                                ui.visuals_mut().widgets = prev_widgets;
-                                resp
+                                } else {
+                                    crate::icons::IconButtonStyle {
+                                        fill: p.bg_input,
+                                        hover_fill: p.bg_card_hover,
+                                        stroke: Stroke::new(1.0, p.border_subtle),
+                                        hover_stroke: Stroke::new(1.0, p.accent),
+                                        fg: p.text_primary,
+                                        hover_fg: p.text_primary,
+                                        pad: egui::vec2(10.0, 5.0),
+                                        corner_radius: 5,
+                                    }
+                                };
+                                crate::icons::egui_toolbar_icon_label_button_sized(
+                                    ui, icon_id, label, 0.0, s_btn, true, &style,
+                                )
                             };
 
-                            let open_resp = add_btn(ui, self.state.open_browser_label(), false);
+                            let open_resp = add_btn(
+                                ui,
+                                scry_core::IconId::Globe,
+                                self.state.open_browser_label(),
+                                false,
+                            );
                             note_inner_response_consumption(ui.ctx(), &open_resp);
                             if open_resp.clicked() {
                                 out.open_browser_clicked = true;
                                 out.action = Some(AuthRecoveryAction::OpenBrowser);
                             }
 
-                            let import_resp = add_btn(ui, self.state.import_cookies_label(), true);
+                            let import_resp = add_btn(
+                                ui,
+                                scry_core::IconId::Inbox,
+                                self.state.import_cookies_label(),
+                                true,
+                            );
                             note_inner_response_consumption(ui.ctx(), &import_resp);
                             if import_resp.clicked() {
                                 out.import_cookies_clicked = true;
                                 out.action = Some(AuthRecoveryAction::ImportFromBrowser);
                             }
 
-                            let paste_resp = add_btn(ui, self.state.paste_cookies_label(), true);
+                            let paste_resp = add_btn(
+                                ui,
+                                scry_core::IconId::Copy,
+                                self.state.paste_cookies_label(),
+                                true,
+                            );
                             note_inner_response_consumption(ui.ctx(), &paste_resp);
                             if paste_resp.clicked() {
                                 out.paste_cookies_clicked = true;
                                 out.action = Some(AuthRecoveryAction::PasteCookies);
                             }
 
-                            let retry_resp = add_btn(ui, self.state.retry_label(), false);
+                            let retry_resp = add_btn(
+                                ui,
+                                scry_core::IconId::RotateRight,
+                                self.state.retry_label(),
+                                false,
+                            );
                             note_inner_response_consumption(ui.ctx(), &retry_resp);
                             if retry_resp.clicked() {
                                 out.retry_clicked = true;

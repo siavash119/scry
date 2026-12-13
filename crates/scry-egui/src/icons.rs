@@ -112,38 +112,93 @@ pub fn egui_icon_label(
     });
 }
 
+/// Styling bundle for SVG icon and icon+label buttons in egui.
+#[derive(Debug, Clone, Copy)]
+pub struct IconButtonStyle {
+    pub fill: Color32,
+    pub hover_fill: Color32,
+    pub stroke: Stroke,
+    pub hover_stroke: Stroke,
+    pub fg: Color32,
+    pub hover_fg: Color32,
+    pub pad: Vec2,
+    pub corner_radius: u8,
+}
+
+impl IconButtonStyle {
+    /// Frameless ghost icon button style.
+    pub fn ghost(p: &AppPalette, active_color: Option<Color32>) -> Self {
+        let fg = active_color.unwrap_or(p.text_muted);
+        let hover_fg = active_color.unwrap_or(p.text_primary);
+        Self {
+            fill: Color32::TRANSPARENT,
+            hover_fill: p.bg_card_hover,
+            stroke: Stroke::NONE,
+            hover_stroke: Stroke::NONE,
+            fg,
+            hover_fg,
+            pad: vec2(5.0, 3.0),
+            corner_radius: 4,
+        }
+    }
+
+    /// Standard bordered toolbar button style.
+    pub fn toolbar(p: &AppPalette, active: bool) -> Self {
+        let fg = if active { p.accent } else { p.text_primary };
+        let border = if active { p.accent } else { p.border_color };
+        Self {
+            fill: p.bg_card,
+            hover_fill: p.bg_card_hover,
+            stroke: Stroke::new(1.0, border),
+            hover_stroke: Stroke::new(1.0, p.accent),
+            fg,
+            hover_fg: fg,
+            pad: vec2(8.0, 4.0),
+            corner_radius: 4,
+        }
+    }
+
+    /// Muted disabled toolbar button style.
+    pub fn toolbar_disabled(p: &AppPalette) -> Self {
+        Self {
+            fill: p.bg_card,
+            hover_fill: p.bg_card,
+            stroke: Stroke::new(1.0, p.border_color),
+            hover_stroke: Stroke::new(1.0, p.border_color),
+            fg: p.text_muted,
+            hover_fg: p.text_muted,
+            pad: vec2(8.0, 4.0),
+            corner_radius: 4,
+        }
+    }
+}
+
 /// Interactive SVG icon button with configurable padding, background fill, border stroke,
 /// and hover tint.
-#[allow(clippy::too_many_arguments)]
 pub fn egui_icon_button(
     ui: &mut Ui,
     id: IconId,
     icon_size: f32,
-    pad: Vec2,
-    fill: Color32,
-    hover_fill: Color32,
-    stroke: Stroke,
-    corner_radius: u8,
-    base_color: Color32,
-    hover_color: Color32,
+    style: &IconButtonStyle,
 ) -> Response {
     let icon_px = icon_size.max(8.0);
-    let desired = vec2(icon_px + pad.x * 2.0, icon_px + pad.y * 2.0);
+    let desired = vec2(icon_px + style.pad.x * 2.0, icon_px + style.pad.y * 2.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     if ui.is_rect_visible(rect) {
         let hot = response.hovered() || response.is_pointer_button_down_on();
-        let bg = if hot { hover_fill } else { fill };
-        if bg != Color32::TRANSPARENT || stroke.width > 0.0 {
+        let bg = if hot { style.hover_fill } else { style.fill };
+        let st = if hot { style.hover_stroke } else { style.stroke };
+        if bg != Color32::TRANSPARENT || st.width > 0.0 {
             ui.painter().rect(
                 rect,
-                CornerRadius::same(corner_radius),
+                CornerRadius::same(style.corner_radius),
                 bg,
-                stroke,
+                st,
                 egui::StrokeKind::Inside,
             );
         }
         let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_px, icon_px));
-        paint_icon(ui, icon_rect, id, if hot { hover_color } else { base_color });
+        paint_icon(ui, icon_rect, id, if hot { style.hover_fg } else { style.fg });
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -157,20 +212,7 @@ pub fn egui_ghost_icon_button(
     active_color: Option<Color32>,
     tooltip: &str,
 ) -> Response {
-    let fg = active_color.unwrap_or(p.text_muted);
-    let hov = active_color.unwrap_or(p.text_primary);
-    let resp = egui_icon_button(
-        ui,
-        id,
-        icon_size,
-        vec2(5.0, 3.0),
-        Color32::TRANSPARENT,
-        p.bg_card_hover,
-        Stroke::NONE,
-        4,
-        fg,
-        hov,
-    );
+    let resp = egui_icon_button(ui, id, icon_size, &IconButtonStyle::ghost(p, active_color));
     if tooltip.is_empty() {
         resp
     } else {
@@ -189,18 +231,17 @@ pub fn egui_toolbar_icon_button(
 ) -> Response {
     let fg = active_color.unwrap_or(p.text_primary);
     let border_col = active_color.unwrap_or(p.border_color);
-    let resp = egui_icon_button(
-        ui,
-        id,
-        icon_size,
-        vec2(8.0, 4.0),
-        p.bg_input,
-        p.bg_card_hover,
-        Stroke::new(1.0, border_col),
-        4,
+    let style = IconButtonStyle {
+        fill: p.bg_input,
+        hover_fill: p.bg_card_hover,
+        stroke: Stroke::new(1.0, border_col),
+        hover_stroke: Stroke::new(1.0, border_col),
         fg,
-        fg,
-    );
+        hover_fg: fg,
+        pad: vec2(8.0, 4.0),
+        corner_radius: 4,
+    };
+    let resp = egui_icon_button(ui, id, icon_size, &style);
     if tooltip.is_empty() {
         resp
     } else {
@@ -209,7 +250,6 @@ pub fn egui_toolbar_icon_button(
 }
 
 /// Fixed-width bordered toolbar button rendering an SVG icon + centered text label.
-#[allow(clippy::too_many_arguments)]
 pub fn egui_toolbar_icon_label_button_sized(
     ui: &mut Ui,
     id: IconId,
@@ -217,18 +257,13 @@ pub fn egui_toolbar_icon_label_button_sized(
     min_width: f32,
     text_size: f32,
     enabled: bool,
-    fill: Color32,
-    hover_fill: Color32,
-    stroke: Stroke,
-    hover_stroke: Stroke,
-    fg: Color32,
-    hover_fg: Color32,
+    style: &IconButtonStyle,
 ) -> Response {
     let icon_px = (text_size * 0.95).max(10.0);
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
         egui::FontId::proportional(text_size),
-        fg,
+        style.fg,
     );
     let content_w = icon_px + 5.0 + galley.size().x;
     let height = (galley.size().y.max(icon_px) + 8.0).max(24.0);
@@ -237,12 +272,12 @@ pub fn egui_toolbar_icon_label_button_sized(
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     if ui.is_rect_visible(rect) {
         let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
-        let bg = if hot { hover_fill } else { fill };
-        let st = if hot { hover_stroke } else { stroke };
-        let cur_fg = if hot { hover_fg } else { fg };
+        let bg = if hot { style.hover_fill } else { style.fill };
+        let st = if hot { style.hover_stroke } else { style.stroke };
+        let cur_fg = if hot { style.hover_fg } else { style.fg };
         ui.painter().rect(
             rect,
-            CornerRadius::same(4),
+            CornerRadius::same(style.corner_radius),
             bg,
             st,
             egui::StrokeKind::Inside,
@@ -257,7 +292,7 @@ pub fn egui_toolbar_icon_label_button_sized(
             start_x + icon_px + 5.0,
             rect.center().y - galley.size().y * 0.5,
         );
-        let draw_galley = if hot && hover_fg != fg {
+        let draw_galley = if hot && style.hover_fg != style.fg {
             ui.painter().layout_no_wrap(
                 label.to_string(),
                 egui::FontId::proportional(text_size),
@@ -285,8 +320,6 @@ pub fn egui_toolbar_icon_toggle_button(
     p: &AppPalette,
 ) -> Response {
     let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
-    let fg = if active { p.accent } else { p.text_primary };
-    let border = if active { p.accent } else { p.border_color };
     let resp = egui_toolbar_icon_label_button_sized(
         ui,
         id,
@@ -294,12 +327,7 @@ pub fn egui_toolbar_icon_toggle_button(
         0.0,
         ctrl_pt,
         true,
-        p.bg_card,
-        p.bg_card_hover,
-        Stroke::new(1.0, border),
-        Stroke::new(1.0, p.accent),
-        fg,
-        fg,
+        &IconButtonStyle::toolbar(p, active),
     );
     crate::toolbar::record_toolbar_item_width(ui, resp.rect.width());
     resp
@@ -314,33 +342,6 @@ pub fn egui_toolbar_icon_label_button(
     p: &AppPalette,
 ) -> Response {
     egui_toolbar_icon_toggle_button(ui, id, label, false, p)
-}
-
-/// Backwards-compatible wrapper for download icon buttons.
-#[allow(clippy::too_many_arguments)]
-pub fn egui_download_icon_button(
-    ui: &mut Ui,
-    icon_size: f32,
-    pad: Vec2,
-    fill: Color32,
-    hover_fill: Color32,
-    stroke: Stroke,
-    corner_radius: u8,
-    base_color: Color32,
-    hover_color: Color32,
-) -> Response {
-    egui_icon_button(
-        ui,
-        IconId::Download,
-        icon_size,
-        pad,
-        fill,
-        hover_fill,
-        stroke,
-        corner_radius,
-        base_color,
-        hover_color,
-    )
 }
 
 #[cfg(test)]

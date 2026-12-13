@@ -888,7 +888,7 @@ impl RedditTabSession {
         if depth > 0 {
             let parent_path = path[..path.len() - 1].to_vec();
             spec.footer_pills.push(card_spec::RedditFooterPill {
-                label: "✕ Close".to_string(),
+                label: "Close".to_string(),
                 tone: card_spec::RedditCardTone::Muted,
                 action: Some(RedditLinkTarget::ToggleFlatReplies(parent_path)),
             });

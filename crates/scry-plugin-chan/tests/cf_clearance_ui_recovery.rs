@@ -462,7 +462,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
     );
 
     // Click "Open in Browser" -> records external URL in sandbox without launching host browser!
-    out = click_rendered_label(&mut shell, &ctx, screen, &out, "🌐 Open in Browser");
+    out = click_rendered_label(&mut shell, &ctx, screen, &out, "Open in Browser");
     assert!(
         shell
             .recorded_external_urls()
@@ -477,7 +477,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         rig.archive_domain
     );
     shell.set_sandbox_clipboard_text(unverified_cookies_txt);
-    out = click_rendered_label(&mut shell, &ctx, screen, &out, "📋 Paste from Clipboard");
+    out = click_rendered_label(&mut shell, &ctx, screen, &out, "Paste from Clipboard");
     for _ in 0..40 {
         if contains_rendered_substr(&out, "Unmatched User-Agent") {
             break;
@@ -496,7 +496,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         rig.archive_base
     );
     shell.set_sandbox_clipboard_text(curl_cmd);
-    out = click_rendered_label(&mut shell, &ctx, screen, &out, "📋 Paste from Clipboard");
+    out = click_rendered_label(&mut shell, &ctx, screen, &out, "Paste from Clipboard");
     for _ in 0..80 {
         if contains_rendered_substr(&out, "Recovered OP after CF clearance") {
             break;
@@ -584,7 +584,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         &ctx,
         screen,
         &out,
-        "📥 Import from Browser",
+        "Import from Browser",
     );
     for _ in 0..80 {
         if contains_rendered_substr(&out, "Recovered cross-board reply after browser import") {

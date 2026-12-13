@@ -531,7 +531,8 @@ fn test_cross_scope_overlap_badges_have_compact_labels_tooltips_and_zero_top_war
 
     let chan_badge = find_badge("Toggle Gallery Mode").expect("chan overlap badge");
     assert_eq!(chan_badge.tone, SettingsTone::Warning);
-    assert_eq!(chan_badge.label, "⚠ Shell");
+    assert_eq!(chan_badge.label, "Shell");
+    assert_eq!(chan_badge.icon, Some(scry_core::IconId::TriangleExclamation));
     assert!(
         chan_badge
             .tooltip
@@ -542,7 +543,7 @@ fn test_cross_scope_overlap_badges_have_compact_labels_tooltips_and_zero_top_war
     );
 
     let shell_badge = find_badge("New Tab").expect("shell overlap badge");
-    assert!(shell_badge.label.starts_with("⚠ "));
+    assert_eq!(shell_badge.icon, Some(scry_core::IconId::TriangleExclamation));
     assert!(
         shell_badge
             .tooltip
@@ -551,7 +552,8 @@ fn test_cross_scope_overlap_badges_have_compact_labels_tooltips_and_zero_top_war
     );
 
     let x_badge = find_badge("Toggle Thread Mode").expect("x overlap badge");
-    assert_eq!(x_badge.label, "⚠ Shared");
+    assert_eq!(x_badge.label, "Shared");
+    assert_eq!(x_badge.icon, Some(scry_core::IconId::TriangleExclamation));
     assert!(
         x_badge
             .tooltip
@@ -606,7 +608,8 @@ fn test_cross_plugin_panel_keybind_overlap_badges_emitted_while_tab_only_pairs_s
     // Panel("quick_note") vs Panel("quick_reply") -> badge with short plugin name ("⚠ 4chan")!
     let notes_badge = find_badge("Toggle Quick Note Scratchpad").expect("notes panel overlap badge");
     assert_eq!(notes_badge.tone, SettingsTone::Warning);
-    assert_eq!(notes_badge.label, "⚠ 4chan");
+    assert_eq!(notes_badge.label, "4chan");
+    assert_eq!(notes_badge.icon, Some(scry_core::IconId::TriangleExclamation));
     assert!(
         notes_badge.tooltip.as_deref().is_some_and(|t| {
             t.contains("Chan")
@@ -618,11 +621,13 @@ fn test_cross_plugin_panel_keybind_overlap_badges_emitted_while_tab_only_pairs_s
 
     // Chan Panel("quick_reply") "Toggle Sage" receives "⚠ Notes" (from short_display_name(), not hardcoded!)
     let sage_badge = find_badge("Toggle Sage").expect("chan panel overlap badge");
-    assert_eq!(sage_badge.label, "⚠ Notes");
+    assert_eq!(sage_badge.label, "Notes");
+    assert_eq!(sage_badge.icon, Some(scry_core::IconId::TriangleExclamation));
 
-    // X Tab "Toggle Thread Mode" receives "⚠ Notes" because open Panel("quick_note") can coexist over X tabs!
+    // X Tab "Toggle Thread Mode" receives "Notes" because open Panel("quick_note") can coexist over X tabs!
     let x_tab_badge = find_badge("Toggle Thread Mode").expect("x tab vs notes panel overlap badge");
-    assert_eq!(x_tab_badge.label, "⚠ Notes");
+    assert_eq!(x_tab_badge.label, "Notes");
+    assert_eq!(x_tab_badge.icon, Some(scry_core::IconId::TriangleExclamation));
 }
 
 #[test]

@@ -180,9 +180,9 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 
 ---
 
-## 11. `IconId` Vector Iconography & Icon-Only Controls
+## 10. `IconId` Vector Iconography & Icon-Only Controls
 
-- **Single SVG Registry (`IconId`):** UI chrome, toolbar, sidebar, search bar, dockable panel, lightbox, and card action icons **MUST** resolve from the canonical `IconId` registry (Font Awesome Free 6 Classic Solid SVGs embedded at compile time with `fill="#ffffff"` for palette tinting) rather than raw Unicode emoji glyphs. All native frontends render from the same embedded SVG source assets.
+- **Single SVG Registry (`IconId`):** UI chrome, toolbar, settings, auth recovery, toast, sidebar, search bar, dockable panel, lightbox, and card action icons **MUST** resolve from the canonical `IconId` registry (Font Awesome Free 6 Classic Solid SVGs embedded at compile time with `fill="#ffffff"` for palette tinting) rather than raw Unicode emoji glyphs. All native frontends render from the same embedded SVG source assets.
 - **Two-Tier Icon-Only vs. Icon+Label Rule:**
   - Repeated / self-explanatory inline actions on cards, file-info rows, and `DockablePanel` headers (`Save Media`, `Soundpost`, `Play External`, `Archive/Pin`, `Open External`, `Delete`, `Pin`, `Collapse`, `Detach`, `Dock`, `Close`) **SHOULD** render as **frameless ghost icon-only buttons** (`text_muted` idle, `text_primary` or semantic accent on hover/active, `bg_card_hover` hover fill) with a concise hover tooltip (omitting keybind hints because keybindings are user-configurable).
   - Top toolbar and `MediaLightbox` controls **SHOULD** use **bordered button chrome** (`bg_input` / `bg_card` + `1px` border), keeping concise text alongside icons only where state, counts, or disambiguation matter (`Archive` / `Archived`, `Archive Full` / `Archiving…` / `Full Media`, engagement counts, compose triggers, view-mode switchers, and Settings section labels).
