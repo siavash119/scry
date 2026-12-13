@@ -704,6 +704,7 @@ fn wrap_panel_body_scroll<'a, M: 'a>(
     .boxed();
     let scroll_el = crate::scroll_ops::autoscroll_scrollable(
         scrollable(container(injected).width(Length::Fill).padding([8, 10]))
+            .direction(crate::scroll_ops::slim_vertical_scrollbar())
             .smooth_scroll(smooth_wheel_scrolling)
             .width(Length::Fill)
             .height(Length::Fill),

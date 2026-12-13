@@ -144,12 +144,65 @@ pub fn show_archive_explorer_with_stream(
                         let items_state_key = state.stream_geometry_key();
                         let width_bucket = (ui.available_width() / 16.0).round() as u64;
                         let est_config_key = (width_bucket << 1) | 1;
+                        crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
+                            stream.show_virtual_cards_estimated(
+                                ui,
+                                "scry_archive_explorer_body_hits_scroll",
+                                est_config_key,
+                                items_state_key,
+                                state.body_hits.len(),
+                                |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
+                                |idx, _| state.estimated_card_height(idx),
+                                0.0,
+                                4.0,
+                                8.0,
+                                &p,
+                                |ui, idx| {
+                                    let key = state.item_key_at(idx).unwrap_or(idx as u64 + 1);
+                                    let card_rect = ui
+                                        .push_id(("archive_body_hit", key), |ui| {
+                                            if let Some(hit) = state.body_hits.get(idx) {
+                                                ui_body_hit_card(
+                                                    ui,
+                                                    hit,
+                                                    idx == focused_idx,
+                                                    &p,
+                                                    &mut action,
+                                                );
+                                            }
+                                        })
+                                        .response
+                                        .rect;
+                                    (
+                                        key,
+                                        CardSlotRects {
+                                            card_rect,
+                                            body_rect: card_rect,
+                                            media_rect: None,
+                                        },
+                                    )
+                                },
+                            );
+                        });
+                    }
+                } else if state.entries.is_empty() {
+                    let message = if state.has_active_filters() {
+                        scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
+                    } else {
+                        scry_runtime::ARCHIVE_EXPLORER_EMPTY_ALL
+                    };
+                    ui_empty_scroll_box(ui, "scry_archive_explorer_scroll", message, &p);
+                } else {
+                    let items_state_key = state.stream_geometry_key();
+                    let width_bucket = (ui.available_width() / 16.0).round() as u64;
+                    let est_config_key = width_bucket << 1;
+                    crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
                         stream.show_virtual_cards_estimated(
                             ui,
-                            "scry_archive_explorer_body_hits_scroll",
+                            "scry_archive_explorer_scroll",
                             est_config_key,
                             items_state_key,
-                            state.body_hits.len(),
+                            state.entries.len(),
                             |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
                             |idx, _| state.estimated_card_height(idx),
                             0.0,
@@ -159,11 +212,11 @@ pub fn show_archive_explorer_with_stream(
                             |ui, idx| {
                                 let key = state.item_key_at(idx).unwrap_or(idx as u64 + 1);
                                 let card_rect = ui
-                                    .push_id(("archive_body_hit", key), |ui| {
-                                        if let Some(hit) = state.body_hits.get(idx) {
-                                            ui_body_hit_card(
+                                    .push_id(("archive_entry", key), |ui| {
+                                        if let Some(entry) = state.entries.get(idx) {
+                                            ui_archive_entry_card(
                                                 ui,
-                                                hit,
+                                                entry,
                                                 idx == focused_idx,
                                                 &p,
                                                 &mut action,
@@ -182,56 +235,7 @@ pub fn show_archive_explorer_with_stream(
                                 )
                             },
                         );
-                    }
-                } else if state.entries.is_empty() {
-                    let message = if state.has_active_filters() {
-                        scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
-                    } else {
-                        scry_runtime::ARCHIVE_EXPLORER_EMPTY_ALL
-                    };
-                    ui_empty_scroll_box(ui, "scry_archive_explorer_scroll", message, &p);
-                } else {
-                    let items_state_key = state.stream_geometry_key();
-                    let width_bucket = (ui.available_width() / 16.0).round() as u64;
-                    let est_config_key = width_bucket << 1;
-                    stream.show_virtual_cards_estimated(
-                        ui,
-                        "scry_archive_explorer_scroll",
-                        est_config_key,
-                        items_state_key,
-                        state.entries.len(),
-                        |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
-                        |idx, _| state.estimated_card_height(idx),
-                        0.0,
-                        4.0,
-                        8.0,
-                        &p,
-                        |ui, idx| {
-                            let key = state.item_key_at(idx).unwrap_or(idx as u64 + 1);
-                            let card_rect = ui
-                                .push_id(("archive_entry", key), |ui| {
-                                    if let Some(entry) = state.entries.get(idx) {
-                                        ui_archive_entry_card(
-                                            ui,
-                                            entry,
-                                            idx == focused_idx,
-                                            &p,
-                                            &mut action,
-                                        );
-                                    }
-                                })
-                                .response
-                                .rect;
-                            (
-                                key,
-                                CardSlotRects {
-                                    card_rect,
-                                    body_rect: card_rect,
-                                    media_rect: None,
-                                },
-                            )
-                        },
-                    );
+                    });
                 }
             });
     });

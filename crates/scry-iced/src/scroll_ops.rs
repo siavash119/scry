@@ -14,6 +14,18 @@ fn rect_to_span(r: Rectangle) -> VerticalSpan {
     VerticalSpan::from_top_height(r.y, r.height)
 }
 
+/// Returns a slim vertical `scrollable::Direction` (`width: 6, scroller_width: 6, spacing: 6`)
+/// that reserves dedicated layout gutter space when visible so the scrollbar never overlays
+/// right-aligned controls (close buttons, action pills, keycaps, or badges).
+pub fn slim_vertical_scrollbar() -> iced::widget::scrollable::Direction {
+    iced::widget::scrollable::Direction::Vertical(
+        iced::widget::scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(6)
+            .spacing(6),
+    )
+}
+
 /// Marker trait mirroring `iced`'s desktop `Send` requirement for task output types.
 pub trait MaybeSend: Send {}
 impl<T: Send> MaybeSend for T {}

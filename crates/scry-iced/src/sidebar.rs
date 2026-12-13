@@ -1487,6 +1487,7 @@ impl Sidebar {
 
             let hist_panel = container(crate::scroll_ops::autoscroll_scrollable(
                 scrollable(hist_col)
+                    .direction(crate::scroll_ops::slim_vertical_scrollbar())
                     .smooth_scroll(smooth_wheel_scrolling)
                     .height(Length::Shrink),
             ))
@@ -1550,6 +1551,7 @@ impl Sidebar {
             .push(crate::scroll_ops::autoscroll_scrollable(
                 scrollable(tab_list)
                     .id(sidebar_tabs_scrollable_id(window_id))
+                    .direction(crate::scroll_ops::slim_vertical_scrollbar())
                     .smooth_scroll(smooth_wheel_scrolling),
             ));
 

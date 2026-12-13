@@ -634,22 +634,24 @@ pub(crate) fn render_quick_reply_panel(
                     .show(ui, |ui| {
                         ui.set_min_width((ui.available_width() - 2.0).max(120.0));
                         ui.set_min_height((target_comment_h - 16.0).max(94.0));
-                        ScrollArea::vertical()
-                            .id_salt(("chan_egui_qr_preview_scroll", tid))
-                            .max_height((target_comment_h - 16.0).max(94.0))
-                            .show(ui, |ui| {
-                                render_formatted_preview(
-                                    ui,
-                                    tab_cache,
-                                    tid,
-                                    draft,
-                                    &spec.attachments,
-                                    is_new_thread,
-                                    is_sage,
-                                    session.you_posts(),
-                                    &p,
-                                );
-                            });
+                        scry_egui::with_solid_vertical_scrollbar(ui, |ui| {
+                            ScrollArea::vertical()
+                                .id_salt(("chan_egui_qr_preview_scroll", tid))
+                                .max_height((target_comment_h - 16.0).max(94.0))
+                                .show(ui, |ui| {
+                                    render_formatted_preview(
+                                        ui,
+                                        tab_cache,
+                                        tid,
+                                        draft,
+                                        &spec.attachments,
+                                        is_new_thread,
+                                        is_sage,
+                                        session.you_posts(),
+                                        &p,
+                                    );
+                                });
+                        });
                     });
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(
@@ -683,22 +685,24 @@ pub(crate) fn render_quick_reply_panel(
                         let inner_h =
                             (target_comment_h - 8.0).max(QUICK_REPLY_COMMENT_MIN_HEIGHT - 8.0);
                         ui.set_min_height(inner_h);
-                        ScrollArea::vertical()
-                            .id_salt(("chan_egui_qr_editor_scroll", tid))
-                            .max_height(inner_h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let r = ui.add_sized(
-                                    egui::vec2(ui.available_width().max(120.0), inner_h),
-                                    TextEdit::multiline(&mut comment_val)
-                                        .id(comment_id)
-                                        .hint_text("Write comment or >>quote...")
-                                        .frame(Frame::NONE)
-                                        .lock_focus(false)
-                                        .text_color(p.text_primary),
-                                );
-                                editor_resp = Some(r);
-                            });
+                        scry_egui::with_solid_vertical_scrollbar(ui, |ui| {
+                            ScrollArea::vertical()
+                                .id_salt(("chan_egui_qr_editor_scroll", tid))
+                                .max_height(inner_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let r = ui.add_sized(
+                                        egui::vec2(ui.available_width().max(120.0), inner_h),
+                                        TextEdit::multiline(&mut comment_val)
+                                            .id(comment_id)
+                                            .hint_text("Write comment or >>quote...")
+                                            .frame(Frame::NONE)
+                                            .lock_focus(false)
+                                            .text_color(p.text_primary),
+                                    );
+                                    editor_resp = Some(r);
+                                });
+                        });
                     });
 
                 let focus_slot_id = Id::unique((
@@ -1081,11 +1085,13 @@ pub(crate) fn render_quick_reply_panel(
     };
 
     if is_detached {
-        ScrollArea::vertical()
-            .id_salt(("chan_egui_qr_panel_scroll", tid))
-            .max_height(panel_avail_h)
-            .auto_shrink([false, false])
-            .show(ui, &mut render_form);
+        scry_egui::with_solid_vertical_scrollbar(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt(("chan_egui_qr_panel_scroll", tid))
+                .max_height(panel_avail_h)
+                .auto_shrink([false, false])
+                .show(ui, &mut render_form);
+        });
     } else {
         render_form(ui);
     }

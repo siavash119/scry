@@ -964,6 +964,7 @@ impl QuickReplyPanel {
 
             container(scry_iced::autoscroll_scrollable(
                 scrollable(card_col)
+                    .direction(scry_iced::slim_vertical_scrollbar())
                     .smooth_scroll(smooth_wheel_scrolling)
                     .height(Length::Fill)
                     .width(Length::Fill),

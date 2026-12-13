@@ -488,7 +488,8 @@ pub fn ui_sidebar_for_window(
         scroll_area = scroll_area.vertical_scroll_offset(target_y);
     }
 
-    let scroll_out = scroll_area.show_viewport(ui, |ui, rel_viewport| {
+    let scroll_out = crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
+        scroll_area.show_viewport(ui, |ui, rel_viewport| {
             ui.style_mut().interaction.selectable_labels = false;
             tabs_area_rect = ui.max_rect();
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -811,7 +812,8 @@ pub fn ui_sidebar_for_window(
                     egui::vec2(avail_w, total_list_h),
                 ));
             }
-        });
+        })
+    });
     shell
         .last_sidebar_scroll_y
         .insert(wid, scroll_out.state.clamped_offset().y);

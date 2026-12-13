@@ -97,11 +97,12 @@ pub fn show_quick_switcher(
                     return;
                 }
 
-                ScrollArea::vertical()
-                    .id_salt("scry_quick_switcher_results")
-                    .max_height(LIST_MAX_HEIGHT)
-                    .auto_shrink([false, true])
-                    .show_rows(ui, ROW_HEIGHT, state.items.len(), |ui, row_range| {
+                crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("scry_quick_switcher_results")
+                        .max_height(LIST_MAX_HEIGHT)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, ROW_HEIGHT, state.items.len(), |ui, row_range| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for idx in row_range {
                             let Some(item) = state.items.get(idx) else {
@@ -187,6 +188,7 @@ pub fn show_quick_switcher(
                             }
                         }
                     });
+                });
             });
         });
 
