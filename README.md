@@ -50,6 +50,24 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 # Native 4-pack `scry` releases (linux-x86_64, linux-aarch64, windows-x86_64, macos-aarch64) can also be triggered manually via `.github/workflows/release.yml` (`workflow_dispatch` on a `v*` tag).
 ```
 
+## Getting Started
+
+1. **Open a board, thread, or feed:** Press `Ctrl+l` to focus the address bar and paste any full URL or use a short protocol:
+   - Imageboards: `4:/g/catalog`, `4:/g/110561735`, `8:/v/`, or `g+sci` (merged multi-board)
+   - X: `x:home`, `x:explore`, `x:rustlang`, or any `https://x.com/.../status/...` URL
+   - Reddit: `r:/r/rust`, `r:/r/rust/top`, or any thread permalink
+   - RSS: `rss:https://blog.rust-lang.org/feed.xml` or `rss://subscriptions`
+   - Organize tabs into a hierarchical tree with `Alt+o` / middle-click (open in background child tab), `Alt+t` (create a `UnifiedFeed` / `PluginMerged` container folder), or click a parent tab's chevron arrow to collapse/expand its branch.
+2. **Sign in (optional):** Public browsing works out of the box. For logged-in X (`Home`, `Bookmarks`, posting), 4chan Pass, or Reddit session cookies, click **Import Cookies** in the auth banner or **Settings → *Plugin* → Session & Auth**, or run `scry <chan|x|reddit> import-cookies --from-browser`. Private tabs (`Ctrl+Alt+t`) never write to disk and keep account cookies isolated.
+3. **Browse & view media:**
+   - Navigate with `j` / `k` (next/prev), `g` / `G` (top/bottom), `c` / `J` / `K` (inline nested replies), `v` (switch `Flat` ↔ `Nested`/`Threaded`/`Gallery`), and `/` (regex search).
+   - Expand images and GIFs inline with `e` (or click), toggle `1:1` zoom with `z`, open the lightbox with `Z`, and press `F1` or `?` anytime for the live searchable keybind cheat sheet.
+   - *Optional external tools on `PATH`:* `mpv` (or any custom player in Settings) for video/audio playback, `yt-dlp` for HLS/authenticated video streams, and `ffmpeg` for inline X animated GIF playback.
+4. **Post & reply:**
+   - **Chan:** Press `q` (reply to focused post) or `a` (new reply/thread) to open Quick Reply with built-in CAPTCHA, `[spoiler]`/`[code]` tags, file/clipboard image upload, and `Ctrl+Enter` to submit.
+   - **X:** Press `a` (new post), `q` (reply), or `Q` (quote) to open the X composer with media upload and `Ctrl+Enter` to post.
+5. **Archive offline:** Press `A` to archive/unarchive the current thread or feed in local SQLite, `Alt+Shift+a` to download full original media, `S` to quick-save focused media, and `Ctrl+Shift+a` (`scry://archive`) to browse and search your offline archive.
+
 ## Running & CLI Usage
 
 ```bash
