@@ -393,15 +393,22 @@ impl PluginView<RssCore> for RssIcedView {
                 ));
                 if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
                     let sel_n = sess.stream.selected_count();
-                    tb = tb.push_left(toolbar_toggle_button(
-                        format!("☑ Selected ({sel_n})"),
-                        sess.stream.is_selected_only(),
+                    tb = tb.push_left(scry_iced::icons::toolbar_icon_label_button(
+                        scry_core::IconId::Check,
+                        11.0,
+                        format!("Selected ({sel_n})"),
+                        12.0,
                         &p,
+                        sess.stream.is_selected_only().then_some(p.accent),
                         ViewEvent::Core(RssMessage::ToggleSelectedOnly(tab_id)),
                     ));
-                    tb = tb.push_left(toolbar_button(
-                        "✕ Clear",
+                    tb = tb.push_left(scry_iced::icons::toolbar_icon_label_button(
+                        scry_core::IconId::Xmark,
+                        11.0,
+                        "Clear",
+                        12.0,
                         &p,
+                        None,
                         ViewEvent::Core(RssMessage::ClearEntrySelection(tab_id)),
                     ));
                 }
@@ -432,15 +439,22 @@ impl PluginView<RssCore> for RssIcedView {
                 ));
                 if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
                     let sel_n = sess.stream.selected_count();
-                    tb = tb.push_left(toolbar_toggle_button(
-                        format!("☑ Selected ({sel_n})"),
-                        sess.stream.is_selected_only(),
+                    tb = tb.push_left(scry_iced::icons::toolbar_icon_label_button(
+                        scry_core::IconId::Check,
+                        11.0,
+                        format!("Selected ({sel_n})"),
+                        12.0,
                         &p,
+                        sess.stream.is_selected_only().then_some(p.accent),
                         ViewEvent::Core(RssMessage::ToggleSelectedOnly(tab_id)),
                     ));
-                    tb = tb.push_left(toolbar_button(
-                        "✕ Clear",
+                    tb = tb.push_left(scry_iced::icons::toolbar_icon_label_button(
+                        scry_core::IconId::Xmark,
+                        11.0,
+                        "Clear",
+                        12.0,
                         &p,
+                        None,
                         ViewEvent::Core(RssMessage::ClearEntrySelection(tab_id)),
                     ));
                 }

@@ -437,10 +437,10 @@ impl XIcedView {
                     }
                     XStreamItem::ShowMoreReplies { cursor_item } => {
                         let is_expanding = tab.expanding_cursors.contains(&cursor_item.cursor);
-                        let lbl = if is_expanding {
-                            "⏳ Loading replies…".to_string()
+                        let (icon_id, lbl) = if is_expanding {
+                            (scry_core::IconId::Spinner, "Loading replies…".to_string())
                         } else {
-                            format!("💬 {}", cursor_item.label)
+                            (scry_core::IconId::Comment, cursor_item.label.clone())
                         };
                         let pad = card_padding_for_depth(cursor_item.depth);
                         UniversalCard::new(idx, &p)
@@ -456,9 +456,14 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .pointer_cursor(true)
-                            .push_header_item(
-                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
-                            )
+                            .push_header_item(scry_iced::icons::icon_label(
+                                icon_id,
+                                (12.0 * scale).round(),
+                                p.accent,
+                                lbl,
+                                (13.0 * scale).round(),
+                                p.accent,
+                            ))
                             .on_press(ViewEvent::Core(XMessage::ExpandReplyCursor {
                                 tab_id,
                                 cursor: cursor_item.cursor.clone(),
@@ -491,10 +496,10 @@ impl XIcedView {
                         )
                     }
                     XStreamItem::LoadMoreTimeline { .. } => {
-                        let lbl = if tab.loading_more {
-                            "⏳ Loading more posts…".to_string()
+                        let (icon_id, lbl) = if tab.loading_more {
+                            (scry_core::IconId::Spinner, "Loading more posts…")
                         } else {
-                            "⬇ Load more posts".to_string()
+                            (scry_core::IconId::Download, "Load more posts")
                         };
                         let pad = card_padding_for_depth(0);
                         UniversalCard::new(idx, &p)
@@ -510,9 +515,14 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .pointer_cursor(true)
-                            .push_header_item(
-                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
-                            )
+                            .push_header_item(scry_iced::icons::icon_label(
+                                icon_id,
+                                (12.0 * scale).round(),
+                                p.accent,
+                                lbl,
+                                (13.0 * scale).round(),
+                                p.accent,
+                            ))
                             .on_press(ViewEvent::Core(XMessage::LoadNextTimelinePage(tab_id)))
                             .into_element()
                     }

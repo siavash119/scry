@@ -551,10 +551,10 @@ impl XEguiView {
                     }
                     XStreamItem::ShowMoreReplies { cursor_item } => {
                         let is_expanding = tab.expanding_cursors.contains(&cursor_item.cursor);
-                        let lbl = if is_expanding {
-                            "⏳ Loading replies…".to_string()
+                        let (icon_id, lbl) = if is_expanding {
+                            (scry_core::IconId::Spinner, "Loading replies…".to_string())
                         } else {
-                            format!("💬 {}", cursor_item.label)
+                            (scry_core::IconId::Comment, cursor_item.label.clone())
                         };
                         let resp = UniversalCard::new(idx, &p)
                             .id(Id::unique(("x_egui_cursor_card", tab_id, item_key)))
@@ -565,11 +565,14 @@ impl XEguiView {
                             .pointer_cursor(true)
                             .sense_click(true)
                             .header_left(|ui| {
-                                ui.label(
-                                    RichText::new(&lbl)
-                                        .size((13.0 * scale).round())
-                                        .strong()
-                                        .color(p.accent),
+                                scry_egui::icons::egui_icon_label(
+                                    ui,
+                                    icon_id,
+                                    (12.0 * scale).round(),
+                                    p.accent,
+                                    &lbl,
+                                    (13.0 * scale).round(),
+                                    p.accent,
                                 );
                             })
                             .show(ui);
@@ -619,10 +622,10 @@ impl XEguiView {
                         (item_key, slots)
                     }
                     XStreamItem::LoadMoreTimeline { .. } => {
-                        let lbl = if tab.loading_more {
-                            "⏳ Loading more posts…".to_string()
+                        let (icon_id, lbl) = if tab.loading_more {
+                            (scry_core::IconId::Spinner, "Loading more posts…")
                         } else {
-                            "⬇ Load more posts".to_string()
+                            (scry_core::IconId::Download, "Load more posts")
                         };
                         let resp = UniversalCard::new(idx, &p)
                             .id(Id::unique(("x_egui_load_more", tab_id, item_key)))
@@ -633,11 +636,14 @@ impl XEguiView {
                             .pointer_cursor(true)
                             .sense_click(true)
                             .header_left(|ui| {
-                                ui.label(
-                                    RichText::new(&lbl)
-                                        .size((13.0 * scale).round())
-                                        .strong()
-                                        .color(p.accent),
+                                scry_egui::icons::egui_icon_label(
+                                    ui,
+                                    icon_id,
+                                    (12.0 * scale).round(),
+                                    p.accent,
+                                    lbl,
+                                    (13.0 * scale).round(),
+                                    p.accent,
                                 );
                             })
                             .show(ui);

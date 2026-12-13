@@ -413,41 +413,39 @@ pub fn ui_toolbar_refresh_button(
     palette: &AppPalette,
 ) -> egui::Response {
     let is_active = wave.is_active();
-    let label = wave.refresh_button_label();
+    let label = wave.refresh_button_text();
     let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let resp = if is_active {
         let fg = contrast_text_on_color(palette, palette.accent);
-        let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
-            .min_size(Vec2::new(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, 22.0))
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .fill(palette.accent)
-            .stroke(Stroke::new(1.0, palette.accent))
-            .corner_radius(CornerRadius::same(4));
-        ui.add_enabled(false, btn)
+        crate::icons::egui_toolbar_icon_label_button_sized(
+            ui,
+            wave.refresh_button_icon(),
+            &label,
+            scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
+            ctrl_pt,
+            false,
+            palette.accent,
+            palette.accent,
+            Stroke::new(1.0, palette.accent),
+            Stroke::new(1.0, palette.accent),
+            fg,
+            fg,
+        )
     } else {
-        let prev_widgets = ui.visuals().widgets.clone();
-        {
-            let w = &mut ui.visuals_mut().widgets;
-            w.inactive.weak_bg_fill = palette.bg_card;
-            w.inactive.bg_fill = palette.bg_card;
-            w.inactive.bg_stroke = Stroke::new(1.0, palette.border_color);
-            w.inactive.fg_stroke.color = palette.text_primary;
-            w.hovered.weak_bg_fill = palette.bg_card_hover;
-            w.hovered.bg_fill = palette.bg_card_hover;
-            w.hovered.bg_stroke = Stroke::new(1.0, palette.accent);
-            w.hovered.fg_stroke.color = palette.text_primary;
-            w.active.weak_bg_fill = palette.bg_card_hover;
-            w.active.bg_fill = palette.bg_card_hover;
-            w.active.bg_stroke = Stroke::new(1.0, palette.accent);
-            w.active.fg_stroke.color = palette.text_primary;
-        }
-        let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
-            .min_size(Vec2::new(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, 22.0))
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .corner_radius(CornerRadius::same(4));
-        let r = ui.add(btn);
-        ui.visuals_mut().widgets = prev_widgets;
-        r
+        crate::icons::egui_toolbar_icon_label_button_sized(
+            ui,
+            wave.refresh_button_icon(),
+            &label,
+            scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
+            ctrl_pt,
+            true,
+            palette.bg_card,
+            palette.bg_card_hover,
+            Stroke::new(1.0, palette.border_color),
+            Stroke::new(1.0, palette.accent),
+            palette.text_primary,
+            palette.text_primary,
+        )
     };
     record_toolbar_item_width(ui, resp.rect.width());
     resp

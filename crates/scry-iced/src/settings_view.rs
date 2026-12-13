@@ -199,9 +199,13 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         map_shell_msg(ShellSettingsMessage::RequestResetAllSettings),
     ));
     if ctx.is_standalone_window {
-        tb = tb.push_right(toolbar_button(
-            "✕ Close",
+        tb = tb.push_right(crate::icons::toolbar_icon_label_button(
+            scry_core::IconId::Xmark,
+            11.0,
+            "Close",
+            12.0,
             &p,
+            None,
             map_shell_msg(ShellSettingsMessage::CloseSettingsWindow),
         ));
     }
@@ -347,44 +351,29 @@ fn view_settings_status_footer<'a, M: Clone + 'static>(
     p: AppPalette,
 ) -> Element<'a, M> {
     let inner: Element<'a, M> = if let Some(st) = status {
-        let (dot, color) = match st {
-            SettingsStatus::Success(_) => ("✓", p.accent_green),
-            SettingsStatus::Error(_) => ("⚠", p.danger),
+        let (icon_id, color) = match st {
+            SettingsStatus::Success(_) => (scry_core::IconId::Check, p.accent_green),
+            SettingsStatus::Error(_) => (scry_core::IconId::TriangleExclamation, p.danger),
         };
-        let msg_box = container(
-            text(format!("{dot} {}", st.message()))
-                .size(12)
-                .color(color)
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
+        let msg_box = container(crate::icons::icon_label(
+            icon_id,
+            12.0,
+            color,
+            st.message(),
+            12.0,
+            color,
+        ))
         .width(Length::Fill)
         .clip(true);
 
-        let dismiss_btn = button(
-            text("✕")
-                .size(11)
-                .color(p.text_secondary)
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .padding([2, 6])
-        .style(move |_theme, btn_status| iced::widget::button::Style {
-            background: Some(
-                if matches!(btn_status, iced::widget::button::Status::Hovered) {
-                    p.bg_card_hover
-                } else {
-                    p.bg_surface
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: p.border_subtle,
-                width: 1.0,
-                radius: 3.0.into(),
-            },
-            text_color: p.text_secondary,
-            ..Default::default()
-        })
-        .on_press(map_shell_msg(ShellSettingsMessage::DismissSettingsStatus));
+        let dismiss_btn = crate::icons::ghost_icon_button(
+            scry_core::IconId::Xmark,
+            11.0,
+            &p,
+            None,
+            "Dismiss",
+            map_shell_msg(ShellSettingsMessage::DismissSettingsStatus),
+        );
 
         row![msg_box, dismiss_btn]
             .spacing(8)

@@ -966,23 +966,62 @@ fn render_unified_feed(
         refresh_wave,
         &p,
         |ui, _| {
-            if crate::toolbar::ui_toolbar_toggle_button(ui, "🖼 Media Only", media_only, &p)
-                .clicked()
-            {
+            let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+            let mo_fg = if media_only { p.accent } else { p.text_primary };
+            let mo_resp = crate::icons::egui_toolbar_icon_label_button_sized(
+                ui,
+                scry_core::IconId::Image,
+                "Media Only",
+                0.0,
+                ctrl_pt,
+                true,
+                p.bg_card,
+                p.bg_card_hover,
+                egui::Stroke::new(1.0, if media_only { p.accent } else { p.border_color }),
+                egui::Stroke::new(1.0, p.accent),
+                mo_fg,
+                mo_fg,
+            );
+            crate::toolbar::record_toolbar_item_width(ui, mo_resp.rect.width());
+            if mo_resp.clicked() {
                 toggle_media_only = true;
             }
             if selected_count > 0 || selected_only {
-                if crate::toolbar::ui_toolbar_toggle_button(
+                let sel_fg = if selected_only { p.accent } else { p.text_primary };
+                let sel_resp = crate::icons::egui_toolbar_icon_label_button_sized(
                     ui,
-                    &format!("☑ Selected ({selected_count})"),
-                    selected_only,
-                    &p,
-                )
-                .clicked()
-                {
+                    scry_core::IconId::Check,
+                    &format!("Selected ({selected_count})"),
+                    0.0,
+                    ctrl_pt,
+                    true,
+                    p.bg_card,
+                    p.bg_card_hover,
+                    egui::Stroke::new(1.0, if selected_only { p.accent } else { p.border_color }),
+                    egui::Stroke::new(1.0, p.accent),
+                    sel_fg,
+                    sel_fg,
+                );
+                crate::toolbar::record_toolbar_item_width(ui, sel_resp.rect.width());
+                if sel_resp.clicked() {
                     toggle_selected_only = true;
                 }
-                if crate::toolbar::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                let clr_resp = crate::icons::egui_toolbar_icon_label_button_sized(
+                    ui,
+                    scry_core::IconId::Xmark,
+                    "Clear",
+                    0.0,
+                    ctrl_pt,
+                    true,
+                    p.bg_card,
+                    p.bg_card_hover,
+                    egui::Stroke::new(1.0, p.border_color),
+                    egui::Stroke::new(1.0, p.accent),
+                    p.text_primary,
+                    p.text_primary,
+                );
+                crate::toolbar::record_toolbar_item_width(ui, clr_resp.rect.width());
+                if clr_resp.clicked() {
                     clear_selected = true;
                 }
             }

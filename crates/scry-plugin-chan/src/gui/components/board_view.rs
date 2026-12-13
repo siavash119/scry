@@ -14,7 +14,6 @@ use crate::gui::components::rich_comment::{
 };
 use scry_iced::{
     PageLayout, Toolbar, ViewEvent, toolbar_button, toolbar_disabled_button_style,
-    toolbar_toggle_button,
 };
 use crate::gui::components::ViewContext;
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, board_event};
@@ -63,16 +62,23 @@ impl BoardView {
             palette,
             board_event(BoardMessage::OpenCatalog(board_code.to_string())),
         );
-        let archive_btn = toolbar_button(
-            "💾 Archive",
+        let archive_btn = scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::BoxArchive,
+            11.5,
+            "Archive",
+            12.0,
             palette,
+            None,
             board_event(BoardMessage::OpenArchive(board_code.to_string())),
         );
 
-        let new_thread_btn = toolbar_toggle_button(
-            "✏ New Thread",
-            ctx.tab_state.draft().is_open,
+        let new_thread_btn = scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::Pen,
+            11.5,
+            "New Thread",
+            12.0,
             palette,
+            ctx.tab_state.draft().is_open.then_some(palette.accent),
             board_event(BoardMessage::ToggleQuickReply),
         );
 

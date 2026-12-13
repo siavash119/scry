@@ -1098,22 +1098,35 @@ pub fn view_container_unified_feed<'a>(
             ctx.refresh_wave,
             DefaultViewMessage::RefreshUnifiedFeed(container_id),
         )
-        .push_toggle_button(
-            "🖼 Media Only",
-            media_only,
+        .push_right(crate::icons::toolbar_icon_label_button(
+            scry_core::IconId::Image,
+            11.5,
+            "Media Only",
+            12.0,
+            &p,
+            media_only.then_some(p.accent),
             DefaultViewMessage::ToggleFeedMediaOnly,
-        );
+        ));
     if selected_count > 0 || selected_only {
         toolbar_builder = toolbar_builder
-            .push_toggle_button(
-                format!("☑ Selected ({selected_count})"),
-                selected_only,
+            .push_right(crate::icons::toolbar_icon_label_button(
+                scry_core::IconId::Check,
+                11.0,
+                format!("Selected ({selected_count})"),
+                12.0,
+                &p,
+                selected_only.then_some(p.accent),
                 DefaultViewMessage::ToggleFeedSelectedOnly(container_id),
-            )
-            .push_right_button(
-                "✕ Clear",
+            ))
+            .push_right(crate::icons::toolbar_icon_label_button(
+                scry_core::IconId::Xmark,
+                11.0,
+                "Clear",
+                12.0,
+                &p,
+                None,
                 DefaultViewMessage::ClearFeedSelection(container_id),
-            );
+            ));
     }
     let filter_query = ctx.filter_query;
     let collapsed_stub_reasons = ctx.collapsed_stub_reasons;

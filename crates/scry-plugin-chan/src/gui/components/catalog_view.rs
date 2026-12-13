@@ -224,7 +224,11 @@ impl CatalogView {
             } else {
                 64.0
             };
-            container(text("🖼").size(22).color(p.text_muted).wrapping(Wrapping::None))
+            container(scry_iced::icons::icon(
+                scry_core::IconId::Image,
+                22.0,
+                p.text_muted,
+            ))
                 .width(Length::Fixed(tw))
                 .height(Length::Fixed(ph_h))
                 .center_x(Length::Fixed(tw))
@@ -287,10 +291,18 @@ impl CatalogView {
         );
 
         if thread.is_sticky() {
-            stats_row = stats_row.push(text("📌").size(10).wrapping(Wrapping::None).boxed());
+            stats_row = stats_row.push(scry_iced::icons::icon(
+                scry_core::IconId::Thumbtack,
+                10.0,
+                p.accent,
+            ));
         }
         if thread.is_closed() {
-            stats_row = stats_row.push(text("🔒").size(10).wrapping(Wrapping::None).boxed());
+            stats_row = stats_row.push(scry_iced::icons::icon(
+                scry_core::IconId::Lock,
+                10.0,
+                p.text_muted,
+            ));
         }
         if is_matched {
             stats_row = stats_row.push(
@@ -488,10 +500,13 @@ impl CatalogView {
 
         let total_count = threads.len();
 
-        let new_thread_btn = toolbar_toggle_button(
-            "✏ New Thread",
-            ctx.tab_state.draft().is_open,
+        let new_thread_btn = scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::Pen,
+            11.5,
+            "New Thread",
+            12.0,
             palette,
+            ctx.tab_state.draft().is_open.then_some(palette.accent),
             CatalogMessage::ToggleQuickReply,
         );
 

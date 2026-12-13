@@ -237,10 +237,21 @@ pub fn toolbar_refresh_button_wave<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let p = *palette;
     let is_refreshing = wave.is_active();
-    let label = wave.refresh_button_label();
-    let content = container(text(label).size(12).wrapping(Wrapping::None))
-        .width(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center);
+    let fg = if is_refreshing {
+        p.accent
+    } else {
+        p.text_primary
+    };
+    let content = container(crate::icons::icon_label(
+        wave.refresh_button_icon(),
+        11.5,
+        fg,
+        wave.refresh_button_text(),
+        12.0,
+        fg,
+    ))
+    .width(Length::Fill)
+    .align_x(iced::alignment::Horizontal::Center);
     let btn = button(content)
         .width(Length::Fixed(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH))
         .padding([4, 8])
