@@ -875,12 +875,6 @@ pub(crate) fn render_quick_reply_panel(
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                scry_egui::icons::egui_icon(
-                                    ui,
-                                    scry_core::IconId::FileLines,
-                                    10.5,
-                                    p.text_muted,
-                                );
                                 ui.label(
                                     RichText::new(format!(
                                         "{}. {}",
@@ -1316,14 +1310,11 @@ fn render_formatted_preview(
 
     let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
     for att in attachments {
-        ui.horizontal_wrapped(|ui| {
-            scry_egui::icons::egui_icon(ui, scry_core::IconId::FileLines, 10.5, p.text_muted);
-            ui.label(
-                RichText::new(format!("{}{spoiler_tag}", att.display_name))
-                    .size(11.0)
-                    .color(p.text_muted),
-            );
-        });
+        ui.label(
+            RichText::new(format!("{}{spoiler_tag}", att.display_name))
+                .size(11.0)
+                .color(p.text_muted),
+        );
     }
 
     let first_clip = attachments
