@@ -1702,3 +1702,131 @@ async fn test_x_timeline_media_prioritizes_visible_posts_and_uses_high_cdn_concu
         elapsed.as_millis()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cached_for_you_hydration_downloads_missing_post_and_quoted_thumbnails_without_tab_switch() {
+    let sandbox = TestSandbox::new("x_for_you_cached_hydration_missing_thumbs");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+
+    let x_data_dir = profile.plugin_context(X_PLUGIN_ID).plugin_data_dir;
+    std::fs::create_dir_all(&x_data_dir).expect("mkdir");
+    let cstore = scry_plugin_x::XCookieStore::load_from_path(x_data_dir.join("cookies.json"));
+    cstore.import_from_raw_str("Cookie: auth_token=tok; ct0=csrf; twid=u%3D1", false);
+    cstore.save().expect("save cookies");
+
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let base = format!("http://{addr}");
+    let png_srv = tiny_png.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let png = png_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                if path.contains("/media/") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&png).await;
+                } else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    // Seed a fresh (non-stale) ForYou feed in SQLite where post 1's thumb is on disk
+    // and post 2's thumb (plus a quoted post's thumb) are missing from disk.
+    let rolling_dir = profile.plugin_rolling_cache_dir(&scry_core::ShellSettings::default(), X_PLUGIN_ID);
+    let store = scry_plugin_x::XStore::from_settings_with_rolling_dir(
+        &x_data_dir,
+        &rolling_dir,
+        &scry_plugin_x::XSettings::default(),
+    );
+    let now = chrono::Utc::now().timestamp();
+    let mk_img = |mid: &str| scry_plugin_x::XMediaAttachment {
+        media_id: mid.to_string(),
+        kind: scry_plugin_x::XMediaKind::Image,
+        thumb_url: format!("{base}/media/{mid}.png"),
+        full_urls: vec![format!("{base}/media/{mid}.png")],
+        video_mp4_url: None,
+        width: Some(100),
+        height: Some(100),
+        alt_text: None,
+        thumb_key: None,
+        full_key: None,
+    };
+    let mk_post = |sid: u64, text: &str| scry_plugin_x::XPost {
+        status_id: sid,
+        text: text.to_string(),
+        ..Default::default()
+    };
+    let mut quoted = mk_post(700_003, "Quoted with img");
+    quoted.media = vec![mk_img("m_quoted_missing")];
+    let mut p1 = mk_post(700_001, "Cached thumb");
+    p1.media = vec![mk_img("m_cached")];
+    let mut p2 = mk_post(700_002, "Missing thumb");
+    p2.media = vec![mk_img("m_missing")];
+    p2.quoted_post = Some(Box::new(quoted));
+
+    let page = scry_plugin_x::TimelinePage {
+        posts: vec![p1, p2],
+        trends: Vec::new(),
+        top_cursor: None,
+        bottom_cursor: None,
+        resolved_location_name: None,
+    };
+    let route = XRoute::HomeTimeline {
+        mode: HomeTimelineMode::ForYou,
+    };
+    let _ = store
+        .ingest_feed_view(
+            &route.canonical_url(),
+            None,
+            &page,
+            false,
+            scry_core::RetentionPolicy::RollingWithArchived,
+            now,
+        )
+        .expect("ingest feed");
+    // Only write m_cached to disk; m_missing & m_quoted_missing are missing!
+    let _ = store
+        .write_thumb_bytes(700_001, "m_cached", "png", &tiny_png, false, now)
+        .expect("write cached thumb");
+    drop(store);
+
+    let mut h = CoreHarness::new(&profile, &base);
+    let tid = h.open_tab(route.clone(), false).await;
+
+    let tab = h.tabs.get(tid).expect("tab");
+    assert!(
+        tab.media_thumbs.contains_key("m_cached"),
+        "m_cached should be hydrated from disk"
+    );
+    assert!(
+        tab.media_thumbs.contains_key("m_missing"),
+        "m_missing MUST download on initial For You tab activation without switching tabs!"
+    );
+    assert!(
+        tab.media_thumbs.contains_key("m_quoted_missing"),
+        "m_quoted_missing MUST download on initial For You tab activation without switching tabs!"
+    );
+}
