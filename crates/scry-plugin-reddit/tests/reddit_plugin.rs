@@ -5231,3 +5231,55 @@ fn test_reddit_tab_activated_rehydrates_evicted_media_and_prunes_stale_keys() {
         );
     });
 }
+
+#[test]
+fn test_reddit_collapsing_comment_hides_children_not_itself() {
+    use scry_plugin_reddit::{RedditComment, RedditSettings, project_comment_card};
+
+    let comment = RedditComment {
+        id: "c1".to_string(),
+        fullname: "t1_c1".to_string(),
+        parent_id: "t3_post1".to_string(),
+        author: "alice".to_string(),
+        body: "Parent comment body stays visible when children are collapsed.".to_string(),
+        score: 42,
+        created_utc: 1_700_000_000,
+        depth: 0,
+        is_submitter: false,
+        distinguished: None,
+        author_flair: None,
+        stickied: false,
+        permalink: String::new(),
+        inline_media: Vec::new(),
+    };
+    let settings = RedditSettings::default();
+    let spec = project_comment_card(
+        &comment,
+        true,
+        3,
+        &settings,
+        scry_core::TimestampDisplayMode::SystemTime,
+        true,
+        false,
+    );
+
+    assert!(
+        !spec.is_stub,
+        "Collapsing a comment must collapse its children, NOT turn the comment itself into a stub"
+    );
+    let body_text: String = spec
+        .body_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        body_text.contains("Parent comment body stays visible"),
+        "Collapsed comment must retain its own body text, got: {body_text:?}"
+    );
+    assert!(
+        spec.footer_pills.iter().any(|p| p.label.contains("3")),
+        "Collapsed comment must show a footer pill indicating 3 hidden replies, got: {:?}",
+        spec.footer_pills
+    );
+}
