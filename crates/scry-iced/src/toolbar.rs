@@ -667,3 +667,235 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         toolbar_container(row.boxed(), &self.palette)
     }
 }
+
+/// Renders a toolkit-free [`scry_core::ToolbarSpec<M>`] through the canonical Iced responsive
+/// toolbar adapter (`Toolbar` + `ResponsiveToolbarRow` + `scry_iced::icons`).
+pub fn view_toolbar_spec<'a, M: Clone + 'static>(
+    spec: scry_core::ToolbarSpec<M>,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    let p = *palette;
+    let mut tb = Toolbar::new(palette);
+
+    if let Some((icon_opt, title)) = spec.title {
+        if let Some(icon_id) = icon_opt {
+            tb = tb.push_left(crate::icons::icon_label(
+                icon_id,
+                14.0,
+                p.text_primary,
+                title,
+                14.0,
+                p.text_primary,
+            ));
+        } else {
+            tb = tb.title(title);
+        }
+    }
+
+    let render_item = |item: scry_core::ToolbarItem<M>| -> Option<Element<'a, M>> {
+        match item {
+            scry_core::ToolbarItem::Pill { icon, label } => {
+                if let Some(icon_id) = icon {
+                    Some(
+                        container(crate::icons::icon_label(
+                            icon_id,
+                            10.5,
+                            p.text_muted,
+                            label,
+                            11.0,
+                            p.text_muted,
+                        ))
+                        .padding([3, 7])
+                        .style(move |_theme| container::Style {
+                            background: Some(p.bg_card.into()),
+                            border: iced::Border {
+                                color: p.border_color,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                    )
+                } else {
+                    Some(toolbar_pill(label, &p))
+                }
+            }
+            scry_core::ToolbarItem::Badge {
+                icon,
+                label,
+                tone,
+                on_press,
+            } => {
+                let bg = match tone {
+                    scry_core::ToolbarBadgeTone::Neutral => p.bg_input,
+                    scry_core::ToolbarBadgeTone::Accent => p.accent,
+                    scry_core::ToolbarBadgeTone::Success => p.accent_green,
+                    scry_core::ToolbarBadgeTone::Warning => p.accent_orange,
+                    scry_core::ToolbarBadgeTone::Danger => p.danger,
+                };
+                let fg = if tone == scry_core::ToolbarBadgeTone::Neutral {
+                    p.text_secondary
+                } else {
+                    crate::theme::contrast_text_on_color(&p, bg)
+                };
+                let content: Element<'a, M> = if let Some(icon_id) = icon {
+                    crate::icons::icon_label(icon_id, 11.0, fg, label, 12.0, fg)
+                } else {
+                    text(label)
+                        .size(12)
+                        .wrapping(Wrapping::None)
+                        .color(fg)
+                        .boxed()
+                };
+                if let Some(msg) = on_press {
+                    Some(
+                        button(content)
+                            .padding([4, 8])
+                            .style(move |_theme, _status| button::Style {
+                                background: Some(bg.into()),
+                                border: iced::Border {
+                                    radius: 4.0.into(),
+                                    ..Default::default()
+                                },
+                                text_color: fg,
+                                ..Default::default()
+                            })
+                            .on_press(msg)
+                            .boxed(),
+                    )
+                } else {
+                    Some(
+                        container(content)
+                            .padding([3, 7])
+                            .style(move |_theme| container::Style {
+                                background: Some(bg.into()),
+                                border: iced::Border {
+                                    radius: 4.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            })
+                            .boxed(),
+                    )
+                }
+            }
+            scry_core::ToolbarItem::Button {
+                icon,
+                label,
+                active,
+                min_width,
+                enabled,
+                tooltip,
+                on_press,
+            } => {
+                let mut el: Element<'a, M> = if !enabled || on_press.is_none() {
+                    let content: Element<'a, M> = if let Some(icon_id) = icon {
+                        crate::icons::icon_label(
+                            icon_id,
+                            11.5,
+                            p.text_muted,
+                            label,
+                            12.0,
+                            p.text_muted,
+                        )
+                    } else {
+                        text(label).size(12).wrapping(Wrapping::None).boxed()
+                    };
+                    let mut b = button(content)
+                        .padding([4, 8])
+                        .style(move |_theme, _status| toolbar_disabled_button_style(&p));
+                    if let Some(w) = min_width {
+                        b = b.width(Length::Fixed(w));
+                    }
+                    b.boxed()
+                } else {
+                    let msg = on_press?;
+                    if let Some(icon_id) = icon {
+                        if let Some(w) = min_width {
+                            let fg = if active {
+                                crate::theme::contrast_text_on_color(&p, p.accent)
+                            } else {
+                                p.text_primary
+                            };
+                            button(
+                                container(crate::icons::icon_label(
+                                    icon_id, 11.5, fg, label, 12.0, fg,
+                                ))
+                                .center_x(Length::Fill),
+                            )
+                            .width(Length::Fixed(w))
+                            .padding([4, 8])
+                            .style(move |_theme, status| {
+                                toolbar_toggle_button_style(&p, active, status)
+                            })
+                            .on_press(msg)
+                            .boxed()
+                        } else if active {
+                            crate::icons::toolbar_icon_toggle_button(
+                                icon_id, 11.5, label, 12.0, true, &p, msg,
+                            )
+                        } else {
+                            crate::icons::toolbar_icon_label_button(
+                                icon_id, 11.5, label, 12.0, &p, None, msg,
+                            )
+                        }
+                    } else if let Some(w) = min_width {
+                        toolbar_toggle_button_fixed(label, active, w, &p, msg)
+                    } else if active {
+                        toolbar_toggle_button(label, true, &p, msg)
+                    } else {
+                        toolbar_button(label, &p, msg)
+                    }
+                };
+                if let Some(tip) = tooltip {
+                    el = crate::icons::with_tooltip(el, tip, &p);
+                }
+                Some(el)
+            }
+            scry_core::ToolbarItem::Refresh { wave, on_press } => {
+                Some(toolbar_refresh_button_wave(wave, &p, on_press))
+            }
+            scry_core::ToolbarItem::ArchiveControls {
+                state,
+                is_private,
+                has_missing_media,
+                on_toggle_archive,
+                on_archive_full,
+            } => crate::archive_toolbar::view_archive_toolbar_controls(
+                state,
+                is_private,
+                has_missing_media,
+                p,
+                on_toggle_archive,
+                on_archive_full,
+            ),
+            scry_core::ToolbarItem::FilterInput(f) => {
+                let id = filter_posts_input_id(f.tab_id);
+                let cb = f.on_change;
+                Some(
+                    text_input(f.placeholder, f.value)
+                        .id(id)
+                        .on_input(move |s| cb(s))
+                        .padding(6)
+                        .width(Length::Fixed(180.0))
+                        .style(move |_theme, status| text_input_style(&p, status))
+                        .boxed(),
+                )
+            }
+        }
+    };
+
+    for item in spec.left {
+        if let Some(el) = render_item(item) {
+            tb = tb.push_left(el);
+        }
+    }
+    for item in spec.right {
+        if let Some(el) = render_item(item) {
+            tb = tb.push_right(el);
+        }
+    }
+
+    tb.view()
+}

@@ -476,6 +476,244 @@ pub fn ui_toolbar_filter_input(
     (val != current_filter).then_some(val)
 }
 
+/// Renders a toolkit-free [`scry_core::ToolbarSpec<M>`] through the canonical egui responsive
+/// toolbar adapter (`ui_responsive_toolbar`), automatically recording every item's width for
+/// single-row slack calculation.
+pub fn ui_toolbar_spec<M: Clone>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    spec: &scry_core::ToolbarSpec<M>,
+    palette: &AppPalette,
+) -> Vec<M> {
+    let mut out = Vec::new();
+    let p = *palette;
+
+    let render_item = |ui: &mut Ui, item: &scry_core::ToolbarItem<M>, out: &mut Vec<M>| {
+        let (_, ctrl_pt, small_pt, _) = ui_chrome_font_sizes(ui);
+        match item {
+            scry_core::ToolbarItem::Pill { icon, label } => {
+                if let Some(icon_id) = icon {
+                    let resp = Frame::NONE
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0, p.border_color))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(7, 3))
+                        .show(ui, |pill_ui| {
+                            pill_ui.horizontal(|row_ui| {
+                                row_ui.spacing_mut().item_spacing.x = 5.0;
+                                crate::icons::egui_icon(row_ui, *icon_id, 10.5, p.text_muted);
+                                row_ui.label(
+                                    RichText::new(label).size(small_pt).color(p.text_muted),
+                                );
+                            });
+                        })
+                        .response;
+                    record_toolbar_item_width(ui, resp.rect.width());
+                } else {
+                    let _ = ui_toolbar_pill(ui, label, &p);
+                }
+            }
+            scry_core::ToolbarItem::Badge {
+                icon,
+                label,
+                tone,
+                on_press,
+            } => {
+                let bg = match tone {
+                    scry_core::ToolbarBadgeTone::Neutral => p.bg_input,
+                    scry_core::ToolbarBadgeTone::Accent => p.accent,
+                    scry_core::ToolbarBadgeTone::Success => p.accent_green,
+                    scry_core::ToolbarBadgeTone::Warning => p.accent_orange,
+                    scry_core::ToolbarBadgeTone::Danger => p.danger,
+                };
+                let fg = if *tone == scry_core::ToolbarBadgeTone::Neutral {
+                    p.text_secondary
+                } else {
+                    contrast_text_on_color(&p, bg)
+                };
+                if let Some(msg) = on_press {
+                    let resp = if let Some(icon_id) = icon {
+                        let style = crate::icons::IconButtonStyle {
+                            fill: bg,
+                            hover_fill: bg,
+                            stroke: Stroke::NONE,
+                            hover_stroke: Stroke::NONE,
+                            fg,
+                            hover_fg: fg,
+                            pad: egui::vec2(8.0, 4.0),
+                            corner_radius: 4,
+                        };
+                        crate::icons::egui_toolbar_icon_label_button_sized(
+                            ui, *icon_id, label, 0.0, ctrl_pt, true, &style,
+                        )
+                    } else {
+                        ui.add(
+                            egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
+                                .fill(bg)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(4)),
+                        )
+                    };
+                    record_toolbar_item_width(ui, resp.rect.width());
+                    if resp.clicked() {
+                        out.push(msg.clone());
+                    }
+                } else {
+                    let resp = Frame::NONE
+                        .fill(bg)
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(7, 3))
+                        .show(ui, |b_ui| {
+                            b_ui.horizontal(|row_ui| {
+                                row_ui.spacing_mut().item_spacing.x = 4.0;
+                                if let Some(icon_id) = icon {
+                                    crate::icons::egui_icon(row_ui, *icon_id, 10.5, fg);
+                                }
+                                row_ui.label(RichText::new(label).size(small_pt).color(fg));
+                            });
+                        })
+                        .response;
+                    record_toolbar_item_width(ui, resp.rect.width());
+                }
+            }
+            scry_core::ToolbarItem::Button {
+                icon,
+                label,
+                active,
+                min_width,
+                enabled,
+                tooltip,
+                on_press,
+            } => {
+                let mut resp = if !*enabled || on_press.is_none() {
+                    if let Some(icon_id) = icon {
+                        let r = crate::icons::egui_toolbar_icon_label_button_sized(
+                            ui,
+                            *icon_id,
+                            label,
+                            min_width.unwrap_or(0.0),
+                            ctrl_pt,
+                            false,
+                            &crate::icons::IconButtonStyle::toolbar_disabled(&p),
+                        );
+                        record_toolbar_item_width(ui, r.rect.width());
+                        r
+                    } else {
+                        ui_toolbar_disabled_button(ui, label, &p)
+                    }
+                } else if let Some(icon_id) = icon {
+                    if let Some(w) = min_width {
+                        let r = crate::icons::egui_toolbar_icon_label_button_sized(
+                            ui,
+                            *icon_id,
+                            label,
+                            *w,
+                            ctrl_pt,
+                            true,
+                            &crate::icons::IconButtonStyle::toolbar(&p, *active),
+                        );
+                        record_toolbar_item_width(ui, r.rect.width());
+                        r
+                    } else {
+                        crate::icons::egui_toolbar_icon_toggle_button(
+                            ui, *icon_id, label, *active, &p,
+                        )
+                    }
+                } else if let Some(w) = min_width {
+                    ui_toolbar_toggle_button_sized(ui, label, *active, *w, &p)
+                } else if *active {
+                    ui_toolbar_toggle_button(ui, label, true, &p)
+                } else {
+                    ui_toolbar_button(ui, label, &p)
+                };
+                if let Some(tip) = tooltip {
+                    resp = resp.on_hover_text(tip);
+                }
+                if *enabled
+                    && resp.clicked()
+                    && let Some(msg) = on_press
+                {
+                    out.push(msg.clone());
+                }
+            }
+            scry_core::ToolbarItem::Refresh { wave, on_press } => {
+                if ui_toolbar_refresh_button(ui, *wave, &p).clicked() {
+                    out.push(on_press.clone());
+                }
+            }
+            scry_core::ToolbarItem::ArchiveControls {
+                state,
+                is_private,
+                has_missing_media,
+                on_toggle_archive,
+                on_archive_full,
+            } => {
+                if let Some(act) = crate::archive_toolbar::ui_archive_toolbar_controls(
+                    ui,
+                    *state,
+                    *is_private,
+                    *has_missing_media,
+                    &p,
+                ) {
+                    match act {
+                        crate::archive_toolbar::ArchiveToolbarAction::ToggleArchive => {
+                            out.push(on_toggle_archive.clone());
+                        }
+                        crate::archive_toolbar::ArchiveToolbarAction::ArchiveFullMedia => {
+                            out.push(on_archive_full.clone());
+                        }
+                    }
+                }
+            }
+            scry_core::ToolbarItem::FilterInput(f) => {
+                let tid = f.tab_id.unwrap_or(0);
+                let input_id = Id::unique(("scry_toolbar_filter", tid));
+                if f.focus_requested {
+                    ui.memory_mut(|m| m.request_focus(input_id));
+                }
+                if let Some(next) =
+                    ui_toolbar_filter_input(ui, input_id, &f.value, &f.placeholder, &p)
+                {
+                    out.push((f.on_change)(next));
+                }
+            }
+        }
+    };
+
+    ui_responsive_toolbar(
+        ui,
+        id_salt,
+        &p,
+        &mut out,
+        |left_ui, out| {
+            if let Some((icon_opt, ref title)) = spec.title {
+                let (title_pt, _, _, _) = ui_chrome_font_sizes(left_ui);
+                if let Some(icon_id) = icon_opt {
+                    let ir = crate::icons::egui_icon(left_ui, icon_id, title_pt, p.text_primary);
+                    record_toolbar_item_width(left_ui, ir.rect.width());
+                }
+                let tr = left_ui.label(
+                    RichText::new(title)
+                        .size(title_pt)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                record_toolbar_item_width(left_ui, tr.rect.width());
+            }
+            for item in &spec.left {
+                render_item(left_ui, item, out);
+            }
+        },
+        |right_ui, out| {
+            for item in &spec.right {
+                render_item(right_ui, item, out);
+            }
+        },
+    );
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,6 +755,66 @@ mod tests {
                         },
                     );
                     assert!(rect.width() >= 200.0 && rect.height() >= 26.0);
+                },
+            );
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn ui_toolbar_spec_renders_all_control_variants_at_wide_and_narrow_widths() {
+        #[derive(Debug, Clone)]
+        #[allow(dead_code)]
+        enum TestMsg {
+            Badge,
+            Toggle,
+            Refresh,
+            Archive,
+            ArchiveFull,
+            Filter(String),
+        }
+
+        let spec = scry_core::ToolbarSpec::new()
+            .title_with_icon(scry_core::IconId::Folder, "Unified Feed")
+            .push_pill("42 items")
+            .push_icon_pill(scry_core::IconId::Clock, "just now")
+            .push_left(scry_core::ToolbarItem::Badge {
+                icon: Some(scry_core::IconId::TriangleExclamation),
+                label: "404".to_string(),
+                tone: scry_core::ToolbarBadgeTone::Danger,
+                on_press: Some(TestMsg::Badge),
+            })
+            .push_refresh(scry_core::RefreshWave::default(), TestMsg::Refresh)
+            .push_right_toggle(
+                Some(scry_core::IconId::Image),
+                "Media Only",
+                true,
+                Some(92.0),
+                TestMsg::Toggle,
+            )
+            .push_right(scry_core::ToolbarItem::ArchiveControls {
+                state: scry_core::ThreadArchiveState {
+                    is_archived: true,
+                    ..Default::default()
+                },
+                is_private: false,
+                has_missing_media: true,
+                on_toggle_archive: TestMsg::Archive,
+                on_archive_full: TestMsg::ArchiveFull,
+            })
+            .push_right_filter(None, "Filter…", "rust", TestMsg::Filter);
+
+        let ctx = egui::Context::default();
+        for width in [1100.0_f32, 340.0_f32] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 200.0));
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let msgs = ui_toolbar_spec(ui, ("spec_tb", width as u32), &spec, &DARK_PALETTE);
+                    assert!(msgs.is_empty());
                 },
             );
             out.textures_delta.clear();
