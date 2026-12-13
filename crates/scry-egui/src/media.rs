@@ -111,22 +111,21 @@ impl egui::load::BytesLoader for PrivateMediaBytesLoader {
                 .or_default()
                 .insert(MediaKey::ephemeral(ephem_key));
         }
-        let mime = std::path::Path::new(ephem_key)
-            .extension()
-            .and_then(|e| e.to_str())
-            .and_then(|ext| match ext.to_ascii_lowercase().as_str() {
-                "gif" => Some("image/gif".to_string()),
-                "webp" => Some("image/webp".to_string()),
-                "png" => Some("image/png".to_string()),
-                "jpg" | "jpeg" => Some("image/jpeg".to_string()),
-                _ => None,
-            });
         let raw_arc = self
             .private_bytes
             .read()
             .ok()
             .and_then(|g| g.get(ephem_key).cloned())
             .ok_or_else(|| egui::load::LoadError::Loading("private media missing".to_string()))?;
+        let mime = scry_runtime::sniff_media_format(&raw_arc).and_then(|fmt| match fmt {
+            scry_runtime::SniffedMediaFormat::Gif => Some("image/gif".to_string()),
+            scry_runtime::SniffedMediaFormat::Webp => Some("image/webp".to_string()),
+            scry_runtime::SniffedMediaFormat::Png => Some("image/png".to_string()),
+            scry_runtime::SniffedMediaFormat::Jpeg => Some("image/jpeg".to_string()),
+            scry_runtime::SniffedMediaFormat::Bmp => Some("image/bmp".to_string()),
+            scry_runtime::SniffedMediaFormat::Svg => Some("image/svg+xml".to_string()),
+            _ => None,
+        });
         Ok(egui::load::BytesPoll::Ready {
             size: None,
             bytes: egui::load::Bytes::Shared(raw_arc),
