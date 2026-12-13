@@ -486,13 +486,15 @@ pub(crate) fn render_quick_reply_panel(
                 let btn_pad_x = ui.spacing().button_padding.x * 2.0;
                 let edit_w = ui.fonts_mut(|f| {
                     f.layout_no_wrap(
-                        "✏ Edit".to_string(),
+                        "Edit".to_string(),
                         egui::FontId::proportional(ctrl_pt),
                         p.text_primary,
                     )
                     .size()
                     .x
-                }) + btn_pad_x;
+                }) + ctrl_pt
+                    + 4.0
+                    + btn_pad_x;
                 let prev_w = ui.fonts_mut(|f| {
                     f.layout_no_wrap(
                         "Preview".to_string(),
@@ -557,8 +559,14 @@ pub(crate) fn render_quick_reply_panel(
                                         QuickReplyMessage::SetPreviewMode(true),
                                     );
                                 }
-                                if ui_toolbar_toggle_button(ui, "✏ Edit", !draft.preview_mode, &p)
-                                    .clicked()
+                                if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                                    ui,
+                                    scry_core::IconId::Pen,
+                                    "Edit",
+                                    !draft.preview_mode,
+                                    &p,
+                                )
+                                .clicked()
                                 {
                                     emit_qr(
                                         out_messages,
@@ -599,8 +607,14 @@ pub(crate) fn render_quick_reply_panel(
                             {
                                 emit_qr(out_messages, tid, QuickReplyMessage::SetPreviewMode(true));
                             }
-                            if ui_toolbar_toggle_button(ui, "✏ Edit", !draft.preview_mode, &p)
-                                .clicked()
+                            if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                                ui,
+                                scry_core::IconId::Pen,
+                                "Edit",
+                                !draft.preview_mode,
+                                &p,
+                            )
+                            .clicked()
                             {
                                 emit_qr(
                                     out_messages,
@@ -861,9 +875,15 @@ pub(crate) fn render_quick_reply_panel(
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
+                                scry_egui::icons::egui_icon(
+                                    ui,
+                                    scry_core::IconId::FileLines,
+                                    10.5,
+                                    p.text_muted,
+                                );
                                 ui.label(
                                     RichText::new(format!(
-                                        "{}. 📁 {}",
+                                        "{}. {}",
                                         att.index + 1,
                                         att.display_name
                                     ))
@@ -919,17 +939,56 @@ pub(crate) fn render_quick_reply_panel(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 if multi_files && !spec.can_add_more_attachments {
-                    ui_toolbar_disabled_button(ui, "Browse", &p);
-                    ui_toolbar_disabled_button(ui, "Paste Img", &p);
+                    let dis = scry_egui::icons::IconButtonStyle::toolbar_disabled(&p);
+                    scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                        ui,
+                        scry_core::IconId::FolderOpen,
+                        "Browse",
+                        0.0,
+                        12.0,
+                        false,
+                        &dis,
+                    );
+                    scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                        ui,
+                        scry_core::IconId::Image,
+                        "Paste Img",
+                        0.0,
+                        12.0,
+                        false,
+                        &dis,
+                    );
                 } else {
-                    if ui_toolbar_button(ui, "Browse", &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_label_button(
+                        ui,
+                        scry_core::IconId::FolderOpen,
+                        "Browse",
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit_qr(out_messages, tid, QuickReplyMessage::BrowseFile);
                     }
-                    if ui_toolbar_button(ui, "Paste Img", &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_label_button(
+                        ui,
+                        scry_core::IconId::Image,
+                        "Paste Img",
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit_qr(out_messages, tid, QuickReplyMessage::PasteClipboardImage);
                     }
                 }
-                if has_attachment && ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                if has_attachment
+                    && scry_egui::icons::egui_toolbar_icon_label_button(
+                        ui,
+                        scry_core::IconId::Xmark,
+                        "Clear",
+                        &p,
+                    )
+                    .clicked()
+                {
                     emit_qr(out_messages, tid, QuickReplyMessage::ClearAttachment);
                 }
                 let mut spoiler = draft.spoiler;
@@ -1257,11 +1316,14 @@ fn render_formatted_preview(
 
     let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
     for att in attachments {
-        ui.label(
-            RichText::new(format!("📁 {}{spoiler_tag}", att.display_name))
-                .size(11.0)
-                .color(p.text_muted),
-        );
+        ui.horizontal_wrapped(|ui| {
+            scry_egui::icons::egui_icon(ui, scry_core::IconId::FileLines, 10.5, p.text_muted);
+            ui.label(
+                RichText::new(format!("{}{spoiler_tag}", att.display_name))
+                    .size(11.0)
+                    .color(p.text_muted),
+            );
+        });
     }
 
     let first_clip = attachments

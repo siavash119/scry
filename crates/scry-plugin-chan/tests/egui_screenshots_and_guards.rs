@@ -1848,11 +1848,11 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
 
     let all_texts = inspect_screenshot_rendered_texts(&job_all);
     assert!(
-        all_texts.iter().any(|t| t.contains("📁 [1/2] alpha_plot.png")),
+        all_texts.iter().any(|t| t.contains("[1/2] alpha_plot.png")),
         "egui screenshot All mode must render attachment 1 sub-header: {all_texts:?}"
     );
     assert!(
-        all_texts.iter().any(|t| t.contains("📁 [2/2] beta_plot.png")),
+        all_texts.iter().any(|t| t.contains("[2/2] beta_plot.png")),
         "egui screenshot All mode must render attachment 2 sub-header: {all_texts:?}"
     );
     assert!(

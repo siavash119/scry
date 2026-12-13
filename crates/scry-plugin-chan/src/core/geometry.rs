@@ -211,7 +211,7 @@ pub fn format_filesize(bytes: u64) -> String {
     }
 }
 
-/// Formats a single [`PostAttachment`] as `📁 filename.ext (WxH, size, Spoiler)`.
+/// Formats a single [`PostAttachment`] as `filename.ext (WxH, size, Spoiler)`.
 pub fn format_attachment_file_info(
     att: &PostAttachment,
     archive_media_unavailable: bool,
@@ -243,7 +243,7 @@ pub fn format_attachment_file_info(
     } else {
         ""
     };
-    format!("📁 {clean_fname}{ext} ({meta}){unavail}")
+    format!("{clean_fname}{ext} ({meta}){unavail}")
 }
 
 /// Formats all `0..N` sub-header file-info lines for `post`.
@@ -264,16 +264,12 @@ pub fn format_post_file_infos(post: &Post) -> Vec<String> {
         .enumerate()
         .map(|(i, att)| {
             let base = format_attachment_file_info(att, post.archive_media_unavailable && i == 0);
-            if let Some(rest) = base.strip_prefix("📁 ") {
-                format!("📁 [{}/{}] {rest}", i + 1, total)
-            } else {
-                base
-            }
+            format!("[{}/{}] {base}", i + 1, total)
         })
         .collect()
 }
 
-/// Formats the canonical `📁 filename.ext (WxH, size, Spoiler) [File unavailable on archive]`
+/// Formats the canonical `filename.ext (WxH, size, Spoiler) [File unavailable on archive]`
 /// sub-header metadata line for `post`.
 pub fn format_post_file_info(post: &Post) -> Option<String> {
     if !post.has_file() {
@@ -296,11 +292,11 @@ pub fn format_post_file_info(post: &Post) -> Option<String> {
     } else {
         ""
     };
-    Some(format!("📁 {fname}{ext} ({meta}){unavail}"))
+    Some(format!("{fname}{ext} ({meta}){unavail}"))
 }
 
-/// Formats `0..N` `📁 filename.ext (...)` sub-header metadata lines across all attachments on `post`
-/// (preserving bit-identical output for `0` and `1` attachments, and numbering `📁 [i/N]` when `N >= 2`).
+/// Formats `0..N` `filename.ext (...)` sub-header metadata lines across all attachments on `post`
+/// (preserving bit-identical output for `0` and `1` attachments, and numbering `[i/N]` when `N >= 2`).
 pub fn format_post_all_file_infos(post: &Post) -> Vec<String> {
     format_post_file_infos(post)
 }
@@ -2116,7 +2112,7 @@ mod tests {
         // 2. Canonical file-info metadata formatting (dimensions, filesize, spoiler, archive unavailable)
         assert_eq!(
             format_post_file_info(&op_post).as_deref(),
-            Some("📁 diagram.png (1920x1080, 64 KB, Spoiler) [File unavailable on archive]")
+            Some("diagram.png (1920x1080, 64 KB, Spoiler) [File unavailable on archive]")
         );
         let unavail_no_tim = Post {
             no: 5001,

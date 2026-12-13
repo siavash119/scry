@@ -430,12 +430,12 @@ pub fn format_quick_reply_header_title(
                 board_code,
                 thread_no,
             } => format!(
-                "✏ Reply — {site_tag}/{}/ #{}",
+                "Reply — {site_tag}/{}/ #{}",
                 board_code.trim_matches('/'),
                 thread_no
             ),
             PostDestination::NewThread { board_code } => {
-                format!("✏ New Thread — {site_tag}/{}/", board_code.trim_matches('/'))
+                format!("New Thread — {site_tag}/{}/", board_code.trim_matches('/'))
             }
         };
     }
@@ -445,16 +445,16 @@ pub fn format_quick_reply_header_title(
             thread_no,
             ..
         }) => format!(
-            "✏ Reply — {site_tag}/{}/ #{}",
+            "Reply — {site_tag}/{}/ #{}",
             board_code.trim_matches('/'),
             thread_no
         ),
         TabKind::View(ChanRoute::Board { board_code, .. })
         | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
-            format!("✏ New Thread — {site_tag}/{}/", board_code.trim_matches('/'))
+            format!("New Thread — {site_tag}/{}/", board_code.trim_matches('/'))
         }
-        TabKind::Container => "✏ Reply — Container".to_string(),
-        _ => "✏ Quick Reply".to_string(),
+        TabKind::Container => "Reply — Container".to_string(),
+        _ => "Quick Reply".to_string(),
     }
 }
 

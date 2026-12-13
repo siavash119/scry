@@ -20,7 +20,7 @@ use crate::page_layout::PageLayout;
 use crate::search_bar::TabSearchState;
 use crate::selectable_text::SelectableBodyStyle;
 use crate::theme::AppPalette;
-use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
+use crate::toolbar::{toolbar_button, toolbar_toggle_button};
 use crate::universal_card::{
     UniversalCard, UniversalCardSpec, universal_card_action_button, universal_card_clickable_pill,
     universal_card_pill,
@@ -1420,11 +1420,13 @@ pub fn view_container_overview_from_rows<'a>(
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
-    let toolbar = Toolbar::new(palette)
-        .title(format!("📁 {}", folder_title))
-        .push_pill(format!("{} child tabs", rows.len()))
-        .push_right_button("+ New Child Tab", DefaultViewMessage::OpenNewChildTab)
-        .view();
+    let toolbar = crate::toolbar::view_toolbar_spec(
+        scry_core::ToolbarSpec::new()
+            .title_with_icon(scry_core::IconId::Folder, folder_title)
+            .push_pill(format!("{} child tabs", rows.len()))
+            .push_right_button(None, "+ New Child Tab", DefaultViewMessage::OpenNewChildTab),
+        palette,
+    );
 
     let content_body: Element<'a, DefaultViewMessage> = if rows.is_empty() {
         container(

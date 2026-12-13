@@ -238,13 +238,13 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
 
     // Docked QuickReplyPanel must render title, destination, keep-open toggle, comment editor, attachment controls, and submit button
     assert!(
-        contains_rendered_substr(&out_open, "✏ Reply — /g/ #700"),
+        contains_rendered_substr(&out_open, "Reply — /g/ #700"),
         "Docked QuickReplyPanel window title must reflect Reply destination; got texts: {:?}",
         rendered_texts(&out_open)
     );
     assert!(contains_rendered_substr(&out_open, "Keep Open"));
     assert!(contains_rendered_substr(&out_open, "Sage"));
-    assert!(contains_rendered_substr(&out_open, "✏ Edit"));
+    assert!(contains_rendered_substr(&out_open, "Edit"));
     assert!(contains_rendered_substr(&out_open, "Preview"));
     assert!(contains_rendered_substr(&out_open, "Spoiler"));
     assert!(contains_rendered_substr(&out_open, "Randomize Filename"));
@@ -328,7 +328,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
         ),
     );
     let out_new_thread = shell.run_headless_frame(&ctx, frame_input());
-    assert!(contains_rendered_substr(&out_new_thread, "✏ New Thread — /g/"));
+    assert!(contains_rendered_substr(&out_new_thread, "New Thread — /g/"));
     assert!(contains_rendered_substr(&out_new_thread, "Create Thread"));
 
     // Switch back to Reply destination and detach QuickReplyPanel via Alt+d
@@ -2332,7 +2332,7 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
 
     // Verify docked Quick Reply renders a single compact Iced-style header bar (not a double header)
     let hdr_title_pos =
-        find_text_center(&out_banners, "✏ Reply — /g/ #7600").expect("docked header title");
+        find_text_center(&out_banners, "Reply — /g/ #7600").expect("docked header title");
     let detach_tex_id =
         scry_egui::icons::icon_texture(&ctx, scry_core::IconId::ArrowUpRightFromSquare, 11.5)
             .expect("detach icon texture")
@@ -2372,7 +2372,7 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
 
     // Verify `✏ Edit` and `Preview` are right-aligned to the right of `Comment (...)` and `Subj`
     let subj_pos = find_text_center(&out_banners, "Subj").expect("Subj toggle");
-    let edit_pos = find_text_center(&out_banners, "✏ Edit").expect("✏ Edit toggle");
+    let edit_pos = find_text_center(&out_banners, "Edit").expect("Edit toggle");
     let preview_pos = find_text_center(&out_banners, "Preview").expect("Preview toggle");
     assert!(
         edit_pos.x > subj_pos.x + 20.0 && preview_pos.x > edit_pos.x + 20.0,
@@ -2536,7 +2536,7 @@ fn test_egui_eight_chan_quick_reply_multiboard_multi_attachments_image_captcha_a
 
     // Header title must include `[8chan.moe]` and concrete single board `/tech/`, NEVER `/v+tech/`!
     assert!(
-        contains_rendered_substr(&out, "✏ New Thread — [8chan.moe] /tech/"),
+        contains_rendered_substr(&out, "New Thread — [8chan.moe] /tech/"),
         "Quick Reply header on 8chan.moe multiboard must project concrete board + site tag, got: {:?}",
         rendered_texts(&out)
     );

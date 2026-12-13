@@ -113,6 +113,7 @@ pub enum FlatCommentEntry<'a> {
         comment: &'a RedditComment,
         collapsed: bool,
         hidden_descendants: usize,
+        has_replies: bool,
     },
     More(&'a RedditMoreStub),
 }
@@ -204,6 +205,7 @@ fn flatten_node<'a>(
                 comment,
                 collapsed,
                 hidden_descendants: hidden,
+                has_replies: !replies.is_empty(),
             });
             if !collapsed {
                 for child in replies {

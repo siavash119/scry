@@ -725,8 +725,35 @@ pub fn ui_sidebar_for_window(
                             ) - 4.0;
                         }
 
-                        // Left-aligned single-line tab title with ellipsis truncation
-                        let text_left_x = row_rect.min.x + 6.0;
+                        // Left-aligned SVG status icons (container folder / private) + single-line tab title
+                        let mut text_left_x = row_rect.min.x + 6.0;
+                        let icon_side = (tab_pt - 1.0).clamp(10.0, 14.0);
+                        if item.is_container {
+                            let folder_icon = if item.is_collapsed {
+                                scry_core::IconId::Folder
+                            } else {
+                                scry_core::IconId::FolderOpen
+                            };
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(text_left_x + icon_side * 0.5, row_rect.center().y),
+                                egui::vec2(icon_side, icon_side),
+                            );
+                            crate::icons::paint_icon(ui, icon_rect, folder_icon, title_color);
+                            text_left_x += icon_side + 4.0;
+                        }
+                        if item.is_private {
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(text_left_x + icon_side * 0.5, row_rect.center().y),
+                                egui::vec2(icon_side, icon_side),
+                            );
+                            crate::icons::paint_icon(
+                                ui,
+                                icon_rect,
+                                scry_core::IconId::UserSecret,
+                                p.accent,
+                            );
+                            text_left_x += icon_side + 4.0;
+                        }
                         let text_max_w = (badges_left_x - text_left_x - 2.0).max(16.0);
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             display_label,

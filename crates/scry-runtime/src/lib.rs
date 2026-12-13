@@ -4168,7 +4168,7 @@ mod tests {
 
         assert_eq!(sb.rows.len(), 1);
         assert_eq!(sb.rows[0].id, folder_id);
-        assert_eq!(sb.rows[0].prefix, "📁 ▶ ");
+        assert_eq!(sb.rows[0].prefix, "▶ ");
         assert_eq!(
             sb.rows[0].badge,
             Some(crate::SidebarBadgeModel {

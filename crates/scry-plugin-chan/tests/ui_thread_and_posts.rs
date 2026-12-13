@@ -2180,7 +2180,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     let _ = app.view_window(detached_id);
     assert_eq!(
         app.window_title(detached_id),
-        "scry-chan — ✏ Reply — /g/ #800"
+        "scry-chan — Reply — /g/ #800"
     );
 
     // 2. Switching active tab keeps detached Quick Reply bound to #800 (never blank or hijacked!)
@@ -2192,7 +2192,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     let _ = app.select_tab(other_id);
     assert_eq!(
         app.window_title(detached_id),
-        "scry-chan — ✏ Reply — /g/ #800"
+        "scry-chan — Reply — /g/ #800"
     );
     assert!(app.is_quick_reply_panel_open_for_tab(t_id));
     assert!(!app.is_quick_reply_panel_open_for_tab(other_id));

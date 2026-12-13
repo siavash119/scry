@@ -9255,9 +9255,9 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "https://8chan.moe/tech/res/500100.html");
     send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(vec![multi_post])));
     let out_all = shell.run_headless_frame(&ctx, raw());
-    assert!(contains_rendered_substr(&out_all, "📁 [1/3] first_spec.png"));
-    assert!(contains_rendered_substr(&out_all, "📁 [2/3] second_arch.png"));
-    assert!(contains_rendered_substr(&out_all, "📁 [3/3] third_bench.png"));
+    assert!(contains_rendered_substr(&out_all, "[1/3] first_spec.png"));
+    assert!(contains_rendered_substr(&out_all, "[2/3] second_arch.png"));
+    assert!(contains_rendered_substr(&out_all, "[3/3] third_bench.png"));
     assert!(contains_rendered_substr(&out_all, "<implying implications"));
     assert!(contains_rendered_substr(&out_all, "2d6+1 = 7 (2, 4)"));
 
