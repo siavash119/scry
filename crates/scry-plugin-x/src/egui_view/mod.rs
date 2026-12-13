@@ -2694,12 +2694,27 @@ impl PluginView<XCore> for XEguiView {
 
                 if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
                     let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-                    if scry_egui::ui_toolbar_toggle_button(ui, "🔁 Hide Reposts", hr, &p).clicked()
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        ui,
+                        scry_core::IconId::Retweet,
+                        "Hide Reposts",
+                        hr,
+                        &p,
+                    )
+                    .clicked()
                     {
                         emit(XMessage::ToggleHideReposts(tab_id));
                     }
                     let mo = tab_opt.is_some_and(XTabSession::media_only);
-                    if scry_egui::ui_toolbar_toggle_button(ui, "🖼 Media Only", mo, &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        ui,
+                        scry_core::IconId::Image,
+                        "Media Only",
+                        mo,
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit(XMessage::ToggleMediaOnly(tab_id));
                     }
                 }
@@ -2707,9 +2722,20 @@ impl PluginView<XCore> for XEguiView {
                 if tab_opt.is_some_and(XTabSession::has_more_focal_posts) {
                     let loading_more = tab_opt
                         .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
-                    let more_lbl = if loading_more { "⏳ More…" } else { "⬇ More" };
-                    if scry_egui::ui_toolbar_toggle_button(ui, more_lbl, loading_more, &p)
-                        .clicked()
+                    let more_icon = if loading_more {
+                        scry_core::IconId::Spinner
+                    } else {
+                        scry_core::IconId::Download
+                    };
+                    let more_lbl = if loading_more { "More…" } else { "More" };
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        ui,
+                        more_icon,
+                        more_lbl,
+                        loading_more,
+                        &p,
+                    )
+                    .clicked()
                         && !loading_more
                     {
                         emit(XMessage::LoadMoreFocal(tab_id));
@@ -2720,9 +2746,10 @@ impl PluginView<XCore> for XEguiView {
                     && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
                 {
                     let sel_n = tab.stream.selected_count();
-                    if scry_egui::ui_toolbar_toggle_button(
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
                         ui,
-                        &format!("☑ Selected ({sel_n})"),
+                        scry_core::IconId::Check,
+                        &format!("Selected ({sel_n})"),
                         tab.stream.is_selected_only(),
                         &p,
                     )
@@ -2730,18 +2757,40 @@ impl PluginView<XCore> for XEguiView {
                     {
                         emit(XMessage::ToggleSelectedOnly(tab_id));
                     }
-                    if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_label_button(
+                        ui,
+                        scry_core::IconId::Xmark,
+                        "Clear",
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit(XMessage::ClearPostSelection(tab_id));
                     }
                 }
 
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                if scry_egui::ui_toolbar_toggle_button(ui, "🔄 Auto", auto_on, &p).clicked() {
+                if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                    ui,
+                    scry_core::IconId::RotateRight,
+                    "Auto",
+                    auto_on,
+                    &p,
+                )
+                .clicked()
+                {
                     emit(XMessage::ToggleAutoRefresh(tab_id));
                 }
 
                 let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                if scry_egui::ui_toolbar_toggle_button(ui, "✍ Compose", compose_open, &p).clicked()
+                if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                    ui,
+                    scry_core::IconId::Pen,
+                    "Compose",
+                    compose_open,
+                    &p,
+                )
+                .clicked()
                 {
                     emit(XMessage::ToggleComposerPanel);
                 }
@@ -2815,20 +2864,37 @@ impl PluginView<XCore> for XEguiView {
             &p,
             |ui, _record_w| {
                 let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-                if scry_egui::ui_toolbar_toggle_button(ui, "🔁 Hide Reposts", hr, &p).clicked() {
+                if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                    ui,
+                    scry_core::IconId::Retweet,
+                    "Hide Reposts",
+                    hr,
+                    &p,
+                )
+                .clicked()
+                {
                     emit(XMessage::ToggleHideReposts(container_id));
                 }
                 let mo = tab_opt.is_some_and(XTabSession::media_only);
-                if scry_egui::ui_toolbar_toggle_button(ui, "🖼 Media Only", mo, &p).clicked() {
+                if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                    ui,
+                    scry_core::IconId::Image,
+                    "Media Only",
+                    mo,
+                    &p,
+                )
+                .clicked()
+                {
                     emit(XMessage::ToggleMediaOnly(container_id));
                 }
                 if let Some(tab) = tab_opt
                     && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
                 {
                     let sel_n = tab.stream.selected_count();
-                    if scry_egui::ui_toolbar_toggle_button(
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
                         ui,
-                        &format!("☑ Selected ({sel_n})"),
+                        scry_core::IconId::Check,
+                        &format!("Selected ({sel_n})"),
                         tab.stream.is_selected_only(),
                         &p,
                     )
@@ -2836,7 +2902,14 @@ impl PluginView<XCore> for XEguiView {
                     {
                         emit(XMessage::ToggleSelectedOnly(container_id));
                     }
-                    if scry_egui::ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_label_button(
+                        ui,
+                        scry_core::IconId::Xmark,
+                        "Clear",
+                        &p,
+                    )
+                    .clicked()
+                    {
                         emit(XMessage::ClearPostSelection(container_id));
                     }
                 }
@@ -2846,9 +2919,10 @@ impl PluginView<XCore> for XEguiView {
                     XTabSession::effective_background_refresh_wave,
                 );
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                if scry_egui::ui_toolbar_toggle_button(
+                if scry_egui::icons::egui_toolbar_icon_toggle_button(
                     ui,
-                    &bg_wave.auto_button_label("🔄 Auto"),
+                    scry_core::IconId::RotateRight,
+                    &bg_wave.auto_button_label("Auto"),
                     auto_on || bg_wave.is_active(),
                     &p,
                 )
@@ -2857,7 +2931,14 @@ impl PluginView<XCore> for XEguiView {
                     emit(XMessage::ToggleAutoRefresh(container_id));
                 }
                 let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                if scry_egui::ui_toolbar_toggle_button(ui, "✍ Compose", compose_open, &p).clicked()
+                if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                    ui,
+                    scry_core::IconId::Pen,
+                    "Compose",
+                    compose_open,
+                    &p,
+                )
+                .clicked()
                 {
                     emit(XMessage::ToggleComposerPanel);
                 }

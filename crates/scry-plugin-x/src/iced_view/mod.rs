@@ -2326,53 +2326,90 @@ impl PluginView<XCore> for XIcedView {
             XRoute::Bookmarks | XRoute::List { .. } => {}
         }
         if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
+            let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
+            let mo = tab_opt.is_some_and(XTabSession::media_only);
             toolbar = toolbar
-                .push_toggle_button(
-                    "🔁 Hide Reposts",
-                    tab_opt.is_some_and(XTabSession::hide_reposts),
+                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Retweet,
+                    11.5,
+                    "Hide Reposts",
+                    12.0,
+                    &p,
+                    hr.then_some(p.accent),
                     ViewEvent::Core(XMessage::ToggleHideReposts(tab_id)),
-                )
-                .push_toggle_button(
-                    "🖼 Media Only",
-                    tab_opt.is_some_and(XTabSession::media_only),
+                ))
+                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Image,
+                    11.5,
+                    "Media Only",
+                    12.0,
+                    &p,
+                    mo.then_some(p.accent),
                     ViewEvent::Core(XMessage::ToggleMediaOnly(tab_id)),
-                );
+                ));
         }
         if tab_opt.is_some_and(XTabSession::has_more_focal_posts) {
             let loading_more = tab_opt
                 .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
-            toolbar = toolbar.push_toggle_button(
-                if loading_more { "⏳ More…" } else { "⬇ More" },
-                loading_more,
+            toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_label_button(
+                if loading_more {
+                    scry_core::IconId::Spinner
+                } else {
+                    scry_core::IconId::Download
+                },
+                11.5,
+                if loading_more { "More…" } else { "More" },
+                12.0,
+                &p,
+                loading_more.then_some(p.accent),
                 ViewEvent::Core(XMessage::LoadMoreFocal(tab_id)),
-            );
+            ));
         }
         if let Some(tab) = tab_opt
             && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
         {
             let sel_n = tab.stream.selected_count();
             toolbar = toolbar
-                .push_toggle_button(
-                    format!("☑ Selected ({sel_n})"),
-                    tab.stream.is_selected_only(),
+                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Check,
+                    11.0,
+                    format!("Selected ({sel_n})"),
+                    12.0,
+                    &p,
+                    tab.stream.is_selected_only().then_some(p.accent),
                     ViewEvent::Core(XMessage::ToggleSelectedOnly(tab_id)),
-                )
-                .push_right_button(
-                    "✕ Clear",
+                ))
+                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Xmark,
+                    11.0,
+                    "Clear",
+                    12.0,
+                    &p,
+                    None,
                     ViewEvent::Core(XMessage::ClearPostSelection(tab_id)),
-                );
+                ));
         }
+        let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
+        let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
         toolbar = toolbar
-            .push_toggle_button(
-                "🔄 Auto",
-                tab_opt.is_some_and(|t| t.auto_refresh),
+            .push_right(scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::RotateRight,
+                11.5,
+                "Auto",
+                12.0,
+                &p,
+                auto_on.then_some(p.accent),
                 ViewEvent::Core(XMessage::ToggleAutoRefresh(tab_id)),
-            )
-            .push_toggle_button(
-                "✍ Compose",
-                snap.is_panel_open(X_COMPOSER_PANEL_KEY),
+            ))
+            .push_right(scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Pen,
+                11.5,
+                "Compose",
+                12.0,
+                &p,
+                compose_open.then_some(p.accent),
                 ViewEvent::Core(XMessage::ToggleComposerPanel),
-            );
+            ));
 
         let mut outer_col: Vec<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> = Vec::new();
 
@@ -2432,44 +2469,73 @@ impl PluginView<XCore> for XIcedView {
             scry_core::RefreshWave::default,
             XTabSession::effective_manual_refresh_wave,
         );
+        let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
+        let mo = tab_opt.is_some_and(XTabSession::media_only);
         toolbar = toolbar
             .refresh_wave(manual_wave, ViewEvent::Core(XMessage::RefreshTab(container_id)))
-            .push_toggle_button(
-                "🔁 Hide Reposts",
-                tab_opt.is_some_and(XTabSession::hide_reposts),
+            .push_right(scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Retweet,
+                11.5,
+                "Hide Reposts",
+                12.0,
+                &p,
+                hr.then_some(p.accent),
                 ViewEvent::Core(XMessage::ToggleHideReposts(container_id)),
-            )
-            .push_toggle_button(
-                "🖼 Media Only",
-                tab_opt.is_some_and(XTabSession::media_only),
+            ))
+            .push_right(scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Image,
+                11.5,
+                "Media Only",
+                12.0,
+                &p,
+                mo.then_some(p.accent),
                 ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
-            );
+            ));
         if let Some(tab) = tab_opt
             && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
         {
             let sel_n = tab.stream.selected_count();
             toolbar = toolbar
-                .push_toggle_button(
-                    format!("☑ Selected ({sel_n})"),
-                    tab.stream.is_selected_only(),
+                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Check,
+                    11.0,
+                    format!("Selected ({sel_n})"),
+                    12.0,
+                    &p,
+                    tab.stream.is_selected_only().then_some(p.accent),
                     ViewEvent::Core(XMessage::ToggleSelectedOnly(container_id)),
-                )
-                .push_right_button(
-                    "✕ Clear",
+                ))
+                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Xmark,
+                    11.0,
+                    "Clear",
+                    12.0,
+                    &p,
+                    None,
                     ViewEvent::Core(XMessage::ClearPostSelection(container_id)),
-                );
+                ));
         }
+        let auto_active = tab_opt.is_some_and(|t| t.auto_refresh) || bg_wave.is_active();
+        let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
         toolbar = toolbar
-            .push_toggle_button(
-                bg_wave.auto_button_label("🔄 Auto"),
-                tab_opt.is_some_and(|t| t.auto_refresh) || bg_wave.is_active(),
+            .push_right(scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::RotateRight,
+                11.5,
+                bg_wave.auto_button_label("Auto"),
+                12.0,
+                &p,
+                auto_active.then_some(p.accent),
                 ViewEvent::Core(XMessage::ToggleAutoRefresh(container_id)),
-            )
-            .push_toggle_button(
-                "✍ Compose",
-                snap.is_panel_open(X_COMPOSER_PANEL_KEY),
+            ))
+            .push_right(scry_iced::icons::toolbar_icon_label_button(
+                scry_core::IconId::Pen,
+                11.5,
+                "Compose",
+                12.0,
+                &p,
+                compose_open.then_some(p.accent),
                 ViewEvent::Core(XMessage::ToggleComposerPanel),
-            );
+            ));
 
         Some(self.render_stream_surface(
             core,

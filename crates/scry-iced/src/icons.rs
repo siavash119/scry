@@ -7,8 +7,8 @@ use iced::widget::{button, container, row, svg, text, tooltip};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Widget as _};
 use scry_core::IconId;
 
-use crate::theme::AppPalette;
-use crate::toolbar::toolbar_button_style;
+use crate::theme::{AppPalette, contrast_text_on_color};
+use crate::toolbar::{toolbar_button_style, toolbar_toggle_button_style};
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(350);
 
@@ -191,6 +191,30 @@ pub fn toolbar_icon_label_button<'a, Message: 'a + Clone>(
             }
             st
         })
+        .on_press(msg)
+        .boxed()
+}
+
+/// Bordered icon + concise text toggleable toolbar button (solid `accent` fill with high-contrast
+/// foreground when active; `bg_card` + `border_color` when inactive).
+pub fn toolbar_icon_toggle_button<'a, Message: 'a + Clone>(
+    id: IconId,
+    icon_size: f32,
+    label: impl Into<String>,
+    text_size: f32,
+    is_active: bool,
+    p: &AppPalette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let pal = *p;
+    let fg = if is_active {
+        contrast_text_on_color(&pal, pal.accent)
+    } else {
+        pal.text_primary
+    };
+    button(icon_label(id, icon_size, fg, label, text_size, fg))
+        .padding(Padding::from([4.0, 8.0]))
+        .style(move |_theme, status| toolbar_toggle_button_style(&pal, is_active, status))
         .on_press(msg)
         .boxed()
 }

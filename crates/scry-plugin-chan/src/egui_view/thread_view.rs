@@ -30,8 +30,8 @@ use crate::egui_view::media::format_filesize;
 use crate::egui_view::post_card::{StreamCardEnv, render_stream_post_card};
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
-    egui_gallery_card_id, ui_chan_toolbar, ui_toolbar_button, ui_toolbar_disabled_button,
-    ui_toolbar_filter_input, ui_toolbar_pill, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
+    egui_gallery_card_id, ui_chan_toolbar, ui_toolbar_button, ui_toolbar_filter_input,
+    ui_toolbar_pill, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
 };
 use crate::model::session::{StreamPostRef, ThreadViewMode};
 use crate::model::tab::{ChanRoute, TabKind};
@@ -377,9 +377,10 @@ pub fn ui_post_stream(
                     ThreadViewMode::All,
                 )));
             }
-            if ui_toolbar_toggle_button(
+            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                 right_ui,
-                "📷 Images",
+                scry_core::IconId::Camera,
+                "Images",
                 view_mode == ThreadViewMode::ImagesOnly,
                 &p,
             )
@@ -389,9 +390,10 @@ pub fn ui_post_stream(
                     ThreadViewMode::ImagesOnly,
                 )));
             }
-            if ui_toolbar_toggle_button(
+            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                 right_ui,
-                "🖼 Gallery",
+                scry_core::IconId::Image,
+                "Gallery",
                 view_mode == ThreadViewMode::Gallery,
                 &p,
             )
@@ -403,17 +405,18 @@ pub fn ui_post_stream(
             }
 
             let sel_lbl = if selected_count > 0 {
-                format!("✓ Selected ({selected_count})")
+                format!("Selected ({selected_count})")
             } else {
-                "✓ Selected".to_string()
+                "Selected".to_string()
             };
             let sel_target = if view_mode == ThreadViewMode::SelectedOnly {
                 ThreadViewMode::All
             } else {
                 ThreadViewMode::SelectedOnly
             };
-            if ui_toolbar_toggle_button(
+            if scry_egui::icons::egui_toolbar_icon_toggle_button(
                 right_ui,
+                scry_core::IconId::Check,
                 &sel_lbl,
                 view_mode == ThreadViewMode::SelectedOnly,
                 &p,
@@ -436,7 +439,27 @@ pub fn ui_post_stream(
             if let EguiPostStreamVariant::Container { .. } = variant {
                 let bg_wave = session.background_refresh_wave();
                 if bg_wave.is_active() {
-                    ui_toolbar_pill(right_ui, &bg_wave.auto_button_label("⏱ Auto"), &p);
+                    egui::Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(egui::Stroke::new(1.0, p.border_color))
+                        .corner_radius(4.0)
+                        .inner_margin(egui::Margin::symmetric(7, 3))
+                        .show(right_ui, |pill_ui| {
+                            pill_ui.horizontal(|row_ui| {
+                                row_ui.spacing_mut().item_spacing.x = 5.0;
+                                scry_egui::icons::egui_icon(
+                                    row_ui,
+                                    scry_core::IconId::Clock,
+                                    11.0,
+                                    p.text_muted,
+                                );
+                                row_ui.label(
+                                    egui::RichText::new(bg_wave.auto_button_label("Auto"))
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                            });
+                        });
                 }
             }
 
@@ -448,14 +471,37 @@ pub fn ui_post_stream(
             } = variant
             {
                 if is_dead {
-                    ui_toolbar_disabled_button(right_ui, "⏱ Auto: OFF (Dead)", &p);
+                    let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(right_ui);
+                    let r = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                        right_ui,
+                        scry_core::IconId::Clock,
+                        "Auto: OFF (Dead)",
+                        0.0,
+                        ctrl_pt,
+                        false,
+                        p.bg_input,
+                        p.bg_input,
+                        egui::Stroke::new(1.0, p.border_subtle),
+                        egui::Stroke::new(1.0, p.border_subtle),
+                        p.text_muted,
+                        p.text_muted,
+                    );
+                    scry_egui::toolbar::record_toolbar_item_width(right_ui, r.rect.width());
                 } else {
                     let lbl = if auto_update {
-                        format!("⏱ Auto ({auto_update_secs}s): ON")
+                        format!("Auto ({auto_update_secs}s): ON")
                     } else {
-                        format!("⏱ Auto ({auto_update_secs}s): OFF")
+                        format!("Auto ({auto_update_secs}s): OFF")
                     };
-                    if ui_toolbar_toggle_button(right_ui, &lbl, auto_update, &p).clicked() {
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        right_ui,
+                        scry_core::IconId::Clock,
+                        &lbl,
+                        auto_update,
+                        &p,
+                    )
+                    .clicked()
+                    {
                         out_messages.push(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
                     }
                 }
