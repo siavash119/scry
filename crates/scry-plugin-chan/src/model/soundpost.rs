@@ -11,8 +11,8 @@ pub const DEFAULT_SOUNDPOST_TRUSTED_HOSTS: &[&str] = &[
     "0x0.st",
 ];
 
-/// Default maximum companion audio size accepted by `scry` (25 MiB).
-pub const DEFAULT_SOUNDPOST_MAX_BYTES: u64 = 25 * 1024 * 1024;
+/// Default maximum companion audio size accepted by `scry` (100 MiB).
+pub const DEFAULT_SOUNDPOST_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Maximum number of HTTP redirects followed when downloading Soundpost companion audio.
 pub const MAX_SOUNDPOST_REDIRECT_HOPS: usize = 3;
