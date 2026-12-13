@@ -92,6 +92,38 @@ impl<'a, 'h> ViewContext<'a, 'h> {
             .map(|p| self.media.resolve_handle_nonblocking(&p))
     }
 
+    /// Resolves cached `16×11` Extra Flag PNG handles `(handle, region_label)` for `post`.
+    /// Always empty in `PrivateTab`s or for posts without a native geo `country_name`.
+    pub fn resolve_extra_flag_handles(
+        &self,
+        post: &crate::model::api::post::Post,
+    ) -> Vec<(iced::widget::image::Handle, String)> {
+        if self.is_private || post.extra_flag_regions.is_empty() {
+            return Vec::new();
+        }
+        let Some(cname) = post.country_name.as_deref().filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        let cache_dir = self.repo.extra_flags_cache_dir();
+        let mut out = Vec::new();
+        for (lvl, seg_name) in post.extra_flag_regions.iter().enumerate() {
+            if let Some(local_p) = crate::model::extra_flags::local_flag_png_path(
+                &cache_dir,
+                cname,
+                &post.extra_flag_regions,
+                lvl,
+            ) && local_p.is_file()
+            {
+                let key = scry_core::MediaKey::Disk(local_p);
+                out.push((
+                    self.media.resolve_handle_nonblocking(&key),
+                    seg_name.clone(),
+                ));
+            }
+        }
+        out
+    }
+
     /// Returns the maximum outer width in pixels for a post card inside an available stream width.
     pub fn effective_max_card_width(&self, available_stream_width: f32) -> f32 {
         let avail = available_stream_width.max(180.0);
@@ -146,6 +178,36 @@ pub fn render_flag_badge<'a, Message: 'a>(
         });
 
     tooltip(flag_content, tooltip_content).position(tooltip::Position::Top)
+        .gap(4.0)
+        .boxed()
+}
+
+/// Renders a single `16×11` Extra Flag PNG icon with its region name as a hover tooltip.
+pub fn render_extra_flag_badge<'a, Message: 'a>(
+    flag_handle: iced::widget::image::Handle,
+    region_label: String,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    let flag_content: Element<'a, Message> = image(flag_handle)
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(11.0))
+        .boxed();
+
+    let p = *palette;
+    let tooltip_content = container(text(region_label).size(11).color(p.text_primary))
+        .padding([3, 6])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.accent,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+
+    tooltip(flag_content, tooltip_content)
+        .position(tooltip::Position::Top)
         .gap(4.0)
         .boxed()
 }

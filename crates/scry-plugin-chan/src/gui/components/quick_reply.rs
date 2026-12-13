@@ -679,6 +679,59 @@ impl QuickReplyPanel {
             top_col = top_col.push(subj_input.boxed());
         }
 
+        if !spec.board_flag_options.is_empty() {
+            let flag_options = spec.board_flag_options.clone();
+            let selected_pair = flag_options
+                .iter()
+                .find(|(code, _)| code == &spec.selected_board_flag)
+                .cloned()
+                .or_else(|| flag_options.first().cloned());
+            let flag_picker = pick_list(selected_pair, flag_options, |(_, label)| label.clone())
+                .on_select(move |(code, _)| qr(QuickReplyMessage::BoardFlagChanged(code)))
+                .placeholder("Select flag...")
+                .text_size(12)
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(move |_theme, _status| iced::widget::pick_list::Style {
+                    text_color: p.text_primary,
+                    placeholder_color: p.text_muted,
+                    handle_color: p.accent,
+                    background: p.bg_input.into(),
+                    border: Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                });
+            let flag_row = row![
+                text("Flag")
+                    .size(11)
+                    .color(p.text_secondary)
+                    .wrapping(Wrapping::None),
+                flag_picker,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            top_col = top_col.push(flag_row.boxed());
+        }
+
+        if let Some(ref ef_label) = spec.extra_flag_label {
+            let cb_label = if spec.extra_flag_geo_required {
+                format!("Extra Flag: {ef_label} (Geo flag required)")
+            } else {
+                format!("Extra Flag: {ef_label}")
+            };
+            let mut cb = checkbox(spec.extra_flag_checked)
+                .label(cb_label)
+                .size(14)
+                .text_size(11)
+                .style(move |_t, status| checkbox_style(&p, status));
+            if !spec.extra_flag_geo_required {
+                cb = cb.on_toggle(move |_| qr(QuickReplyMessage::ToggleSendExtraFlag));
+            }
+            top_col = top_col.push(cb.boxed());
+        }
+
         // Comment Section: Edit Post and Preview Post replace each other (wrapping toolbar row)
         let line_count = spec.comment_line_count;
         let char_count = spec.comment_char_count;

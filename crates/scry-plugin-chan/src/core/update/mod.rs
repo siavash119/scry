@@ -7,9 +7,11 @@ pub(crate) mod quick_reply;
 pub(crate) mod search;
 pub(crate) mod settings;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use scry_core::{NavAction, PluginTabStore};
+use scry_core::{MediaKey, NavAction, PluginTabStore};
 use scry_runtime::{
     MediaStore, PluginTask, RouteInPlaceUpdate, ScrollIntent, ScrollOp, StreamScrollerKind,
 };
@@ -160,6 +162,91 @@ impl ChanCore {
                     );
                 }
                 PluginTask::none()
+            }
+            Message::FourChanBoardFlagsLoaded(flags_map) => {
+                self.fourchan_boards_loading = false;
+                if !flags_map.is_empty() {
+                    self.fourchan_board_flags = flags_map;
+                }
+                PluginTask::none()
+            }
+            Message::ExtraFlagListLoaded { depth, options } => {
+                if self.settings_state.extra_flags_loading_level == Some(depth) {
+                    self.settings_state.extra_flags_loading_level = None;
+                }
+                if self.settings_state.extra_flags_level_options.len() <= depth {
+                    self.settings_state
+                        .extra_flags_level_options
+                        .resize(depth + 1, Vec::new());
+                }
+                if let Some(slot) = self.settings_state.extra_flags_level_options.get_mut(depth) {
+                    *slot = options;
+                }
+                PluginTask::none()
+            }
+            Message::ExtraFlagSubmitResult { tab_id, result } => {
+                if let Err(err) = result {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.set_screenshot_status(Some(format!("⚠ Extra Flag: {err}")));
+                    }
+                    return PluginTask::perform(
+                        async move {
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            tab_id
+                        },
+                        Message::ExpireScreenshotStatus,
+                    );
+                }
+                PluginTask::none()
+            }
+            Message::ExtraFlagPngDownloaded {
+                key,
+                ok: _,
+                not_found,
+            } => {
+                if not_found && let MediaKey::Disk(ref p) = key {
+                    self.extra_flags_png_404
+                        .insert(p.to_string_lossy().to_string());
+                }
+                PluginTask::none()
+            }
+            Message::ExtraFlagsLoaded {
+                site_id,
+                board_code,
+                entries,
+                queried_post_nos,
+                ok,
+            } => {
+                if !self.settings.extra_flags_enabled {
+                    return PluginTask::none();
+                }
+                if !ok {
+                    self.extra_flags_backoff
+                        .record_failure(std::time::Instant::now());
+                    for pno in queried_post_nos {
+                        self.extra_flags_queried
+                            .remove(&(site_id.clone(), board_code.clone(), pno));
+                    }
+                    return PluginTask::none();
+                }
+                self.extra_flags_backoff.record_success();
+                for (pno, _) in &entries {
+                    self.extra_flags_queried
+                        .insert((site_id.clone(), board_code.clone(), *pno), None);
+                }
+                // Persist resolved ExtraFlags to archive.db for offline archived threads.
+                let db_rows: Vec<(u64, String)> = entries
+                    .iter()
+                    .map(|(pno, chain)| {
+                        (*pno, crate::model::extra_flags::join_region_chain(chain))
+                    })
+                    .collect();
+                if !db_rows.is_empty() {
+                    self.repo
+                        .maintenance()
+                        .upsert_extra_flags(&site_id, &board_code, &db_rows);
+                }
+                self.apply_extra_flags_to_live_tabs(tabs, topo, &site_id, &board_code, &entries)
             }
             Message::OriginalMediaDownloaded {
                 tab_id,
@@ -369,6 +456,19 @@ impl ChanCore {
                             prepared,
                         );
                         self.settings_state.sync_cookies(&self.cookie_store);
+                        let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
+                        if needs_catchup {
+                            return PluginTask::batch(vec![
+                                ef_task,
+                                fetch_board_remote(
+                                    self.scoped_repo_for_tab(tabs, topo, tab_id),
+                                    tab_id,
+                                    &board_code,
+                                    page,
+                                ),
+                            ]);
+                        }
+                        return ef_task;
                     }
                     Err(err_str) => {
                         let is_priv = self.is_tab_private(tabs, topo, tab_id);
@@ -395,19 +495,23 @@ impl ChanCore {
                 is_auto_update,
                 phase,
                 result,
-            } => self.apply_prepared_thread_fetch_result(
-                tabs,
-                topo,
-                out,
-                post_stream::PreparedThreadLoad {
-                    tab_id,
-                    expected_route: Some((&board_code, thread_no)),
-                    actual_thread_no_override: None,
-                    phase,
-                    result,
-                    is_auto_update,
-                },
-            ),
+            } => {
+                let main_task = self.apply_prepared_thread_fetch_result(
+                    tabs,
+                    topo,
+                    out,
+                    post_stream::PreparedThreadLoad {
+                        tab_id,
+                        expected_route: Some((&board_code, thread_no)),
+                        actual_thread_no_override: None,
+                        phase,
+                        result,
+                        is_auto_update,
+                    },
+                );
+                let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
+                PluginTask::batch(vec![main_task, ef_task])
+            }
             Message::CrossQuoteResolved {
                 tab_id,
                 site_id,
@@ -650,6 +754,7 @@ impl ChanCore {
                 {
                     state.manual_refresh_mut().clear();
                 }
+                let mut tasks = Vec::new();
                 if let Ok(prepared) = result {
                     self.apply_merged_posts_loaded(
                         tabs,
@@ -660,15 +765,16 @@ impl ChanCore {
                         phase,
                         prepared,
                     );
+                    tasks.push(self.schedule_extra_flags_for_tab(tabs, topo, tab_id));
                 }
                 if needs_catchup {
-                    return fetch_container_remote(
+                    tasks.push(fetch_container_remote(
                         self.repo.scoped(is_private),
                         tab_id,
                         Self::collect_child_threads(topo, tab_id),
-                    );
+                    ));
                 }
-                PluginTask::none()
+                PluginTask::batch(tasks)
             }
             Message::PreparedCatalogLoaded {
                 tab_id,
@@ -1136,6 +1242,344 @@ impl ChanCore {
         }
     }
 
+    /// Spawns a cookie-less `flag_list.txt` fetch for the cascading Settings region picker at `depth`.
+    pub(crate) fn spawn_load_extra_flags_level(&mut self, depth: usize) -> PluginTask<Message> {
+        let prefix: Vec<String> = self
+            .settings
+            .extra_flags_region
+            .iter()
+            .take(depth)
+            .cloned()
+            .collect();
+        self.settings_state.extra_flags_loading_level = Some(depth);
+        let assets_base = self.settings.extra_flags_assets_base.clone();
+        let cache_dir = self.extra_flags_cache_dir.clone();
+        let is_sandboxed = self.is_sandboxed();
+        PluginTask::perform(
+            async move {
+                crate::model::repository::ScopedChanRepo::fetch_extra_flag_list(
+                    &assets_base,
+                    &cache_dir,
+                    &prefix,
+                    is_sandboxed,
+                )
+                .await
+                .unwrap_or_default()
+            },
+            move |options| Message::ExtraFlagListLoaded { depth, options },
+        )
+    }
+
+    /// Hydrates persisted `archive.db` ExtraFlags for `tab_id` and schedules a cookie-less batch
+    /// `get_flags_api2.php` query for unanswered / fresh (`< 60s`) geo-flag posts on 4chan
+    /// `/int/`, `/sp/`, `/pol/`, `/bant/` (never in `PrivateTab`s).
+    pub(crate) fn schedule_extra_flags_for_tab(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> PluginTask<Message> {
+        use crate::model::extra_flags::{
+            EXTRA_FLAGS_REQUERY_WINDOW_SECS, is_extra_flags_supported_board,
+        };
+
+        if !self.settings.extra_flags_enabled || self.is_tab_private(tabs, topo, tab_id) {
+            return PluginTask::none();
+        }
+        // Collect (site_id, board_code) -> Vec<(post_no, post_time)> across Thread, Board, or Merged Container.
+        let mut by_board: HashMap<(String, String), Vec<(u64, u64)>> = HashMap::new();
+        if let Some(route) = topo.route(tab_id) {
+            if let ChanRoute::Thread {
+                site, board_code, ..
+            }
+            | ChanRoute::Board {
+                site, board_code, ..
+            } = route
+            {
+                let clean_b = ChanRepository::clean_board(board_code);
+                if is_extra_flags_supported_board(site, &clean_b)
+                    && let Some(state) = tabs.get(tab_id)
+                {
+                    let entry = by_board.entry((site.clone(), clean_b)).or_default();
+                    if let Some(thread) = state.thread_data() {
+                        for p in &thread.posts {
+                            if p.country_name.as_deref().is_some_and(|c| !c.is_empty()) {
+                                entry.push((p.no, p.time));
+                            }
+                        }
+                    }
+                    if let Some(bp) = state.board_data() {
+                        for t in &bp.threads {
+                            for p in &t.posts {
+                                if p.country_name.as_deref().is_some_and(|c| !c.is_empty()) {
+                                    entry.push((p.no, p.time));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if Self::tab_kind(topo, tab_id) == Some(TabKind::Container)
+            && let Some(state) = tabs.get(tab_id)
+        {
+            for item in state.merged_posts() {
+                let clean_b = ChanRepository::clean_board(&item.board_code);
+                if is_extra_flags_supported_board(item.site_id.as_str(), &clean_b)
+                    && item
+                        .post
+                        .country_name
+                        .as_deref()
+                        .is_some_and(|c| !c.is_empty())
+                {
+                    by_board
+                        .entry((item.site_id.as_str().to_string(), clean_b))
+                        .or_default()
+                        .push((item.post.no, item.post.time));
+                }
+            }
+        }
+        if by_board.is_empty() {
+            return PluginTask::none();
+        }
+
+        let mut tasks = Vec::new();
+        let now_inst = std::time::Instant::now();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        for ((site_id, board_code), post_nos_and_times) in by_board {
+            if post_nos_and_times.is_empty() {
+                continue;
+            }
+            let all_nos: Vec<u64> = post_nos_and_times.iter().map(|(no, _)| *no).collect();
+            let db_cached = self
+                .repo
+                .maintenance()
+                .get_extra_flags_for_posts(&site_id, &board_code, &all_nos);
+            if !db_cached.is_empty() {
+                let db_entries: Vec<(u64, Vec<String>)> = db_cached.into_iter().collect();
+                for (pno, _) in &db_entries {
+                    self.extra_flags_queried
+                        .insert((site_id.clone(), board_code.clone(), *pno), None);
+                }
+                tasks.push(self.apply_extra_flags_to_live_tabs(
+                    tabs,
+                    topo,
+                    &site_id,
+                    &board_code,
+                    &db_entries,
+                ));
+            }
+
+            if !self.extra_flags_backoff.can_request(now_inst) {
+                continue;
+            }
+
+            let mut to_query = Vec::new();
+            for (pno, ptime) in post_nos_and_times {
+                let key = (site_id.clone(), board_code.clone(), pno);
+                let age_secs = now_unix.saturating_sub(ptime);
+                match self.extra_flags_queried.get(&key) {
+                    None => {
+                        to_query.push(pno);
+                        let next_marker =
+                            (age_secs < EXTRA_FLAGS_REQUERY_WINDOW_SECS).then_some(ptime);
+                        self.extra_flags_queried.insert(key, next_marker);
+                    }
+                    Some(Some(prev_time)) => {
+                        if now_unix.saturating_sub(*prev_time) < EXTRA_FLAGS_REQUERY_WINDOW_SECS {
+                            to_query.push(pno);
+                        }
+                        self.extra_flags_queried.insert(key, None);
+                    }
+                    Some(None) => {}
+                }
+            }
+
+            if !to_query.is_empty() {
+                let api_base = self.settings.extra_flags_api_base.clone();
+                let s_clone = site_id.clone();
+                let b_for_req = board_code.clone();
+                let b_clone = board_code.clone();
+                let q_clone = to_query.clone();
+                let is_sandboxed = self.is_sandboxed();
+                tasks.push(PluginTask::perform(
+                    async move {
+                        crate::model::repository::ScopedChanRepo::fetch_extra_flags_batch(
+                            &api_base,
+                            &b_for_req,
+                            &q_clone,
+                            is_sandboxed,
+                        )
+                        .await
+                    },
+                    move |res| match res {
+                        Ok(entries) => Message::ExtraFlagsLoaded {
+                            site_id: s_clone,
+                            board_code: b_clone,
+                            entries,
+                            queried_post_nos: to_query,
+                            ok: true,
+                        },
+                        Err(_) => Message::ExtraFlagsLoaded {
+                            site_id: s_clone,
+                            board_code: b_clone,
+                            entries: Vec::new(),
+                            queried_post_nos: to_query,
+                            ok: false,
+                        },
+                    },
+                ));
+            }
+        }
+
+        PluginTask::batch(tasks)
+    }
+
+    /// Applies resolved ExtraFlag region chains onto matching posts in live non-private tabs and
+    /// spawns cookie-less PNG downloads for any uncached flag icons.
+    pub(crate) fn apply_extra_flags_to_live_tabs(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        site_id: &str,
+        board_code: &str,
+        entries: &[(u64, Vec<String>)],
+    ) -> PluginTask<Message> {
+        use crate::model::extra_flags::local_flag_png_path;
+
+        if entries.is_empty() {
+            return PluginTask::none();
+        }
+        let map: HashMap<u64, &Vec<String>> = entries.iter().map(|(no, ch)| (*no, ch)).collect();
+        let mut needed_pngs: Vec<(String, Vec<String>, usize, PathBuf)> = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
+
+        let tab_ids: Vec<TabId> = tabs.iter_live().map(|(id, _)| id).collect();
+        for tid in tab_ids {
+            if self.is_tab_private(tabs, topo, tid) {
+                continue;
+            }
+            let is_container = Self::tab_kind(topo, tid) == Some(TabKind::Container);
+            let matches_board = if is_container {
+                true
+            } else if let Some(
+                ChanRoute::Thread {
+                    site,
+                    board_code: bc,
+                    ..
+                }
+                | ChanRoute::Board {
+                    site,
+                    board_code: bc,
+                    ..
+                },
+            ) = topo.route(tid)
+            {
+                (site.is_empty() || site.eq_ignore_ascii_case(site_id))
+                    && ChanRepository::clean_board(bc).eq_ignore_ascii_case(board_code)
+            } else {
+                false
+            };
+            if !matches_board {
+                continue;
+            }
+            if let Some(state) = tabs.get_mut(tid) {
+                let mut mutated = false;
+                let mut collect_for_post = |p: &mut crate::model::api::Post| {
+                    if let Some(chain) = map.get(&p.no)
+                        && let Some(cname) = p.country_name.as_deref().filter(|s| !s.is_empty())
+                    {
+                        if p.extra_flag_regions != **chain {
+                            p.extra_flag_regions = (*chain).clone();
+                            mutated = true;
+                        }
+                        for lvl in 0..chain.len() {
+                            if let Some(local_p) = local_flag_png_path(
+                                &self.extra_flags_cache_dir,
+                                cname,
+                                chain,
+                                lvl,
+                            ) {
+                                let key_str = local_p.to_string_lossy().to_string();
+                                if !local_p.is_file()
+                                    && !self.extra_flags_png_404.contains(&key_str)
+                                    && seen_paths.insert(key_str)
+                                {
+                                    needed_pngs.push((
+                                        cname.to_string(),
+                                        (*chain).clone(),
+                                        lvl,
+                                        local_p,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                };
+                if let Some(thread) = state.thread_data_mut() {
+                    for p in &mut thread.posts {
+                        collect_for_post(p);
+                    }
+                }
+                if let Some(bp) = state.board_data_mut() {
+                    for t in &mut bp.threads {
+                        for p in &mut t.posts {
+                            collect_for_post(p);
+                        }
+                    }
+                }
+                if let Some(merged) = state.merged_posts_mut() {
+                    for item in merged.iter_mut() {
+                        if (item.site_id.as_str().is_empty()
+                            || item.site_id.as_str().eq_ignore_ascii_case(site_id))
+                            && ChanRepository::clean_board(&item.board_code)
+                                .eq_ignore_ascii_case(board_code)
+                        {
+                            collect_for_post(&mut item.post);
+                        }
+                    }
+                }
+                if mutated {
+                    state.bump_stream_items_epoch();
+                }
+            }
+        }
+
+        let assets_base = self.settings.extra_flags_assets_base.clone();
+        let cache_dir = self.extra_flags_cache_dir.clone();
+        let is_sandboxed = self.is_sandboxed();
+        let tasks: Vec<_> = needed_pngs
+            .into_iter()
+            .map(|(cname, chain, lvl, local_p)| {
+                let ab = assets_base.clone();
+                let cd = cache_dir.clone();
+                PluginTask::perform(
+                    async move {
+                        match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png(
+                            &ab,
+                            &cd,
+                            &cname,
+                            &chain,
+                            lvl,
+                            is_sandboxed,
+                        )
+                        .await
+                        {
+                            Ok(Some(_)) => (MediaKey::Disk(local_p), true, false),
+                            Ok(None) => (MediaKey::Disk(local_p), false, true),
+                            Err(_) => (MediaKey::Disk(local_p), false, false),
+                        }
+                    },
+                    |(key, ok, not_found)| Message::ExtraFlagPngDownloaded { key, ok, not_found },
+                )
+            })
+            .collect();
+        PluginTask::batch(tasks)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_board_page_loaded(
         &mut self,
@@ -1346,7 +1790,7 @@ impl ChanCore {
                 record_history: false,
             });
         }
-        self.apply_prepared_thread_fetch_result(
+        let load_task = self.apply_prepared_thread_fetch_result(
             tabs,
             topo,
             out,
@@ -1358,7 +1802,9 @@ impl ChanCore {
                 result,
                 is_auto_update: false,
             },
-        )
+        );
+        let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
+        PluginTask::batch([load_task, ef_task])
     }
 }
 

@@ -227,6 +227,14 @@ pub struct ChanCore {
         HashMap<(crate::model::api::SiteId, String, u64), u64>,
     pub pending_post_url_lookups:
         std::collections::HashSet<(crate::model::api::SiteId, String, u64)>,
+    /// Cached native 4chan `board_flags` options keyed by lowercase board code (`code -> label`).
+    pub fourchan_board_flags: HashMap<String, Vec<(String, String)>>,
+    pub fourchan_boards_loading: bool,
+    /// Extra Flags (`api.flagtism.com`) exponential backoff, session query cache, and PNG 404 cache.
+    pub extra_flags_backoff: crate::model::extra_flags::ExtraFlagsBackoff,
+    pub extra_flags_queried: HashMap<(String, String, u64), Option<u64>>,
+    pub extra_flags_png_404: std::collections::HashSet<String>,
+    pub extra_flags_cache_dir: PathBuf,
 }
 
 impl Default for ChanCore {
@@ -264,6 +272,7 @@ impl ChanCore {
             (1280.0_f32 - 250.0).max(400.0),
             (840.0_f32 - 80.0).max(300.0),
         );
+        let extra_flags_cache_dir = settings.storage_directory.join("extra_flags_cache");
         Self {
             default_state,
             settings,
@@ -289,7 +298,21 @@ impl ChanCore {
             media_store: None,
             pending_route_target_posts: HashMap::new(),
             pending_post_url_lookups: std::collections::HashSet::new(),
+            fourchan_board_flags: HashMap::new(),
+            fourchan_boards_loading: false,
+            extra_flags_backoff: crate::model::extra_flags::ExtraFlagsBackoff::default(),
+            extra_flags_queried: HashMap::new(),
+            extra_flags_png_404: std::collections::HashSet::new(),
+            extra_flags_cache_dir,
         }
+    }
+
+    pub fn board_flag_options_for(&self, board_code: &str) -> &[(String, String)] {
+        let key = board_code.trim().trim_matches('/').to_ascii_lowercase();
+        self.fourchan_board_flags
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub(crate) fn effective_clipboard_screenshot_seq(&self) -> u64 {
@@ -419,7 +442,7 @@ impl ChanCore {
     pub fn reconcile_settings_change(
         &mut self,
         prev: &AppSettings,
-        tabs: Option<&mut PluginTabStore<TabSession>>,
+        mut tabs: Option<&mut PluginTabStore<TabSession>>,
         topo: Option<ChanTopology<'_>>,
     ) -> SettingsReconciliation {
         let diff = reconcile_settings_change(prev, &self.settings);
@@ -481,6 +504,47 @@ impl ChanCore {
 
         if diff.filters_changed {
             self.compiled_filters = self.settings.compile_filters();
+        }
+
+        if prev.extra_flags_enabled && !self.settings.extra_flags_enabled {
+            self.extra_flags_queried.clear();
+            if let Some(tabs) = tabs.as_deref_mut() {
+                let tab_ids: Vec<_> = tabs.iter_live().map(|(id, _)| id).collect();
+                for tab_id in tab_ids {
+                    if let Some(st) = tabs.get_mut(tab_id) {
+                        let mut cleared = false;
+                        if let Some(thread) = st.thread_data_mut() {
+                            for p in &mut thread.posts {
+                                if !p.extra_flag_regions.is_empty() {
+                                    p.extra_flag_regions.clear();
+                                    cleared = true;
+                                }
+                            }
+                        }
+                        if let Some(bp) = st.board_data_mut() {
+                            for t in &mut bp.threads {
+                                for p in &mut t.posts {
+                                    if !p.extra_flag_regions.is_empty() {
+                                        p.extra_flag_regions.clear();
+                                        cleared = true;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(merged) = st.merged_posts_mut() {
+                            for item in merged.iter_mut() {
+                                if !item.post.extra_flag_regions.is_empty() {
+                                    item.post.extra_flag_regions.clear();
+                                    cleared = true;
+                                }
+                            }
+                        }
+                        if cleared {
+                            st.bump_stream_items_epoch();
+                        }
+                    }
+                }
+            }
         }
 
         if let Some(tabs) = tabs

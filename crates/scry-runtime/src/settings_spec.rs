@@ -797,6 +797,15 @@ pub enum SettingsControlSpec<M> {
         trailing_badges: Vec<SettingsBadgeSpec>,
         reset: Option<SettingsButtonSpec<M>>,
     },
+    Dropdown {
+        id: String,
+        label: String,
+        description: Option<String>,
+        options: Vec<String>,
+        selected: Option<String>,
+        placeholder: String,
+        on_select: Arc<dyn Fn(String) -> M + Send + Sync>,
+    },
     PathRow(SettingsPathRowData<M>),
     TextArea {
         id: String,
@@ -893,6 +902,19 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsControlSpec<M> {
                 .debug_struct("SegmentedChoices")
                 .field("label", label)
                 .field("option_count", &options.len())
+                .finish(),
+            Self::Dropdown {
+                id,
+                label,
+                options,
+                selected,
+                ..
+            } => f
+                .debug_struct("Dropdown")
+                .field("id", id)
+                .field("label", label)
+                .field("option_count", &options.len())
+                .field("selected", selected)
                 .finish(),
             Self::PathRow(data) => f.debug_tuple("PathRow").field(data).finish(),
             Self::TextArea {
@@ -1158,6 +1180,23 @@ impl<M: 'static> SettingsControlSpec<M> {
                 options: options.into_iter().map(|o| o.map(&f)).collect(),
                 trailing_badges,
                 reset: reset.map(|r| r.map(f)),
+            },
+            Self::Dropdown {
+                id,
+                label,
+                description,
+                options,
+                selected,
+                placeholder,
+                on_select,
+            } => SettingsControlSpec::Dropdown {
+                id,
+                label,
+                description,
+                options,
+                selected,
+                placeholder,
+                on_select: Arc::new(move |s| f(on_select(s))),
             },
             Self::PathRow(data) => SettingsControlSpec::PathRow(data.map(f)),
             Self::TextArea {

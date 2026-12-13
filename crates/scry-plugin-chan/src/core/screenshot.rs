@@ -362,11 +362,37 @@ impl ChanScreenshotJob {
         let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
 
         let site_id = &prep.repo.site().id;
+        let mut thread_for_shot = prep.thread.clone();
+        if prep.settings.extra_flags_enabled
+            && crate::model::extra_flags::is_extra_flags_supported_board(
+                site_id.as_str(),
+                &prep.board,
+            )
+        {
+            let post_nos: Vec<u64> = thread_for_shot
+                .posts
+                .iter()
+                .filter(|p| p.country_name.as_deref().is_some_and(|c| !c.is_empty()))
+                .map(|p| p.no)
+                .collect();
+            if !post_nos.is_empty() {
+                let cached = prep.repo.maintenance().get_extra_flags_for_posts(
+                    site_id.as_str(),
+                    &prep.board,
+                    &post_nos,
+                );
+                for p in &mut thread_for_shot.posts {
+                    if let Some(chain) = cached.get(&p.no) {
+                        p.extra_flag_regions = chain.clone();
+                    }
+                }
+            }
+        }
         let (session, tab_kind, plan) = TabSession::from_cli_screenshot_request_for_site(
             site_id,
             &prep.board,
             prep.thread_no,
-            prep.thread.clone(),
+            thread_for_shot,
             &prep.posts,
             prep.mode,
             prep.expand_images,

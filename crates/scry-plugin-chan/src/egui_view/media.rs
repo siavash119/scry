@@ -324,6 +324,7 @@ pub fn render_post_flag_badge(
                 font_scale,
                 palette,
             );
+            render_extra_flag_badges(ui, repo, is_private, post, font_scale);
         }
         return;
     };
@@ -358,6 +359,46 @@ pub fn render_post_flag_badge(
             resp.on_hover_text(format!("{cname} ({code})"));
         } else {
             resp.on_hover_text(cname);
+        }
+    }
+    render_extra_flag_badges(ui, repo, is_private, post, font_scale);
+}
+
+/// Renders cached `16×11` Extra Flag PNG icons immediately after the native country flag.
+/// Always skipped in `PrivateTab`s or when the post has no native geo `country_name`.
+pub fn render_extra_flag_badges(
+    ui: &mut Ui,
+    repo: &ChanRepository,
+    is_private: bool,
+    post: &Post,
+    font_scale: f32,
+) {
+    if is_private || post.extra_flag_regions.is_empty() {
+        return;
+    }
+    let Some(cname) = post.country_name.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let scale = font_scale.clamp(0.5, 3.0);
+    let cache_dir = repo.extra_flags_cache_dir();
+    for (lvl, seg_name) in post.extra_flag_regions.iter().enumerate() {
+        if let Some(local_p) = crate::model::extra_flags::local_flag_png_path(
+            &cache_dir,
+            cname,
+            &post.extra_flag_regions,
+            lvl,
+        ) && local_p.is_file()
+        {
+            let key = scry_core::MediaKey::Disk(local_p);
+            let uri = media_key_to_uri(&key);
+            ui.add(
+                Image::from_uri(uri)
+                    .texture_options(trilinear_mipmap_texture_options())
+                    .fit_to_exact_size(Vec2::new((16.0 * scale).round(), (11.0 * scale).round()))
+                    .corner_radius(CornerRadius::same(1))
+                    .sense(Sense::hover()),
+            )
+            .on_hover_text(seg_name.as_str());
         }
     }
 }

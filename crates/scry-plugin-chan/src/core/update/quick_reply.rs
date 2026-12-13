@@ -164,7 +164,18 @@ impl ChanCore {
             .cookie_store
             .has_active_fourchan_pass_for_site(&chan_site, is_priv);
         let tab_kind = Self::tab_kind(topo, tab_id).unwrap_or(TabKind::Blank);
-        Some(session.draft().project_view_spec(
+        let board_code_for_flags = selected_destination
+            .as_ref()
+            .map(|o| o.destination.board_code().to_string())
+            .or_else(|| {
+                session
+                    .draft()
+                    .destination
+                    .as_ref()
+                    .map(|d| d.board_code().to_string())
+            })
+            .unwrap_or_default();
+        let mut spec = session.draft().project_view_spec(
             &chan_site,
             &self.settings.site_registry.default_site,
             &tab_kind,
@@ -172,7 +183,29 @@ impl ChanCore {
             selected_destination,
             has_pass,
             Instant::now(),
-        ))
+        );
+        if chan_site.id.as_str() == crate::model::api::FOUR_CHAN_SITE_ID {
+            spec.board_flag_options = self.board_flag_options_for(&board_code_for_flags).to_vec();
+            if !spec.board_flag_options.is_empty() {
+                spec.preferred_docked_height = (spec.preferred_docked_height + 34.0).min(800.0);
+            }
+            if self.settings.extra_flags_submit_enabled
+                && !is_priv
+                && crate::model::extra_flags::is_extra_flags_supported_board(
+                    chan_site.id.as_str(),
+                    &board_code_for_flags,
+                )
+                && let Some(sub_regions) = self.settings.extra_flags_region.get(1..)
+                && !sub_regions.is_empty()
+            {
+                let label = sub_regions.join(" / ");
+                spec.extra_flag_label = Some(label);
+                spec.extra_flag_geo_required = !session.draft().is_geo_flag_selected();
+                spec.extra_flag_checked = session.draft().should_send_extra_flag();
+                spec.preferred_docked_height = (spec.preferred_docked_height + 24.0).min(800.0);
+            }
+        }
+        Some(spec)
     }
 
     fn open_quick_reply_panel_and_focus(out: &mut ChanOutcome, tab_id: TabId) {
@@ -1005,13 +1038,54 @@ impl ChanCore {
         }
         let default_name = self.settings.default_post_name.clone();
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
+        let board_key = tabs
+            .get(tab_id)
+            .and_then(|s| s.draft().destination.as_ref())
+            .map(|d| d.board_code().trim_matches('/').to_ascii_lowercase())
+            .unwrap_or_default();
+        let saved_flag = if !is_priv && !board_key.is_empty() {
+            self.settings
+                .board_selected_flags
+                .get(&board_key)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let state = tabs.entry_or_default(tab_id, is_priv);
         state.update_draft(|d| {
             if d.name.is_empty() && !default_name.is_empty() {
                 d.name = default_name;
             }
+            if d.selected_board_flag.is_empty() && !saved_flag.is_empty() {
+                d.selected_board_flag = saved_flag;
+            }
         });
-        PluginTask::none()
+        if self.fourchan_board_flags.is_empty()
+            && !self.fourchan_boards_loading
+            && !self.is_sandboxed()
+        {
+            self.fourchan_boards_loading = true;
+            let repo_4c = self.repo.for_site(&SiteId::four_chan()).scoped(is_priv);
+            PluginTask::perform(
+                async move {
+                    let Ok(resp) = repo_4c.fetch_boards().await else {
+                        return std::collections::HashMap::new();
+                    };
+                    let mut map = std::collections::HashMap::new();
+                    for b in &resp.boards {
+                        let opts = crate::model::draft::PostDraft::sorted_board_flag_options(b);
+                        if !opts.is_empty() {
+                            map.insert(b.board.trim_matches('/').to_ascii_lowercase(), opts);
+                        }
+                    }
+                    map
+                },
+                Message::FourChanBoardFlagsLoaded,
+            )
+        } else {
+            PluginTask::none()
+        }
     }
 
     pub(crate) fn set_captcha_focus_for_tab(
@@ -1345,13 +1419,37 @@ impl ChanCore {
                     .find(|o| o.destination.same_target(&dest))
                     .map(|o| o.site)
                     .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
-                tabs.entry_or_default(target_id, is_priv)
-                    .update_draft(|d| d.set_destination_for_site(matched_site, dest));
+                let saved_flag = if !is_priv && matched_site.as_str() == crate::model::api::FOUR_CHAN_SITE_ID {
+                    let bc = dest.board_code().trim_matches('/').to_ascii_lowercase();
+                    self.settings
+                        .board_selected_flags
+                        .get(&bc)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.set_destination_for_site(matched_site, dest);
+                    d.selected_board_flag = saved_flag;
+                });
                 PluginTask::none()
             }
             QuickReplyMessage::DestinationOptionSelected { site, destination } => {
-                tabs.entry_or_default(target_id, is_priv)
-                    .update_draft(|d| d.set_destination_for_site(site, destination));
+                let saved_flag = if !is_priv && site.as_str() == crate::model::api::FOUR_CHAN_SITE_ID {
+                    let bc = destination.board_code().trim_matches('/').to_ascii_lowercase();
+                    self.settings
+                        .board_selected_flags
+                        .get(&bc)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.set_destination_for_site(site, destination);
+                    d.selected_board_flag = saved_flag;
+                });
                 PluginTask::none()
             }
             QuickReplyMessage::TogglePreviewMode => {
@@ -1395,6 +1493,34 @@ impl ChanCore {
                 let caps = self.repo.capabilities(&target_site, None);
                 tabs.entry_or_default(target_id, is_priv)
                     .update_draft(|d| d.toggle_sage_for_site(&caps));
+                PluginTask::none()
+            }
+            QuickReplyMessage::BoardFlagChanged(code) => {
+                let trimmed = code.trim().to_string();
+                let board_code = tabs
+                    .entry_or_default(target_id, is_priv)
+                    .draft()
+                    .destination
+                    .as_ref()
+                    .map(|d| d.board_code().trim_matches('/').to_ascii_lowercase())
+                    .unwrap_or_default();
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.selected_board_flag = trimmed.clone());
+                if !is_priv && !board_code.is_empty() {
+                    if trimmed.is_empty() || trimmed == "0" {
+                        self.settings.board_selected_flags.remove(&board_code);
+                    } else {
+                        self.settings
+                            .board_selected_flags
+                            .insert(board_code, trimmed);
+                    }
+                    out.save_settings = true;
+                }
+                PluginTask::none()
+            }
+            QuickReplyMessage::ToggleSendExtraFlag => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.suppress_extra_flag = !d.suppress_extra_flag);
                 PluginTask::none()
             }
             QuickReplyMessage::SubjectChanged(val) => {
@@ -2420,6 +2546,9 @@ impl ChanCore {
                             self.settings_state.sync_cookies(&self.cookie_store);
                         }
 
+                        let should_send_extra_flag = tabs
+                            .get(tab_id)
+                            .is_some_and(|s| s.draft().should_send_extra_flag());
                         let mut post_tasks = Vec::new();
                         if outcome.post_no > 0 {
                             let t_no = if outcome.thread_no > 0 {
@@ -2431,6 +2560,34 @@ impl ChanCore {
                                 crate::model::repository::ChanRepository::clean_board(
                                     &outcome.board,
                                 );
+                            if self.settings.extra_flags_submit_enabled
+                                && !tab_priv
+                                && should_send_extra_flag
+                                && crate::model::extra_flags::is_extra_flags_supported_board(
+                                    site_id.as_str(),
+                                    &clean_b,
+                                )
+                                && self.settings.extra_flags_region.len() >= 2
+                            {
+                                let api_base = self.settings.extra_flags_api_base.clone();
+                                let region_chain = self.settings.extra_flags_region.clone();
+                                let b_for_ef = clean_b.clone();
+                                let pno_for_ef = outcome.post_no;
+                                let is_sandboxed = self.is_sandboxed();
+                                post_tasks.push(PluginTask::perform(
+                                    async move {
+                                        crate::model::repository::ScopedChanRepo::submit_extra_flag(
+                                            &api_base,
+                                            &b_for_ef,
+                                            pno_for_ef,
+                                            &region_chain,
+                                            is_sandboxed,
+                                        )
+                                        .await
+                                    },
+                                    move |result| Message::ExtraFlagSubmitResult { tab_id, result },
+                                ));
+                            }
                             let scoped_persist = self.repo.scoped_for_site(&site_id, tab_priv);
                             let (has_board_in_ram, shared_arc) =
                                 scoped_persist.record_user_post_in_ram(

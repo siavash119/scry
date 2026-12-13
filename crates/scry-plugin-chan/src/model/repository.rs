@@ -297,6 +297,7 @@ pub struct ChanRepository {
     sites: Arc<RwLock<SiteRegistry>>,
     public_caches: Arc<RwLock<PublicRepoCaches>>,
     media_player: Arc<RwLock<ExternalMediaPlayer>>,
+    extra_flags_cache_dir: Arc<RwLock<PathBuf>>,
 }
 
 impl ChanRepository {
@@ -311,12 +312,20 @@ impl ChanRepository {
         archive: ArchiveStore,
         registry: SiteRegistry,
     ) -> Self {
+        let extra_flags_cache_dir = archive.storage_dir().join("extra_flags_cache");
         Self {
             client,
             archive,
             sites: Arc::new(RwLock::new(registry)),
             public_caches: Arc::new(RwLock::new(PublicRepoCaches::default())),
             media_player: Arc::new(RwLock::new(ExternalMediaPlayer::new())),
+            extra_flags_cache_dir: Arc::new(RwLock::new(extra_flags_cache_dir)),
+        }
+    }
+
+    pub fn set_extra_flags_cache_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.extra_flags_cache_dir.write() {
+            *guard = dir;
         }
     }
 
@@ -447,6 +456,7 @@ impl ChanRepository {
             sites: Arc::clone(&self.sites),
             public_caches: Arc::clone(&self.public_caches),
             media_player: Arc::clone(&self.media_player),
+            extra_flags_cache_dir: Arc::clone(&self.extra_flags_cache_dir),
         }
     }
 
@@ -552,6 +562,13 @@ impl ChanRepository {
 
     pub fn resolve_thread_dir(&self, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
         self.archive.resolve_thread_dir(board, op_time, thread_no)
+    }
+
+    pub fn extra_flags_cache_dir(&self) -> PathBuf {
+        self.extra_flags_cache_dir
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.archive.storage_dir().join("extra_flags_cache"))
     }
 
     pub fn record_validated_media_key(&self, key: &MediaKey) {
@@ -3206,6 +3223,262 @@ impl ScopedChanRepo {
         Err("Soundpost redirect limit exceeded".to_string())
     }
 
+    async fn read_response_bytes_capped(
+        mut resp: reqwest::Response,
+        max_bytes: usize,
+        label: &str,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(cl) = resp.content_length()
+            && cl > max_bytes as u64
+        {
+            return Err(format!("{label} exceeds {} byte safety limit", max_bytes));
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Failed reading {label}: {e}"))?
+        {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(format!("{label} exceeds {} byte safety limit", max_bytes));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf)
+    }
+
+    async fn build_extra_flags_http_client(
+        url_str: &str,
+        allow_loopback_http: bool,
+    ) -> Result<reqwest::Client, String> {
+        use crate::model::extra_flags::EXTRA_FLAGS_REQUEST_TIMEOUT_SECS;
+        use crate::model::soundpost::is_non_public_ip;
+
+        let parsed = reqwest::Url::parse(url_str)
+            .map_err(|e| format!("Invalid Extra Flags URL '{url_str}': {e}"))?;
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(
+                EXTRA_FLAGS_REQUEST_TIMEOUT_SECS,
+            ));
+
+        if !allow_loopback_http {
+            let raw_host = parsed
+                .host_str()
+                .ok_or_else(|| "Extra Flags URL missing host".to_string())?;
+            let host = raw_host.trim_start_matches('[').trim_end_matches(']');
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| format!("Failed to resolve Extra Flags host '{host}': {e}"))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("Extra Flags host '{host}' resolved to no IPs"));
+            }
+            for sock in &addrs {
+                if is_non_public_ip(sock.ip()) {
+                    return Err(format!(
+                        "Extra Flags host '{host}' resolved to blocked non-public IP {}",
+                        sock.ip()
+                    ));
+                }
+            }
+            builder = builder.resolve_to_addrs(host, &addrs);
+        }
+
+        builder
+            .build()
+            .map_err(|e| format!("Failed to build Extra Flags HTTP client: {e}"))
+    }
+
+    /// Cookie-less batch fetch against `POST {api_base}/int/get_flags_api2.php`.
+    pub async fn fetch_extra_flags_batch(
+        api_base: &str,
+        board: &str,
+        post_nos: &[u64],
+        allow_loopback_http: bool,
+    ) -> Result<Vec<(u64, Vec<String>)>, String> {
+        use crate::model::extra_flags::{
+            parse_get_flags_api2_response, validate_extra_flags_base_url,
+        };
+
+        if post_nos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let base = validate_extra_flags_base_url(api_base, allow_loopback_http)?;
+        let url = format!("{base}/int/get_flags_api2.php");
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let post_nrs_csv = post_nos
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let clean_board = board.trim().trim_matches('/').to_ascii_lowercase();
+        let form_body = format!(
+            "post_nrs={}&board={}",
+            crate::model::extra_flags::percent_encode_path_segment(&post_nrs_csv),
+            crate::model::extra_flags::percent_encode_path_segment(&clean_board),
+        );
+        let resp = client
+            .post(&url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(form_body)
+            .send()
+            .await
+            .map_err(|e| format!("Extra Flags batch fetch failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Extra Flags API returned HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes = Self::read_response_bytes_capped(resp, 4 * 1024 * 1024, "Extra Flags response")
+            .await?;
+        let text = String::from_utf8(bytes)
+            .map_err(|e| format!("Extra Flags response is not valid UTF-8: {e}"))?;
+        let rows = parse_get_flags_api2_response(&text)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.post_no, r.region_chain))
+            .collect())
+    }
+
+    /// Cookie-less submission against `POST {api_base}/int/post_flag_api2.php` (`regions[1..]`).
+    pub async fn submit_extra_flag(
+        api_base: &str,
+        board: &str,
+        post_no: u64,
+        full_region_chain: &[String],
+        allow_loopback_http: bool,
+    ) -> Result<(), String> {
+        use crate::model::extra_flags::{format_submit_regions, validate_extra_flags_base_url};
+
+        let Some(regions_str) = format_submit_regions(full_region_chain) else {
+            return Ok(());
+        };
+        let base = validate_extra_flags_base_url(api_base, allow_loopback_http)?;
+        let url = format!("{base}/int/post_flag_api2.php");
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let clean_board = board.trim().trim_matches('/').to_ascii_lowercase();
+        let post_no_str = post_no.to_string();
+        let form_body = format!(
+            "post_nr={}&board={}&regions={}",
+            crate::model::extra_flags::percent_encode_path_segment(&post_no_str),
+            crate::model::extra_flags::percent_encode_path_segment(&clean_board),
+            crate::model::extra_flags::percent_encode_path_segment(&regions_str),
+        );
+        let resp = client
+            .post(&url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(form_body)
+            .send()
+            .await
+            .map_err(|e| format!("Extra Flag submit failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Extra Flag submit returned HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fetches and caches a `16×11` Extra Flag PNG (verified PNG magic bytes, `0600` atomic write).
+    /// Returns `Ok(None)` when the remote server returns HTTP 404 (caller negative-caches the 404).
+    pub async fn fetch_extra_flag_png(
+        assets_base: &str,
+        cache_root: &std::path::Path,
+        country_name: &str,
+        chain: &[String],
+        level_idx: usize,
+        allow_loopback_http: bool,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        use crate::model::extra_flags::{
+            build_flag_png_url, local_flag_png_path, validate_extra_flags_base_url,
+        };
+
+        let base = validate_extra_flags_base_url(assets_base, allow_loopback_http)?;
+        let local_path = local_flag_png_path(cache_root, country_name, chain, level_idx)
+            .ok_or_else(|| "Invalid Extra Flag segment for cache path".to_string())?;
+        if local_path.is_file() {
+            return Ok(Some(local_path));
+        }
+        let url = build_flag_png_url(&base, country_name, chain, level_idx)
+            .ok_or_else(|| "Invalid Extra Flag segment for URL".to_string())?;
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("Extra Flag PNG fetch failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Extra Flag PNG HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes =
+            Self::read_response_bytes_capped(resp, 256 * 1024, "Extra Flag PNG").await?;
+        let fmt = scry_runtime::verify_media_payload(&bytes, None)?;
+        if fmt != scry_runtime::SniffedMediaFormat::Png {
+            return Err(format!("Extra Flag asset is not PNG (got {fmt:?})"));
+        }
+        scry_runtime::write_atomic_0600(&local_path, &bytes)?;
+        Ok(Some(local_path))
+    }
+
+    /// Fetches and caches a `flag_list.txt` subdivision list (returns empty `Vec` on HTTP 404).
+    pub async fn fetch_extra_flag_list(
+        assets_base: &str,
+        cache_root: &std::path::Path,
+        path_segments: &[String],
+        allow_loopback_http: bool,
+    ) -> Result<Vec<String>, String> {
+        use crate::model::extra_flags::{
+            build_flag_list_url, local_flag_list_path, parse_flag_list_txt,
+            validate_extra_flags_base_url,
+        };
+
+        let base = validate_extra_flags_base_url(assets_base, allow_loopback_http)?;
+        let local_path = local_flag_list_path(cache_root, path_segments)
+            .ok_or_else(|| "Invalid Extra Flag path segments".to_string())?;
+        if let Ok(cached) = std::fs::read_to_string(&local_path) {
+            return Ok(parse_flag_list_txt(&cached));
+        }
+        let url = build_flag_list_url(&base, path_segments)
+            .ok_or_else(|| "Invalid Extra Flag list URL".to_string())?;
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("Extra Flag list fetch failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Extra Flag list HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes =
+            Self::read_response_bytes_capped(resp, 2 * 1024 * 1024, "Extra Flag list").await?;
+        let text = String::from_utf8(bytes)
+            .map_err(|e| format!("Extra Flag list is not valid UTF-8: {e}"))?;
+        let _ = scry_runtime::write_atomic_0600(&local_path, text.as_bytes());
+        Ok(parse_flag_list_txt(&text))
+    }
+
     pub async fn download_and_open_video(
         &self,
         board_code: String,
@@ -3398,6 +3671,25 @@ impl MaintenanceRepo {
 
     pub fn storage_dir(&self) -> &Path {
         self.repo.archive.storage_dir()
+    }
+
+    pub fn upsert_extra_flags(&self, site: &str, board: &str, entries: &[(u64, String)]) {
+        if let Ok(db) = self.repo.archive.open_db() {
+            let _ = db.upsert_extra_flags(site, board, entries);
+        }
+    }
+
+    pub fn get_extra_flags_for_posts(
+        &self,
+        site: &str,
+        board: &str,
+        post_nos: &[u64],
+    ) -> HashMap<u64, Vec<String>> {
+        self.repo
+            .archive
+            .open_db()
+            .map(|db| db.get_extra_flags_for_posts(site, board, post_nos))
+            .unwrap_or_default()
     }
 
     pub fn archive(&self) -> &ArchiveStore {

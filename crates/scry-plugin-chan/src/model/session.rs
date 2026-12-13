@@ -2341,7 +2341,7 @@ impl TabSession {
         self.thread_session().and_then(|s| s.thread.as_ref())
     }
 
-    fn thread_data_mut(&mut self) -> Option<&mut Thread> {
+    pub(crate) fn thread_data_mut(&mut self) -> Option<&mut Thread> {
         match &mut self.route {
             RouteSession::Thread(s) => s.thread.as_mut(),
             _ => None,
@@ -2430,6 +2430,13 @@ impl TabSession {
 
     pub fn board_data(&self) -> Option<&IndexPage> {
         self.board_session().and_then(|s| s.page.as_ref())
+    }
+
+    pub(crate) fn board_data_mut(&mut self) -> Option<&mut IndexPage> {
+        match &mut self.route {
+            RouteSession::Board(s) => s.page.as_mut(),
+            _ => None,
+        }
     }
 
     pub fn set_board_data(&mut self, page: Option<IndexPage>) {
@@ -2695,6 +2702,13 @@ impl TabSession {
         self.merged_session()
             .map(|s| s.posts.as_slice())
             .unwrap_or(&[])
+    }
+
+    pub(crate) fn merged_posts_mut(&mut self) -> Option<&mut Vec<MergedPostItem>> {
+        match &mut self.route {
+            RouteSession::ContainerMerged(s) => Some(&mut s.posts),
+            _ => None,
+        }
     }
 
     pub fn set_merged_posts(&mut self, posts: Vec<MergedPostItem>) {

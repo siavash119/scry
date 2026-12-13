@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, Result as SqlResult};
@@ -331,6 +332,15 @@ impl ArchiveDatabase {
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (site, url)
             );
+
+            CREATE TABLE IF NOT EXISTS extra_flags (
+                site TEXT NOT NULL DEFAULT '4chan',
+                board TEXT NOT NULL,
+                post_no INTEGER NOT NULL,
+                region TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (site, board, post_no)
+            );
             "#,
         )?;
 
@@ -339,6 +349,79 @@ impl ArchiveDatabase {
             [],
         );
         Ok(())
+    }
+
+    /// Persists resolved `ExtraFlag` `||`-joined region chains for `(site, board, post_no)`.
+    pub fn upsert_extra_flags(
+        &self,
+        site: &str,
+        board: &str,
+        entries: &[(u64, String)],
+    ) -> SqlResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO extra_flags (site, board, post_no, region, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(site, board, post_no) DO UPDATE SET
+                region = excluded.region,
+                updated_at = excluded.updated_at",
+        )?;
+        for (post_no, region) in entries {
+            if region.trim().is_empty() {
+                continue;
+            }
+            stmt.execute(rusqlite::params![site, board, *post_no as i64, region, now])?;
+        }
+        Ok(())
+    }
+
+    /// Loads persisted `ExtraFlag` `||`-joined region strings for the given `post_nos`.
+    pub fn get_extra_flags_for_posts(
+        &self,
+        site: &str,
+        board: &str,
+        post_nos: &[u64],
+    ) -> HashMap<u64, Vec<String>> {
+        let mut out = HashMap::new();
+        if post_nos.is_empty() {
+            return out;
+        }
+        for chunk in post_nos.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT post_no, region FROM extra_flags WHERE site = ?1 AND board = ?2 AND post_no IN ({placeholders})"
+            );
+            let Ok(mut stmt) = self.conn.prepare(&sql) else {
+                continue;
+            };
+            let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 2);
+            params_vec.push(rusqlite::types::Value::Text(site.to_string()));
+            params_vec.push(rusqlite::types::Value::Text(board.to_string()));
+            for &pno in chunk {
+                params_vec.push(rusqlite::types::Value::Integer(pno as i64));
+            }
+            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(params_vec), |row| {
+                let pno = row.get::<_, i64>(0)?;
+                let region = row.get::<_, String>(1)?;
+                Ok((pno, region))
+            }) {
+                for row in rows.flatten() {
+                    if row.0 >= 0 {
+                        let chain = crate::model::extra_flags::sanitize_region_chain(&row.1);
+                        if !chain.is_empty() {
+                            out.insert(row.0 as u64, chain);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn table_exists_without_column(&self, table: &str, column: &str) -> bool {
