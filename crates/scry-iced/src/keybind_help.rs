@@ -301,6 +301,7 @@ pub fn view_keybind_help<'a>(
         .boxed()
     } else {
         scrollable(build_multi_column_grid(&state.groups, 2, p))
+            .direction(crate::scroll_ops::slim_vertical_scrollbar())
             .width(Length::Fill)
             .height(Length::Fill)
             .boxed()

@@ -428,15 +428,17 @@ pub fn show_docked_panel_window(
                 Stroke::new(1.0, p.border_color),
             );
             let body_max_h = ui.available_height().max(80.0);
-            ScrollArea::vertical()
-                .id_salt(("scry_egui_docked_panel_scroll", win_id))
-                .max_height(body_max_h)
-                .auto_shrink([false, false])
-                .content_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    render_body(ui);
-                });
+            crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt(("scry_egui_docked_panel_scroll", win_id))
+                    .max_height(body_max_h)
+                    .auto_shrink([false, false])
+                    .content_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        render_body(ui);
+                    });
+            });
         }
     });
 

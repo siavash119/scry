@@ -141,6 +141,7 @@ fn build_results_list<'a>(
     }
 
     scrollable(list)
+        .direction(crate::scroll_ops::slim_vertical_scrollbar())
         .auto_scroll(true)
         .width(Length::Fill)
         .height(Length::Shrink)

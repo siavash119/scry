@@ -115,6 +115,7 @@ pub use screenshot::{
     render_unified_feed_screenshot,
 };
 pub use scroll_ops::{
+    with_solid_vertical_scrollbar,
     DEFAULT_SCROLL_INSET, EguiScrollSurface, EguiScrollSurfaceOutput, ExpandedMediaPlacement,
     NonVirtualScrollPlan, ScrollAlignmentMode, WidgetPlacement,
     compute_expanded_media_scroll_delta, compute_expanded_media_scroll_delta_with_inset,

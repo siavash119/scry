@@ -13,6 +13,20 @@ fn rect_to_span(r: Rect) -> VerticalSpan {
     VerticalSpan::new(r.min.y, r.max.y)
 }
 
+/// Temporarily disables floating overlay scrollbars (`spacing.scroll.floating = false`) for the
+/// duration of `add_contents` and unconditionally restores the previous setting on return, so
+/// vertical scrollbars reserve dedicated gutter space instead of covering right-aligned controls.
+pub fn with_solid_vertical_scrollbar<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let prev = ui.style().spacing.scroll.floating;
+    ui.style_mut().spacing.scroll.floating = false;
+    let out = add_contents(ui);
+    ui.style_mut().spacing.scroll.floating = prev;
+    out
+}
+
 /// Resolved screen-space bounds of a target card and its enclosing scrollable viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WidgetPlacement {

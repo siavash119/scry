@@ -835,19 +835,21 @@ pub fn ui_settings_surface(
                     .inner_margin(Margin::same(12)),
             )
             .show(ui, |nav_ui| {
-                ScrollArea::vertical()
-                    .id_salt(("scry_settings_nav_scroll", from_window))
-                    .auto_shrink([false, false])
-                    .show(nav_ui, |nav_ui| {
-                        ui_left_rail_nav(
-                            nav_ui,
-                            &resolved_section,
-                            is_standalone,
-                            &summaries,
-                            &p,
-                            &mut shell_msgs,
-                        );
-                    });
+                crate::scroll_ops::with_solid_vertical_scrollbar(nav_ui, |nav_ui| {
+                    ScrollArea::vertical()
+                        .id_salt(("scry_settings_nav_scroll", from_window))
+                        .auto_shrink([false, false])
+                        .show(nav_ui, |nav_ui| {
+                            ui_left_rail_nav(
+                                nav_ui,
+                                &resolved_section,
+                                is_standalone,
+                                &summaries,
+                                &p,
+                                &mut shell_msgs,
+                            );
+                        });
+                });
             });
     }
 
@@ -1964,21 +1966,23 @@ pub fn render_settings_section_spec<M: Clone>(
                                 let eff_h = min_height.max(80.0);
                                 let rows = ((eff_h / 18.0).ceil() as usize).max(4);
                                 let mut draft = value.clone();
-                                ScrollArea::vertical()
-                                    .id_salt(("scry_spec_textarea_scroll", id))
-                                    .max_height((eff_h + 180.0).max(200.0))
-                                    .show(ui, |ui| {
-                                        let resp = ui.add(
-                                            egui::TextEdit::multiline(&mut draft)
-                                                .id_salt(("scry_spec_textarea", id))
-                                                .hint_text(placeholder)
-                                                .desired_rows(rows)
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                        if resp.changed() {
-                                            out_msgs.push(on_change(draft));
-                                        }
-                                    });
+                                crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
+                                    ScrollArea::vertical()
+                                        .id_salt(("scry_spec_textarea_scroll", id))
+                                        .max_height((eff_h + 180.0).max(200.0))
+                                        .show(ui, |ui| {
+                                            let resp = ui.add(
+                                                egui::TextEdit::multiline(&mut draft)
+                                                    .id_salt(("scry_spec_textarea", id))
+                                                    .hint_text(placeholder)
+                                                    .desired_rows(rows)
+                                                    .desired_width(f32::INFINITY),
+                                            );
+                                            if resp.changed() {
+                                                out_msgs.push(on_change(draft));
+                                            }
+                                        });
+                                });
 
                                 if let Some(foot) = footer_caption.as_deref()
                                     && !foot.is_empty()
