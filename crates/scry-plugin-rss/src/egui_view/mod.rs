@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use egui::{Frame, Margin, RichText, Stroke};
 use scry_core::{
-    CardMediaTileKind, CardWidthMode, TabId, TabViewCache, TimestampDisplayMode,
+    CardWidthMode, TabId, TabViewCache, TimestampDisplayMode,
 };
 use scry_egui::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, CustomColorsExt, EguiViewContext,
@@ -239,17 +239,39 @@ fn render_egui_rss_entry_card(
     {
         let media_w = (outer_w - RSS_CARD_PADDING.left - RSS_CARD_PADDING.right - 2.0).max(200.0);
         let item_key = entry.key;
+        let exp = sess.stream.media_expansion_mode(item_key, None);
+        let kind = crate::core::rss_media_tile_kind(media_url);
         card = card.media_after_body(move |ui| {
             let tile = CardMediaGridTile::new()
                 .thumbnail_maybe(Some(mk.clone()))
                 .full_media_maybe(Some(mk))
-                .kind(CardMediaTileKind::Image);
+                .kind(kind)
+                .expansion_mode(exp);
             let grid = CardMediaGrid::for_item(item_key)
                 .tab_id(Some(tab_id))
                 .layout_bounds(media_w, 380.0)
                 .after_body(true)
                 .push_tile(tile);
-            let _ = grid.show(ui, store, p);
+            let g_resp = grid.show(ui, store, p);
+            if !for_screenshot {
+                for t_resp in g_resp.tiles {
+                    if t_resp.toggle_zoom_clicked
+                        && let Ok(mut q) = pending_ref.try_borrow_mut()
+                    {
+                        q.push(RssMessage::ToggleMediaZoom {
+                            tab_id,
+                            entry_key: item_key,
+                        });
+                    } else if t_resp.clicked
+                        && let Ok(mut q) = pending_ref.try_borrow_mut()
+                    {
+                        q.push(RssMessage::ToggleMediaExpand {
+                            tab_id,
+                            entry_key: item_key,
+                        });
+                    }
+                }
+            }
         });
     }
 

@@ -1038,10 +1038,12 @@ where
                         .filter(|&i| usize::from(i) < media_list.len())
                         .unwrap_or(0)
                 };
-                if media_list
-                    .get(usize::from(tile_idx))
-                    .is_some_and(|m| m.kind == scry_core::CardMediaTileKind::Video)
-                {
+                if media_list.get(usize::from(tile_idx)).is_some_and(|m| {
+                    matches!(
+                        m.kind,
+                        scry_core::CardMediaTileKind::Video | scry_core::CardMediaTileKind::Gif
+                    )
+                }) {
                     return fx;
                 }
                 uf.reveal_sensitive_media(item_key, Some(tile_idx));

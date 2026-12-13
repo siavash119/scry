@@ -64,7 +64,12 @@ impl RedditCore {
                 .full_key
                 .clone()
                 .unwrap_or_else(|| tile.thumb_key.clone());
-            Some((focused_idx as u64, full_url, tile.is_video))
+            Some((
+                focused_idx as u64,
+                full_url,
+                tile.is_video,
+                tile.is_external_link,
+            ))
         });
         if let Some(sub_id) = revealed_sub {
             if let Some(sess) = state.tab_mut(tab_id) {
@@ -72,7 +77,13 @@ impl RedditCore {
             }
             return Some(None);
         }
-        let (item_key, full_url, is_video) = media_target?;
+        let (item_key, full_url, is_video, is_external_link) = media_target?;
+        if is_external_link {
+            return Some(Some(RedditMessage::OpenLink {
+                tab_id,
+                target: RedditLinkTarget::ExternalUrl(full_url),
+            }));
+        }
         Some(Some(RedditMessage::ActivateMediaTile {
             tab_id,
             item_key,
@@ -303,8 +314,15 @@ impl RedditCore {
                     Self::prune_evicted_downloaded_media(sess, &media_ref);
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let has_inline_expandable = |spec: &super::card_spec::RedditCardSpec| {
+                        spec.media_grid.as_ref().is_some_and(|grid| {
+                            grid.tiles
+                                .iter()
+                                .any(|tile| !tile.is_video && !tile.is_external_link)
+                        })
+                    };
                     let any_collapsed = cards.iter().enumerate().any(|(idx, (_, spec))| {
-                        spec.media_grid.is_some()
+                        has_inline_expandable(spec)
                             && sess.stream.media_expansion_mode(idx as u64, None)
                                 == scry_core::MediaExpansionMode::Thumbnail
                     });
@@ -315,11 +333,16 @@ impl RedditCore {
                     };
                     let mut to_download = Vec::new();
                     for (idx, (_, spec)) in cards.iter().enumerate() {
-                        if let Some(ref grid) = spec.media_grid {
+                        if let Some(ref grid) = spec.media_grid
+                            && has_inline_expandable(spec)
+                        {
                             sess.stream
                                 .set_media_expansion_mode(idx as u64, None, target_mode);
                             if target_mode != scry_core::MediaExpansionMode::Thumbnail {
                                 for tile in &grid.tiles {
+                                    if tile.is_video || tile.is_external_link {
+                                        continue;
+                                    }
                                     let url = tile
                                         .full_key
                                         .clone()

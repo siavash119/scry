@@ -90,6 +90,55 @@ pub fn to_core_tile_kind(kind: XMediaKind) -> CardMediaTileKind {
     }
 }
 
+/// Returns the [`CardMediaTileKind`] for an X attachment, promoting `XMediaKind::Image` items
+/// whose URL points to a `.gif` / `format=gif` asset into [`CardMediaTileKind::Gif`].
+pub fn attachment_tile_kind(att: &crate::model::post::XMediaAttachment) -> CardMediaTileKind {
+    match att.kind {
+        XMediaKind::Gif => CardMediaTileKind::Gif,
+        XMediaKind::Video => CardMediaTileKind::Video,
+        XMediaKind::Image => {
+            let is_gif_url = att
+                .full_urls
+                .iter()
+                .chain(std::iter::once(&att.thumb_url))
+                .any(|u| {
+                    let lower = u.to_ascii_lowercase();
+                    lower.contains("format=gif") || lower.ends_with(".gif")
+                });
+            if is_gif_url {
+                CardMediaTileKind::Gif
+            } else {
+                CardMediaTileKind::Image
+            }
+        }
+    }
+}
+
+/// Returns whether `att` can be expanded inline inside the stream card.
+///
+/// Images always expand inline. X `animated_gif` attachments (served as looping MP4s) expand
+/// inline via `ffmpeg` MP4-to-GIF transcoding when `ffmpeg` is available on `PATH`, falling back
+/// to external player playback otherwise.
+pub fn attachment_is_inline_expandable(att: &crate::model::post::XMediaAttachment) -> bool {
+    match att.kind {
+        XMediaKind::Image => true,
+        XMediaKind::Gif => {
+            !att.full_urls.is_empty()
+                || (att.video_mp4_url.is_some() && scry_runtime::media::is_ffmpeg_available())
+        }
+        XMediaKind::Video => false,
+    }
+}
+
+/// Returns whether a cached `media_origs` [`MediaKey`] is directly decodable by `MediaStore`
+/// for inline image/GIF rendering (excludes archived `.mp4` video files).
+pub fn is_renderable_inline_orig_key(key: &scry_core::MediaKey) -> bool {
+    !key.as_disk_path()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+}
+
 pub fn post_has_playable_video_or_gif(post: &XPost) -> bool {
     post.media
         .iter()
@@ -250,11 +299,14 @@ pub fn build_post_media_grid_spec_for_path(
                 .stream
                 .is_sensitive_revealed(root_item_key, Some(&sub_key));
         let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
-        let full_ready = matches!(att.kind, XMediaKind::Image)
-            && tab.media_origs.contains_key(&att.media_id)
+        let full_ready = attachment_is_inline_expandable(att)
+            && tab
+                .media_origs
+                .get(&att.media_id)
+                .is_some_and(is_renderable_inline_orig_key)
             && is_full_available(&att.media_id);
         tile_specs.push(CardMediaTileSpec {
-            kind: to_core_tile_kind(att.kind),
+            kind: attachment_tile_kind(att),
             thumb_dims: dims,
             natural_dims: dims,
             expansion_mode: exp_mode,

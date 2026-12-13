@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
-use scry_core::{CardMediaTileKind, CardWidthMode, TabId, TimestampDisplayMode};
+use scry_core::{CardWidthMode, TabId, TimestampDisplayMode};
 use scry_iced::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, CustomColorsExt,
     IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
@@ -271,10 +271,24 @@ fn render_rss_entry_card<'a>(
         && let Some(mk) = sess.media_key_for_url(media_url)
     {
         let media_w = (outer_w - RSS_CARD_PADDING.left - RSS_CARD_PADDING.right - 4.0).max(200.0);
-        let tile = CardMediaGridTile::for_item_tile(entry.key, 0)
+        let exp = sess.stream.media_expansion_mode(entry.key, None);
+        let kind = crate::core::rss_media_tile_kind(media_url);
+        let mut tile = CardMediaGridTile::for_item_tile(entry.key, 0)
             .thumbnail_maybe(Some(mk.clone()))
             .full_media_maybe(Some(mk))
-            .kind(CardMediaTileKind::Image);
+            .kind(kind)
+            .expansion_mode(exp);
+        if !for_screenshot {
+            tile = tile
+                .on_press(ViewEvent::Core(RssMessage::ToggleMediaExpand {
+                    tab_id,
+                    entry_key: entry.key,
+                }))
+                .on_toggle_zoom(ViewEvent::Core(RssMessage::ToggleMediaZoom {
+                    tab_id,
+                    entry_key: entry.key,
+                }));
+        }
         let grid = CardMediaGrid::for_item(entry.key)
             .layout_bounds(media_w, 380.0)
             .after_body(true)

@@ -190,6 +190,69 @@ impl RssCore {
                     return PluginOutcome::none().with_saved_media_export(req);
                 }
             }
+            SharedStreamAction::ToggleInlineExpand | SharedStreamAction::TogglePostMediaExpand => {
+                let target_key = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .filter(|e| e.media_url.is_some())
+                    .map(|e| e.key);
+                if let Some(entry_key) = target_key {
+                    return self.update(
+                        ctx,
+                        state,
+                        RssMessage::ToggleMediaExpand { tab_id, entry_key },
+                    );
+                }
+            }
+            SharedStreamAction::ToggleAllMediaExpand => {
+                let media_ref = state.media.shallow_static_clone();
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let media_entries: Vec<(u64, String)> = sess
+                        .visible_entry_indices()
+                        .into_iter()
+                        .filter_map(|idx| sess.entries.get(idx))
+                        .filter_map(|e| e.media_url.as_ref().map(|u| (e.key, u.clone())))
+                        .collect();
+                    if !media_entries.is_empty() {
+                        let all_expanded = media_entries.iter().all(|(key, _)| {
+                            sess.stream.media_expansion_mode(*key, None).is_expanded()
+                        });
+                        let target_mode = if all_expanded {
+                            scry_core::MediaExpansionMode::Thumbnail
+                        } else {
+                            scry_core::MediaExpansionMode::Fit
+                        };
+                        for (key, url) in &media_entries {
+                            sess.stream.set_media_expansion_mode(*key, None, target_mode);
+                            if let Some(mk) = sess.media_key_for_url(url) {
+                                if target_mode.is_expanded() {
+                                    media_ref.pin_tab_expanded(tab_id, &mk);
+                                } else {
+                                    media_ref.notify_media_collapsed(Some(tab_id), &mk);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SharedStreamAction::ZoomMedia => {
+                let target_key = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .filter(|e| {
+                        e.media_url
+                            .as_deref()
+                            .is_some_and(|u| super::rss_media_tile_kind(u) == CardMediaTileKind::Image)
+                    })
+                    .map(|e| e.key);
+                if let Some(entry_key) = target_key {
+                    return self.update(
+                        ctx,
+                        state,
+                        RssMessage::ToggleMediaZoom { tab_id, entry_key },
+                    );
+                }
+            }
             SharedStreamAction::Activate => {
                 let target = state
                     .tab(tab_id)
@@ -300,14 +363,20 @@ impl RssCore {
                                 Some(f),
                             )
                         };
+                        let kind = super::rss_media_tile_kind(media_url);
+                        let ext = if kind == CardMediaTileKind::Gif {
+                            "gif"
+                        } else {
+                            "jpg"
+                        };
                         let suggested_filename = sanitize_saved_media_filename(&format!(
-                            "rss_{}_{}.jpg",
-                            entry.key, card_i
+                            "rss_{}_{}.{}",
+                            entry.key, card_i, ext
                         ));
                         lb_items.push(MediaLightboxItem {
                             media_key,
                             fallback_thumbnail: None,
-                            kind: CardMediaTileKind::Image,
+                            kind,
                             title: entry.title.clone(),
                             subtitle: entry.author.clone().unwrap_or_else(|| entry.feed_url.clone()),
                             suggested_filename,
