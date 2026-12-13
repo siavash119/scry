@@ -1001,6 +1001,7 @@ fn test_reddit_nested_replies_hl_navigation_and_deep_comment_anti_squish() {
     let thread_val: serde_json::Value =
         serde_json::from_str(&fixture_thread_json()).expect("valid thread fixture");
     let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
     sess.thread = RedditCommentTree::from_thread_json(&thread_val);
     sess.stream.focused_idx = 0; // OP submission
 
@@ -1420,6 +1421,7 @@ fn test_reddit_unified_thread_nav_dfs_jk_c_shift_c_d_and_t() {
     let tab_id: TabId = 88;
     let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
     let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
     sess.thread = Some(build_deep_thread_fixture());
     sess.stream.focused_idx = 0;
 
@@ -1949,7 +1951,29 @@ fn test_reddit_flat_chronological_thread_mode_parent_jumps_and_toggle() {
         ..Default::default()
     };
 
-    // Default is Threaded: project_thread_tree returns Some
+    // Default is Flat: project_thread_tree returns None; pressing `v` toggles to Threaded and back to Flat.
+    assert_eq!(
+        tabs.get(tab_id)
+            .map(|s| s.effective_thread_view_mode(&core.settings)),
+        Some(RedditThreadViewMode::Flat)
+    );
+    assert!(
+        tabs.get(tab_id)
+            .and_then(|s| s.project_thread_tree(&core.settings, TimestampDisplayMode::Relative))
+            .is_none(),
+        "Flat mode must delegate to flat project_cards rendering"
+    );
+
+    // Press `v` (`toggle_thread_mode`) -> switches to Threaded mode
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction("toggle_thread_mode".to_string()),
+    );
     assert_eq!(
         tabs.get(tab_id)
             .map(|s| s.effective_thread_view_mode(&core.settings)),
@@ -1961,7 +1985,7 @@ fn test_reddit_flat_chronological_thread_mode_parent_jumps_and_toggle() {
             .is_some()
     );
 
-    // Press `v` (`toggle_thread_mode`) -> switches to Flat chronological mode
+    // Press `v` again -> switches back to Flat chronological mode
     let _ = core.on_event(
         ctx,
         PluginStateRef {
@@ -2467,6 +2491,7 @@ fn test_iced_reddit_virtualized_200_listing_and_200_root_thread() {
     {
         let sess = tabs.entry_or_default(thread_tab, false);
         sess.route = thread_route.clone();
+        sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
         sess.thread = Some(make_synthetic_thread(200));
         sess.stream.viewport_height = 720.0;
     }
@@ -4722,6 +4747,7 @@ fn test_reddit_h_keybind_on_top_level_comment_stays_on_comment_and_does_not_jump
     });
 
     // item_key 0 = OP, 1 = c1 (top-level comment), 2 = c2 (nested reply)
+    sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
     let top_nav = sess
         .find_comment_nav_neighbors(&settings, 1)
         .expect("top-level comment nav neighbors");
@@ -4818,6 +4844,7 @@ fn test_reddit_threaded_j_then_k_returns_to_op_and_markdown_unescapes_and_strips
             }],
         }],
     });
+    sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
     sess.stream.focused_idx = 0;
 
     // Verify comment card body renders literal '>' (no leading '\') and strips U+FFFC

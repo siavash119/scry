@@ -1189,7 +1189,11 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
         .expect("tid");
 
     // 2. Verify Nested (`ThreadedTree`) vs Flat (`FlatChronological`):
-    //    In Nested mode, sub-reply 400 (depth 2 under 300) is NOT a top-level stream item — it is auto-nested inside 300!
+    //    Default is FlatChronological; toggle to ThreadedTree (`v`) so sub-reply 400 (depth 2 under 300) is auto-nested inside 300!
+    let _ = shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ToggleConversationMode(tid),
+    );
     {
         let core = shell.plugin::<XPlugin>(X_PLUGIN_ID).expect("core");
         let tab = shell
@@ -1714,7 +1718,8 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
             }
         };
 
-        // Focus reply 300 (`j`)
+        // Focus reply 300 (`j`) in Nested (ThreadedTree) mode
+        send_egui_key(&mut egui_shell, egui::Key::V, false);
         send_egui_key(&mut egui_shell, egui::Key::J, false);
         let y_at_root_300 = egui_shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
@@ -1905,7 +1910,8 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
                     .map(|s| s.stream.scroll_y)
             };
 
-        // Step `J` x 7 down the chained thread `[300 -> 401 -> ... -> 407]`
+        // Switch to Nested (ThreadedTree) mode (`v`) and step `J` x 7 down the chained thread `[300 -> 401 -> ... -> 407]`
+        let _ = press_key(&mut shell, 'v', DomainKeyCode::KeyV, false);
         let mut iced_y_at_407 = 0.0;
         for _ in 0..7 {
             let t = press_key(&mut shell, 'J', DomainKeyCode::KeyJ, true);
@@ -2199,7 +2205,8 @@ async fn dual_frontend_nested_x_card_attachment_cycling_expand_zoom_alt_e_and_sc
             }
         };
 
-        // Focus reply 300 (`j`), then step `J` into auto-nested `[300, 401]`
+        // Switch to Nested (ThreadedTree) mode (`v`), focus reply 300 (`j`), then step `J` into auto-nested `[300, 401]`
+        send_egui(&mut egui_shell, egui::Key::V, egui::Modifiers::NONE);
         send_egui(&mut egui_shell, egui::Key::J, egui::Modifiers::NONE);
         send_egui(
             &mut egui_shell,
@@ -2415,9 +2422,10 @@ async fn dual_frontend_nested_x_card_attachment_cycling_expand_zoom_alt_e_and_sc
             })
         };
 
-        // Focus reply 300 (`j`); `[300, 401]` is auto-open, so first `c` collapses `[300]` and
+        // Switch to Nested (ThreadedTree) mode (`v`), focus reply 300 (`j`); `[300, 401]` is auto-open, so first `c` collapses `[300]` and
         // second `c` expands all direct targets (`[300, 200]` AND `[300, 401]`)!
         // Note: post `200` is now rendered BOTH at root AND nested at `[300, 200]`!
+        let _ = press_input(&mut shell, KeyPressInput::char("v", DomainKeyCode::KeyV));
         let _ = press_input(&mut shell, KeyPressInput::char("j", DomainKeyCode::KeyJ));
         let _ = press_input(&mut shell, KeyPressInput::char("c", DomainKeyCode::KeyC));
         let _ = press_input(&mut shell, KeyPressInput::char("c", DomainKeyCode::KeyC));

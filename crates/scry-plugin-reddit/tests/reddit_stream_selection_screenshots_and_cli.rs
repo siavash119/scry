@@ -258,6 +258,7 @@ fn reddit_stream_selection_works_on_thread_op_and_nested_comments() {
         sort: None,
     };
     let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
     sess.route = route;
     sess.thread = Some(sample_comment_tree());
 
@@ -478,11 +479,11 @@ fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_priva
         .collect();
     assert_eq!(keys_c1, vec!["c:c1"]);
 
-    // 3. FullStream with `c1` collapsed -> OP + c1 + c2 (c1a hidden by collapsed branch).
-    tabs.get_mut(tab_id)
-        .expect("tab")
-        .collapsed_comments
-        .insert("c1".to_string());
+    // 3. FullStream with `c1` collapsed in Threaded mode -> OP + c1 + c2 (c1a hidden by collapsed branch).
+    if let Some(sess) = tabs.get_mut(tab_id) {
+        sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
+        sess.collapsed_comments.insert("c1".to_string());
+    }
     let prep_collapsed = run_prepare(
         &mut core,
         &mut tabs,
@@ -591,6 +592,7 @@ fn reddit_iced_offscreen_screenshot_renders_valid_png_and_suppresses_private_dis
         sort: None,
     };
     let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread_view_mode = Some(scry_plugin_reddit::RedditThreadViewMode::Threaded);
     sess.route = route;
     sess.thread = Some(sample_comment_tree());
 

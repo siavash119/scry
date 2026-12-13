@@ -649,7 +649,7 @@ fn shared_keybind_single_rebind_propagates_across_x_and_peer_plugins_and_open_x_
         );
         assert_eq!(
             x_tab.display_mode(),
-            ConversationDisplayMode::ThreadedTree,
+            ConversationDisplayMode::FlatChronological,
             "`v` leaked onto X tab while viewing {label}"
         );
         assert!(
