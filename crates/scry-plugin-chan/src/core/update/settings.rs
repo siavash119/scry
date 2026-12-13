@@ -135,6 +135,29 @@ impl ChanCore {
                 out.open_settings_section = Some("privacy".to_string());
                 PluginTask::none()
             }
+            SettingsMessage::LoadExtraFlagsLevel(depth) => {
+                self.spawn_load_extra_flags_level(depth)
+            }
+            SettingsMessage::ExtraFlagsRegionLevelSelected { depth, value } => {
+                let mut tasks = Vec::new();
+                let default_storage = self.default_storage_directory();
+                let outcome = self.settings_state.apply_message(
+                    &mut self.settings,
+                    &mut self.cookie_store,
+                    &default_storage,
+                    SettingsMessage::ExtraFlagsRegionLevelSelected {
+                        depth,
+                        value: value.clone(),
+                    },
+                );
+                if outcome.force_save_settings {
+                    out.save_settings = true;
+                }
+                if !value.trim().is_empty() {
+                    tasks.push(self.spawn_load_extra_flags_level(depth + 1));
+                }
+                PluginTask::batch(tasks)
+            }
             SettingsMessage::PasteDomainCookiesFromClipboard { domain } => {
                 out.clipboard_reads
                     .push(scry_runtime::ClipboardReadRequest::new(

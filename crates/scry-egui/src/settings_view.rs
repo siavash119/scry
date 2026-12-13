@@ -1702,6 +1702,51 @@ pub fn render_settings_section_spec<M: Clone>(
                                 });
                             }
                         }
+                        SettingsControlSpec::Dropdown {
+                            id,
+                            label,
+                            description,
+                            options,
+                            selected,
+                            placeholder,
+                            on_select,
+                        } => {
+                            let selected_label = selected.as_deref().unwrap_or(placeholder.as_str());
+                            ui_settings_row_inner(
+                                ui,
+                                label,
+                                description.as_deref(),
+                                detail_width,
+                                false,
+                                p,
+                                |ui| {
+                                    egui::ComboBox::from_id_salt(("settings_dropdown", id.as_str()))
+                                        .width(240.0)
+                                        .selected_text(
+                                            egui::RichText::new(selected_label)
+                                                .size(12.0)
+                                                .color(p.text_primary),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for opt in options {
+                                                let is_sel = selected.as_deref() == Some(opt.as_str());
+                                                if ui
+                                                    .selectable_label(
+                                                        is_sel,
+                                                        egui::RichText::new(opt)
+                                                            .size(12.0)
+                                                            .color(p.text_primary),
+                                                    )
+                                                    .clicked()
+                                                    && !is_sel
+                                                {
+                                                    out_msgs.push(on_select(opt.clone()));
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        }
                         SettingsControlSpec::PathRow(data) => {
                             let has_browse =
                                 data.browse_dialog.is_some() || data.on_browse.is_some();

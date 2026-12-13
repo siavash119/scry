@@ -260,6 +260,8 @@ pub enum QuickReplyMessage {
     NameChanged(String),
     OptionsChanged(String),
     ToggleSage,
+    BoardFlagChanged(String),
+    ToggleSendExtraFlag,
     SubjectChanged(String),
     CommentChanged(String),
     CommentCursorChanged {
@@ -509,6 +511,27 @@ pub enum Message {
         media_key: Option<MediaKey>,
         result: Result<(), String>,
     },
+    ExtraFlagsLoaded {
+        site_id: String,
+        board_code: String,
+        entries: Vec<(u64, Vec<String>)>,
+        queried_post_nos: Vec<u64>,
+        ok: bool,
+    },
+    ExtraFlagPngDownloaded {
+        key: MediaKey,
+        ok: bool,
+        not_found: bool,
+    },
+    ExtraFlagListLoaded {
+        depth: usize,
+        options: Vec<String>,
+    },
+    ExtraFlagSubmitResult {
+        tab_id: TabId,
+        result: Result<(), String>,
+    },
+    FourChanBoardFlagsLoaded(std::collections::HashMap<String, Vec<(String, String)>>),
     CopyMediaReady {
         tab_id: TabId,
         post_no: u64,

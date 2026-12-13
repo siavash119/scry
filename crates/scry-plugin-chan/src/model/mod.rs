@@ -4,6 +4,7 @@ pub mod command;
 pub mod cookie_store;
 pub mod db;
 pub mod draft;
+pub mod extra_flags;
 pub mod filter;
 pub mod repository;
 pub mod session;

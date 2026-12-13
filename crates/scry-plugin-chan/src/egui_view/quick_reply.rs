@@ -408,6 +408,77 @@ pub(crate) fn render_quick_reply_panel(
                     }
                 }
 
+                // Row 3b: Native 4chan board_flags selector
+                if !spec.board_flag_options.is_empty() {
+                    let sel_flag_label = spec
+                        .board_flag_options
+                        .iter()
+                        .find(|(code, _)| code == &spec.selected_board_flag)
+                        .or_else(|| spec.board_flag_options.first())
+                        .map(|(_, lbl)| lbl.as_str())
+                        .unwrap_or("Select flag...");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("Flag").size(11.0).color(p.text_secondary));
+                        let combo_w = ui.available_width().max(120.0);
+                        ComboBox::from_id_salt(("chan_egui_qr_board_flag", tid))
+                            .width(combo_w)
+                            .truncate()
+                            .selected_text(
+                                RichText::new(sel_flag_label)
+                                    .size(12.0)
+                                    .color(p.text_primary),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (code, label) in &spec.board_flag_options {
+                                    let is_sel = code == &spec.selected_board_flag
+                                        || (spec.selected_board_flag.is_empty()
+                                            && spec
+                                                .board_flag_options
+                                                .first()
+                                                .is_some_and(|(first_code, _)| code == first_code));
+                                    if ui
+                                        .selectable_label(
+                                            is_sel,
+                                            RichText::new(label).size(12.0).color(p.text_primary),
+                                        )
+                                        .clicked()
+                                        && !is_sel
+                                    {
+                                        emit_qr(
+                                            out_messages,
+                                            tid,
+                                            QuickReplyMessage::BoardFlagChanged(code.clone()),
+                                        );
+                                    }
+                                }
+                            });
+                    });
+                }
+
+                // Row 3c: Extra Flag per-post override checkbox
+                if let Some(ref ef_label) = spec.extra_flag_label {
+                    let mut checked = spec.extra_flag_checked;
+                    let cb_text = if spec.extra_flag_geo_required {
+                        format!("Extra Flag: {ef_label} (Geo flag required)")
+                    } else {
+                        format!("Extra Flag: {ef_label}")
+                    };
+                    let fg = if spec.extra_flag_geo_required {
+                        p.text_muted
+                    } else {
+                        p.text_secondary
+                    };
+                    ui.add_enabled_ui(!spec.extra_flag_geo_required, |ui| {
+                        if ui
+                            .checkbox(&mut checked, RichText::new(cb_text).size(11.0).color(fg))
+                            .changed()
+                        {
+                            emit_qr(out_messages, tid, QuickReplyMessage::ToggleSendExtraFlag);
+                        }
+                    });
+                }
+
                 // Row 4: Comment header + Sage / Subj on the left, right-aligned Edit / Preview toggles
                 let line_count = spec.comment_line_count;
                 let char_count = spec.comment_char_count;

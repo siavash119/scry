@@ -83,6 +83,12 @@ pub struct AppSettings {
     pub external_archives: Vec<ExternalArchiveProvider>,
     pub show_archive_subposts: bool,
     pub soundpost_trusted_hosts: Vec<String>,
+    pub extra_flags_enabled: bool,
+    pub extra_flags_submit_enabled: bool,
+    pub extra_flags_region: Vec<String>,
+    pub extra_flags_api_base: String,
+    pub extra_flags_assets_base: String,
+    pub board_selected_flags: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +155,18 @@ struct AppSettingsWire {
     show_archive_subposts: bool,
     #[serde(default = "crate::model::soundpost::default_soundpost_trusted_hosts")]
     soundpost_trusted_hosts: Vec<String>,
+    #[serde(default)]
+    extra_flags_enabled: bool,
+    #[serde(default)]
+    extra_flags_submit_enabled: bool,
+    #[serde(default)]
+    extra_flags_region: Vec<String>,
+    #[serde(default = "default_extra_flags_api_base")]
+    extra_flags_api_base: String,
+    #[serde(default = "default_extra_flags_assets_base")]
+    extra_flags_assets_base: String,
+    #[serde(default)]
+    board_selected_flags: HashMap<String, String>,
 }
 
 impl From<AppSettings> for AppSettingsWire {
@@ -214,6 +232,12 @@ impl From<AppSettings> for AppSettingsWire {
                 .collect(),
             show_archive_subposts: s.show_archive_subposts,
             soundpost_trusted_hosts: s.soundpost_trusted_hosts,
+            extra_flags_enabled: s.extra_flags_enabled,
+            extra_flags_submit_enabled: s.extra_flags_submit_enabled,
+            extra_flags_region: s.extra_flags_region,
+            extra_flags_api_base: s.extra_flags_api_base,
+            extra_flags_assets_base: s.extra_flags_assets_base,
+            board_selected_flags: s.board_selected_flags,
         }
     }
 }
@@ -340,12 +364,34 @@ impl From<AppSettingsWire> for AppSettings {
                 .collect(),
             show_archive_subposts: w.show_archive_subposts,
             soundpost_trusted_hosts: w.soundpost_trusted_hosts,
+            extra_flags_enabled: w.extra_flags_enabled,
+            extra_flags_submit_enabled: w.extra_flags_submit_enabled,
+            extra_flags_region: w.extra_flags_region,
+            extra_flags_api_base: if w.extra_flags_api_base.trim().is_empty() {
+                default_extra_flags_api_base()
+            } else {
+                w.extra_flags_api_base
+            },
+            extra_flags_assets_base: if w.extra_flags_assets_base.trim().is_empty() {
+                default_extra_flags_assets_base()
+            } else {
+                w.extra_flags_assets_base
+            },
+            board_selected_flags: w.board_selected_flags,
         }
     }
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_extra_flags_api_base() -> String {
+    crate::model::extra_flags::DEFAULT_EXTRA_FLAGS_API_BASE.to_string()
+}
+
+fn default_extra_flags_assets_base() -> String {
+    crate::model::extra_flags::DEFAULT_EXTRA_FLAGS_ASSETS_BASE.to_string()
 }
 
 pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 60;
@@ -454,6 +500,12 @@ impl Default for AppSettings {
             external_archives: default_external_archive_providers(),
             show_archive_subposts: true,
             soundpost_trusted_hosts: crate::model::soundpost::default_soundpost_trusted_hosts(),
+            extra_flags_enabled: false,
+            extra_flags_submit_enabled: false,
+            extra_flags_region: Vec::new(),
+            extra_flags_api_base: default_extra_flags_api_base(),
+            extra_flags_assets_base: default_extra_flags_assets_base(),
+            board_selected_flags: HashMap::new(),
         }
     }
 }
@@ -1293,6 +1345,10 @@ pub struct ChanSettingsState {
     pub archives_json_path_input: String,
     pub archives_json_paste_input: String,
     pub soundpost_trusted_hosts_input: String,
+    pub extra_flags_api_base_input: String,
+    pub extra_flags_assets_base_input: String,
+    pub extra_flags_level_options: Vec<Vec<String>>,
+    pub extra_flags_loading_level: Option<usize>,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -1372,6 +1428,10 @@ impl ChanSettingsState {
                 crate::model::soundpost::format_soundpost_trusted_hosts(
                     &settings.soundpost_trusted_hosts,
                 ),
+            extra_flags_api_base_input: settings.extra_flags_api_base.clone(),
+            extra_flags_assets_base_input: settings.extra_flags_assets_base.clone(),
+            extra_flags_level_options: Vec::new(),
+            extra_flags_loading_level: None,
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -1436,6 +1496,8 @@ impl ChanSettingsState {
             crate::model::soundpost::format_soundpost_trusted_hosts(
                 &settings.soundpost_trusted_hosts,
             );
+        self.extra_flags_api_base_input = settings.extra_flags_api_base.clone();
+        self.extra_flags_assets_base_input = settings.extra_flags_assets_base.clone();
         self.filter_inputs = settings.post_filters.clone();
         self.filter_draft_error = None;
     }
@@ -2393,6 +2455,58 @@ impl ChanSettingsState {
                     );
                 SettingsApplyOutcome::force_save_ok("Reset trusted Soundpost hosts to defaults.")
             }
+            SettingsMessage::ToggleExtraFlagsEnabled => {
+                settings.extra_flags_enabled = !settings.extra_flags_enabled;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::ToggleExtraFlagsSubmitEnabled => {
+                settings.extra_flags_submit_enabled = !settings.extra_flags_submit_enabled;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::ExtraFlagsApiBaseChanged(raw) => {
+                self.extra_flags_api_base_input = raw.clone();
+                match crate::model::extra_flags::validate_extra_flags_base_url(&raw, false) {
+                    Ok(valid) => {
+                        settings.extra_flags_api_base = valid;
+                        SettingsApplyOutcome::none()
+                    }
+                    Err(e) => SettingsApplyOutcome::err(e),
+                }
+            }
+            SettingsMessage::ExtraFlagsAssetsBaseChanged(raw) => {
+                self.extra_flags_assets_base_input = raw.clone();
+                match crate::model::extra_flags::validate_extra_flags_base_url(&raw, false) {
+                    Ok(valid) => {
+                        settings.extra_flags_assets_base = format!("{valid}/");
+                        SettingsApplyOutcome::none()
+                    }
+                    Err(e) => SettingsApplyOutcome::err(e),
+                }
+            }
+            SettingsMessage::ResetExtraFlagsEndpoints => {
+                settings.extra_flags_api_base = default_extra_flags_api_base();
+                settings.extra_flags_assets_base = default_extra_flags_assets_base();
+                self.extra_flags_api_base_input = settings.extra_flags_api_base.clone();
+                self.extra_flags_assets_base_input = settings.extra_flags_assets_base.clone();
+                SettingsApplyOutcome::force_save_ok("Reset Extra Flags endpoints to defaults.")
+            }
+            SettingsMessage::ExtraFlagsRegionLevelSelected { depth, value } => {
+                let trimmed = value.trim().to_string();
+                if trimmed.is_empty() {
+                    settings.extra_flags_region.truncate(depth);
+                } else if crate::model::extra_flags::is_valid_flag_segment(&trimmed) {
+                    settings.extra_flags_region.truncate(depth);
+                    settings.extra_flags_region.push(trimmed);
+                }
+                self.extra_flags_level_options.truncate(depth + 1);
+                SettingsApplyOutcome::force_save_ok("Updated Extra Flag region selection.")
+            }
+            SettingsMessage::ClearExtraFlagsRegion => {
+                settings.extra_flags_region.clear();
+                self.extra_flags_level_options.truncate(1);
+                SettingsApplyOutcome::force_save_ok("Cleared Extra Flag region selection.")
+            }
+            SettingsMessage::LoadExtraFlagsLevel(_) => SettingsApplyOutcome::none(),
             SettingsMessage::SelectExternalArchiveProvider(id) => {
                 self.selected_archive_provider_id = id;
                 self.sync_external_archive_inputs(settings);
@@ -2736,6 +2850,17 @@ pub enum SettingsMessage {
     ToggleShowArchiveSubposts,
     SoundpostTrustedHostsChanged(String),
     ResetSoundpostTrustedHosts,
+    ToggleExtraFlagsEnabled,
+    ToggleExtraFlagsSubmitEnabled,
+    ExtraFlagsApiBaseChanged(String),
+    ExtraFlagsAssetsBaseChanged(String),
+    ResetExtraFlagsEndpoints,
+    LoadExtraFlagsLevel(usize),
+    ExtraFlagsRegionLevelSelected {
+        depth: usize,
+        value: String,
+    },
+    ClearExtraFlagsRegion,
     SelectExternalArchiveProvider(String),
     ToggleSelectedArchiveProviderEnabled,
     MoveSelectedArchiveProviderUp,
@@ -3398,12 +3523,123 @@ fn build_external_archives_section_spec(
         ],
     );
 
+    // 6. Extra Flags for 4chan (opt-in, cookie-less, /int/, /sp/, /pol/, /bant/ only)
+    let mut ef_controls = vec![
+        SettingsControlSpec::InfoCallout {
+            id: None,
+            text: "Opt-in Extra-Flags-for-4chan integration for 4chan /int/, /sp/, /pol/, and /bant/. All requests are cookie-less and completely disabled inside Private Tabs.".to_string(),
+            tone: scry_runtime::SettingsTone::Muted,
+            trailing_button: None,
+        },
+        SettingsControlSpec::toggle(
+            "Display Extra Flags",
+            Some("Fetch and render regional Extra Flags next to native country flags on supported 4chan boards, caching flag PNGs and archiving regions locally.".to_string()),
+            settings.extra_flags_enabled,
+            |_| SettingsMessage::ToggleExtraFlagsEnabled,
+        ),
+        SettingsControlSpec::toggle(
+            "Submit My Extra Flag on Post",
+            Some("After 4chan accepts a Quick Reply post on a supported board (with Geographic Location selected), submit your configured regional chain to the Extra Flags API.".to_string()),
+            settings.extra_flags_submit_enabled,
+            |_| SettingsMessage::ToggleExtraFlagsSubmitEnabled,
+        ),
+    ];
+
+    let active_region_summary = if settings.extra_flags_region.is_empty() {
+        "None configured".to_string()
+    } else {
+        settings.extra_flags_region.join(" -> ")
+    };
+    let mut region_buttons = vec![SettingsButtonSpec::chip(
+        if state.extra_flags_loading_level.is_some() {
+            "Loading..."
+        } else if state.extra_flags_level_options.is_empty() {
+            "Load Countries"
+        } else {
+            "Reload Countries"
+        },
+        SettingsMessage::LoadExtraFlagsLevel(0),
+    )];
+    if !settings.extra_flags_region.is_empty() {
+        region_buttons.push(SettingsButtonSpec::chip(
+            "Clear Region",
+            SettingsMessage::ClearExtraFlagsRegion,
+        ));
+    }
+    ef_controls.push(SettingsControlSpec::ButtonRow {
+        label: Some("My Region".to_string()),
+        description: Some(format!("Active chain: {active_region_summary}")),
+        buttons: region_buttons,
+    });
+
+    for (depth, opts) in state.extra_flags_level_options.iter().enumerate() {
+        if opts.is_empty() {
+            continue;
+        }
+        let level_label = match depth {
+            0 => "Country".to_string(),
+            1 => "Region (Level 1)".to_string(),
+            n => format!("Sub-Region (Level {n})"),
+        };
+        let selected = settings.extra_flags_region.get(depth).cloned();
+        ef_controls.push(SettingsControlSpec::Dropdown {
+            id: format!("chan_extra_flags_level_{depth}"),
+            label: level_label,
+            description: None,
+            options: opts.clone(),
+            selected,
+            placeholder: "Select...".to_string(),
+            on_select: std::sync::Arc::new(move |value| {
+                SettingsMessage::ExtraFlagsRegionLevelSelected { depth, value }
+            }),
+        });
+    }
+
+    ef_controls.push(SettingsControlSpec::TextInput {
+        label: "Extra Flags API Base URL".to_string(),
+        description: Some("HTTPS-only API base URL (default: https://api.flagtism.com).".to_string()),
+        value: state.extra_flags_api_base_input.clone(),
+        placeholder: crate::model::extra_flags::DEFAULT_EXTRA_FLAGS_API_BASE.to_string(),
+        is_password: false,
+        input_width: Some(320.0),
+        on_input: std::sync::Arc::new(SettingsMessage::ExtraFlagsApiBaseChanged),
+        on_submit: None,
+        trailing_button: None,
+        reset: (settings.extra_flags_api_base
+            != crate::model::extra_flags::DEFAULT_EXTRA_FLAGS_API_BASE)
+            .then(|| {
+                SettingsButtonSpec::chip("Reset", SettingsMessage::ResetExtraFlagsEndpoints)
+            }),
+    });
+    ef_controls.push(SettingsControlSpec::TextInput {
+        label: "Extra Flags Assets Base URL".to_string(),
+        description: Some(
+            "HTTPS-only flag PNG & flag_list.txt base URL.".to_string(),
+        ),
+        value: state.extra_flags_assets_base_input.clone(),
+        placeholder: crate::model::extra_flags::DEFAULT_EXTRA_FLAGS_ASSETS_BASE.to_string(),
+        is_password: false,
+        input_width: Some(320.0),
+        on_input: std::sync::Arc::new(SettingsMessage::ExtraFlagsAssetsBaseChanged),
+        on_submit: None,
+        trailing_button: None,
+        reset: (settings.extra_flags_assets_base
+            != crate::model::extra_flags::DEFAULT_EXTRA_FLAGS_ASSETS_BASE)
+            .then(|| {
+                SettingsButtonSpec::chip("Reset", SettingsMessage::ResetExtraFlagsEndpoints)
+            }),
+    });
+
+    let extra_flags_card =
+        SettingsCardSpec::new("Extra Flags for 4chan", ef_controls);
+
     SettingsSectionSpec::new(vec![
         pacing_card,
         subposts_card,
         registry_card,
         add_custom_card,
         import_card,
+        extra_flags_card,
     ])
 }
 

@@ -140,6 +140,8 @@ pub struct PostSubmissionRequest {
     pub spoiler: bool,
     pub sage: bool,
     pub randomize_filename: bool,
+    /// Optional 4chan native board/troll flag code (e.g. `"AC"`, `"CM"`, or `""`/`"0"` for geo/none).
+    pub flag: String,
     pub file_path: Option<PathBuf>,
     pub clipboard_image_png: Option<Vec<u8>>,
     pub attachments: Vec<DraftAttachment>,
@@ -677,6 +679,9 @@ pub fn build_multipart_post_body(req: &PostSubmissionRequest) -> Result<(String,
 
     if req.spoiler {
         push_field("spoiler", "on");
+    }
+    if !req.flag.trim().is_empty() {
+        push_field("flag", req.flag.trim());
     }
 
     if !req.captcha_challenge.trim().is_empty() {

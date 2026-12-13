@@ -1,5 +1,7 @@
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, checkbox, column, container, row, text, text_input, tooltip};
+use iced::widget::{
+    Space, button, checkbox, column, container, pick_list, row, text, text_input, tooltip,
+};
 use iced::{Alignment, Border, Element, Font, Length, Widget};
 
 use crate::theme::{AppPalette, checkbox_style, text_input_style, validated_text_input_style};
@@ -1362,6 +1364,40 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     } else {
                         ctrl_el
                     }
+                }
+                SettingsControlSpec::Dropdown {
+                    id: _id,
+                    label,
+                    description,
+                    options,
+                    selected,
+                    placeholder,
+                    on_select,
+                } => {
+                    let picker = pick_list(selected, options, |s| s.clone())
+                        .on_select(move |val| wrap_plugin(on_select(val)))
+                        .placeholder(placeholder)
+                        .text_size(12.0)
+                        .width(Length::Fixed(240.0))
+                        .style(move |_theme, _status| iced::widget::pick_list::Style {
+                            text_color: p.text_primary,
+                            placeholder_color: p.text_muted,
+                            handle_color: p.accent,
+                            background: p.bg_input.into(),
+                            border: Border {
+                                color: p.border_color,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                        });
+                    settings_row_inner(
+                        label,
+                        description.as_deref(),
+                        picker.boxed(),
+                        detail_width,
+                        false,
+                        &p,
+                    )
                 }
                 SettingsControlSpec::PathRow(data) => {
                     let browse_ev = match (data.browse_dialog, wrap_dialog) {

@@ -91,6 +91,9 @@ impl ChanCore {
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
         self.saved_media_dir = ctx.saved_media_dir.clone();
+        let ef_dir = ctx.plugin_data_dir.join("extra_flags_cache");
+        self.extra_flags_cache_dir = ef_dir.clone();
+        self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
         self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
@@ -391,6 +394,9 @@ impl PluginCore for ChanCore {
     ) -> PluginTask<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
         self.saved_media_dir = ctx.saved_media_dir.clone();
+        let ef_dir = ctx.plugin_data_dir.join("extra_flags_cache");
+        self.extra_flags_cache_dir = ef_dir.clone();
+        self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
         self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());

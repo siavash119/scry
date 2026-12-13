@@ -580,6 +580,10 @@ pub struct Post {
     pub origin_board: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flag_url_override: Option<String>,
+    /// Hydrated `ExtraFlag` regional chain (e.g., `["California", "Los Angeles"]`) populated from
+    /// `api.flagtism.com` or `archive.db`; never serialized into 4chan wire `thread.json`.
+    #[serde(skip)]
+    pub extra_flag_regions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -743,6 +747,7 @@ impl<'de> Deserialize<'de> for Post {
             site_id: wire.site_id,
             origin_board: wire.origin_board,
             flag_url_override: wire.flag_url_override,
+            extra_flag_regions: Vec::new(),
         };
         if !post.attachments.is_empty() && post.ext.is_none() {
             post.sync_legacy_fields_from_primary_attachment();
@@ -1955,6 +1960,11 @@ pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
                 }
                 if updated.archive_source_domain.is_none() {
                     updated.archive_source_domain = existing_post.archive_source_domain.clone();
+                }
+                if updated.extra_flag_regions.is_empty()
+                    && !existing_post.extra_flag_regions.is_empty()
+                {
+                    updated.extra_flag_regions = existing_post.extra_flag_regions.clone();
                 }
                 merged_posts.push(updated);
             } else {

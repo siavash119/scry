@@ -594,6 +594,7 @@ pub fn build_post_all_media_items<'a, Message: 'a + Clone>(
 pub struct PostCard<'p, 'a, Message> {
     post: &'p Post,
     flag_handle: Option<iced::widget::image::Handle>,
+    extra_flag_handles: Vec<(iced::widget::image::Handle, String)>,
     idx: usize,
     palette: AppPalette,
     card_id: Option<iced::widget::Id>,
@@ -649,6 +650,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         Self {
             post,
             flag_handle: None,
+            extra_flag_handles: Vec::new(),
             idx,
             palette: *palette,
             card_id: None,
@@ -702,6 +704,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
     pub fn flag_from_ctx(mut self, ctx: ViewContext<'_, '_>) -> Self {
         self.flag_handle = ctx.resolve_post_flag_handle(self.post);
+        self.extra_flag_handles = ctx.resolve_extra_flag_handles(self.post);
         self.timestamp_display_mode = ctx.timestamp_display_mode;
         self
     }
@@ -1107,6 +1110,15 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                 &self.palette,
             );
             card = card.push_header_item(flag);
+        }
+
+        for (ef_handle, ef_label) in self.extra_flag_handles {
+            let ef_badge = crate::gui::components::render_extra_flag_badge(
+                ef_handle,
+                ef_label,
+                &self.palette,
+            );
+            card = card.push_header_item(ef_badge);
         }
 
         card = card.push_header_item(

@@ -913,6 +913,7 @@ fn parse_foolfuuka_post_object(
         capcode,
         country,
         country_name,
+        extra_flag_regions: Vec::new(),
         sub,
         com,
         tim,

@@ -502,7 +502,20 @@ impl FilterRule {
             FilterField::Pass => post.since4pass.map(|p| p.to_string()),
             FilterField::Subject => post.clean_sub(),
             FilterField::Comment => post.clean_com(),
-            FilterField::Flag => post.country.clone().or_else(|| post.country_name.clone()),
+            FilterField::Flag => {
+                return post
+                    .country
+                    .as_deref()
+                    .is_some_and(|v| self.matches_candidate_str(v))
+                    || post
+                        .country_name
+                        .as_deref()
+                        .is_some_and(|v| self.matches_candidate_str(v))
+                    || post
+                        .extra_flag_regions
+                        .iter()
+                        .any(|r| self.matches_candidate_str(r));
+            }
         };
 
         val_opt

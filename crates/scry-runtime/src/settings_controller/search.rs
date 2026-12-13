@@ -257,6 +257,22 @@ fn append_control_searchable_text<M>(ctrl: &SettingsControlSpec<M>, buf: &mut St
                 push_haystack_piece(buf, &badge.label);
             }
         }
+        SettingsControlSpec::Dropdown {
+            label,
+            description,
+            selected,
+            placeholder,
+            ..
+        } => {
+            push_haystack_piece(buf, label);
+            if let Some(d) = description {
+                push_haystack_piece(buf, d);
+            }
+            if let Some(s) = selected {
+                push_haystack_piece(buf, s);
+            }
+            push_haystack_piece(buf, placeholder);
+        }
         SettingsControlSpec::PathRow(data) => {
             push_haystack_piece(buf, &data.label);
             if let Some(d) = &data.description {

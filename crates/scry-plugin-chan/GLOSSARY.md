@@ -34,6 +34,10 @@ _Avoid_: ChanCard, PostBox
 A board-assigned per-thread anonymous poster identifier (such as 4chan's 8-character ID on `/pol/` or 8chan.moe's 6-character hex ID) displayed with a deterministic color badge and in-thread post count, supporting thread-wide highlighting, next/previous stepping, and filter-only narrowing.
 _Avoid_: UserHash, AuthorTag, IpTag
 
+**ExtraFlag**:
+A third-party sub-national regional flag chain (`Level 1 || Level 2 || ...`, such as `California || Los Angeles`) fetched on demand from the Extra Flags API for 4chan geo-flag boards (`/int/`, `/sp/`, `/pol/`, `/bant/`) and displayed after a post's native country flag, distinct from 4chan's native `country` flag and `board_flag`.
+_Avoid_: RegionFlag, SubFlag, FlagtismFlag
+
 **MergedPostItem**:
 A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating site, board code, and thread number.
 _Avoid_: ContainerPost, FlattenedPost

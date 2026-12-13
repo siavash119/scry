@@ -328,6 +328,17 @@ pub struct QuickReplyViewSpec {
     pub info_banner: Option<String>,
     pub submit_button_label: String,
     pub submit_enabled: bool,
+    /// Native 4chan `board_flags` dropdown options `(code, label)` when supported by the target board.
+    pub board_flag_options: Vec<(String, String)>,
+    /// Currently selected native `board_flag` code (`""` / `"0"` for Geographic Location / None).
+    pub selected_board_flag: String,
+    /// Display label for the Extra Flag per-post override checkbox (`Some("L1 / L2")` when
+    /// ExtraFlag submission is enabled, non-private, supported 4chan board, and region >= 2 levels).
+    pub extra_flag_label: Option<String>,
+    /// Whether the Extra Flag will be submitted for this post.
+    pub extra_flag_checked: bool,
+    /// True when a non-geographic `board_flag` is selected, suppressing Extra Flag submission.
+    pub extra_flag_geo_required: bool,
 }
 
 /// Target board and optional parent thread for a `PostDraft` submission.
@@ -471,6 +482,11 @@ pub struct PostDraft {
     pub pending_file_path_input: String,
     pub spoiler: bool,
     pub randomize_filename: bool,
+    /// Selected native 4chan `board_flags` code (`""` or `"0"` = Geographic Location / None).
+    pub selected_board_flag: String,
+    /// Per-draft opt-out toggle for submitting the configured `ExtraFlag` after posting (`false`
+    /// = send when enabled and geo flag is selected).
+    pub suppress_extra_flag: bool,
     pub captcha_challenge: Option<CaptchaChallenge>,
     pub image_text_captcha: Option<ImageTextCaptcha>,
     pub block_bypass_state: Option<DraftBlockBypassState>,
@@ -1221,6 +1237,7 @@ impl PostDraft {
             spoiler: self.spoiler,
             sage: sage_active,
             randomize_filename: self.randomize_filename,
+            flag: self.selected_board_flag.clone(),
             file_path: first_path,
             clipboard_image_png: first_clip,
             attachments: eff_atts,
@@ -1233,6 +1250,42 @@ impl PostDraft {
         self.clear_error();
         self.status_info = None;
         Some((req, subject_val, comment_val))
+    }
+
+    /// Returns `true` when this draft uses 4chan's geographic country flag (no custom `board_flag`).
+    pub fn is_geo_flag_selected(&self) -> bool {
+        let f = self.selected_board_flag.trim();
+        f.is_empty() || f == "0"
+    }
+
+    /// Returns `true` when this draft should submit the configured `ExtraFlag` after posting.
+    pub fn should_send_extra_flag(&self) -> bool {
+        !self.suppress_extra_flag && self.is_geo_flag_selected()
+    }
+
+    /// Returns the sorted `(code, label)` options for a 4chan board's native `board_flags` picker.
+    pub fn sorted_board_flag_options(
+        board_info: &crate::model::api::Board,
+    ) -> Vec<(String, String)> {
+        let Some(ref flags) = board_info.board_flags else {
+            return Vec::new();
+        };
+        if flags.is_empty() {
+            return Vec::new();
+        }
+        let default_label = if board_info.country_flags == Some(1) {
+            "Geographic Location"
+        } else {
+            "None"
+        };
+        let mut opts: Vec<(String, String)> = flags
+            .iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        opts.sort_by_key(|a| a.1.to_lowercase());
+        opts.insert(0, (String::new(), default_label.to_string()));
+        opts
     }
 
     /// Legacy 4chan-defaults wrapper around [`Self::prepare_submission_for_site`].
@@ -1486,6 +1539,11 @@ impl PostDraft {
             info_banner: self.status_info.clone(),
             submit_button_label,
             submit_enabled,
+            board_flag_options: Vec::new(),
+            selected_board_flag: self.selected_board_flag.clone(),
+            extra_flag_label: None,
+            extra_flag_checked: false,
+            extra_flag_geo_required: !self.is_geo_flag_selected(),
         }
     }
 

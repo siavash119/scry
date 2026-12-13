@@ -1,0 +1,365 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+use scry_core::TestSandbox;
+use scry_plugin_chan::model::api::board::Board;
+use scry_plugin_chan::model::api::post::Post;
+use scry_plugin_chan::model::api::posting::{PostSubmissionRequest, build_multipart_post_body};
+use scry_plugin_chan::model::db::ArchiveDatabase;
+use scry_plugin_chan::model::draft::PostDraft;
+use scry_plugin_chan::model::extra_flags::{
+    DEFAULT_EXTRA_FLAGS_API_BASE, DEFAULT_EXTRA_FLAGS_ASSETS_BASE, ExtraFlagsBackoff,
+    build_flag_list_url, build_flag_png_url, format_submit_regions,
+    is_extra_flags_supported_board, parse_flag_list_txt, parse_get_flags_api2_response,
+    validate_extra_flags_base_url,
+};
+use scry_plugin_chan::model::filter::{
+    FilterField, evaluate_post_filter_rules, parse_filter_line,
+};
+use scry_plugin_chan::model::repository::ScopedChanRepo;
+use scry_plugin_chan::model::settings::AppSettings;
+
+/// Minimal single-shot loopback HTTP responder recording the raw HTTP request.
+fn spawn_loopback_http(
+    status_line: &'static str,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> (String, Arc<Mutex<String>>, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let captured = Arc::new(Mutex::new(String::new()));
+    let cap_clone = Arc::clone(&captured);
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            if let Ok(mut g) = cap_clone.lock() {
+                *g = req;
+            }
+            let header = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), captured, handle)
+}
+
+#[test]
+fn extra_flags_db_round_trip_and_sanitization() {
+    let sb = TestSandbox::new("extra_flags_db_round_trip");
+    let db = ArchiveDatabase::open(&sb.root().join("archive.db")).expect("open db");
+
+    db.upsert_extra_flags(
+        "4chan",
+        "pol",
+        &[
+            (1001, "California||Los Angeles".to_string()),
+            (1002, "Bavaria".to_string()),
+            (1003, "../evil||bad".to_string()),
+        ],
+    )
+    .expect("upsert");
+
+    let loaded = db.get_extra_flags_for_posts("4chan", "pol", &[1001, 1002, 1003, 9999]);
+    assert_eq!(
+        loaded.get(&1001),
+        Some(&vec!["California".to_string(), "Los Angeles".to_string()])
+    );
+    assert_eq!(loaded.get(&1002), Some(&vec!["Bavaria".to_string()]));
+    assert!(!loaded.contains_key(&1003));
+    assert!(!loaded.contains_key(&9999));
+
+    // Upsert overwrites cleanly
+    db.upsert_extra_flags("4chan", "pol", &[(1002, "Berlin".to_string())])
+        .expect("upsert overwrite");
+    let reloaded = db.get_extra_flags_for_posts("4chan", "pol", &[1002]);
+    assert_eq!(reloaded.get(&1002), Some(&vec!["Berlin".to_string()]));
+}
+
+#[test]
+fn filter_field_flag_matches_extra_flag_regions() {
+    let post = Post {
+        no: 42,
+        country: Some("US".to_string()),
+        country_name: Some("United States".to_string()),
+        extra_flag_regions: vec!["California".to_string(), "Los Angeles".to_string()],
+        ..Default::default()
+    };
+
+    let rule = parse_filter_line("/california/i;highlight", FilterField::Flag).expect("rule");
+    let outcome = evaluate_post_filter_rules(&post, "pol", &[rule]);
+    assert!(
+        outcome.is_some(),
+        "Flag filter should match ExtraFlag region"
+    );
+
+    let non_matching = parse_filter_line("/texas/i;highlight", FilterField::Flag).expect("rule2");
+    let outcome2 = evaluate_post_filter_rules(&post, "pol", &[non_matching]);
+    assert!(outcome2.is_none());
+}
+
+#[test]
+fn extra_flags_supported_boards_and_https_enforcement() {
+    for b in ["int", "sp", "pol", "bant", "/POL/"] {
+        assert!(is_extra_flags_supported_board("4chan", b));
+    }
+    assert!(!is_extra_flags_supported_board("4chan", "g"));
+    assert!(!is_extra_flags_supported_board("8chan", "pol"));
+
+    assert!(validate_extra_flags_base_url(DEFAULT_EXTRA_FLAGS_API_BASE, false).is_ok());
+    assert!(validate_extra_flags_base_url(DEFAULT_EXTRA_FLAGS_ASSETS_BASE, false).is_ok());
+    assert!(validate_extra_flags_base_url("http://api.flagtism.com", false).is_err());
+    assert!(validate_extra_flags_base_url("http://127.0.0.1:8080", true).is_ok());
+    assert!(validate_extra_flags_base_url("http://127.0.0.1:8080", false).is_err());
+
+    assert_eq!(
+        format_submit_regions(&[
+            "United States".into(),
+            "California".into(),
+            "Los Angeles".into()
+        ]),
+        Some("California||Los Angeles".to_string())
+    );
+    assert_eq!(format_submit_regions(&["United States".into()]), None);
+
+    let png_url = build_flag_png_url(
+        DEFAULT_EXTRA_FLAGS_ASSETS_BASE,
+        "United States",
+        &["California".into(), "Los Angeles".into()],
+        1,
+    )
+    .expect("png url");
+    assert!(png_url.ends_with("/United%20States/California/Los%20Angeles.png"));
+
+    let list_url = build_flag_list_url(
+        DEFAULT_EXTRA_FLAGS_ASSETS_BASE,
+        &["United States".into(), "California".into()],
+    )
+    .expect("list url");
+    assert!(list_url.ends_with("/United%20States/California/flag_list.txt"));
+
+    let parsed_list = parse_flag_list_txt("California\n../escape\nTexas\nCalifornia\n");
+    assert_eq!(parsed_list, vec!["California", "Texas"]);
+
+    let rows = parse_get_flags_api2_response(
+        r#"[{"post_nr":"123","region":"California||Los Angeles"},{"post_nr":456,"region":"Bavaria"}]"#,
+    )
+    .expect("parse api2");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].post_no, 123);
+    assert_eq!(rows[0].region_chain, vec!["California", "Los Angeles"]);
+    assert_eq!(rows[1].post_no, 456);
+    assert_eq!(rows[1].region_chain, vec!["Bavaria"]);
+
+    let mut bo = ExtraFlagsBackoff::default();
+    let now = std::time::Instant::now();
+    assert!(bo.can_request(now));
+    bo.record_failure(now);
+    assert!(!bo.can_request(now));
+    bo.record_success();
+    assert!(bo.can_request(now));
+}
+
+#[tokio::test]
+async fn extra_flags_loopback_batch_submit_png_and_list() {
+    // 1. Batch fetch (cookie-less, form-urlencoded)
+    let (base, captured, handle) = spawn_loopback_http(
+        "200 OK",
+        "application/json",
+        br#"[{"post_nr":"555","region":"California||San Diego"}]"#.to_vec(),
+    );
+    let rows = ScopedChanRepo::fetch_extra_flags_batch(&base, "pol", &[555, 556], true)
+        .await
+        .expect("batch fetch");
+    let _ = handle.join();
+    assert_eq!(
+        rows,
+        vec![(555, vec!["California".to_string(), "San Diego".to_string()])]
+    );
+    let raw_req = captured.lock().expect("lock").clone();
+    assert!(raw_req.starts_with("POST /int/get_flags_api2.php "));
+    assert!(
+        !raw_req.to_ascii_lowercase().contains("\ncookie:"),
+        "ExtraFlags requests must be cookie-less"
+    );
+
+    // 2. Submit (cookie-less, regions[1..])
+    let (base2, cap2, h2) = spawn_loopback_http("200 OK", "text/plain", b"OK".to_vec());
+    ScopedChanRepo::submit_extra_flag(
+        &base2,
+        "int",
+        777,
+        &["United States".into(), "Texas".into(), "Austin".into()],
+        true,
+    )
+    .await
+    .expect("submit");
+    let _ = h2.join();
+    let raw2 = cap2.lock().expect("lock").clone();
+    assert!(raw2.starts_with("POST /int/post_flag_api2.php "));
+    assert!(!raw2.to_ascii_lowercase().contains("\ncookie:"));
+    assert!(raw2.contains("post_nr=777"));
+    assert!(raw2.contains("board=int"));
+
+    // 3. PNG fetch (valid PNG cached on disk, 404 returns Ok(None))
+    let png_bytes = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    ];
+    let sb = TestSandbox::new("extra_flags_loopback_cache");
+    let cache_dir = sb.root().join("extra_flags_cache");
+    let (base3, _cap3, h3) = spawn_loopback_http("200 OK", "image/png", png_bytes.clone());
+    let saved = ScopedChanRepo::fetch_extra_flag_png(
+        &base3,
+        &cache_dir,
+        "United States",
+        &["Texas".into()],
+        0,
+        true,
+    )
+    .await
+    .expect("png fetch")
+    .expect("Some path");
+    let _ = h3.join();
+    assert!(saved.is_file());
+    assert_eq!(std::fs::read(&saved).expect("read png"), png_bytes);
+
+    let (base4, _cap4, h4) = spawn_loopback_http("404 Not Found", "text/plain", b"nope".to_vec());
+    let missing = ScopedChanRepo::fetch_extra_flag_png(
+        &base4,
+        &cache_dir,
+        "United States",
+        &["Nonexistent".into()],
+        0,
+        true,
+    )
+    .await
+    .expect("404 should be Ok(None)");
+    let _ = h4.join();
+    assert!(missing.is_none());
+
+    // 4. flag_list.txt fetch & 404 leaf
+    let (base5, _cap5, h5) = spawn_loopback_http(
+        "200 OK",
+        "text/plain",
+        b"United States\nGermany\n".to_vec(),
+    );
+    let countries = ScopedChanRepo::fetch_extra_flag_list(&base5, &cache_dir, &[], true)
+        .await
+        .expect("list fetch");
+    let _ = h5.join();
+    assert_eq!(countries, vec!["United States", "Germany"]);
+
+    let (base6, _cap6, h6) = spawn_loopback_http("404 Not Found", "text/plain", Vec::new());
+    let leaf = ScopedChanRepo::fetch_extra_flag_list(
+        &base6,
+        &cache_dir,
+        &["United States".into(), "Texas".into()],
+        true,
+    )
+    .await
+    .expect("404 leaf");
+    let _ = h6.join();
+    assert!(leaf.is_empty());
+}
+
+#[test]
+fn native_board_flags_sorting_multipart_and_extra_flag_interaction() {
+    let board: Board = serde_json::from_str(
+        r#"{
+            "board": "pol",
+            "title": "Politically Incorrect",
+            "country_flags": 1,
+            "board_flags": {
+                "TR": "Tree Hugger",
+                "AC": "Anarcho-Capitalist",
+                "GN": "Gadsden"
+            }
+        }"#,
+    )
+    .expect("board json");
+
+    let opts = PostDraft::sorted_board_flag_options(&board);
+    assert_eq!(opts[0], (String::new(), "Geographic Location".to_string()));
+    assert_eq!(opts[1], ("AC".to_string(), "Anarcho-Capitalist".to_string()));
+    assert_eq!(opts[2], ("GN".to_string(), "Gadsden".to_string()));
+    assert_eq!(opts[3], ("TR".to_string(), "Tree Hugger".to_string()));
+
+    // ExtraFlag interaction: geo flag ("0" or "") allows ExtraFlag; troll flag ("AC") suppresses it.
+    let mut draft = PostDraft::default();
+    assert!(draft.is_geo_flag_selected());
+    assert!(draft.should_send_extra_flag());
+
+    draft.selected_board_flag = "AC".to_string();
+    assert!(!draft.is_geo_flag_selected());
+    assert!(!draft.should_send_extra_flag());
+
+    draft.selected_board_flag = "0".to_string();
+    assert!(draft.is_geo_flag_selected());
+    assert!(draft.should_send_extra_flag());
+
+    draft.suppress_extra_flag = true;
+    assert!(!draft.should_send_extra_flag());
+
+    // Multipart body emits `flag=AC` when non-empty and omits when empty
+    let req_with_flag = PostSubmissionRequest {
+        board: "pol".to_string(),
+        resto: 12345,
+        name: String::new(),
+        options: String::new(),
+        subject: String::new(),
+        comment: "hello".to_string(),
+        password: "pass".to_string(),
+        spoiler: false,
+        sage: false,
+        randomize_filename: false,
+        flag: "AC".to_string(),
+        file_path: None,
+        clipboard_image_png: None,
+        attachments: Vec::new(),
+        captcha_challenge: String::new(),
+        captcha_response: String::new(),
+        captcha_pre_solved: false,
+    };
+    let (_ct, body_bytes) = build_multipart_post_body(&req_with_flag).expect("multipart");
+    let body_str = String::from_utf8_lossy(&body_bytes);
+    assert!(body_str.contains("name=\"flag\"\r\n\r\nAC\r\n"));
+
+    let req_geo = PostSubmissionRequest {
+        flag: String::new(),
+        ..req_with_flag
+    };
+    let (_, body_geo) = build_multipart_post_body(&req_geo).expect("multipart geo");
+    assert!(!String::from_utf8_lossy(&body_geo).contains("name=\"flag\""));
+}
+
+#[test]
+fn app_settings_extra_flags_and_board_flags_defaults_and_round_trip() {
+    let mut s = AppSettings::default();
+    assert!(!s.extra_flags_enabled);
+    assert!(!s.extra_flags_submit_enabled);
+    assert!(s.extra_flags_region.is_empty());
+    assert_eq!(s.extra_flags_api_base, DEFAULT_EXTRA_FLAGS_API_BASE);
+    assert_eq!(s.extra_flags_assets_base, DEFAULT_EXTRA_FLAGS_ASSETS_BASE);
+    assert!(s.board_selected_flags.is_empty());
+
+    s.extra_flags_enabled = true;
+    s.extra_flags_region = vec!["United States".into(), "California".into()];
+    s.board_selected_flags
+        .insert("pol".to_string(), "AC".to_string());
+
+    let json = serde_json::to_string(&s).expect("serialize");
+    let back: AppSettings = serde_json::from_str(&json).expect("deserialize");
+    assert!(back.extra_flags_enabled);
+    assert_eq!(back.extra_flags_region, s.extra_flags_region);
+    assert_eq!(
+        back.board_selected_flags.get("pol").map(String::as_str),
+        Some("AC")
+    );
+}
