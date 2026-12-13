@@ -721,6 +721,7 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         right_items: params.right_header_items,
     });
 
+    let has_file_info_override = params.file_info_override.is_some();
     let mut sub_header_texts = Vec::new();
     match params.file_info_override {
         Some(Some(fi)) if !fi.is_empty() => sub_header_texts.push(fi),
@@ -773,6 +774,17 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         right_header_items,
         is_matched: params.is_matched,
         sub_header_texts,
+        // Interactive (non-screenshot, non-compact) root PostCards append a trailing `💾` save
+        // button to each file-info sub-header row (`has_number_button` is false for screenshots).
+        sub_header_trailing_width: if params.show_file_info
+            && !has_file_info_override
+            && !params.is_compact
+            && params.has_number_button
+        {
+            (32.0 * scale).ceil()
+        } else {
+            0.0
+        },
         extra_header_height: if params.has_delete_bar { 44.0 } else { 0.0 },
         media_items: UniversalCardSpec::media_items_from_single(params.media),
         heading_text,
@@ -943,7 +955,7 @@ pub fn project_nested_replies<'a>(
                     let disp = format_post_key_display(*post_key);
                     let quote_header = format!("↳ /{board_code}/#{disp}");
                     let status_label =
-                        format!("{quote_header} — Not found on 4chan or external archives");
+                        format!("{quote_header} — Not found on remote site or external archives");
                     out.push(ProjectedNestedReply {
                         child_idx,
                         quoted_no,
@@ -2292,7 +2304,7 @@ mod tests {
                     kind: NestedStatusKind::NotFound,
                     status_label,
                     ..
-                } if status_label == "↳ /ck/#404 — Not found on 4chan or external archives"
+                } if status_label == "↳ /ck/#404 — Not found on remote site or external archives"
             )));
             assert!(projected_101.iter().any(|n| matches!(
                 &n.kind,

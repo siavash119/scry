@@ -173,6 +173,20 @@ fn shape_catalog_subject(
 
 pub struct CatalogView;
 
+fn catalog_card_border(
+    is_focused: bool,
+    is_matched: bool,
+    p: &scry_iced::AppPalette,
+) -> (iced::Color, f32) {
+    if is_focused {
+        (p.accent, 2.0)
+    } else if is_matched {
+        (p.match_highlight, 2.0)
+    } else {
+        (p.border_color, 1.0)
+    }
+}
+
 impl CatalogView {
     pub fn card<'a>(
         board_code: &str,
@@ -423,16 +437,13 @@ impl CatalogView {
             .clip(true)
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_card.into()),
-                border: iced::Border {
-                    color: if is_matched {
-                        p.match_highlight
-                    } else if is_focused {
-                        p.accent
-                    } else {
-                        p.border_color
-                    },
-                    width: if is_matched || is_focused { 2.0 } else { 1.0 },
-                    radius: 6.0.into(),
+                border: {
+                    let (color, width) = catalog_card_border(is_focused, is_matched, &p);
+                    iced::Border {
+                        color,
+                        width,
+                        radius: 6.0.into(),
+                    }
                 },
                 ..Default::default()
             });
@@ -1121,5 +1132,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn catalog_card_border_prefers_focus_over_search_match() {
+        let p = scry_iced::DARK_PALETTE;
+        assert_eq!(catalog_card_border(true, true, &p), (p.accent, 2.0));
+        assert_eq!(catalog_card_border(true, false, &p), (p.accent, 2.0));
+        assert_eq!(
+            catalog_card_border(false, true, &p),
+            (p.match_highlight, 2.0)
+        );
+        assert_eq!(catalog_card_border(false, false, &p), (p.border_color, 1.0));
     }
 }

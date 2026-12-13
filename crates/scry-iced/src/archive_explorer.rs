@@ -153,8 +153,12 @@ pub fn view_archive_explorer<'a, Message: 'static + Clone>(
         )
     };
 
-    page_children.push(body);
-    let page = iced::widget::Column::with_children(page_children)
+    // Always keep `body` at child index 1 inside `page` so toggling optional facet, status, or
+    // delete-confirmation banners never shifts `archive_explorer_scroller_id()` in `Tree::diff`.
+    let header_block = iced::widget::Column::with_children(page_children)
+        .width(Length::Fill)
+        .boxed();
+    let page = column![header_block, body]
         .width(Length::Fill)
         .height(Length::Fill);
 

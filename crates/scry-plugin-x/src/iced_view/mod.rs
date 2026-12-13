@@ -574,17 +574,21 @@ impl XIcedView {
                 }),
         );
 
-        if outer_col.is_empty() {
-            PageLayout::view(toolbar.view(), stream_el, &p)
-        } else {
+        // Always keep `stream_el` at a fixed child index (`1`) inside a `Column` so adding or
+        // removing status/error banners in `outer_col` never alters `stream_el`'s widget path in
+        // Iced's `Tree::diff` (preserving `scrollable` offset across banner toggles).
+        if !outer_col.is_empty() {
             outer_col.push(Space::new().height(Length::Fixed(2.0)).boxed());
-            outer_col.push(stream_el);
-            PageLayout::view(
-                toolbar.view(),
-                column(outer_col).height(Length::Fill).boxed(),
-                &p,
-            )
         }
+        let banner_slot = column(outer_col).width(Length::Fill).boxed();
+        PageLayout::view(
+            toolbar.view(),
+            column![banner_slot, stream_el]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed(),
+            &p,
+        )
     }
 
     fn compute_state_hash_with_search(

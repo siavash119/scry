@@ -1293,7 +1293,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     let reset_chan = shell
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan plugin");
-    assert_eq!(reset_chan.settings.auto_update_interval_secs, 30);
+    assert_eq!(reset_chan.settings.auto_update_interval_secs, 60);
     assert!((shell.shell_settings().ui_scale - 1.0).abs() < 1e-4);
 
     // Verify cookies.json, archive.db, and open tabs in tab_tree remain completely untouched!
@@ -2101,7 +2101,7 @@ async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_fol
             .expect("chan")
             .settings
             .auto_update_interval_secs,
-        30
+        60
     );
     assert!(
         !shell

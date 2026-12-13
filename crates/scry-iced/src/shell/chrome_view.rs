@@ -495,9 +495,11 @@ impl BrowserShell {
             content_col = content_col.push(bar);
         }
 
-        let mut main_body = row![].width(Length::Fill).height(Length::Fill);
+        // Always keep `content_col` at child index 1 inside `main_body` so toggling the sidebar
+        // (`Ctrl+b`) never shifts the active tab's `scrollable` widget path in Iced's `Tree::diff`.
+        let mut sidebar_children: Vec<Element<'_, ShellMessage>> = Vec::with_capacity(2);
         if let Some(s) = sidebar_elem {
-            main_body = main_body.push(s);
+            sidebar_children.push(s);
 
             let is_resizing = self.is_resizing_sidebar;
             let resizer = mouse_area(
@@ -518,9 +520,15 @@ impl BrowserShell {
             .on_release(ShellMessage::SidebarResizeEnded)
             .on_double_click(ShellMessage::SidebarWidthReset);
 
-            main_body = main_body.push(resizer.boxed());
+            sidebar_children.push(resizer.boxed());
         }
-        main_body = main_body.push(content_col.boxed());
+        let sidebar_slot = iced::widget::Row::with_children(sidebar_children)
+            .width(Length::Shrink)
+            .height(Length::Fill)
+            .boxed();
+        let main_body = row![sidebar_slot, content_col.boxed()]
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         let base = container(main_body)
             .width(Length::Fill)

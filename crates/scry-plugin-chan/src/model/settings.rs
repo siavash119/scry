@@ -343,7 +343,7 @@ fn default_true() -> bool {
     true
 }
 
-pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
+pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 60;
 pub const MIN_AUTO_UPDATE_INTERVAL_SECS: u64 = 10;
 pub const MAX_AUTO_UPDATE_INTERVAL_SECS: u64 = 3600;
 
@@ -4501,7 +4501,7 @@ mod tests {
         let temp_file = temp_dir.join("settings.json");
 
         let mut settings = AppSettings::default();
-        assert_eq!(settings.auto_update_interval_secs, 30);
+        assert_eq!(settings.auto_update_interval_secs, 60);
 
         settings.auto_update_interval_secs = 45;
         assert!(settings.save_to(&temp_file).is_ok());
@@ -4593,7 +4593,7 @@ mod tests {
                 steps: 2,
             },
         );
-        assert_eq!(settings.auto_update_interval_secs, 40);
+        assert_eq!(settings.auto_update_interval_secs, 70);
         assert!(reconcile_settings_change(&prev, &settings).settings_changed);
 
         let _ = state.apply_message(
@@ -4764,10 +4764,10 @@ mod tests {
 
         // 1. Auto-update interval stepping, input parsing, and reset via SettingsNumericField
         modal.step_numeric(&mut settings, SettingsNumericField::AutoUpdateIntervalSecs, 1);
-        assert_eq!(settings.auto_update_interval_secs, 35);
+        assert_eq!(settings.auto_update_interval_secs, 65);
         assert_eq!(
             modal.numeric_input(SettingsNumericField::AutoUpdateIntervalSecs),
-            "35"
+            "65"
         );
         modal.step_numeric(
             &mut settings,

@@ -379,6 +379,7 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
         .map(|(idx, info_str)| {
             let label = text(info_str)
                 .size((11.0 * scale).round())
+                .wrapping(Wrapping::WordOrGlyph)
                 .color(text_muted);
             if let Some(save_msg) = save_callbacks.get_mut(idx).and_then(Option::take) {
                 let save_btn = button(
@@ -406,8 +407,12 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                     ..Default::default()
                 })
                 .on_press(save_msg);
-                iced::widget::row![label, save_btn]
+                // Give `label` `Length::Fill` inside a `Length::Fill` row so Iced allocates
+                // `save_btn`'s `Shrink` width first and wraps ultra-long filenames into the
+                // remaining width without pushing `💾` past the card's right edge.
+                iced::widget::row![label.width(Length::Fill), save_btn]
                     .spacing(6)
+                    .width(Length::Fill)
                     .align_y(iced::Alignment::Center)
                     .boxed()
             } else {

@@ -376,11 +376,11 @@ impl PluginCore for ChanCore {
     }
 
     fn short_display_name(&self) -> &str {
-        "4chan"
+        "Chan"
     }
 
     fn description(&self) -> &'static str {
-        "Offline-first 4chan imageboard browser, recursive reply tree, and local SQLite archiver."
+        "Offline-first multi-site imageboard browser (4chan, 8chan.moe, LynxChan), recursive reply tree, and local SQLite archiver."
     }
 
     fn init(
@@ -2010,5 +2010,17 @@ impl scry_runtime::PluginAgentOps for ChanAgentOps {
 
     fn rescan_archive(&self, ctx: &PluginContext, clean_rebuild: bool) -> Result<String, String> {
         crate::core::agent_bridge::rescan_archive(ctx, clean_rebuild)
+    }
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use scry_runtime::PluginCore;
+
+    #[test]
+    fn chan_core_short_display_name_is_generic_chan() {
+        let plugin = crate::core::ChanCore::new();
+        assert_eq!(plugin.name(), "Chan");
+        assert_eq!(plugin.short_display_name(), "Chan");
     }
 }

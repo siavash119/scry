@@ -1193,10 +1193,10 @@ impl Sidebar {
         }
 
         let top_actions_wrapped = top_actions.wrap().vertical_spacing(4);
-        let mut content: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
-            column![nav_box.boxed(), top_actions_wrapped.boxed()]
-                .spacing(6)
-                .padding(8);
+        // Group top actions + optional closed-history drawer into one fixed child slot (`1`) so
+        // toggling history never shifts `scrollable(tab_list)`'s child index (`4`) in `Tree::diff`.
+        let mut top_section: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
+            column![top_actions_wrapped.boxed()].spacing(6);
 
         if let Some(ref hist) = spec.closed_history {
             let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
@@ -1462,8 +1462,13 @@ impl Sidebar {
                 },
                 ..Default::default()
             });
-            content = content.push(hist_panel.boxed());
+            top_section = top_section.push(hist_panel.boxed());
         }
+
+        let mut content: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
+            column![nav_box.boxed(), top_section.boxed()]
+                .spacing(6)
+                .padding(8);
 
         let tabs_header_label = spec.tabs_header_label;
         let new_tab_btn = make_tabs_header_icon_button(
@@ -2237,11 +2242,14 @@ mod tests {
                 &Limits::new(Size::ZERO, Size::new(sidebar_w, 720.0)),
             );
 
-            // Container -> Column [nav_box (0), top_actions_wrapped (1), ...]
+            // Container -> Column [nav_box (0), top_section (1) -> [top_actions_wrapped (0), ...], ...]
             let col_tree = &tree.children[0];
-            let wrap_tree = &col_tree.children[1];
-            let base_x = col_tree.translation.x + wrap_tree.translation.x;
-            let base_y = col_tree.translation.y + wrap_tree.translation.y;
+            let top_sec_tree = &col_tree.children[1];
+            let wrap_tree = &top_sec_tree.children[0];
+            let base_x =
+                col_tree.translation.x + top_sec_tree.translation.x + wrap_tree.translation.x;
+            let base_y =
+                col_tree.translation.y + top_sec_tree.translation.y + wrap_tree.translation.y;
             wrap_tree
                 .children
                 .iter()

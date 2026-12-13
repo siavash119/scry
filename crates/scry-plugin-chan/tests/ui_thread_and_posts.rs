@@ -3266,7 +3266,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(
         scry_plugin_chan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
     )));
-    assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 30);
+    assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 60);
 }
 
 #[test]
@@ -9348,6 +9348,312 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     };
     assert!(gal_shot.width >= 600 && gal_shot.height >= 200);
     assert!(!gal_shot.png_bytes.is_empty());
+}
+
+#[tokio::test]
+async fn toggle_poster_id_highlight_preserves_thread_scroll_position() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Operation, Outcome};
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{layout, Layout, Widget};
+    use iced::widget::scrollable::AbsoluteOffset;
+    use iced::{Rectangle, Size};
+    use scry_plugin_chan::core::message::PostStreamMessage;
+    use scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID;
+    use scry_plugin_chan::model::api::Post;
+    use scry_plugin_chan::model::command::ChanCommand;
+
+    let mut app = create_test_app();
+    let mut posts = Vec::new();
+    for i in 0..20u64 {
+        posts.push(Post {
+            no: 1000 + i,
+            resto: if i == 0 { 0 } else { 1000 },
+            time: 1_725_000_000 + i * 10,
+            name: "Anonymous".to_string(),
+            id: Some(if i % 3 == 0 {
+                "AbCd1234".to_string()
+            } else {
+                "XyZw9876".to_string()
+            }),
+            com: Some("Body text line 1<br>Line 2<br>Line 3<br>Line 4".to_string()),
+            ..Default::default()
+        });
+    }
+    let thread = scry_plugin_chan::model::api::Thread::new(posts);
+    let tid = app.add_tab(
+        None,
+        "/pol/ - #1000".to_string(),
+        TabKind::thread("pol", 1000, "Poster ID Scroll Repro", "4chan"),
+    );
+    let _ = app.select_tab(tid);
+    let _ = app.send_thread_loaded(tid, Ok(thread));
+    app.tabs_mut()
+        .entry_or_default(tid, false)
+        .set_viewport_size(1280.0, 720.0);
+    // Focus post index 6 (has poster ID "AbCd1234").
+    let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(6)));
+
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("vello-cpu"),
+    )
+    .await
+    .expect("headless renderer");
+    let limits = layout::Limits::new(Size::new(1280.0, 720.0), Size::new(1280.0, 720.0));
+    let vp = Rectangle::with_size(Size::new(1280.0, 720.0));
+
+    struct ScrollOp {
+        target: iced::widget::Id,
+        scroll_to: Option<f32>,
+        observed_y: Option<f32>,
+    }
+    impl Operation<Option<f32>> for ScrollOp {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<f32>>)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            bounds: Rectangle,
+            content_bounds: Size,
+            translation: iced::Vector,
+            state: &mut dyn iced::advanced::widget::operation::scrollable::Scrollable,
+        ) {
+            if id == Some(&self.target) {
+                if let Some(y) = self.scroll_to {
+                    state.scroll_to(
+                        AbsoluteOffset {
+                            x: Some(0.0),
+                            y: Some(y),
+                        },
+                        iced::widget::operation::Animation::Instant,
+                        bounds,
+                        content_bounds,
+                    );
+                }
+                self.observed_y = Some(translation.y);
+            }
+        }
+        fn finish(&self) -> Outcome<Option<f32>> {
+            Outcome::Some(self.observed_y)
+        }
+    }
+
+    let mut tree = Tree::empty();
+    let pump_redraw = |app: &mut TestApp, tree: &mut Tree| {
+        let headless_win = iced::window::Headless;
+        let mut bus = iced::advanced::shell::Bus::new();
+        {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let mut shell =
+                iced::advanced::Shell::new(&headless_win, iced::advanced::shell::Waker::noop(), &mut bus);
+            root.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell,
+                &vp,
+            );
+        }
+        for msg in bus {
+            let _ = app.shell.update(msg);
+        }
+    };
+
+    let run_scroll_op = |app: &mut TestApp, tree: &mut Tree, scroll_to: Option<f32>| -> f32 {
+        let mut el = app.view();
+        tree.diff(&mut el);
+        el.layout(tree, &renderer, &limits);
+        let sz = tree.size;
+        let mut op = ScrollOp {
+            target: iced::widget::Id::new(THREAD_SCROLLABLE_ID),
+            scroll_to,
+            observed_y: None,
+        };
+        el.operate(
+            tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            Outcome::Some(Some(y)) => y,
+            other => panic!("expected scroll offset, got {other:?}"),
+        }
+    };
+
+    // Frame 1: initial layout + scroll down to y = 500.0
+    let _ = run_scroll_op(&mut app, &mut tree, Some(500.0));
+    pump_redraw(&mut app, &mut tree);
+
+    // Frame 2: verify scroll offset stuck at 500.0 before pressing 'I'
+    let y_before = run_scroll_op(&mut app, &mut tree, None);
+    assert!(
+        y_before >= 400.0,
+        "precondition: thread should be scrolled down before pressing 'I', got y={y_before}"
+    );
+
+    // Press 'I' (`TogglePosterIdHighlight`)
+    let _ = app.send(Message::CommandTriggered(
+        ChanCommand::TogglePosterIdHighlight,
+    ));
+    assert_eq!(app.tab(tid).active_poster_id(), Some("AbCd1234"));
+    pump_redraw(&mut app, &mut tree);
+
+    // Frame 3: re-render into the same widget tree and inspect scroll offset!
+    let y_after = run_scroll_op(&mut app, &mut tree, None);
+    assert!(
+        (y_after - y_before).abs() < 1.0,
+        "pressing 'I' (TogglePosterIdHighlight ON) must preserve thread scroll position: before={y_before}, after={y_after}"
+    );
+
+    // Press 'I' again to toggle highlight OFF — must also preserve scroll position!
+    let _ = app.send(Message::CommandTriggered(
+        ChanCommand::TogglePosterIdHighlight,
+    ));
+    assert_eq!(app.tab(tid).active_poster_id(), None);
+    pump_redraw(&mut app, &mut tree);
+
+    let y_after_clear = run_scroll_op(&mut app, &mut tree, None);
+    assert!(
+        (y_after_clear - y_before).abs() < 1.0,
+        "pressing 'I' (TogglePosterIdHighlight OFF) must preserve thread scroll position: before={y_before}, after_clear={y_after_clear}"
+    );
+}
+
+#[tokio::test]
+async fn tight_layout_long_filename_save_media_icon_stays_inside_post_card() {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Operation, Outcome};
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{layout, Layout, Widget};
+    use iced::{Rectangle, Size};
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::api::Post;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
+
+    let mut app = create_test_app();
+    app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Tight;
+
+    let op = Post {
+        no: 547_684_415,
+        resto: 0,
+        time: 1_797_127_000,
+        name: "Anonymous".to_string(),
+        com: Some("OP post".to_string()),
+        ..Default::default()
+    };
+    let reply = Post {
+        no: 547_686_028,
+        resto: 547_684_415,
+        time: 1_797_127_394,
+        name: "Anonymous".to_string(),
+        com: Some("See?".to_string()),
+        tim: Some(1_797_127_394_836_122),
+        filename: Some("Jubilance Beam[sound=files.catbox.moe%2F7xrj8w.mp3]".to_string()),
+        ext: Some(".webm".to_string()),
+        fsize: Some(1_450_000),
+        w: Some(854),
+        h: Some(480),
+        tn_w: Some(125),
+        tn_h: Some(70),
+        ..Default::default()
+    };
+
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![op, reply]);
+    let tid = app.add_tab(
+        None,
+        "/pol/ - #547684415".to_string(),
+        TabKind::thread("pol", 547_684_415, "Tight Save Icon Repro", "4chan"),
+    );
+    let _ = app.select_tab(tid);
+    let _ = app.send_thread_loaded(tid, Ok(thread));
+    app.tabs_mut()
+        .entry_or_default(tid, false)
+        .set_viewport_size(1280.0, 900.0);
+
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("vello-cpu"),
+    )
+    .await
+    .expect("headless renderer");
+    let limits = layout::Limits::new(Size::new(1280.0, 900.0), Size::new(1280.0, 900.0));
+    let vp = Rectangle::with_size(Size::new(1280.0, 900.0));
+
+    struct FindCardAndSave {
+        card_id: iced::widget::Id,
+        card_bounds: Option<Rectangle>,
+        save_bounds: Option<Rectangle>,
+    }
+    impl Operation<(Option<Rectangle>, Option<Rectangle>)> for FindCardAndSave {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn Operation<(Option<Rectangle>, Option<Rectangle>)>),
+        ) {
+            operate(self);
+        }
+        fn container(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            bounds: Rectangle,
+            _viewport: &Rectangle,
+        ) {
+            if id == Some(&self.card_id) {
+                self.card_bounds = Some(bounds);
+            }
+        }
+        fn text(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: Rectangle,
+            text: &mut dyn iced::advanced::widget::operation::Text,
+        ) {
+            if text.text() == "💾" {
+                self.save_bounds = Some(bounds);
+            }
+        }
+        fn finish(&self) -> Outcome<(Option<Rectangle>, Option<Rectangle>)> {
+            Outcome::Some((self.card_bounds, self.save_bounds))
+        }
+    }
+
+    let mut tree = Tree::empty();
+    let mut el = app.view();
+    tree.diff(&mut el);
+    el.layout(&mut tree, &renderer, &limits);
+    let sz = tree.size;
+    let mut op = FindCardAndSave {
+        card_id: post_card_id(547_686_028),
+        card_bounds: None,
+        save_bounds: None,
+    };
+    el.operate(
+        &mut tree,
+        Layout::new(sz),
+        &vp,
+        &renderer,
+        &mut iced::advanced::widget::operation::black_box(&mut op),
+    );
+    let (card_b, save_b) = match op.finish() {
+        Outcome::Some((Some(c), Some(s))) => (c, s),
+        other => panic!("expected both card bounds and save icon bounds, got {other:?}"),
+    };
+    // PostCard uses 8px inner padding + 4px button right padding -> text right <= card_right - 12.0.
+    let card_right = card_b.x + card_b.width;
+    let save_right = save_b.x + save_b.width;
+    assert!(
+        save_right <= card_right - 11.5,
+        "Save media icon 💾 must stay inside Tight post card content area! card_bounds={card_b:?} (right={card_right}), save_bounds={save_b:?} (right={save_right})"
+    );
 }
 
 
