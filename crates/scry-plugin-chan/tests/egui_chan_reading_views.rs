@@ -8123,7 +8123,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let all_med = find_text_rect_substr(&out_med.shapes, "All Posts").expect("All Posts");
     let images_med = find_text_rect_substr(&out_med.shapes, "📷 Images").expect("📷 Images");
     let gallery_med = find_text_rect_substr(&out_med.shapes, "🖼 Gallery").expect("🖼 Gallery");
-    let refresh_med = find_text_rect_substr(&out_med.shapes, "↻ Refresh").expect("↻ Refresh");
+    let refresh_med = find_text_rect_exact(&out_med.shapes, "Refresh").expect("Refresh");
     let filter_med = find_text_rect_substr(&out_med.shapes, "Filter").expect("Filter");
     for (label, rect) in [
         ("↻ Refresh", refresh_med),
@@ -8153,7 +8153,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let out_narrow = shell.run_headless_frame(&ctx, raw_for(narrow_screen));
     let shot_narrow = find_text_rect_exact(&out_narrow.shapes, "Thread").expect("Thread");
     let all_narrow = find_text_rect_substr(&out_narrow.shapes, "All Posts").expect("All Posts");
-    let refresh_narrow = find_text_rect_substr(&out_narrow.shapes, "↻ Refresh").expect("↻ Refresh");
+    let refresh_narrow = find_text_rect_exact(&out_narrow.shapes, "Refresh").expect("Refresh");
     let auto_narrow = find_text_rect_substr(&out_narrow.shapes, "⏱ Auto").expect("⏱ Auto");
     assert!(
         (refresh_narrow.center().y - shot_narrow.center().y).abs() < 3.0

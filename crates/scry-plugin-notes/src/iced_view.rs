@@ -102,20 +102,26 @@ impl PluginView<NotesCore> for NotesIcedView {
             .map(|d| d.title.clone())
             .unwrap_or_else(|| format!("Note: {}", route.slug));
 
-        let mut toolbar = Toolbar::new(&p).push_left(
-            text(format!("📝 {}", title_str))
-                .size(title_pt)
-                .color(p.text_primary)
-                .boxed(),
-        );
+        let mut toolbar = Toolbar::new(&p).push_left(scry_iced::icons::icon_label(
+            scry_core::IconId::NoteSticky,
+            title_pt * 0.9,
+            p.text_primary,
+            title_str,
+            title_pt,
+            p.text_primary,
+        ));
         for pill in core.note_toolbar_pills(doc) {
             toolbar = toolbar.push_left(scaled_note_pill(pill, meta_pt, &p));
         }
-        toolbar = toolbar.push_toggle_button(
-            "📝 Scratchpad",
-            snap.is_panel_open(QUICK_NOTE_PANEL_KEY),
+        toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::NoteSticky,
+            11.5,
+            "Scratchpad",
+            12.0,
+            &p,
+            snap.is_panel_open(QUICK_NOTE_PANEL_KEY).then_some(p.accent),
             ViewEvent::Core(NotesMessage::ToggleScratchpad),
-        );
+        ));
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);

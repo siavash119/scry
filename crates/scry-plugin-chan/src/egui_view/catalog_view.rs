@@ -95,9 +95,25 @@ pub fn ui_catalog_view(
             if ui_toolbar_button(left_ui, "Index", &p).clicked() {
                 out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
             }
-            if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p)
-                .clicked()
-            {
+            let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(left_ui);
+            let nt_open = session.draft().is_open;
+            let nt_fg = if nt_open { p.accent } else { p.text_primary };
+            let nt_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                left_ui,
+                scry_core::IconId::Pen,
+                "New Thread",
+                0.0,
+                ctrl_pt,
+                true,
+                p.bg_card,
+                p.bg_card_hover,
+                Stroke::new(1.0, if nt_open { p.accent } else { p.border_color }),
+                Stroke::new(1.0, p.accent),
+                nt_fg,
+                nt_fg,
+            );
+            scry_egui::toolbar::record_toolbar_item_width(left_ui, nt_resp.rect.width());
+            if nt_resp.clicked() {
                 out_messages.push(Message::Catalog(CatalogMessage::ToggleQuickReply));
             }
         },
@@ -410,13 +426,8 @@ fn render_catalog_card(
                     Stroke::new(1.0, p.border_subtle),
                     egui::StrokeKind::Inside,
                 );
-                cui.painter_at(ph_rect).text(
-                    ph_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "🖼",
-                    egui::FontId::proportional(22.0),
-                    p.text_muted,
-                );
+                let icon_rect = egui::Rect::from_center_size(ph_rect.center(), egui::vec2(22.0, 22.0));
+                scry_egui::icons::paint_icon(cui, icon_rect, scry_core::IconId::Image, p.text_muted);
             }
 
             // 2. Fixed single-line Stats row: optional `/board/` pill + R: X / I: Y + inline 📌 / 🔒 / MATCH

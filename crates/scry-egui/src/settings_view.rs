@@ -719,18 +719,23 @@ pub fn ui_settings_surface(
         )
         .show(ui, |foot_ui| {
             if let Some(st) = shell.core.settings().status() {
-                let (dot, col) = match st {
-                    SettingsStatus::Success(_) => ("✓", p.accent_green),
-                    SettingsStatus::Error(_) => ("⚠", p.danger),
+                let (icon_id, col) = match st {
+                    SettingsStatus::Success(_) => (scry_core::IconId::Check, p.accent_green),
+                    SettingsStatus::Error(_) => (scry_core::IconId::TriangleExclamation, p.danger),
                 };
                 foot_ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{dot} {}", st.message()))
-                            .size(12.0)
-                            .color(col),
-                    );
+                    crate::icons::egui_icon_label(ui, icon_id, 12.0, col, st.message(), 12.0, col);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui_settings_reset_chip(ui, "✕", &p).clicked() {
+                        if crate::icons::egui_ghost_icon_button(
+                            ui,
+                            scry_core::IconId::Xmark,
+                            11.0,
+                            &p,
+                            None,
+                            "Dismiss",
+                        )
+                        .clicked()
+                        {
                             shell_msgs.push(ShellSettingsMessage::DismissSettingsStatus);
                         }
                     });

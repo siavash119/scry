@@ -98,12 +98,31 @@ impl PluginView<NotesCore> for NotesEguiView {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let scratch_open = snap.is_panel_open(QUICK_NOTE_PANEL_KEY);
-                        let lbl = if scratch_open {
-                            RichText::new("📝 Scratchpad").color(p.accent).strong()
-                        } else {
-                            RichText::new("📝 Scratchpad").color(p.text_primary)
-                        };
-                        if ui.button(lbl).clicked() {
+                        let fg = if scratch_open { p.accent } else { p.text_primary };
+                        let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(ui);
+                        if scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                            ui,
+                            scry_core::IconId::NoteSticky,
+                            "Scratchpad",
+                            0.0,
+                            ctrl_pt,
+                            true,
+                            p.bg_card,
+                            p.bg_card_hover,
+                            egui::Stroke::new(
+                                1.0,
+                                if scratch_open {
+                                    p.accent
+                                } else {
+                                    p.border_color
+                                },
+                            ),
+                            egui::Stroke::new(1.0, p.accent),
+                            fg,
+                            fg,
+                        )
+                        .clicked()
+                        {
                             emit(NotesMessage::ToggleScratchpad);
                         }
                     });

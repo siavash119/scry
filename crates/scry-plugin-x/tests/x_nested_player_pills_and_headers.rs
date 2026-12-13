@@ -787,7 +787,7 @@ async fn narrow_egui_x_view_header_wraps_without_overlapping_text_or_stream_card
         .expect("toolbar title must render");
     let refresh_box = boxes
         .iter()
-        .find(|(s, _)| s.contains("↻ Refresh") || s.contains("Refreshing"))
+        .find(|(s, _)| s.trim() == "Refresh" || s.contains("Refreshing"))
         .map(|(_, r)| *r)
         .expect("Refresh button must render");
     let first_card_box = boxes

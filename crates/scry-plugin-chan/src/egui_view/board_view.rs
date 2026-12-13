@@ -29,7 +29,7 @@ use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
     egui_board_thread_card_id, egui_nested_post_card_id, egui_post_comment_id, ui_chan_toolbar,
     ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
-    ui_toolbar_refresh_button, ui_toolbar_toggle_button,
+    ui_toolbar_refresh_button,
 };
 use crate::model::api::post::Post;
 use crate::model::tab::{ChanRoute, TabKind};
@@ -87,14 +87,45 @@ pub fn ui_board_view(
                     board_code.to_string(),
                 )));
             }
-            if ui_toolbar_button(left_ui, "💾 Archive", &p).clicked() {
+            let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(left_ui);
+            let arch_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                left_ui,
+                scry_core::IconId::BoxArchive,
+                "Archive",
+                0.0,
+                ctrl_pt,
+                true,
+                p.bg_card,
+                p.bg_card_hover,
+                Stroke::new(1.0, p.border_color),
+                Stroke::new(1.0, p.accent),
+                p.text_primary,
+                p.text_primary,
+            );
+            scry_egui::toolbar::record_toolbar_item_width(left_ui, arch_resp.rect.width());
+            if arch_resp.clicked() {
                 out_messages.push(Message::Board(BoardMessage::OpenArchive(
                     board_code.to_string(),
                 )));
             }
-            if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p)
-                .clicked()
-            {
+            let nt_open = session.draft().is_open;
+            let nt_fg = if nt_open { p.accent } else { p.text_primary };
+            let nt_resp = scry_egui::icons::egui_toolbar_icon_label_button_sized(
+                left_ui,
+                scry_core::IconId::Pen,
+                "New Thread",
+                0.0,
+                ctrl_pt,
+                true,
+                p.bg_card,
+                p.bg_card_hover,
+                Stroke::new(1.0, if nt_open { p.accent } else { p.border_color }),
+                Stroke::new(1.0, p.accent),
+                nt_fg,
+                nt_fg,
+            );
+            scry_egui::toolbar::record_toolbar_item_width(left_ui, nt_resp.rect.width());
+            if nt_resp.clicked() {
                 out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
             }
         },

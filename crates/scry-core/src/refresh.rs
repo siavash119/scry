@@ -89,6 +89,26 @@ impl RefreshWave {
         }
     }
 
+    /// Semantic icon paired with [`Self::refresh_button_text`] in SVG-enabled frontends.
+    pub const fn refresh_button_icon(self) -> crate::IconId {
+        if self.is_active() {
+            crate::IconId::Spinner
+        } else {
+            crate::IconId::RotateRight
+        }
+    }
+
+    /// Text-only label paired with [`Self::refresh_button_icon`] in SVG-enabled frontends.
+    pub fn refresh_button_text(self) -> String {
+        if !self.is_active() {
+            "Refresh".to_string()
+        } else if self.total > 1 {
+            format!("{}/{}", self.done, self.total)
+        } else {
+            "Refreshing".to_string()
+        }
+    }
+
     /// Formats an `Auto` toggle pill label, appending ` (done/total)` while a background
     /// child refresh wave is active.
     pub fn auto_button_label(self, base_label: &str) -> String {
