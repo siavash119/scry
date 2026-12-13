@@ -136,6 +136,8 @@ Decoded bitmaps and animated frames are managed by a central `MediaStore` with s
   - `MAX_SYNC_RGBA_PIXELS = 512_000`: Images larger than 512k pixels **MUST** decode on a background worker thread, never on the UI thread.
   - `MAX_ATLAS_TILE_WIDTH = 2048`: Oversized tall/wide images are sliced into `<= 2048 px` tiles to respect GPU texture limits.
   - `STREAMING_GIF_RING_FRAMES = 4`: Animated GIFs stream frames through a bounded 4-frame ring buffer rather than decoding every frame into RAM upfront.
+  - **Magic-Byte Format Sniffing & Persistence:** Disk decoders sniff image headers (`with_guessed_format`) rather than trusting filename extensions, and persisted/exported images normalize extensions from magic bytes (e.g., `.webp` for CDN `?auto=webp` responses).
+  - **Inline MP4-to-GIF Transcoding:** Short silent looping MP4s (such as X `animated_gif` attachments, capped at `MAX_MP4_GIF_TRANSCODE_BYTES = 25 MiB`) transcode on demand to animated GIF bytes via `ffmpeg` (`pipe:0` first for zero-disk Private Tab isolation; `0600` auto-removed temp-file fallback only for non-private tabs), falling back to external player playback when `ffmpeg` is unavailable.
 - **Private Cache Epoch:** `MediaCacheEpoch { global, key }` tags every private decoded asset; `AllPrivateClosed` atomically bumps the epoch and purges all private entries immediately.
 
 ---

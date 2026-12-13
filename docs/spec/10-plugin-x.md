@@ -125,6 +125,7 @@ CREATE INDEX IF NOT EXISTS idx_feed_views_updated
 
 ## 4. Behavioral Features & CLI Subcommands
 
-- **Multi-Attachment Cards:** Supports up to 4 photos, animated GIFs (MP4), native videos (highest-bitrate MP4 or HLS via `yt-dlp`), and embedded quote-tweets.
+- **Conversation Display Modes:** Defaults to **Flat** (`FlatChronological`, chronological stream with Chan-style on-demand inline reply nesting); press `v` (`toggle_thread_mode`) or configure `default_conversation_mode` in Settings to switch to **Nested** (`ThreadedTree`).
+- **Multi-Attachment Cards:** Supports up to 4 photos, animated GIFs (expanding inline via `ffmpeg` MP4-to-GIF transcoding when `ffmpeg` is on `PATH`, with external player fallback and direct MP4 playback via `Play` / `Shift+Enter`), native videos (highest-bitrate MP4 or HLS via `yt-dlp`), and embedded quote-tweets.
 - **Filter Rules (`XFilterRule`):** Hide or collapse-stub posts by handle, keyword/regex, repost/reply status, or media-only toggle (`i`).
 - **CLI Subcommands (`scry x ...` / `scry-x ...`):** `import-cookies`, `download <URL>`, `screenshot <URL> [--width N]`, `trends [REGION]`, `post "<TEXT>"`.
