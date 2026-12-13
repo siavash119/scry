@@ -44,14 +44,20 @@ pub fn configure_egui_attachment_media(
     let att = post.attachment_at(attachment_idx)?;
     let is_video = att.is_video();
     let is_gif = att.ext.eq_ignore_ascii_case(".gif") || att.ext.eq_ignore_ascii_case("gif");
+    let has_soundpost = crate::model::soundpost::filename_has_soundpost_tag(&att.filename);
 
     let kind = if is_video {
-        let badge_label =
+        let base_lbl =
             if att.ext.eq_ignore_ascii_case(".mp4") || att.ext.eq_ignore_ascii_case("mp4") {
-                "▶ MP4".to_string()
+                "▶ MP4"
             } else {
-                "▶ WEBM".to_string()
+                "▶ WEBM"
             };
+        let badge_label = if has_soundpost {
+            format!("{base_lbl} 🔊")
+        } else {
+            base_lbl.to_string()
+        };
         CardMediaKind::Video { badge_label }
     } else if is_gif {
         CardMediaKind::AnimatedGif
@@ -94,6 +100,7 @@ pub fn configure_egui_attachment_media(
             .thumbnail_dims(tn_dims)
             .natural_dims(natural_dims)
             .kind(kind)
+        .corner_badge((!is_video && has_soundpost).then(|| "🔊".to_string()))
             .expansion_mode(cfg.expansion_mode)
             .max_thumbnail_box(cfg.max_thumbnail_box)
             .layout_bounds(
@@ -143,11 +150,17 @@ pub fn configure_egui_post_attachment_media(
     let att = post.attachment_at(attachment_idx)?;
     let is_video = att.is_video();
     let is_gif = att.ext.eq_ignore_ascii_case(".gif");
+    let has_soundpost = crate::model::soundpost::filename_has_soundpost_tag(&att.filename);
     let kind = if is_video {
-        let badge_label = if att.ext.eq_ignore_ascii_case(".mp4") {
-            "▶ MP4".to_string()
+        let base_lbl = if att.ext.eq_ignore_ascii_case(".mp4") {
+            "▶ MP4"
         } else {
-            "▶ WEBM".to_string()
+            "▶ WEBM"
+        };
+        let badge_label = if has_soundpost {
+            format!("{base_lbl} 🔊")
+        } else {
+            base_lbl.to_string()
         };
         CardMediaKind::Video { badge_label }
     } else if is_gif {
@@ -191,6 +204,7 @@ pub fn configure_egui_post_attachment_media(
             .thumbnail_dims(tn_dims)
             .natural_dims(natural_dims)
             .kind(kind)
+        .corner_badge((!is_video && has_soundpost).then(|| "🔊".to_string()))
             .expansion_mode(cfg.expansion_mode)
             .max_thumbnail_box(cfg.max_thumbnail_box)
             .layout_bounds(

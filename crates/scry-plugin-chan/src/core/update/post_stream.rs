@@ -844,7 +844,6 @@ impl ChanCore {
                 attachment_idx,
             } => {
                 if let (Some(id), Some(kind)) = (active_id, active_kind) {
-                    let is_sandboxed = self.is_sandboxed();
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let post_ctx = tabs
                         .entry_or_default(id, is_private)
@@ -854,53 +853,42 @@ impl ChanCore {
                                 .map(|ap| (ap, t_no, b_code))
                         });
                     if let Some((post, thread_no, board_code)) = post_ctx {
-                        let scoped_repo = self.scoped_repo_for_post(
+                        return self.launch_attachment_external_or_soundpost(
                             tabs,
                             topo,
                             id,
-                            &board_code,
+                            board_code,
                             thread_no,
-                            Some(&post),
+                            post,
+                            true,
                         );
-                        if let Some(target) =
-                            scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
-                        {
-                            let _ = scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
-                        } else {
-                            let open_repo = scoped_repo.clone();
-                            let op_time = self.op_time_for_post(
-                                tabs,
-                                topo,
-                                id,
-                                &board_code,
-                                thread_no,
-                                Some(&post),
-                                post.time,
-                            );
-                            return PluginTask::perform(
-                                async move {
-                                    scoped_repo
-                                        .download_thread_post_original(
-                                            board_code,
-                                            thread_no,
-                                            op_time,
-                                            post,
-                                        )
-                                        .await
-                                },
-                                move |(p_no, result)| {
-                                    if let Ok(key) = &result {
-                                        let _ = open_repo
-                                            .open_resolved_media_in_player(key, is_sandboxed);
-                                    }
-                                    Message::OriginalMediaDownloaded {
-                                        tab_id: id,
-                                        post_no: p_no,
-                                        result,
-                                    }
-                                },
-                            );
-                        }
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::PlayAttachmentSoundpost {
+                post_no,
+                attachment_idx,
+            } => {
+                if let (Some(id), Some(kind)) = (active_id, active_kind) {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let post_ctx = tabs
+                        .entry_or_default(id, is_private)
+                        .post_with_context_by_no(&kind, post_no)
+                        .and_then(|(p, t_no, b_code)| {
+                            p.single_attachment_post(attachment_idx)
+                                .map(|ap| (ap, t_no, b_code))
+                        });
+                    if let Some((post, thread_no, board_code)) = post_ctx {
+                        return self.launch_attachment_external_or_soundpost(
+                            tabs,
+                            topo,
+                            id,
+                            board_code,
+                            thread_no,
+                            post,
+                            false,
+                        );
                     }
                 }
                 PluginTask::none()
@@ -1538,6 +1526,161 @@ impl ChanCore {
             )
         } else {
             PluginTask::none()
+        }
+    }
+
+    /// Launches a single-attachment post in `ExternalMediaPlayer`, automatically fetching and
+    /// verifying `[sound=...]` companion audio when present and allowlisted.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn launch_attachment_external_or_soundpost(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        board_code: String,
+        thread_no: u64,
+        post: crate::model::api::Post,
+        fallback_plain_when_blocked: bool,
+    ) -> PluginTask<Message> {
+        use crate::model::repository::ScopedChanRepo;
+        use crate::model::soundpost::{
+            DEFAULT_SOUNDPOST_MAX_BYTES, SoundpostResolution,
+            resolve_soundpost_from_filename_with_policy,
+        };
+
+        let is_sandboxed = self.is_sandboxed();
+        let scoped_repo =
+            self.scoped_repo_for_post(tabs, topo, tab_id, &board_code, thread_no, Some(&post));
+        let op_time = self.op_time_for_post(
+            tabs,
+            topo,
+            tab_id,
+            &board_code,
+            thread_no,
+            Some(&post),
+            post.time,
+        );
+        let trusted_hosts = self.settings.soundpost_trusted_hosts.clone();
+        let filename = post.filename.as_deref().unwrap_or("");
+        let resolution =
+            resolve_soundpost_from_filename_with_policy(filename, &trusted_hosts, is_sandboxed);
+
+        match resolution {
+            SoundpostResolution::Allowed(tag) => {
+                let is_still_image = !post.is_video();
+                let post_no = post.no;
+                let existing_key = scoped_repo.resolve_thread_media(&board_code, thread_no, &post);
+                return PluginTask::perform(
+                    async move {
+                        let media_key = match existing_key {
+                            Some(k) => k,
+                            None => {
+                                let (_, dl_res) = scoped_repo
+                                    .download_thread_post_original(
+                                        board_code,
+                                        thread_no,
+                                        op_time,
+                                        post,
+                                    )
+                                    .await;
+                                match dl_res {
+                                    Ok(k) => k,
+                                    Err(e) => return (post_no, None, Err(e)),
+                                }
+                            }
+                        };
+                        let audio_res = ScopedChanRepo::fetch_verified_soundpost_audio(
+                            &tag.normalized_url,
+                            &trusted_hosts,
+                            DEFAULT_SOUNDPOST_MAX_BYTES,
+                            is_sandboxed,
+                        )
+                        .await;
+                        let play_res = match audio_res {
+                            Ok((audio_bytes, audio_ext)) => scoped_repo
+                                .open_resolved_media_with_soundpost(
+                                    &media_key,
+                                    &audio_bytes,
+                                    audio_ext,
+                                    is_still_image,
+                                    is_sandboxed,
+                                ),
+                            Err(e) => Err(e),
+                        };
+                        (post_no, Some(media_key), play_res)
+                    },
+                    move |(p_no, media_key, result)| Message::SoundpostPlaybackResult {
+                        tab_id,
+                        post_no: p_no,
+                        media_key,
+                        result,
+                    },
+                );
+            }
+            SoundpostResolution::Blocked { reason, .. } => {
+                let err_task = PluginTask::perform(async move { reason }, move |err| {
+                    Message::SoundpostPlaybackResult {
+                        tab_id,
+                        post_no: post.no,
+                        media_key: None,
+                        result: Err(err),
+                    }
+                });
+                if !fallback_plain_when_blocked {
+                    return err_task;
+                }
+                // Fall through to open plain media alongside the blocked-host warning.
+                if let Some(target) =
+                    scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
+                {
+                    let _ = scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
+                    return err_task;
+                }
+                let open_repo = scoped_repo.clone();
+                let dl_task = PluginTask::perform(
+                    async move {
+                        scoped_repo
+                            .download_thread_post_original(board_code, thread_no, op_time, post)
+                            .await
+                    },
+                    move |(p_no, result)| {
+                        if let Ok(key) = &result {
+                            let _ = open_repo.open_resolved_media_in_player(key, is_sandboxed);
+                        }
+                        Message::OriginalMediaDownloaded {
+                            tab_id,
+                            post_no: p_no,
+                            result,
+                        }
+                    },
+                );
+                return PluginTask::batch(vec![err_task, dl_task]);
+            }
+            SoundpostResolution::None => {}
+        }
+
+        if let Some(target) = scoped_repo.resolve_thread_media(&board_code, thread_no, &post) {
+            let _ = scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
+            PluginTask::none()
+        } else {
+            let open_repo = scoped_repo.clone();
+            PluginTask::perform(
+                async move {
+                    scoped_repo
+                        .download_thread_post_original(board_code, thread_no, op_time, post)
+                        .await
+                },
+                move |(p_no, result)| {
+                    if let Ok(key) = &result {
+                        let _ = open_repo.open_resolved_media_in_player(key, is_sandboxed);
+                    }
+                    Message::OriginalMediaDownloaded {
+                        tab_id,
+                        post_no: p_no,
+                        result,
+                    }
+                },
+            )
         }
     }
 

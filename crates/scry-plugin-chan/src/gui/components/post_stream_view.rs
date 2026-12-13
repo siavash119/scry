@@ -970,6 +970,12 @@ impl PostStreamView {
                                 save_as: true,
                             },
                         )),
+                        on_play_soundpost: Some(post_stream_event(
+                            PostStreamMessage::PlayAttachmentSoundpost {
+                                post_no: post.no,
+                                attachment_idx: att_idx,
+                            },
+                        )),
                     }
                 }
             },

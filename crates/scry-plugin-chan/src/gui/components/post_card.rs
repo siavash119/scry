@@ -235,13 +235,19 @@ pub fn configure_post_attachment_card_media<Message>(
     };
     let is_video = att.is_video();
     let is_gif = att.ext.eq_ignore_ascii_case(".gif") || att.ext.eq_ignore_ascii_case("gif");
+    let has_soundpost = crate::model::soundpost::filename_has_soundpost_tag(&att.filename);
     let kind = if is_video {
-        let badge_label =
+        let base_lbl =
             if att.ext.eq_ignore_ascii_case(".mp4") || att.ext.eq_ignore_ascii_case("mp4") {
-                "▶ MP4".to_string()
+                "▶ MP4"
             } else {
-                "▶ WEBM".to_string()
+                "▶ WEBM"
             };
+        let badge_label = if has_soundpost {
+            format!("{base_lbl} 🔊")
+        } else {
+            base_lbl.to_string()
+        };
         CardMediaKind::Video { badge_label }
     } else if is_gif {
         CardMediaKind::AnimatedGif
@@ -274,6 +280,7 @@ pub fn configure_post_attachment_card_media<Message>(
         .thumbnail_dims(tn_dims)
         .natural_dims(natural_dims)
         .kind(kind)
+        .corner_badge((!is_video && has_soundpost).then(|| "🔊".to_string()))
         .expansion_mode(expansion_mode)
         .max_thumbnail_box(ctx.max_thumbnail_size)
         .layout_bounds(
@@ -299,6 +306,7 @@ pub struct PostAttachmentCallbacks<Message> {
     pub on_open_external: Option<Message>,
     pub on_select: Option<Message>,
     pub on_save_as: Option<Message>,
+    pub on_play_soundpost: Option<Message>,
 }
 
 impl<Message> Default for PostAttachmentCallbacks<Message> {
@@ -309,6 +317,7 @@ impl<Message> Default for PostAttachmentCallbacks<Message> {
             on_open_external: None,
             on_select: None,
             on_save_as: None,
+            on_play_soundpost: None,
         }
     }
 }
@@ -336,6 +345,7 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
     };
 
     let mut save_callbacks: Vec<Option<Message>> = Vec::with_capacity(att_count);
+    let mut sound_callbacks: Vec<Option<Message>> = Vec::with_capacity(att_count);
     let mut media_items = Vec::with_capacity(att_count);
     for att_idx in 0..att_count {
         let mode = ctx
@@ -343,6 +353,11 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
             .attachment_expansion_mode_at_path(current_path, att_idx);
         let cbs = make_callbacks(att_idx);
         save_callbacks.push(if for_screenshot { None } else { cbs.on_save_as });
+        sound_callbacks.push(if for_screenshot || !post.attachment_has_soundpost_tag(att_idx) {
+            None
+        } else {
+            cbs.on_play_soundpost
+        });
         let card_media = configure_post_attachment_card_media(
             ctx,
             PostMediaRequest {
@@ -381,40 +396,56 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                 .size((11.0 * scale).round())
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(text_muted);
-            if let Some(save_msg) = save_callbacks.get_mut(idx).and_then(Option::take) {
-                let save_btn = button(
-                    text("💾")
-                        .size((11.0 * scale).round())
-                        .wrapping(Wrapping::None)
-                        .color(text_muted),
-                )
-                .padding([1, 4])
-                .style(move |_t, status| button::Style {
-                    background: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                        Some(iced::Background::Color(surface_hover))
-                    } else {
-                        None
-                    },
-                    text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                        text_primary
-                    } else {
-                        text_muted
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
+            let sound_msg = sound_callbacks.get_mut(idx).and_then(Option::take);
+            let save_msg = save_callbacks.get_mut(idx).and_then(Option::take);
+            if sound_msg.is_some() || save_msg.is_some() {
+                let make_icon_btn = |glyph: &'static str, msg: Message| {
+                    button(
+                        text(glyph)
+                            .size((11.0 * scale).round())
+                            .wrapping(Wrapping::None)
+                            .color(text_muted),
+                    )
+                    .padding([1, 4])
+                    .style(move |_t, status| button::Style {
+                        background: if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            Some(iced::Background::Color(surface_hover))
+                        } else {
+                            None
+                        },
+                        text_color: if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            text_primary
+                        } else {
+                            text_muted
+                        },
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(save_msg);
+                    })
+                    .on_press(msg)
+                };
                 // Give `label` `Length::Fill` inside a `Length::Fill` row so Iced allocates
-                // `save_btn`'s `Shrink` width first and wraps ultra-long filenames into the
-                // remaining width without pushing `💾` past the card's right edge.
-                iced::widget::row![label.width(Length::Fill), save_btn]
-                    .spacing(6)
+                // trailing icon buttons' `Shrink` width first and wraps ultra-long filenames into
+                // the remaining width without pushing icons past the card's right edge.
+                let mut r = iced::widget::row![label.width(Length::Fill).boxed()]
+                    .spacing(4)
                     .width(Length::Fill)
-                    .align_y(iced::Alignment::Center)
-                    .boxed()
+                    .align_y(iced::Alignment::Center);
+                if let Some(msg) = sound_msg {
+                    r = r.push(make_icon_btn("🔊", msg).boxed());
+                }
+                if let Some(msg) = save_msg {
+                    r = r.push(make_icon_btn("💾", msg).boxed());
+                }
+                r.boxed()
             } else {
                 label.boxed()
             }
@@ -477,11 +508,17 @@ pub fn build_post_all_media_items<'a, Message: 'a + Clone>(
             .attachment_expansion_mode_at_path(current_path, att_idx);
         let is_video = att.is_video();
         let is_gif = att.ext.eq_ignore_ascii_case(".gif");
+        let has_soundpost = crate::model::soundpost::filename_has_soundpost_tag(&att.filename);
         let kind = if is_video {
-            let badge_label = if att.ext.eq_ignore_ascii_case(".mp4") {
-                "▶ MP4".to_string()
+            let base_lbl = if att.ext.eq_ignore_ascii_case(".mp4") {
+                "▶ MP4"
             } else {
-                "▶ WEBM".to_string()
+                "▶ WEBM"
+            };
+            let badge_label = if has_soundpost {
+                format!("{base_lbl} 🔊")
+            } else {
+                base_lbl.to_string()
             };
             CardMediaKind::Video { badge_label }
         } else if is_gif {
@@ -514,6 +551,7 @@ pub fn build_post_all_media_items<'a, Message: 'a + Clone>(
             .thumbnail_dims(tn_dims)
             .natural_dims(natural_dims)
             .kind(kind)
+        .corner_badge((!is_video && has_soundpost).then(|| "🔊".to_string()))
             .expansion_mode(expansion_mode)
             .for_screenshot(for_screenshot)
             .max_thumbnail_box(ctx.max_thumbnail_size)

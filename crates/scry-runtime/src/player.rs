@@ -122,6 +122,97 @@ impl ExternalMediaPlayer {
         }
         open_url_in_native_media_player(target, false)
     }
+
+    /// Launches a local media file (`media_path`) paired with a verified local companion audio file
+    /// (`audio_path`, e.g. a Chan `Soundpost`) via `mpv --audio-file=<audio_path> --loop-file=inf`
+    /// (plus `--image-display-duration=inf` when `is_still_image` is `true`).
+    ///
+    /// Returns an actionable error if the user configured a non-`mpv` external player that does not
+    /// support `--audio-file`, or if `mpv` is unavailable on `PATH`.
+    pub fn play_with_audio(
+        &self,
+        media_path: &str,
+        audio_path: &str,
+        is_still_image: bool,
+        is_sandboxed: bool,
+    ) -> Result<(), String> {
+        let media_target = media_path.trim();
+        let audio_target = audio_path.trim();
+        if media_target.is_empty() || audio_target.is_empty() {
+            return Err("Media and companion audio paths must not be empty".to_string());
+        }
+
+        let mut sound_args: Vec<String> = vec![
+            format!("--audio-file={audio_target}"),
+            "--loop-file=inf".to_string(),
+        ];
+        if is_still_image {
+            sound_args.push("--image-display-duration=inf".to_string());
+        }
+
+        if let Some(ref custom) = self.custom_command {
+            let mut parts = custom.split_whitespace();
+            if let Some(program) = parts.next() {
+                let is_mock = is_sandboxed && allow_sandboxed_executable(program, true);
+                if !is_mock && !is_mpv_program(program) {
+                    return Err(format!(
+                        "Configured external player '{program}' does not support companion audio (--audio-file). Configure mpv in Settings → Media & Playback for Soundpost playback."
+                    ));
+                }
+                if is_sandboxed && !is_mock {
+                    return Ok(());
+                }
+                let extra_args: Vec<&str> = parts.collect();
+                if is_sandboxed {
+                    let status = Command::new(program)
+                        .args(&extra_args)
+                        .args(&sound_args)
+                        .arg(media_target)
+                        .status()
+                        .map_err(|e| format!("Failed to launch media player '{program}': {e}"))?;
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Media player '{program}' exited with status {status}"
+                        ))
+                    };
+                }
+                return Command::new(program)
+                    .args(&extra_args)
+                    .args(&sound_args)
+                    .arg(media_target)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to launch media player '{program}': {e}"));
+            }
+        }
+
+        if is_sandboxed {
+            return Ok(());
+        }
+
+        Command::new("mpv")
+            .args(&sound_args)
+            .arg(media_target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "mpv was not found on PATH; install mpv or configure it in Settings → Media & Playback for Soundpost playback.".to_string()
+                } else {
+                    format!("Failed to launch mpv for Soundpost playback: {e}")
+                }
+            })
+    }
+}
+
+fn is_mpv_program(program: &str) -> bool {
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program);
+    base.eq_ignore_ascii_case("mpv") || base.eq_ignore_ascii_case("mpv.exe")
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -352,10 +443,10 @@ pub fn open_ephemeral_media_player(
     open_ephemeral_media_player_with(&ExternalMediaPlayer::new(), bytes, extension, is_sandboxed)
 }
 
-/// Stages in-memory `PrivateTab` media bytes under an owner-only (`0700`/`0600`) runtime `tmpfs`
-/// directory and launches `player` against the staged file path.
-pub fn open_ephemeral_media_player_with(
-    player: &ExternalMediaPlayer,
+/// Stages `bytes` into an owner-only (`0700`/`0600`) ephemeral runtime directory (RAM-backed
+/// `tmpfs` where available on Linux) with an opaque metadata-free filename, registering it for
+/// automatic deletion on [`purge_ephemeral_player_files`].
+pub fn stage_ephemeral_media_file(
     bytes: &[u8],
     extension: Option<&str>,
     is_sandboxed: bool,
@@ -372,10 +463,6 @@ pub fn open_ephemeral_media_player_with(
     bytes.len().hash(&mut hasher);
     let opaque_name = format!("media_{:016x}.{ext}", hasher.finish());
 
-    if is_sandboxed && !player.has_sandboxed_mock_executable() {
-        return Ok(PathBuf::from(format!("<sandboxed>/{opaque_name}")));
-    }
-
     let base = if is_sandboxed {
         scry_core::test_temp_root()
     } else {
@@ -385,13 +472,31 @@ pub fn open_ephemeral_media_player_with(
     let file_path = dir.join(opaque_name);
     write_atomic_0600(&file_path, bytes)?;
 
+    if let Ok(mut guard) = STAGED_EPHEMERAL_PLAYER_FILES.lock() {
+        guard.push((file_path.clone(), dir));
+    }
+    Ok(file_path)
+}
+
+/// Stages in-memory `PrivateTab` media bytes under an owner-only (`0700`/`0600`) runtime `tmpfs`
+/// directory and launches `player` against the staged file path.
+pub fn open_ephemeral_media_player_with(
+    player: &ExternalMediaPlayer,
+    bytes: &[u8],
+    extension: Option<&str>,
+    is_sandboxed: bool,
+) -> Result<PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("Ephemeral media bytes must not be empty".to_string());
+    }
+    if is_sandboxed && !player.has_sandboxed_mock_executable() {
+        let ext = sanitize_media_extension(extension);
+        return Ok(PathBuf::from(format!("<sandboxed>/media.{ext}")));
+    }
+    let file_path = stage_ephemeral_media_file(bytes, extension, is_sandboxed)?;
     if let Err(err) = player.play(&file_path.to_string_lossy(), is_sandboxed) {
         let _ = std::fs::remove_file(&file_path);
         return Err(err);
-    }
-
-    if let Ok(mut guard) = STAGED_EPHEMERAL_PLAYER_FILES.lock() {
-        guard.push((file_path.clone(), dir));
     }
     Ok(file_path)
 }

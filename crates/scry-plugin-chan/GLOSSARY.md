@@ -14,6 +14,10 @@ _Avoid_: CrossSiteFeed, CombinedBoard, SuperBoard
 An individual uploaded media or file entry belonging to a post (zero, one, or many per post), carrying its own preview thumbnail, original media locator, dimensions, file metadata, spoiler state, and inline expansion/zoom state.
 _Avoid_: PostFile, MediaSlot, UploadItem
 
+**Soundpost**:
+A `PostAttachment` whose original uploaded filename embeds one or more `[sound=<percent-encoded-url>]` tags referencing external companion audio (distinct from audio tracks muxed natively inside `.webm` or `.mp4` files), fetched on demand only from allowlisted HTTPS hosts with size and magic-byte verification.
+_Avoid_: AudioTag, SoundLink, AudioAttachment
+
 **TabSession**:
 The per-tab imageboard browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media state, unread and `(You)` tracking, per-thread auto-refresh state, and scry `StreamJumpList` history.
 _Avoid_: TabViewState, TabContext, ViewModel

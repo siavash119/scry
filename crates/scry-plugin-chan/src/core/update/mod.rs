@@ -138,6 +138,29 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            Message::SoundpostPlaybackResult {
+                tab_id,
+                post_no: _,
+                media_key,
+                result,
+            } => {
+                if media_key.is_some() {
+                    self.repo.maintenance().invalidate_negative_caches();
+                }
+                if let Err(err) = result {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.set_screenshot_status(Some(format!("⚠ {err}")));
+                    }
+                    return PluginTask::perform(
+                        async move {
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            tab_id
+                        },
+                        Message::ExpireScreenshotStatus,
+                    );
+                }
+                PluginTask::none()
+            }
             Message::OriginalMediaDownloaded {
                 tab_id,
                 post_no,

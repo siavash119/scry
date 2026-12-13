@@ -559,3 +559,58 @@ pub fn verify_attachment_payload(
     }
     verify_media_payload(bytes, expected_digest).map(Some)
 }
+
+/// Sniffs recognized standalone audio container/stream magic bytes, returning a bare lowercase
+/// extension (`"mp3"`, `"ogg"`, `"flac"`, `"wav"`, `"m4a"`, `"webm"`).
+pub fn sniff_audio_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    // ID3v2-tagged MP3
+    if bytes.starts_with(b"ID3") {
+        return Some("mp3");
+    }
+    // Raw MPEG-1/2/2.5 Layer III frame sync (0xFF followed by 0xE0..=0xFF with valid layer bits)
+    if bytes[0] == 0xFF
+        && (bytes[1] & 0xE0) == 0xE0
+        && (bytes[1] & 0x06) != 0x00
+        && (bytes[1] & 0x18) != 0x08
+    {
+        return Some("mp3");
+    }
+    // Ogg / Opus / Vorbis
+    if bytes.starts_with(b"OggS") {
+        return Some("ogg");
+    }
+    // FLAC
+    if bytes.starts_with(b"fLaC") {
+        return Some("flac");
+    }
+    // RIFF WAVE
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Some("wav");
+    }
+    // ISO Base Media (M4A / MP4 audio)
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some("m4a");
+    }
+    // EBML / WebM / Matroska audio
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("webm");
+    }
+    None
+}
+
+/// Verifies that `bytes` is a non-empty, non-HTML/JSON audio payload with recognized audio magic
+/// bytes (`MP3`, `OGG/Opus`, `FLAC`, `WAV`, `M4A/MP4`, or `WebM`), returning its canonical bare
+/// file extension.
+pub fn verify_audio_payload(bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.is_empty() {
+        return Err("Empty audio payload".to_string());
+    }
+    if is_challenge_or_error_payload(bytes) {
+        return Err("HTML or JSON response masquerading as audio".to_string());
+    }
+    sniff_audio_extension(bytes)
+        .ok_or_else(|| "Unrecognized or unsupported companion audio format".to_string())
+}

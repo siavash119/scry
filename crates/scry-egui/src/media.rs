@@ -315,6 +315,7 @@ pub struct CardMedia {
     thumbnail_dims: Option<(u32, u32)>,
     natural_dims: Option<(u32, u32)>,
     kind: CardMediaKind,
+    corner_badge: Option<String>,
     expansion_mode: MediaExpansionMode,
     max_thumbnail_box: f32,
     max_inner_width: f32,
@@ -341,6 +342,7 @@ impl CardMedia {
             thumbnail_dims: None,
             natural_dims: None,
             kind: CardMediaKind::StaticImage,
+            corner_badge: None,
             expansion_mode: MediaExpansionMode::Thumbnail,
             max_thumbnail_box: 125.0,
             max_inner_width: 700.0,
@@ -406,6 +408,13 @@ impl CardMedia {
 
     pub fn kind(mut self, kind: CardMediaKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Optional bottom-left corner overlay pill for collapsed image/GIF thumbnails (e.g. `"🔊"`
+    /// for Soundpost attachments).
+    pub fn corner_badge(mut self, badge: Option<String>) -> Self {
+        self.corner_badge = badge.filter(|s| !s.trim().is_empty());
         self
     }
 
@@ -723,6 +732,37 @@ impl CardMedia {
                     )
                 };
                 out.rect = resp.rect;
+                if let Some(ref badge) = self.corner_badge {
+                    let tile_rect = resp.rect;
+                    let galley = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            badge.clone(),
+                            egui::FontId::proportional(10.0),
+                            p.text_primary,
+                        )
+                    });
+                    let pad = Vec2::new(5.0, 1.5);
+                    let pill_size = galley.size() + pad * 2.0;
+                    let pill_min = egui::Pos2::new(
+                        tile_rect.left() + 4.0,
+                        (tile_rect.bottom() - 4.0 - pill_size.y).max(tile_rect.top() + 2.0),
+                    );
+                    let pill_rect = Rect::from_min_size(pill_min, pill_size).intersect(tile_rect);
+                    let painter = ui.painter_at(tile_rect);
+                    painter.rect(
+                        pill_rect,
+                        CornerRadius::same(3),
+                        Color32::from_rgba_unmultiplied(
+                            p.bg_surface.r(),
+                            p.bg_surface.g(),
+                            p.bg_surface.b(),
+                            217,
+                        ),
+                        Stroke::new(1.0, p.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(pill_rect.min + pad, galley, p.text_primary);
+                }
                 handle_media_click_response(ui.ctx(), &resp, shift_held, can_shift_zoom, &mut out);
             }
         }
