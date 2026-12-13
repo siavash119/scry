@@ -335,7 +335,7 @@ pub fn build_post_header_specs(
     }
     if post.deleted {
         left.push(HeaderItemSpec {
-            label: Cow::Borrowed("👻 Deleted"),
+            label: Cow::Borrowed("Deleted"),
             font_size: 11.0 * scale,
             horizontal_padding: 16.0,
         });

@@ -1194,7 +1194,7 @@ fn render_iced_post_card<'a>(
     }
     if post.deleted {
         card = card.push_header_item(x_status_pill(
-            "👻 Deleted",
+            "Deleted",
             scale,
             p.bg_input,
             p.danger,
@@ -1602,7 +1602,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
         }
         if post.deleted {
             card = card.push_header_item(x_status_pill(
-                "👻 Deleted",
+                "Deleted",
                 scale,
                 p.bg_input,
                 p.danger,

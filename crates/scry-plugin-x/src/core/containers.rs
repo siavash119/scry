@@ -450,7 +450,7 @@ impl XCore {
                     header_badges.push("Long-Form".to_string());
                 }
                 if post.deleted {
-                    header_badges.push("👻 Deleted".to_string());
+                    header_badges.push("Deleted".to_string());
                 }
                 let mut sub_headers = Vec::new();
                 if let Some(ref reposter) = post.reposted_by {
