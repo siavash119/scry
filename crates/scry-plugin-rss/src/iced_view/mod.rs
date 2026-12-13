@@ -376,6 +376,7 @@ impl PluginView<RssCore> for RssIcedView {
         if let Some(refreshed) = sess.formatted_refreshed_pill(ctx.timestamp_display_mode) {
             tb = tb.push_pill(refreshed);
         }
+        tb = tb.refresh(sess.loading, ViewEvent::Core(RssMessage::RefreshTab(tab_id)));
 
         match route {
             RssRoute::Subscriptions => {
@@ -494,10 +495,6 @@ impl PluginView<RssCore> for RssIcedView {
             .search_for_tab(tab_id, "Filter", &sess.filter_query, move |q| {
                 ViewEvent::Core(RssMessage::SetFilterQuery { tab_id, query: q })
             })
-            .refresh(
-                sess.loading,
-                ViewEvent::Core(RssMessage::RefreshTab(tab_id)),
-            )
             .view();
 
         let mut list_col: iced::widget::Column<Element<'a, ViewEvent<RssMessage, RssIcedViewMsg>>> =

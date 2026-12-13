@@ -86,6 +86,7 @@ impl BoardView {
             toolbar = toolbar.push_pill(refreshed_lbl);
         }
         let toolbar_container = toolbar
+            .refresh(ctx.is_refreshing, board_event(BoardMessage::Refresh))
             .push_left(catalog_btn)
             .push_left(archive_btn)
             .push_left(new_thread_btn)
@@ -94,7 +95,6 @@ impl BoardView {
             })
             .push_right(prev_btn)
             .push_right(next_btn)
-            .refresh(ctx.is_refreshing, board_event(BoardMessage::Refresh))
             .view();
 
         let mut thread_list = column![].spacing(12).padding(12);

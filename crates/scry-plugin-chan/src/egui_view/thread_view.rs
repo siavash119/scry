@@ -261,6 +261,10 @@ pub fn ui_post_stream(
                 }
             }
 
+            if ui_toolbar_refresh_button(left_ui, session.manual_refresh_wave(), &p).clicked() {
+                out_messages.push(Message::PostStream(PostStreamMessage::Refresh));
+            }
+
             let you_reply_count = session
                 .visible_you_reply_indices(&tab_kind, &core.compiled_filters)
                 .len();
@@ -364,10 +368,6 @@ pub fn ui_post_stream(
                 out_messages.push(Message::PostStream(PostStreamMessage::FilterChanged(
                     next_filter,
                 )));
-            }
-
-            if ui_toolbar_refresh_button(right_ui, session.manual_refresh_wave(), &p).clicked() {
-                out_messages.push(Message::PostStream(PostStreamMessage::Refresh));
             }
 
             if let EguiPostStreamVariant::Container { .. } = variant {

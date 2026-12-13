@@ -74,6 +74,9 @@ pub fn ui_catalog_view(
             ) {
                 ui_toolbar_pill(left_ui, &refreshed_lbl, &p);
             }
+            if ui_toolbar_refresh_button(left_ui, session.manual_refresh_wave(), &p).clicked() {
+                out_messages.push(Message::Catalog(CatalogMessage::Refresh));
+            }
 
             if ui_toolbar_button(left_ui, "Index", &p).clicked() {
                 out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
@@ -101,9 +104,6 @@ pub fn ui_catalog_view(
                 ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
             {
                 out_messages.push(Message::Catalog(CatalogMessage::FilterChanged(next_filter)));
-            }
-            if ui_toolbar_refresh_button(right_ui, session.manual_refresh_wave(), &p).clicked() {
-                out_messages.push(Message::Catalog(CatalogMessage::Refresh));
             }
         },
     );

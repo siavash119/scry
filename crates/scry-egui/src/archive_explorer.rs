@@ -259,6 +259,12 @@ fn ui_header_bar(
                     .color(p.text_primary),
             );
             crate::toolbar::ui_toolbar_pill(left_ui, &count_pill, p);
+            let wave = scry_core::RefreshWave::from_active(state.is_loading);
+            if crate::toolbar::ui_toolbar_refresh_button(left_ui, wave, p).clicked()
+                && action.is_none()
+            {
+                *action = Some(ArchiveExplorerAction::Refresh);
+            }
 
             let all_active = state.plugin_filter.is_none();
             if toggle_pill_button(left_ui, "All", all_active, p).clicked() && action.is_none() {
@@ -276,12 +282,6 @@ fn ui_header_bar(
             }
         },
         |right_ui, action| {
-            let wave = scry_core::RefreshWave::from_active(state.is_loading);
-            if crate::toolbar::ui_toolbar_refresh_button(right_ui, wave, p).clicked()
-                && action.is_none()
-            {
-                *action = Some(ArchiveExplorerAction::Refresh);
-            }
             if let Some(pid) = state.active_rescan_plugin() {
                 if secondary_button(right_ui, "Rescan", p).clicked() && action.is_none() {
                     *action = Some(ArchiveExplorerAction::RescanPlugin {

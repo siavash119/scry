@@ -6,7 +6,7 @@ use scry_core::{CardPadding, HeaderItemSpec};
 use scry_iced::{
     KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
     VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
-    toolbar_disabled_button_style, toolbar_toggle_button,
+    toolbar_disabled_button_style, toolbar_pill, toolbar_toggle_button,
 };
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
@@ -328,10 +328,15 @@ impl PostStreamView {
                     .push_pill(format!("{} images", total_images));
                 let bg_wave = ctx.tab_state.background_refresh_wave();
                 if bg_wave.is_active() {
-                    toolbar = toolbar.push_pill(bg_wave.auto_button_label("⏱ Auto"));
+                    auto_btn_opt = Some(toolbar_pill(bg_wave.auto_button_label("⏱ Auto"), palette));
                 }
             }
         }
+
+        toolbar = toolbar.refresh(
+            ctx.is_refreshing,
+            post_stream_event(PostStreamMessage::Refresh),
+        );
 
         let you_reply_count = ctx
             .tab_state
@@ -411,11 +416,7 @@ impl PostStreamView {
             .push_right(selected_btn)
             .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
                 post_stream_event(PostStreamMessage::FilterChanged(q))
-            })
-            .refresh(
-                ctx.is_refreshing,
-                post_stream_event(PostStreamMessage::Refresh),
-            );
+            });
 
         if let Some(auto_btn) = auto_btn_opt {
             toolbar = toolbar.push_right(auto_btn);

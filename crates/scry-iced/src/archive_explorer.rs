@@ -16,7 +16,7 @@ use crate::scroll_ops::autoscroll_scrollable;
 use crate::settings_form::settings_danger_button;
 use crate::theme::{AppPalette, text_input_style};
 use crate::toolbar::{
-    Toolbar, toolbar_button, toolbar_pill, toolbar_refresh_button, toolbar_toggle_button,
+    Toolbar, toolbar_button, toolbar_pill, toolbar_toggle_button,
 };
 use crate::virtual_stream::{
     KeyedVirtualColumn, StreamScrollFilter, VirtualSliceMountSpec, VirtualStreamController,
@@ -176,6 +176,7 @@ fn build_header_bar<'a>(
     let mut toolbar = Toolbar::new(palette)
         .title("Archives")
         .push_pill(count_pill)
+        .refresh(state.is_loading, ArchiveExplorerAction::Refresh)
         .push_left(toolbar_toggle_button(
             "All",
             state.plugin_filter.is_none(),
@@ -192,12 +193,6 @@ fn build_header_bar<'a>(
             ArchiveExplorerAction::SetPluginFilter(Some(plugin.id.clone())),
         ));
     }
-
-    toolbar = toolbar.push_right(toolbar_refresh_button(
-        state.is_loading,
-        palette,
-        ArchiveExplorerAction::Refresh,
-    ));
 
     if let Some(pid) = state.active_rescan_plugin() {
         toolbar = toolbar

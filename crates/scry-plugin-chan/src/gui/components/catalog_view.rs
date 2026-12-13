@@ -494,6 +494,7 @@ impl CatalogView {
             toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
         }
         let toolbar = toolbar_builder
+            .refresh(is_refreshing, CatalogMessage::Refresh)
             .push_left(toolbar_button("Index", palette, CatalogMessage::BackToBoard))
             .push_left(new_thread_btn)
             .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
@@ -501,7 +502,6 @@ impl CatalogView {
             .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))
             .push_right(sort_btn(CatalogSort::Images, "Image Count"))
             .search_for_tab(ctx.tab_id, "Filter", search_filter, CatalogMessage::FilterChanged)
-            .refresh(is_refreshing, CatalogMessage::Refresh)
             .view();
 
         // 3. Build Card Grid
@@ -587,6 +587,7 @@ impl CatalogView {
             toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
         }
         let toolbar = toolbar_builder
+            .refresh(is_refreshing, cat_ev(CatalogMessage::Refresh))
             .push_left(toolbar_button(
                 "Index",
                 palette,
@@ -600,7 +601,6 @@ impl CatalogView {
             .search_for_tab(ctx.tab_id, "Filter", search_filter, move |q| {
                 cat_ev(CatalogMessage::FilterChanged(q))
             })
-            .refresh(is_refreshing, cat_ev(CatalogMessage::Refresh))
             .view();
 
         let banner_opt: Option<Element<'a, crate::gui::iced_view::ChanIcedEvent>> =

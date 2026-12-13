@@ -933,6 +933,15 @@ impl PluginView<RedditCore> for RedditEguiView {
                 if let Some(ref refreshed) = refreshed_pill {
                     let _ = scry_egui::ui_toolbar_pill(ui, refreshed, &p);
                 }
+                if scry_egui::ui_toolbar_refresh_button(
+                    ui,
+                    scry_core::RefreshWave::from_active(sess.loading),
+                    &p,
+                )
+                .clicked()
+                {
+                    msgs.push(RedditMessage::RefreshTab(tab_id));
+                }
                 if let Some(ref shot_status) = sess.screenshot_status {
                     let _ = scry_egui::ui_toolbar_pill(ui, shot_status, &p);
                 }
@@ -1025,6 +1034,25 @@ impl PluginView<RedditCore> for RedditEguiView {
                 }
             },
             |ui, msgs| {
+                let selected_count = sess.stream.selected_count();
+                if selected_count > 0 || sess.stream.is_selected_only() {
+                    if scry_egui::ui_toolbar_toggle_button(
+                        ui,
+                        &format!("Selected ({selected_count})"),
+                        sess.stream.is_selected_only(),
+                        &p,
+                    )
+                    .clicked()
+                    {
+                        msgs.push(RedditMessage::ToggleSelectedOnly(tab_id));
+                    }
+                    if scry_egui::ui_toolbar_button(ui, "Clear", &p).clicked() {
+                        msgs.push(RedditMessage::ClearSelection(tab_id));
+                    }
+                    if scry_egui::ui_toolbar_button(ui, "Screenshot", &p).clicked() {
+                        msgs.push(RedditMessage::ScreenshotSelected(tab_id));
+                    }
+                }
                 if matches!(route, RedditRoute::Thread { .. }) {
                     let thread_mode = sess.effective_thread_view_mode(&core.settings);
                     let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
@@ -1061,38 +1089,10 @@ impl PluginView<RedditCore> for RedditEguiView {
                     ui,
                     egui::Id::unique(("reddit_filter_input", tab_id)),
                     &sess.filter_query,
-                    "Filter…",
+                    "Filter",
                     &p,
                 ) {
                     msgs.push(RedditMessage::SetFilterQuery { tab_id, query });
-                }
-                if scry_egui::ui_toolbar_refresh_button(
-                    ui,
-                    scry_core::RefreshWave::from_active(sess.loading),
-                    &p,
-                )
-                .clicked()
-                {
-                    msgs.push(RedditMessage::RefreshTab(tab_id));
-                }
-                let selected_count = sess.stream.selected_count();
-                if selected_count > 0 || sess.stream.is_selected_only() {
-                    if scry_egui::ui_toolbar_toggle_button(
-                        ui,
-                        &format!("Selected ({selected_count})"),
-                        sess.stream.is_selected_only(),
-                        &p,
-                    )
-                    .clicked()
-                    {
-                        msgs.push(RedditMessage::ToggleSelectedOnly(tab_id));
-                    }
-                    if scry_egui::ui_toolbar_button(ui, "Clear", &p).clicked() {
-                        msgs.push(RedditMessage::ClearSelection(tab_id));
-                    }
-                    if scry_egui::ui_toolbar_button(ui, "Screenshot", &p).clicked() {
-                        msgs.push(RedditMessage::ScreenshotSelected(tab_id));
-                    }
                 }
             },
         );
