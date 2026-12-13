@@ -1581,17 +1581,8 @@ fn render_folder_overview(
                                             );
                                         }
                                         if let Some(ref badge) = row_model.badge {
-                                            let badge_bg = match badge.kind {
-                                                scry_runtime::SidebarBadgeKind::Unread => {
-                                                    p.accent_green
-                                                }
-                                                scry_runtime::SidebarBadgeKind::Highlight => {
-                                                    p.accent_orange
-                                                }
-                                                scry_runtime::SidebarBadgeKind::Alert => p.danger,
-                                            };
-                                            let badge_fg =
-                                                crate::theme::contrast_text_on_color(p, badge_bg);
+                                            let (badge_bg, badge_fg, badge_stroke) =
+                                                crate::sidebar::sidebar_badge_style(p, badge.kind);
                                             let _ = crate::universal_card::universal_card_colored_pill(
                                                 ui,
                                                 &badge.label,

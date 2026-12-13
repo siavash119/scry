@@ -7,7 +7,7 @@ use scry_core::{
 };
 use scry_runtime::{
     BlankTabViewModel, ContainerModeBarViewModel, DormantPluginViewModel, FolderOverviewChildModel,
-    SidebarBadgeKind, UnclaimedUrlViewModel, matching_feed_item_indices, project_blank_tab_model,
+    UnclaimedUrlViewModel, matching_feed_item_indices, project_blank_tab_model,
     project_container_mode_bar, project_dormant_plugin_model, project_folder_overview_rows,
     project_unclaimed_url_model,
 };
@@ -1476,19 +1476,15 @@ pub fn view_container_overview_from_rows<'a>(
             row_items = row_items.push(focus_btn.boxed());
 
             if let Some(ref badge) = child.badge {
-                let bg = match badge.kind {
-                    SidebarBadgeKind::Alert => p.danger,
-                    SidebarBadgeKind::Highlight => p.accent_orange,
-                    SidebarBadgeKind::Unread => p.accent_green,
-                };
-                let fg = crate::theme::contrast_text_on_color(&p, bg);
+                let (bg, fg, border_col) = crate::sidebar::sidebar_badge_style(&p, badge.kind);
                 let pill = container(text(badge.label.clone()).size(11).color(fg))
                     .padding([3, 7])
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(bg.into()),
                         border: iced::Border {
                             radius: 10.0.into(),
-                            ..Default::default()
+                            width: if border_col.is_some() { 1.0 } else { 0.0 },
+                            color: border_col.unwrap_or(iced::Color::TRANSPARENT),
                         },
                         ..Default::default()
                     });

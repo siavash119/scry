@@ -151,13 +151,13 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 | `bg_card` | `#1f222e` | `#eef0f6` | Even-indexed post cards, catalog cards, standard toolbar buttons |
 | `bg_card_alt` | `#1a1c27` | `#e4e7f0` | Odd-indexed post cards |
 | `bg_card_hover` | `#272a39` | `#dce0eb` | Hovered buttons, cards, interactive rows, and hovered (revealed) spoiler spans |
-| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, pill badges, disabled buttons, inline/block code, even nested replies / quoted cards |
+| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, neutral pill badges (including unread `+N` tab badges with `border_subtle` border and `text_secondary` text), disabled buttons, inline/block code, even nested replies / quoted cards |
 | `bg_input_alt` | `#171923` | `#dce0eb` | Odd-indexed nested replies |
 | `border_color` | `#2b2f40` | `#c8cede` | Standard card, button, and toolbar dividers (`1px`), unhovered redacted spoiler bars (revealed on pointer hover with `text_primary` on `bg_card_hover`) |
 | `border_subtle` | `#212534` | `#d8ddeb` | Unfocused text inputs, disabled borders, nested reply borders |
 | `accent` | `#4c72d6` | `#2f56b8` | Active tab indicator, focused card border, active toggles, quote/entity links |
 | `accent_hover` | `#5d83e7` | `#244496` | Hovered active toggle buttons and primary actions |
-| `accent_green` | `#5ea832` | `#388218` | Greentext (`>quote`), author tripcodes, unread badges (`+N`), archived badges |
+| `accent_green` | `#5ea832` | `#388218` | Greentext (`>quote`), author tripcodes, archived badges, success indicators |
 | `accent_orange` | `#df7b28` | `#c96618` | Warning badges, sticky indicators, `↩ (You)` highlights |
 | `danger` | `#cf4343` | `#c23232` | 404/deleted badges, delete actions, regex/draft error indicators |
 | `danger_hover` | `#e05353` | `#a82525` | Hovered destructive buttons |

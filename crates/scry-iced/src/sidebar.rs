@@ -25,6 +25,21 @@ pub const SIDEBAR_NEW_PRIVATE_TAB_BTN_ID: &str = "sidebar_new_private_tab_btn";
 pub const SIDEBAR_TAB_CONTEXT_MENU_ID: &str = "sidebar_tab_context_menu";
 pub const SIDEBAR_TABS_SCROLLABLE_ID: &str = "sidebar_tabs_scrollable";
 
+pub(crate) fn sidebar_badge_style(
+    p: &AppPalette,
+    kind: SidebarBadgeKind,
+) -> (iced::Color, iced::Color, Option<iced::Color>) {
+    match kind {
+        SidebarBadgeKind::Alert => (p.danger, contrast_text_on_color(p, p.danger), None),
+        SidebarBadgeKind::Highlight => (
+            p.accent_orange,
+            contrast_text_on_color(p, p.accent_orange),
+            None,
+        ),
+        SidebarBadgeKind::Unread => (p.bg_input, p.text_secondary, Some(p.border_subtle)),
+    }
+}
+
 pub fn sidebar_tabs_scrollable_id(window_id: Option<iced::window::Id>) -> Id {
     match window_id {
         Some(wid) => Id::from(format!("{SIDEBAR_TABS_SCROLLABLE_ID}_{wid}")),
@@ -734,19 +749,19 @@ impl Sidebar {
                 )
             } else if show_close_btn {
                 tab.badge.as_ref().map(|badge| {
-                    let (font_sz, badge_bg) = match badge.kind {
-                        SidebarBadgeKind::Alert => (9, p.danger),
-                        SidebarBadgeKind::Highlight => (10, p.accent_orange),
-                        SidebarBadgeKind::Unread => (10, p.accent_green),
+                    let font_sz = match badge.kind {
+                        SidebarBadgeKind::Alert => 9,
+                        SidebarBadgeKind::Highlight | SidebarBadgeKind::Unread => 10,
                     };
-                    let badge_fg = crate::theme::contrast_text_on_color(&p, badge_bg);
+                    let (badge_bg, badge_fg, badge_border) = sidebar_badge_style(&p, badge.kind);
                     container(text(badge.label.clone()).size(font_sz).color(badge_fg))
                         .padding([1, 5])
                         .style(move |_theme| iced::widget::container::Style {
                             background: Some(badge_bg.into()),
                             border: iced::Border {
                                 radius: 10.0.into(),
-                                ..Default::default()
+                                width: if badge_border.is_some() { 1.0 } else { 0.0 },
+                                color: badge_border.unwrap_or(iced::Color::TRANSPARENT),
                             },
                             ..Default::default()
                         })
