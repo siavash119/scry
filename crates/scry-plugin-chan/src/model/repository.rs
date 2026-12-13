@@ -3115,6 +3115,7 @@ impl ScopedChanRepo {
 
         for hop in 0..=MAX_SOUNDPOST_REDIRECT_HOPS {
             let mut client_builder = reqwest::Client::builder()
+                .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(30));
 
@@ -3271,6 +3272,7 @@ impl ScopedChanRepo {
         let parsed = reqwest::Url::parse(url_str)
             .map_err(|e| format!("Invalid Extra Flags URL '{url_str}': {e}"))?;
         let mut builder = reqwest::Client::builder()
+            .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(
                 EXTRA_FLAGS_REQUEST_TIMEOUT_SECS,
