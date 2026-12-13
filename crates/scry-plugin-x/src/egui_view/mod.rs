@@ -1206,7 +1206,7 @@ fn render_egui_post_card(
         if post.deleted {
             universal_card_colored_pill(
                 ui,
-                "👻 Deleted",
+                "Deleted",
                 (11.0 * scale).round(),
                 Vec2::new(6.0, 2.0),
                 4,
@@ -1744,7 +1744,7 @@ fn render_egui_nested_nodes_with_widths(
                             if post.deleted {
                                 universal_card_colored_pill(
                                     ui,
-                                    "👻 Deleted",
+                                    "Deleted",
                                     (11.0 * scale).round(),
                                     Vec2::new(6.0, 2.0),
                                     4,
