@@ -2356,18 +2356,90 @@ fn rewrite_span_with_class(
     out
 }
 
-fn wrap_non_empty_lines_with_code_tags(inner: &str) -> String {
+fn wrap_non_empty_lines_with_tags(inner: &str, open: &str, close: &str) -> String {
     inner
         .split('\n')
         .map(|ln| {
             if ln.is_empty() {
                 String::new()
             } else {
-                format!("[code]{ln}[/code]")
+                format!("{open}{ln}{close}")
             }
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn wrap_non_empty_lines_with_code_tags(inner: &str) -> String {
+    wrap_non_empty_lines_with_tags(inner, "[code]", "[/code]")
+}
+
+/// Rewrites exact HTML tag pairs (`<tag ...>inner</tag>`, ASCII case-insensitive, ensuring `<tag`
+/// is followed by `>` or ASCII whitespace so `<s` never matches `<span>`) using `transform(inner)`.
+fn rewrite_html_tag_pair(
+    html: &str,
+    tag: &str,
+    transform: impl Fn(&str) -> String,
+) -> String {
+    let close_needle = format!("</{tag}>");
+    let tag_len = tag.len();
+    let mut out = String::with_capacity(html.len() + 16);
+    let mut cursor = 0usize;
+
+    while let Some(rem) = html.get(cursor..) {
+        let Some(rel_lt) = rem.find('<') else {
+            out.push_str(rem);
+            break;
+        };
+        if let Some(prefix) = rem.get(..rel_lt) {
+            out.push_str(prefix);
+        }
+        let abs_start = cursor + rel_lt;
+        let after_lt = html.get(abs_start + 1..).unwrap_or("");
+        let matches_tag = after_lt
+            .get(..tag_len)
+            .is_some_and(|s| s.eq_ignore_ascii_case(tag))
+            && after_lt
+                .as_bytes()
+                .get(tag_len)
+                .is_some_and(|b| *b == b'>' || b.is_ascii_whitespace());
+
+        if matches_tag
+            && let Some(rel_gt) = after_lt.find('>')
+            && let inner_start = abs_start + 1 + rel_gt + 1
+            && let Some(inner_rem) = html.get(inner_start..)
+            && let Some(rel_close) = find_ascii_ci(inner_rem, &close_needle)
+        {
+            let inner = inner_rem.get(..rel_close).unwrap_or("");
+            out.push_str(&transform(inner));
+            cursor = inner_start + rel_close + close_needle.len();
+            continue;
+        }
+
+        out.push('<');
+        cursor = abs_start + 1;
+    }
+    out
+}
+
+/// Preserves 4chan `[spoiler]` (`<s>...</s>`) and `[code]` (`<pre class="prettyprint">...</pre>`)
+/// HTML tags as `[spoiler]...[/spoiler]` and `[code]...[/code]` before tag stripping so both
+/// frontends render hover-to-reveal spoiler bars and monospace code blocks.
+fn rewrite_4chan_spoiler_and_code_tags(formatted: &str) -> String {
+    let mut current = std::borrow::Cow::Borrowed(formatted);
+    if current.contains("<pre") || current.contains("<PRE") {
+        current = std::borrow::Cow::Owned(rewrite_html_tag_pair(
+            &current,
+            "pre",
+            wrap_non_empty_lines_with_code_tags,
+        ));
+    }
+    if current.contains("<s") || current.contains("<S") {
+        current = std::borrow::Cow::Owned(rewrite_html_tag_pair(&current, "s", |inner| {
+            wrap_non_empty_lines_with_tags(inner, "[spoiler]", "[/spoiler]")
+        }));
+    }
+    current.into_owned()
 }
 
 /// Normalizes LynxChan `markdown` HTML before storage/rendering:
@@ -2636,6 +2708,15 @@ pub fn clean_html_comment(raw: &str) -> String {
         .replace("<br />", "\n")
         .replace("<p>", "")
         .replace("</p>", "\n");
+    let formatted = if formatted.contains("<s")
+        || formatted.contains("<S")
+        || formatted.contains("<pre")
+        || formatted.contains("<PRE")
+    {
+        rewrite_4chan_spoiler_and_code_tags(&formatted)
+    } else {
+        formatted
+    };
 
     let mut out = String::with_capacity(formatted.len());
     let mut cursor = 0usize;
@@ -3619,5 +3700,48 @@ mod tests {
         assert_eq!(thread.find_post(200), None);
         assert_eq!(thread.find_post(205).map(|p| p.no), Some(205));
         assert_eq!(thread.replies_to(102), vec![205]);
+    }
+
+    #[test]
+    fn clean_html_comment_preserves_4chan_spoiler_s_and_prettyprint_pre_code_tags() {
+        let raw = concat!(
+            "<span class=\"quote\">&gt;greentext</span><br>",
+            "Ending: <s>Darth Vader is Luke&#039;s father<br>second spoiler line</s><br>",
+            "<pre class=\"prettyprint\"><span class=\"kwd\">fn</span> main() {<br>    println!(&quot;hi&quot;);<br>}</pre>"
+        );
+        let cleaned = clean_html_comment(raw);
+        let lines: Vec<&str> = cleaned.lines().collect();
+        assert_eq!(lines[0], ">greentext");
+        assert_eq!(lines[1], "Ending: [spoiler]Darth Vader is Luke's father[/spoiler]");
+        assert_eq!(lines[2], "[spoiler]second spoiler line[/spoiler]");
+        assert_eq!(lines[3], "[code]fn main() {[/code]");
+        assert_eq!(lines[4], "[code]    println!(\"hi\");[/code]");
+        assert_eq!(lines[5], "[code]}[/code]");
+
+        let mut in_code = false;
+        let spans_l1 = tokenize_rich_comment_line(lines[1], &mut in_code);
+        assert!(
+            spans_l1.iter().any(|s| {
+                s.style == RichCommentStyle::Spoiler
+                    && lines[1][s.range.clone()].contains("Darth Vader")
+            }),
+            "4chan <s> tag must produce RichCommentStyle::Spoiler span: {spans_l1:?}"
+        );
+        let spans_l2 = tokenize_rich_comment_line(lines[2], &mut in_code);
+        assert!(
+            spans_l2.iter().any(|s| {
+                s.style == RichCommentStyle::Spoiler
+                    && lines[2][s.range.clone()].contains("second spoiler line")
+            }),
+            "multi-line 4chan <s> tag must produce Spoiler span on each line: {spans_l2:?}"
+        );
+        let spans_l3 = tokenize_rich_comment_line(lines[3], &mut in_code);
+        assert!(
+            spans_l3.iter().any(|s| {
+                s.style == RichCommentStyle::Code
+                    && lines[3][s.range.clone()].contains("fn main()")
+            }),
+            "4chan <pre class=\"prettyprint\"> tag must produce RichCommentStyle::Code span: {spans_l3:?}"
+        );
     }
 }
