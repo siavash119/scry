@@ -8105,7 +8105,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let out_wide = shell.run_headless_frame(&ctx, raw_for(wide_screen));
     let shot_wide = find_text_rect_exact(&out_wide.shapes, "Thread").expect("Thread");
     let all_wide = find_text_rect_substr(&out_wide.shapes, "All Posts").expect("All Posts");
-    let auto_wide = find_text_rect_substr(&out_wide.shapes, "⏱ Auto").expect("⏱ Auto");
+    let auto_wide = find_text_rect_substr(&out_wide.shapes, "Auto (").expect("Auto");
     assert!(
         (all_wide.center().y - shot_wide.center().y).abs() < 3.0
             && (auto_wide.center().y - shot_wide.center().y).abs() < 3.0,
@@ -8121,8 +8121,8 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let out_med = shell.run_headless_frame(&ctx, raw_for(med_screen));
     let shot_med = find_text_rect_exact(&out_med.shapes, "Thread").expect("Thread");
     let all_med = find_text_rect_substr(&out_med.shapes, "All Posts").expect("All Posts");
-    let images_med = find_text_rect_substr(&out_med.shapes, "📷 Images").expect("📷 Images");
-    let gallery_med = find_text_rect_substr(&out_med.shapes, "🖼 Gallery").expect("🖼 Gallery");
+    let images_med = find_text_rect_exact(&out_med.shapes, "Images").expect("Images");
+    let gallery_med = find_text_rect_exact(&out_med.shapes, "Gallery").expect("Gallery");
     let refresh_med = find_text_rect_exact(&out_med.shapes, "Refresh").expect("Refresh");
     let filter_med = find_text_rect_substr(&out_med.shapes, "Filter").expect("Filter");
     for (label, rect) in [
@@ -8154,7 +8154,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let shot_narrow = find_text_rect_exact(&out_narrow.shapes, "Thread").expect("Thread");
     let all_narrow = find_text_rect_substr(&out_narrow.shapes, "All Posts").expect("All Posts");
     let refresh_narrow = find_text_rect_exact(&out_narrow.shapes, "Refresh").expect("Refresh");
-    let auto_narrow = find_text_rect_substr(&out_narrow.shapes, "⏱ Auto").expect("⏱ Auto");
+    let auto_narrow = find_text_rect_substr(&out_narrow.shapes, "Auto (").expect("Auto (");
     assert!(
         (refresh_narrow.center().y - shot_narrow.center().y).abs() < 3.0
             && refresh_narrow.max.x < shot_narrow.min.x,

@@ -275,6 +275,47 @@ pub fn egui_toolbar_icon_label_button_sized(
     }
 }
 
+/// Palette-driven bordered toolbar toggle button with an SVG icon + label.
+/// Automatically records width for `ui_responsive_toolbar`.
+pub fn egui_toolbar_icon_toggle_button(
+    ui: &mut Ui,
+    id: IconId,
+    label: &str,
+    active: bool,
+    p: &AppPalette,
+) -> Response {
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let fg = if active { p.accent } else { p.text_primary };
+    let border = if active { p.accent } else { p.border_color };
+    let resp = egui_toolbar_icon_label_button_sized(
+        ui,
+        id,
+        label,
+        0.0,
+        ctrl_pt,
+        true,
+        p.bg_card,
+        p.bg_card_hover,
+        Stroke::new(1.0, border),
+        Stroke::new(1.0, p.accent),
+        fg,
+        fg,
+    );
+    crate::toolbar::record_toolbar_item_width(ui, resp.rect.width());
+    resp
+}
+
+/// Palette-driven bordered toolbar button with an SVG icon + label.
+/// Automatically records width for `ui_responsive_toolbar`.
+pub fn egui_toolbar_icon_label_button(
+    ui: &mut Ui,
+    id: IconId,
+    label: &str,
+    p: &AppPalette,
+) -> Response {
+    egui_toolbar_icon_toggle_button(ui, id, label, false, p)
+}
+
 /// Backwards-compatible wrapper for download icon buttons.
 #[allow(clippy::too_many_arguments)]
 pub fn egui_download_icon_button(

@@ -6,7 +6,7 @@ use scry_core::{CardPadding, HeaderItemSpec};
 use scry_iced::{
     KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
     VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
-    toolbar_disabled_button_style, toolbar_pill, toolbar_toggle_button,
+    toolbar_disabled_button_style, toolbar_toggle_button,
 };
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
@@ -178,8 +178,11 @@ impl PostStreamView {
             post_stream_event(PostStreamMessage::ViewModeChanged(ThreadViewMode::All)),
         );
 
-        let images_btn = toolbar_toggle_button(
-            "📷 Images",
+        let images_btn = scry_iced::icons::toolbar_icon_toggle_button(
+            scry_core::IconId::Camera,
+            11.5,
+            "Images",
+            12.0,
             view_mode == ThreadViewMode::ImagesOnly,
             palette,
             post_stream_event(PostStreamMessage::ViewModeChanged(
@@ -187,8 +190,11 @@ impl PostStreamView {
             )),
         );
 
-        let gallery_btn = toolbar_toggle_button(
-            "🖼 Gallery",
+        let gallery_btn = scry_iced::icons::toolbar_icon_toggle_button(
+            scry_core::IconId::Image,
+            11.5,
+            "Gallery",
+            12.0,
             view_mode == ThreadViewMode::Gallery,
             palette,
             post_stream_event(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
@@ -294,22 +300,28 @@ impl PostStreamView {
                 }
 
                 let auto_btn = if is_dead {
-                    button(
-                        text("⏱ Auto: OFF (Dead)")
-                            .size(12)
-                            .wrapping(Wrapping::None),
-                    )
+                    button(scry_iced::icons::icon_label(
+                        scry_core::IconId::Clock,
+                        11.5,
+                        p.text_muted,
+                        "Auto: OFF (Dead)",
+                        12.0,
+                        p.text_muted,
+                    ))
                     .padding([4, 8])
                     .style(move |_theme, _status| toolbar_disabled_button_style(&p))
                     .boxed()
                 } else {
                     let label = if auto_update {
-                        format!("⏱ Auto ({}s): ON", auto_update_secs)
+                        format!("Auto ({}s): ON", auto_update_secs)
                     } else {
-                        format!("⏱ Auto ({}s): OFF", auto_update_secs)
+                        format!("Auto ({}s): OFF", auto_update_secs)
                     };
-                    toolbar_toggle_button(
+                    scry_iced::icons::toolbar_icon_toggle_button(
+                        scry_core::IconId::Clock,
+                        11.5,
                         label,
+                        12.0,
                         auto_update,
                         palette,
                         post_stream_event(PostStreamMessage::ToggleAutoUpdate),
@@ -328,7 +340,27 @@ impl PostStreamView {
                     .push_pill(format!("{} images", total_images));
                 let bg_wave = ctx.tab_state.background_refresh_wave();
                 if bg_wave.is_active() {
-                    auto_btn_opt = Some(toolbar_pill(bg_wave.auto_button_label("⏱ Auto"), palette));
+                    auto_btn_opt = Some(
+                        container(scry_iced::icons::icon_label(
+                            scry_core::IconId::Clock,
+                            11.0,
+                            p.text_muted,
+                            bg_wave.auto_button_label("Auto"),
+                            11.0,
+                            p.text_muted,
+                        ))
+                        .padding([3, 7])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.bg_card.into()),
+                            border: iced::Border {
+                                color: p.border_color,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                    );
                 }
             }
         }
@@ -351,8 +383,11 @@ impl PostStreamView {
             toolbar = toolbar.push_left(you_replies_btn);
         }
 
-        let reply_btn = toolbar_toggle_button(
-            "✏ Reply",
+        let reply_btn = scry_iced::icons::toolbar_icon_toggle_button(
+            scry_core::IconId::Pen,
+            11.5,
+            "Reply",
+            12.0,
             ctx.tab_state.draft().is_open,
             palette,
             post_stream_event(PostStreamMessage::ToggleQuickReply),
@@ -360,17 +395,20 @@ impl PostStreamView {
 
         let selected_count = ctx.tab_state.selected_posts().len();
         let selected_mode_label = if selected_count > 0 {
-            format!("✓ Selected ({})", selected_count)
+            format!("Selected ({})", selected_count)
         } else {
-            "✓ Selected".to_string()
+            "Selected".to_string()
         };
         let selected_mode_target = if view_mode == ThreadViewMode::SelectedOnly {
             ThreadViewMode::All
         } else {
             ThreadViewMode::SelectedOnly
         };
-        let selected_btn = toolbar_toggle_button(
+        let selected_btn = scry_iced::icons::toolbar_icon_toggle_button(
+            scry_core::IconId::Check,
+            11.5,
             selected_mode_label,
+            12.0,
             view_mode == ThreadViewMode::SelectedOnly,
             palette,
             post_stream_event(PostStreamMessage::ViewModeChanged(selected_mode_target)),
