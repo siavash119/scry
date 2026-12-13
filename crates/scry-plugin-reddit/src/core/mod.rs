@@ -1688,9 +1688,9 @@ impl RedditCore {
         scry_runtime::media_hydration::prune_evicted_media_keys(&mut sess.downloaded_media, media);
     }
 
-    fn seed_disk_media_for_url(&self, sess: &mut RedditTabSession, url: &str) {
+    fn seed_disk_media_for_url(&self, is_private: bool, sess: &mut RedditTabSession, url: &str) {
         scry_runtime::media_hydration::seed_persisted_disk_media_urls(
-            false,
+            is_private,
             [url],
             |u| self.store.media_path_for_url(u),
             |u| self.store.rolling_media_path_for_url(u),
@@ -1699,20 +1699,26 @@ impl RedditCore {
         );
     }
 
-    fn seed_persisted_media_urls(&self, sess: &mut RedditTabSession, tree: &RedditCommentTree) {
+    fn seed_persisted_media_urls(
+        &self,
+        is_private: bool,
+        sess: &mut RedditTabSession,
+        tree: &RedditCommentTree,
+    ) {
         for url in Self::collect_full_media_urls_for_tree(tree) {
-            self.seed_disk_media_for_url(sess, &url);
+            self.seed_disk_media_for_url(is_private, sess, &url);
         }
         let mut thumb_urls = Vec::new();
         Self::collect_thumb_urls_for_submission(&tree.submission, &mut thumb_urls);
         Self::collect_comment_media_urls(&tree.roots, &mut thumb_urls);
         for url in thumb_urls {
-            self.seed_disk_media_for_url(sess, &url);
+            self.seed_disk_media_for_url(is_private, sess, &url);
         }
     }
 
     fn seed_persisted_listing_media_urls(
         &self,
+        is_private: bool,
         sess: &mut RedditTabSession,
         page: &RedditListingPage,
     ) {
@@ -1721,7 +1727,7 @@ impl RedditCore {
             Self::collect_thumb_urls_for_submission(sub, &mut urls);
         }
         for url in urls {
-            self.seed_disk_media_for_url(sess, &url);
+            self.seed_disk_media_for_url(is_private, sess, &url);
         }
     }
 
@@ -1784,9 +1790,9 @@ impl RedditCore {
         Self::prune_evicted_downloaded_media(sess, media);
         if !is_private {
             if let Some(tree) = sess.thread.clone() {
-                self.seed_persisted_media_urls(sess, &tree);
+                self.seed_persisted_media_urls(is_private, sess, &tree);
             } else if let Some(page) = sess.listing.clone() {
-                self.seed_persisted_listing_media_urls(sess, &page);
+                self.seed_persisted_listing_media_urls(is_private, sess, &page);
             }
         }
         let thumb_urls = Self::collect_thumb_urls_for_session(sess);
@@ -1931,7 +1937,7 @@ impl RedditCore {
                         && let Ok(Some(rec)) = self.store.load_thread(submission_id)
                     {
                         let tree = rec.tree;
-                        self.seed_persisted_media_urls(session, &tree);
+                        self.seed_persisted_media_urls(is_private, session, &tree);
                         session.thread = Some(tree);
                         session.listing = None;
                         session.archive_state = ThreadArchiveState {
@@ -1956,7 +1962,7 @@ impl RedditCore {
                 }
                 _ => {
                     if let Ok(Some(rec)) = self.store.load_listing(&route.cache_key()) {
-                        self.seed_persisted_listing_media_urls(session, &rec.page);
+                        self.seed_persisted_listing_media_urls(is_private, session, &rec.page);
                         session.listing = Some(rec.page);
                         session.thread = None;
                         session.last_refreshed_unix = Some(rec.cached_at_unix);
@@ -3147,7 +3153,7 @@ impl PluginCore for RedditCore {
                         let effective = self.effective_archive();
 
                         let (stored_archived, stored_full_media) = if !is_priv {
-                            self.seed_persisted_media_urls(sess, &tree);
+                            self.seed_persisted_media_urls(is_priv, sess, &tree);
                             self.store
                                 .load_thread_archive_flags(&tree.submission.id)
                                 .ok()
@@ -3226,7 +3232,7 @@ impl PluginCore for RedditCore {
                             let mut archive_media_task = PluginTask::none();
                             if let Some(tree_clone) = sess.thread.clone() {
                                 if !is_priv {
-                                    self.seed_persisted_media_urls(sess, &tree_clone);
+                                    self.seed_persisted_media_urls(is_priv, sess, &tree_clone);
                                 }
                                 let has_missing_media =
                                     !is_priv && sess.has_missing_archive_media();

@@ -5,7 +5,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use scry_core::AuthRecoveryState;
 
@@ -371,41 +371,6 @@ pub async fn read_response_bytes_capped(
     Ok(buf)
 }
 
-/// Sends a prepared [`reqwest::RequestBuilder`] with automatic structured `HTTP REQ` / `HTTP RES`
-/// / `HTTP request error` tracing, returning `(status, body_bytes)`.
-pub async fn send_logged_capped(
-    plugin: &str,
-    method: &str,
-    url: &str,
-    context: &str,
-    req: reqwest::RequestBuilder,
-    max_bytes: usize,
-    body_label: &str,
-) -> Result<(u16, Vec<u8>), String> {
-    let started = Instant::now();
-    log_http_request(plugin, method, url, context);
-    let resp = req.send().await.map_err(|e| {
-        let msg = format!("{body_label} request failed: {e}");
-        log_http_error(plugin, method, url, &msg);
-        msg
-    })?;
-    let status = resp.status().as_u16();
-    if !resp.status().is_success() {
-        log_http_response(plugin, method, url, status, started.elapsed().as_millis(), 0);
-        return Ok((status, Vec::new()));
-    }
-    let bytes = read_response_bytes_capped(resp, max_bytes, body_label).await?;
-    log_http_response(
-        plugin,
-        method,
-        url,
-        status,
-        started.elapsed().as_millis(),
-        bytes.len(),
-    );
-    Ok((status, bytes))
-}
-
 /// Emits a structured error trace for a failed plugin HTTP request.
 pub fn log_http_error(plugin: &str, method: &str, url: &str, err: &str) {
     let safe_url = redact_url_for_log(url);
@@ -538,7 +503,52 @@ mod tests {
         let origin = build_origin_http_client(
             Some(Duration::from_secs(5)),
             Some(SandboxRedirectGuard::new(true, 3)),
+        )
+        .expect("OriginScoped client must build cleanly");
+
+        // Verify loopback request sends default User-Agent and enforces read_response_bytes_capped.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let captured_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_clone = std::sync::Arc::clone(&captured_req);
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if let Ok(mut guard) = captured_clone.lock() {
+                        *guard = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    }
+                    let body = b"0123456789";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{}/ok", addr.port());
+        let resp = origin.get(&url).send().await.expect("loopback GET");
+        let bytes = read_response_bytes_capped(resp, 16, "test body")
+            .await
+            .expect("under-limit body");
+        assert_eq!(bytes, b"0123456789");
+        let raw_req = captured_req.lock().expect("lock").to_ascii_lowercase();
+        assert!(
+            raw_req.contains("user-agent: mozilla/5.0"),
+            "checked HTTP client must send default browser User-Agent, got: {raw_req}"
         );
-        assert!(origin.is_ok(), "OriginScoped client must build cleanly");
+
+        let resp2 = origin.get(&url).send().await.expect("loopback GET 2");
+        let over = read_response_bytes_capped(resp2, 4, "test body").await;
+        assert!(
+            over.is_err(),
+            "read_response_bytes_capped must reject payloads exceeding max_bytes"
+        );
     }
 }

@@ -598,6 +598,17 @@ pub fn ui_toolbar_spec<M: Clone>(
                         );
                         record_toolbar_item_width(ui, r.rect.width());
                         r
+                    } else if let Some(w) = min_width {
+                        let resp = ui.add_enabled(
+                            false,
+                            egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
+                                .min_size(Vec2::new(*w, 0.0))
+                                .fill(p.bg_input)
+                                .stroke(Stroke::new(1.0, p.border_subtle))
+                                .corner_radius(CornerRadius::same(4)),
+                        );
+                        record_toolbar_item_width(ui, resp.rect.width());
+                        resp
                     } else {
                         ui_toolbar_disabled_button(ui, label, &p)
                     }
@@ -666,8 +677,10 @@ pub fn ui_toolbar_spec<M: Clone>(
                 }
             }
             scry_core::ToolbarItem::FilterInput(f) => {
-                let tid = f.tab_id.unwrap_or(0);
-                let input_id = Id::unique(("scry_toolbar_filter", tid));
+                let input_id = match f.tab_id {
+                    Some(tid) => Id::unique(("scry_toolbar_filter", tid)),
+                    None => ui.make_persistent_id("scry_toolbar_filter_anon"),
+                };
                 if f.focus_requested {
                     ui.memory_mut(|m| m.request_focus(input_id));
                 }
@@ -689,16 +702,14 @@ pub fn ui_toolbar_spec<M: Clone>(
             if let Some((icon_opt, ref title)) = spec.title {
                 let (title_pt, _, _, _) = ui_chrome_font_sizes(left_ui);
                 if let Some(icon_id) = icon_opt {
-                    let ir = crate::icons::egui_icon(left_ui, icon_id, title_pt, p.text_primary);
-                    record_toolbar_item_width(left_ui, ir.rect.width());
+                    crate::icons::egui_icon(left_ui, icon_id, title_pt, p.text_primary);
                 }
-                let tr = left_ui.label(
+                left_ui.label(
                     RichText::new(title)
                         .size(title_pt)
                         .strong()
                         .color(p.text_primary),
                 );
-                record_toolbar_item_width(left_ui, tr.rect.width());
             }
             for item in &spec.left {
                 render_item(left_ui, item, out);

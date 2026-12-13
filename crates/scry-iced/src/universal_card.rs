@@ -1594,7 +1594,7 @@ pub fn universal_card_badge_row<'a, M: 'a>(
                 .boxed()
         })
         .collect();
-    row(items).spacing(6).align_y(Alignment::Center).boxed()
+    row(items).spacing(6).align_y(Alignment::Center).wrap().boxed()
 }
 
 /// Renders a horizontal footer bar of declarative [`CardActionSpec`] buttons for a [`UniversalCard`].
@@ -1631,9 +1631,15 @@ pub fn universal_card_action_footer<'a, M: Clone + 'a>(
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
                         background: Some(if hovered { p.bg_card_hover } else { p.bg_input }.into()),
-                        text_color: fg,
+                        text_color: if hovered { p.text_primary } else { fg },
                         border: iced::Border {
-                            color: if act.active { fg } else { p.border_subtle },
+                            color: if hovered {
+                                p.accent
+                            } else if act.active {
+                                fg
+                            } else {
+                                p.border_subtle
+                            },
                             width: 1.0,
                             radius: 4.0.into(),
                         },
@@ -1651,7 +1657,7 @@ pub fn universal_card_action_footer<'a, M: Clone + 'a>(
             }
         })
         .collect();
-    row(items).spacing(6).align_y(Alignment::Center).boxed()
+    row(items).spacing(6).align_y(Alignment::Center).wrap().boxed()
 }
 
 #[cfg(test)]

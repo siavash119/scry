@@ -816,7 +816,7 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                             let fg = if active {
                                 crate::theme::contrast_text_on_color(&p, p.accent)
                             } else {
-                                p.text_primary
+                                p.text_secondary
                             };
                             button(
                                 container(crate::icons::icon_label(
