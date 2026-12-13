@@ -833,16 +833,35 @@ impl Sidebar {
                 None
             };
 
-            let mut tab_inner_row = row![
+            let mut tab_inner_row = row![].spacing(4).align_y(Alignment::Center);
+            if tab.is_container {
+                let folder_icon = if tab.is_collapsed {
+                    scry_core::IconId::Folder
+                } else {
+                    scry_core::IconId::FolderOpen
+                };
+                tab_inner_row = tab_inner_row.push(crate::icons::icon(
+                    folder_icon,
+                    (tab_pt - 1.0).max(10.0),
+                    tab_text_color,
+                ));
+            }
+            if tab.is_private {
+                tab_inner_row = tab_inner_row.push(crate::icons::icon(
+                    scry_core::IconId::UserSecret,
+                    (tab_pt - 1.0).max(10.0),
+                    p.accent,
+                ));
+            }
+            tab_inner_row = tab_inner_row.push(
                 text(label)
                     .size(tab_pt)
                     .width(Length::Fill)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .ellipsis(Ellipsis::End)
-                    .color(tab_text_color),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center);
+                    .color(tab_text_color)
+                    .boxed(),
+            );
             if let Some(b) = trailing_badge {
                 tab_inner_row = tab_inner_row.push(b);
             }

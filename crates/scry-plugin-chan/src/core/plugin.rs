@@ -1238,6 +1238,8 @@ impl PluginCore for ChanCore {
                         let caps = self.repo.capabilities(&target_site, None);
                         tabs.entry_or_default(tid, is_priv).update_draft(|d| {
                             d.is_open = true;
+                            d.is_collapsed = false;
+                            d.preview_mode = false;
                             d.captcha_focused = false;
                             let _ = d.add_attachment(
                                 crate::model::draft::DraftAttachment::from_path(path),
@@ -1245,12 +1247,15 @@ impl PluginCore for ChanCore {
                             );
                         });
                         let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
-                        PluginOutcome::from_task(prep_task).with_panel_action(
-                            PluginPanelAction::OpenForTab {
+                        PluginOutcome::from_task(prep_task)
+                            .with_panel_action(PluginPanelAction::OpenForTab {
                                 panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
                                 tab_id: tid,
-                            },
-                        )
+                            })
+                            .with_focus_target(scry_runtime::FocusTarget::PluginInput {
+                                role: scry_runtime::PluginInputRole::ComposerBody,
+                                select_all: false,
+                            })
                     } else {
                         PluginOutcome::none()
                     }

@@ -92,13 +92,7 @@ pub struct SidebarRowModel {
 }
 
 fn format_sidebar_row_prefix<R>(item: &FlatTabItem<R>) -> String {
-    let tree_prefix = if item.is_container {
-        if item.is_collapsed {
-            "📁 ▶ "
-        } else {
-            "📁 ▼ "
-        }
-    } else if item.has_children {
+    let tree_prefix = if item.is_container || item.has_children {
         if item.is_collapsed {
             "▶ "
         } else {
@@ -109,11 +103,7 @@ fn format_sidebar_row_prefix<R>(item: &FlatTabItem<R>) -> String {
     } else {
         ""
     };
-    if item.is_private {
-        format!("{tree_prefix}🕶️ ")
-    } else {
-        tree_prefix.to_string()
-    }
+    tree_prefix.to_string()
 }
 
 /// Projects the flattened visible tab hierarchy of `tab_tree` into [`SidebarRowModel`]s with

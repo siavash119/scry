@@ -543,6 +543,12 @@ pub fn render_stream_post_card(
             let sound_post_no = post.no;
             card = card.push_sub_header(move |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    scry_egui::icons::egui_icon(
+                        ui,
+                        scry_core::IconId::FileLines,
+                        (10.5 * scale).round(),
+                        p.text_muted,
+                    );
                     ui.label(
                         RichText::new(finfo)
                             .size((11.0 * scale).round())

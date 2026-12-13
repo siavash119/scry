@@ -704,6 +704,7 @@ pub fn project_comment_card(
     comment: &RedditComment,
     collapsed: bool,
     hidden_descendants: usize,
+    has_replies: bool,
     settings: &RedditSettings,
     timestamp_mode: TimestampDisplayMode,
     is_focused: bool,
@@ -809,12 +810,14 @@ pub fn project_comment_card(
         } else {
             Vec::new()
         }
-    } else {
+    } else if has_replies {
         vec![RedditFooterPill {
             label: "− Collapse".to_string(),
             tone: RedditCardTone::Muted,
             action: Some(RedditLinkTarget::ToggleCollapse(comment.id.clone())),
         }]
+    } else {
+        Vec::new()
     };
 
     RedditCardSpec {

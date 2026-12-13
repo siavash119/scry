@@ -1367,6 +1367,8 @@ impl ChanCore {
                 }
                 tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
                     d.is_open = true;
+                    d.is_collapsed = false;
+                    d.preview_mode = false;
                     d.captcha_focused = false;
                 });
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
@@ -1387,8 +1389,11 @@ impl ChanCore {
                     .entry_or_default(target_id, is_priv)
                     .toggle_quick_reply(&default_name);
                 if is_now_open {
-                    tabs.entry_or_default(target_id, is_priv)
-                        .update_draft(|d| d.captcha_focused = false);
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        d.is_collapsed = false;
+                        d.preview_mode = false;
+                        d.captcha_focused = false;
+                    });
                     let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
                     Self::open_quick_reply_panel_and_focus(out, target_id);
                     prep_task

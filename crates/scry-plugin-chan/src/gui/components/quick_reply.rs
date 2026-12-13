@@ -742,8 +742,11 @@ impl QuickReplyPanel {
             palette,
             qr(QuickReplyMessage::ToggleSage),
         );
-        let edit_mode_btn = toolbar_toggle_button(
-            "✏ Edit",
+        let edit_mode_btn = scry_iced::icons::toolbar_icon_toggle_button(
+            scry_core::IconId::Pen,
+            11.0,
+            "Edit",
+            12.0,
             !draft.preview_mode,
             palette,
             qr(QuickReplyMessage::SetPreviewMode(false)),
@@ -867,12 +870,17 @@ impl QuickReplyPanel {
             let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
             for att in &spec.attachments {
                 card_col = card_col.push(
-                    text(format!("📁 {}{}", att.display_name, spoiler_tag))
-                        .size(11)
-                        .color(p.text_muted)
-                        .width(Length::Fill)
-                        .wrapping(Wrapping::WordOrGlyph)
-                        .boxed(),
+                    row![
+                        scry_iced::icons::icon(scry_core::IconId::FileLines, 10.5, p.text_muted),
+                        text(format!("{}{}", att.display_name, spoiler_tag))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fill)
+                            .wrapping(Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .boxed(),
                 );
             }
             let mut media_thumb: Option<Element<'a, ChanIcedEvent>> = None;
@@ -1062,23 +1070,49 @@ impl QuickReplyPanel {
 
         let browse_btn: Element<'a, ChanIcedEvent> =
             if multi_files && !spec.can_add_more_attachments {
-                button(text("Browse").size(11).wrapping(Wrapping::None))
-                    .padding([4, 10])
-                    .style(move |_t, _s| toolbar_disabled_button_style(&p))
-                    .boxed()
+                button(scry_iced::icons::icon_label(
+                    scry_core::IconId::FolderOpen,
+                    11.0,
+                    p.text_muted,
+                    "Browse",
+                    11.0,
+                    p.text_muted,
+                ))
+                .padding([4, 10])
+                .style(move |_t, _s| toolbar_disabled_button_style(&p))
+                .boxed()
             } else {
-                toolbar_button("Browse", palette, qr(QuickReplyMessage::BrowseFile))
+                scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::FolderOpen,
+                    11.0,
+                    "Browse",
+                    12.0,
+                    palette,
+                    None,
+                    qr(QuickReplyMessage::BrowseFile),
+                )
             };
         let paste_img_btn: Element<'a, ChanIcedEvent> =
             if multi_files && !spec.can_add_more_attachments {
-                button(text("Paste Img").size(11).wrapping(Wrapping::None))
-                    .padding([4, 10])
-                    .style(move |_t, _s| toolbar_disabled_button_style(&p))
-                    .boxed()
-            } else {
-                toolbar_button(
+                button(scry_iced::icons::icon_label(
+                    scry_core::IconId::Image,
+                    11.0,
+                    p.text_muted,
                     "Paste Img",
+                    11.0,
+                    p.text_muted,
+                ))
+                .padding([4, 10])
+                .style(move |_t, _s| toolbar_disabled_button_style(&p))
+                .boxed()
+            } else {
+                scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Image,
+                    11.0,
+                    "Paste Img",
+                    12.0,
                     palette,
+                    None,
                     qr(QuickReplyMessage::PasteClipboardImage),
                 )
             };
@@ -1087,11 +1121,17 @@ impl QuickReplyPanel {
             .align_y(Alignment::Center);
 
         if !spec.attachments.is_empty() {
-            attachment_controls = attachment_controls.push(toolbar_button(
-                "✕ Clear",
-                palette,
-                qr(QuickReplyMessage::ClearAttachment),
-            ));
+            attachment_controls = attachment_controls.push(
+                scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::Xmark,
+                    11.0,
+                    "Clear",
+                    12.0,
+                    palette,
+                    None,
+                    qr(QuickReplyMessage::ClearAttachment),
+                ),
+            );
         }
 
         attachment_controls = attachment_controls
@@ -1121,7 +1161,8 @@ impl QuickReplyPanel {
             let total_atts = spec.attachments.len();
             for att in &spec.attachments {
                 let mut chip_inner = row![
-                    text(format!("{}. 📁 {}", att.index + 1, att.display_name))
+                    scry_iced::icons::icon(scry_core::IconId::FileLines, 10.5, p.text_muted),
+                    text(format!("{}. {}", att.index + 1, att.display_name))
                         .size(11)
                         .color(p.text_primary)
                         .wrapping(Wrapping::WordOrGlyph),
@@ -2061,7 +2102,7 @@ mod tests {
                 false,
                 &DARK_PALETTE,
             );
-            assert_eq!(content.title, "✏ Reply — /g/ #110203754");
+            assert_eq!(content.title, "Reply — /g/ #110203754");
             assert_eq!(content.header_badges.len(), 1);
             assert_eq!(content.min_width, QUICK_REPLY_MIN_WIDTH);
             assert_eq!(content.min_height, QUICK_REPLY_MIN_HEIGHT);
@@ -2264,7 +2305,7 @@ mod tests {
                     false,
                     std::time::Instant::now(),
                 );
-                assert_eq!(spec.header_title, "✏ New Thread — [8chan.moe] /tech/");
+                assert_eq!(spec.header_title, "New Thread — [8chan.moe] /tech/");
                 assert_eq!(spec.attachments.len(), 3);
                 let content = QuickReplyPanel::view_dockable(
                     Some(2),

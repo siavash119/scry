@@ -184,6 +184,7 @@ pub struct BrowserShell {
     pub(crate) primary_os_window_opened: bool,
     pub(crate) media_cache: MediaCache,
     pub(crate) panel_ui: HashMap<DockablePanelId, DockablePanelState>,
+    pending_detached_panel_focus: HashMap<iced::window::Id, (iced::widget::Id, bool)>,
     pub(crate) panel_ui_dirty: bool,
     pub(crate) pending_panel_interaction: Option<(DockablePanelId, bool)>,
     pub(crate) pending_drag_tab: Option<TabId>,
@@ -439,6 +440,7 @@ impl BrowserShell {
             primary_os_window_opened: false,
             media_cache,
             panel_ui: HashMap::new(),
+            pending_detached_panel_focus: HashMap::new(),
             panel_ui_dirty: false,
             pending_panel_interaction: None,
             pending_drag_tab: None,
@@ -1489,6 +1491,15 @@ impl BrowserShell {
                     select_all,
                 } => {
                     if let Some(wid) = self.views.resolve_plugin_input_id(&plugin_id, &role) {
+                        for (pid, st) in &self.panel_ui {
+                            if pid.plugin_id == plugin_id
+                                && st.is_open
+                                && let Some(det_win) = st.detached_window_id
+                            {
+                                self.pending_detached_panel_focus
+                                    .insert(det_win, (wid.clone(), select_all));
+                            }
+                        }
                         tasks.push(if select_all {
                             focus_and_select_all(wid)
                         } else {
@@ -1916,12 +1927,24 @@ impl BrowserShell {
             }
             ShellMessage::AppWindowOpened(_) => self.query_all_app_window_positions(),
             ShellMessage::DetachedPanelWindowOpened(wid) => {
-                iced::window::position(wid).map(move |position| {
+                let pos_task = iced::window::position(wid).map(move |position| {
                     ShellMessage::WindowPositionUpdated {
                         window_id: wid,
                         position,
                     }
-                })
+                });
+                if let Some((focus_id, select_all)) =
+                    self.pending_detached_panel_focus.remove(&wid)
+                {
+                    let focus_task = if select_all {
+                        focus_and_select_all(focus_id)
+                    } else {
+                        iced::widget::operation::focus(focus_id)
+                    };
+                    Task::batch([pos_task, iced::window::gain_focus(wid), focus_task])
+                } else {
+                    pos_task
+                }
             }
             ShellMessage::WindowOpened {
                 window_id,

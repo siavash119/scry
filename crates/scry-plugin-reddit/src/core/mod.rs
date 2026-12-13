@@ -312,6 +312,7 @@ impl RedditTabSession {
                             comment,
                             collapsed,
                             hidden_descendants,
+                            has_replies,
                         } => {
                             let hidden_by_rule = settings.filter_rules.iter().any(|r| {
                                 r.action == RedditFilterAction::Hide
@@ -349,6 +350,7 @@ impl RedditTabSession {
                                     comment,
                                     collapsed,
                                     hidden_descendants,
+                                    has_replies,
                                     settings,
                                     timestamp_mode,
                                     self.stream.focused_idx == idx,
@@ -828,6 +830,7 @@ impl RedditTabSession {
             comment,
             false,
             0,
+            false,
             fctx.settings,
             fctx.timestamp_mode,
             self.stream.focused_idx == idx,
@@ -977,6 +980,7 @@ impl RedditTabSession {
                             comment,
                             collapsed,
                             hidden_descendants,
+                            !replies.is_empty(),
                             settings,
                             timestamp_mode,
                             self.stream.focused_idx == idx,

@@ -1516,8 +1516,9 @@ fn render_folder_overview(
         &mut toolbar_state,
         |ui, _| {
             let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+            crate::icons::egui_icon(ui, scry_core::IconId::Folder, body_pt + 1.0, p.text_primary);
             ui.label(
-                RichText::new(format!("📁 {folder_title}"))
+                RichText::new(folder_title)
                     .size(body_pt + 2.0)
                     .strong()
                     .color(p.text_primary),

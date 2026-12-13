@@ -782,11 +782,19 @@ pub fn ui_board_view(
 
                     for finfo in file_info_lines {
                         card = card.push_sub_header(move |ui| {
-                            ui.label(
-                                RichText::new(finfo)
-                                    .size((11.0 * scale).round())
-                                    .color(p.text_muted),
-                            );
+                            ui.horizontal_wrapped(|ui| {
+                                scry_egui::icons::egui_icon(
+                                    ui,
+                                    scry_core::IconId::FileLines,
+                                    (10.5 * scale).round(),
+                                    p.text_muted,
+                                );
+                                ui.label(
+                                    RichText::new(finfo)
+                                        .size((11.0 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                            });
                         });
                     }
 
@@ -1247,11 +1255,19 @@ fn render_board_preview_reply(
 
             for finfo in file_info_lines {
                 card = card.push_sub_header(move |ui| {
-                    ui.label(
-                        RichText::new(finfo)
-                            .size((10.0 * scale).round())
-                            .color(p.text_muted),
-                    );
+                    ui.horizontal_wrapped(|ui| {
+                        scry_egui::icons::egui_icon(
+                            ui,
+                            scry_core::IconId::FileLines,
+                            (9.5 * scale).round(),
+                            p.text_muted,
+                        );
+                        ui.label(
+                            RichText::new(finfo)
+                                .size((10.0 * scale).round())
+                                .color(p.text_muted),
+                        );
+                    });
                 });
             }
 

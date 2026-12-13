@@ -491,10 +491,12 @@ async fn test_loopback_listing_all_six_media_shapes_and_morechildren() {
             comment,
             collapsed,
             hidden_descendants,
+            has_replies,
         } => {
             assert_eq!(comment.id, "c1");
             assert!(*collapsed);
             assert_eq!(*hidden_descendants, 1);
+            assert!(*has_replies);
         }
         other => panic!("expected collapsed comment, got {other:?}"),
     }
@@ -1131,10 +1133,15 @@ fn test_reddit_nested_replies_hl_navigation_and_deep_comment_anti_squish() {
         &deep_comment,
         false,
         0,
+        false,
         &RedditSettings::default(),
         TimestampDisplayMode::Relative,
         false,
         false,
+    );
+    assert!(
+        spec.footer_pills.is_empty(),
+        "leaf comment with no replies must not render a '− Collapse' button"
     );
     assert!(spec.nesting_depth <= 5, "visual depth must be capped <= 5");
     assert!(
@@ -1815,6 +1822,7 @@ fn test_reddit_giphy_posts_inline_comment_gifs_and_media_store_display() {
         &comment,
         false,
         0,
+        false,
         &RedditSettings::default(),
         TimestampDisplayMode::Relative,
         false,
@@ -5257,10 +5265,28 @@ fn test_reddit_collapsing_comment_hides_children_not_itself() {
         &comment,
         true,
         3,
+        true,
         &settings,
         scry_core::TimestampDisplayMode::SystemTime,
         true,
         false,
+    );
+    let expanded_with_replies = project_comment_card(
+        &comment,
+        false,
+        0,
+        true,
+        &settings,
+        scry_core::TimestampDisplayMode::SystemTime,
+        false,
+        false,
+    );
+    assert!(
+        expanded_with_replies
+            .footer_pills
+            .iter()
+            .any(|p| p.label == "− Collapse"),
+        "expanded comment with replies must render '− Collapse' button"
     );
 
     assert!(
