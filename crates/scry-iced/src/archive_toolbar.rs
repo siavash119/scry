@@ -30,7 +30,7 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
     }
 
     let archive_fg = if state.is_archived {
-        p.accent
+        crate::theme::contrast_text_on_color(&p, p.accent)
     } else {
         p.text_secondary
     };

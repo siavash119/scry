@@ -238,7 +238,7 @@ pub fn toolbar_refresh_button_wave<'a, Message: 'a + Clone>(
     let p = *palette;
     let is_refreshing = wave.is_active();
     let fg = if is_refreshing {
-        p.accent
+        crate::theme::contrast_text_on_color(&p, p.accent)
     } else {
         p.text_primary
     };
