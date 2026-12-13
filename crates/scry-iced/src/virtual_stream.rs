@@ -1016,7 +1016,10 @@ pub fn mount_virtual_stream_slice<'a, Message: 'a, SubKey>(
             bottom_spacer_px: 0.0,
         }
     } else {
-        let eff_scroll = spec.stream.effective_plan_scroll_y();
+        let total_est_h: f32 = est_heights.iter().copied().sum();
+        let eff_scroll = spec
+            .stream
+            .effective_plan_scroll_y_for_total_height(total_est_h);
         let initial_plan = compute_virtual_stream_plan_with_spacing(
             &est_heights,
             eff_scroll,
@@ -1661,9 +1664,11 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 && !est_heights.is_empty()
             {
                 let focused = Some(this.stream.focused_idx.min(est_heights.len() - 1));
+                let total_est_h: f32 = est_heights.iter().copied().sum();
                 let plan = compute_virtual_stream_plan_with_spacing(
                     est_heights,
-                    this.stream.effective_plan_scroll_y(),
+                    this.stream
+                        .effective_plan_scroll_y_for_total_height(total_est_h),
                     this.stream.viewport_height,
                     focused,
                     card_spacing,
@@ -2464,7 +2469,10 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 bottom_spacer_px: 0.0,
             }
         } else {
-            let eff_scroll = self.stream.effective_plan_scroll_y();
+            let total_est_h: f32 = est_heights.iter().copied().sum();
+            let eff_scroll = self
+                .stream
+                .effective_plan_scroll_y_for_total_height(total_est_h);
             let initial_plan = compute_virtual_stream_plan_with_spacing(
                 &est_heights,
                 eff_scroll,
@@ -2671,6 +2679,7 @@ pub struct StreamScrollFilter {
     pub prev_scroll_y: f32,
     pub prev_viewport_w: f32,
     pub prev_viewport_h: f32,
+    pub prev_content_h: f32,
     pub has_realign: bool,
     pub has_suppressed_clamp: bool,
 }
@@ -2682,6 +2691,7 @@ impl StreamScrollFilter {
             prev_scroll_y: stream.scroll_y,
             prev_viewport_w: stream.viewport_width,
             prev_viewport_h: stream.viewport_height,
+            prev_content_h: stream.content_height,
             has_realign: stream.pending_scroll_realign.is_some(),
             has_suppressed_clamp: stream.suppress_next_scroll_focus_clamp,
         }
@@ -2717,7 +2727,13 @@ pub fn should_emit_stream_scroll(
         return true;
     }
     match scroll.source {
-        iced::widget::scrollable::Source::Content => false,
+        iced::widget::scrollable::Source::Content => {
+            // Suppress passive chunk-mount jitter, but heal stale `content_height` when a stream
+            // transitions between empty/loading (<= viewport) and loaded content.
+            (vp.content.height - filter.prev_content_h).abs() >= 128.0
+                && (filter.prev_content_h <= filter.prev_viewport_h + 64.0
+                    || vp.content.height <= filter.prev_viewport_h + 64.0)
+        }
         iced::widget::scrollable::Source::Resize => {
             (filter.prev_viewport_w - vp.bounds.width).abs() >= 0.5
                 || (filter.prev_viewport_h - vp.bounds.height).abs() >= 0.5
@@ -2727,6 +2743,7 @@ pub fn should_emit_stream_scroll(
             (filter.prev_scroll_y - new_y).abs() >= 0.5
                 || (filter.prev_viewport_w - vp.bounds.width).abs() >= 0.5
                 || (filter.prev_viewport_h - vp.bounds.height).abs() >= 0.5
+                || (filter.prev_content_h - vp.content.height).abs() >= 16.0
         }
         _ => {
             if (filter.prev_viewport_w - vp.bounds.width).abs() >= 1.0
@@ -2769,9 +2786,35 @@ mod tests {
             prev_scroll_y: 500.0,
             prev_viewport_w: 960.0,
             prev_viewport_h: 700.0,
+            prev_content_h: 12000.0,
             has_realign: false,
             has_suppressed_clamp: false,
         };
+
+        // 0. Transitioning from loading/empty (`prev_content_h <= viewport_h`) to loaded content
+        // heals stale `content_height` on both `Source::Content` and `Source::Operation`.
+        let stale_loading_filter = StreamScrollFilter {
+            prev_content_h: 200.0,
+            ..filter
+        };
+        assert!(should_emit_stream_scroll(
+            stale_loading_filter,
+            Scroll {
+                viewport: base_vp,
+                origin: Some(base_vp),
+                source: Source::Content,
+                target: None,
+            }
+        ));
+        assert!(should_emit_stream_scroll(
+            stale_loading_filter,
+            Scroll {
+                viewport: base_vp,
+                origin: Some(base_vp),
+                source: Source::Operation,
+                target: None,
+            }
+        ));
 
         // 1. Initial mount (`origin: None`) always emits
         assert!(should_emit_stream_scroll(

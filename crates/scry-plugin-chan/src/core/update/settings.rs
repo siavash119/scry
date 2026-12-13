@@ -156,6 +156,54 @@ impl ChanCore {
                 if !value.trim().is_empty() {
                     tasks.push(self.spawn_load_extra_flags_level(depth + 1));
                 }
+                // Prefetch flag PNGs for the user's selected region chain so the Settings
+                // preview row renders immediately.
+                if let Some(country_name) = self.settings.extra_flags_region.first().cloned()
+                    && let Some(sub_chain_slice) = self.settings.extra_flags_region.get(1..)
+                    && !sub_chain_slice.is_empty()
+                {
+                    let sub_chain = sub_chain_slice.to_vec();
+                    let assets_base = self.settings.extra_flags_assets_base.clone();
+                    let cache_dir = self.extra_flags_cache_dir.clone();
+                    let is_sandboxed = self.is_sandboxed();
+                    for lvl in 0..sub_chain.len() {
+                        if let Some(local_p) = crate::model::extra_flags::local_flag_png_path(
+                            &cache_dir,
+                            &country_name,
+                            &sub_chain,
+                            lvl,
+                        ) && !local_p.is_file()
+                        {
+                            let ab = assets_base.clone();
+                            let cd = cache_dir.clone();
+                            let cn = country_name.clone();
+                            let sc = sub_chain.clone();
+                            tasks.push(PluginTask::perform(
+                                async move {
+                                    match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png(
+                                        &ab,
+                                        &cd,
+                                        &cn,
+                                        &sc,
+                                        lvl,
+                                        is_sandboxed,
+                                    )
+                                    .await
+                                    {
+                                        Ok(Some(_)) => (scry_core::MediaKey::Disk(local_p), true, false),
+                                        Ok(None) => (scry_core::MediaKey::Disk(local_p), false, true),
+                                        Err(_) => (scry_core::MediaKey::Disk(local_p), false, false),
+                                    }
+                                },
+                                |(key, ok, not_found)| Message::ExtraFlagPngDownloaded {
+                                    key,
+                                    ok,
+                                    not_found,
+                                },
+                            ));
+                        }
+                    }
+                }
                 PluginTask::batch(tasks)
             }
             SettingsMessage::PasteDomainCookiesFromClipboard { domain } => {

@@ -600,14 +600,29 @@ impl RedditClient {
             HeaderValue::from_static(scry_runtime::http::IMAGE_ACCEPT_HEADER),
         );
         headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
+        let started = std::time::Instant::now();
+        scry_runtime::http::log_http_request("reddit", "GET", url, "media");
         let resp = self
             .http
             .get(url)
             .headers(headers)
             .send()
             .await
-            .map_err(|e| format!("Media fetch failed for {url}: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("Media fetch failed for {url}: {e}");
+                scry_runtime::http::log_http_error("reddit", "GET", url, &msg);
+                msg
+            })?;
+        let status_u16 = resp.status().as_u16();
         if !resp.status().is_success() {
+            scry_runtime::http::log_http_response(
+                "reddit",
+                "GET",
+                url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Err(format!("Media HTTP {} for {url}", resp.status()));
         }
         let is_html = resp
@@ -616,12 +631,28 @@ impl RedditClient {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
         if is_html {
+            scry_runtime::http::log_http_response(
+                "reddit",
+                "GET",
+                url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Err(format!("Media response was HTML for {url}"));
         }
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("Media read failed for {url}: {e}"))?;
+        scry_runtime::http::log_http_response(
+            "reddit",
+            "GET",
+            url,
+            status_u16,
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
         let trimmed = bytes.iter().copied().find(|b| !b.is_ascii_whitespace());
         if trimmed == Some(b'<') {
             return Err(format!("Media payload looks like HTML/XML for {url}"));

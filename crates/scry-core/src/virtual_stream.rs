@@ -1601,7 +1601,7 @@ impl<SubKey> VirtualStream<SubKey> {
             viewport_width: 900.0,
             viewport_height: 700.0,
             grid_inner_width: None,
-            content_height: 1000.0,
+            content_height: 0.0,
             suppress_next_scroll_focus_clamp: false,
             pending_scroll_realign: None,
             pending_post_layout_check: None,
@@ -2632,7 +2632,12 @@ impl<SubKey> VirtualStream<SubKey> {
                     _ => 0.0,
                 };
                 let delta = base_delta * (repeats as f32);
-                self.scroll_y = (self.scroll_y + delta).max(0.0);
+                let next_y = (self.scroll_y + delta).max(0.0);
+                self.scroll_y = if self.content_height > self.viewport_height {
+                    next_y.min((self.content_height - self.viewport_height).max(0.0))
+                } else {
+                    next_y
+                };
                 self.suppress_next_scroll_focus_clamp = false;
                 return StreamCommandResult {
                     handled: true,
@@ -3481,6 +3486,22 @@ impl<SubKey> VirtualStream<SubKey> {
     /// bottom (`scroll_y + viewport_height + 60.0 >= content_height`) always mount the tail slice.
     pub fn effective_plan_scroll_y(&self) -> f32 {
         if self.content_height > 0.0
+            && self.scroll_y > 0.0
+            && self.scroll_y + self.viewport_height + 60.0 >= self.content_height
+        {
+            f32::MAX
+        } else {
+            self.scroll_y
+        }
+    }
+
+    /// Like [`Self::effective_plan_scroll_y`], but guards against stale/unmeasured
+    /// `content_height` (e.g. a small loading-placeholder height before the loaded stream's
+    /// `content_height` has synced back from the UI scrollable).
+    pub fn effective_plan_scroll_y_for_total_height(&self, total_est_h: f32) -> f32 {
+        if self.content_height > 0.0
+            && self.scroll_y > 0.0
+            && self.content_height >= total_est_h * 0.5
             && self.scroll_y + self.viewport_height + 60.0 >= self.content_height
         {
             f32::MAX
@@ -3492,9 +3513,10 @@ impl<SubKey> VirtualStream<SubKey> {
     /// Computes a [`VirtualStreamPlan`] for `est_heights` using this stream's viewport metrics and
     /// `focused_vis_idx`.
     pub fn plan(&self, est_heights: &[f32], focused_vis_idx: Option<usize>) -> VirtualStreamPlan {
+        let total_est_h: f32 = est_heights.iter().copied().sum();
         compute_virtual_stream_plan(
             est_heights,
-            self.effective_plan_scroll_y(),
+            self.effective_plan_scroll_y_for_total_height(total_est_h),
             self.viewport_height,
             focused_vis_idx,
         )
@@ -4910,5 +4932,30 @@ mod tests {
         });
         assert_eq!(added, 10);
         assert_eq!(capped_tree.len(), 10);
+    }
+
+    #[test]
+    fn ctrl_d_on_long_stream_never_jumps_plan_to_tail_spacer_on_default_or_stale_content_height() {
+        let mut vs: VirtualStream<u8> = VirtualStream::new();
+        let keys: Vec<u64> = (0..150).collect();
+        let est_heights = vec![160.0_f32; 150]; // ~24,000px total
+
+        // Case 1: Fresh VirtualStream (default content_height) after a single Ctrl+D (PageDown)
+        let res = vs.execute_command(StreamCommand::PageDown, &keys, 80.0);
+        assert!(res.handled);
+        assert!(vs.scroll_y > 0.0);
+        let plan = vs.plan(&est_heights, Some(vs.focused_idx));
+        assert!(
+            plan.middle_spacer_px == 0.0 && plan.second_range.is_none(),
+            "Ctrl+D on a 150-item stream must NOT jump plan to tail leaving a blank middle spacer! got: {plan:?}"
+        );
+
+        // Case 2: Stale loading content_height (e.g. 200px while loading before 150 items mounted)
+        vs.content_height = 200.0;
+        let plan_stale = vs.plan(&est_heights, Some(vs.focused_idx));
+        assert!(
+            plan_stale.middle_spacer_px == 0.0 && plan_stale.second_range.is_none(),
+            "Stale loading content_height must NOT jump plan to tail leaving a blank middle spacer! got: {plan_stale:?}"
+        );
     }
 }

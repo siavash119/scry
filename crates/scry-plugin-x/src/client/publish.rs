@@ -240,10 +240,12 @@ pub async fn upload_media_chunked(
             append_req = append_req.header("x-csrf-token", csrf);
         }
 
-        let append_resp = append_req
-            .send()
-            .await
-            .map_err(|e| XClientError::Network(e.to_string()))?;
+        log_x_request("POST", &upload_base);
+        let append_resp = append_req.send().await.map_err(|e| {
+            log_x_network_error("POST", &upload_base, &e);
+            XClientError::Network(e.to_string())
+        })?;
+        log_x_response("POST", &upload_base, append_resp.status());
         let append_status = append_resp.status().as_u16();
         let append_headers: Vec<(String, String)> = append_resp
             .headers()
@@ -383,10 +385,12 @@ pub async fn upload_media_chunked(
                     st_req = st_req.header("x-csrf-token", csrf);
                 }
 
-                let st_resp = st_req
-                    .send()
-                    .await
-                    .map_err(|e| XClientError::Network(e.to_string()))?;
+                log_x_request("GET", &upload_base);
+                let st_resp = st_req.send().await.map_err(|e| {
+                    log_x_network_error("GET", &upload_base, &e);
+                    XClientError::Network(e.to_string())
+                })?;
+                log_x_response("GET", &upload_base, st_resp.status());
                 let st_status = st_resp.status().as_u16();
                 let st_headers: Vec<(String, String)> = st_resp
                     .headers()

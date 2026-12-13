@@ -558,12 +558,13 @@ async fn fetch_syndication_profile_fallback(
 ) -> Result<UserProfileFetchOutcome, XClientError> {
     let url = client.endpoints.syndication_profile_url(handle);
     client.limiter.acquire("SyndicationProfile", priority).await;
-    let resp = client
-        .http
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let safe_url = scry_runtime::http::redact_url_for_log(&url);
+    crate::client::log_x_request("GET", &safe_url);
+    let resp = client.http.get(&url).send().await.map_err(|e| {
+        crate::client::log_x_network_error("GET", &safe_url, &e);
+        XClientError::Network(e.to_string())
+    })?;
+    crate::client::log_x_response("GET", &safe_url, resp.status());
     if !resp.status().is_success() {
         return Err(XClientError::RateLimited);
     }

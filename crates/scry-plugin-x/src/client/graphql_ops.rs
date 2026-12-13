@@ -278,8 +278,17 @@ impl GraphQlOpsRegistry {
         let mut bundle_urls = Vec::new();
 
         for page_url in pages {
-            let Ok(resp) = http.get(&page_url).send().await else {
-                continue;
+            let safe_page = scry_runtime::http::redact_url_for_log(&page_url);
+            crate::client::log_x_request("GET", &safe_page);
+            let resp = match http.get(&page_url).send().await {
+                Ok(r) => {
+                    crate::client::log_x_response("GET", &safe_page, r.status());
+                    r
+                }
+                Err(e) => {
+                    crate::client::log_x_network_error("GET", &safe_page, &e);
+                    continue;
+                }
             };
             if !resp.status().is_success() {
                 continue;
@@ -324,8 +333,17 @@ impl GraphQlOpsRegistry {
         let mut discovered: Vec<DiscoveredOpDescriptor> = Vec::new();
 
         for bundle_url in bundle_urls {
-            let Ok(resp) = http.get(&bundle_url).send().await else {
-                continue;
+            let safe_bundle = scry_runtime::http::redact_url_for_log(&bundle_url);
+            crate::client::log_x_request("GET", &safe_bundle);
+            let resp = match http.get(&bundle_url).send().await {
+                Ok(r) => {
+                    crate::client::log_x_response("GET", &safe_bundle, r.status());
+                    r
+                }
+                Err(e) => {
+                    crate::client::log_x_network_error("GET", &safe_bundle, &e);
+                    continue;
+                }
             };
             if !resp.status().is_success() {
                 continue;

@@ -260,6 +260,8 @@ impl RssClient {
             .acquire(&bucket, RequestPriority::Background)
             .await;
 
+        let started = std::time::Instant::now();
+        scry_runtime::http::log_http_request("rss", "GET", url, "media");
         let resp = self
             .http
             .get(url)
@@ -267,8 +269,21 @@ impl RssClient {
             .header(ACCEPT, scry_runtime::http::IMAGE_ACCEPT_HEADER)
             .send()
             .await
-            .map_err(|e| format!("Failed to fetch RSS media {url}: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("Failed to fetch RSS media {url}: {e}");
+                scry_runtime::http::log_http_error("rss", "GET", url, &msg);
+                msg
+            })?;
+        let status_u16 = resp.status().as_u16();
         if !resp.status().is_success() {
+            scry_runtime::http::log_http_response(
+                "rss",
+                "GET",
+                url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Err(format!("HTTP {} fetching RSS media {url}", resp.status()));
         }
         let is_html_ct = resp
@@ -284,6 +299,14 @@ impl RssClient {
             .await
             .map(|b| b.to_vec())
             .map_err(|e| format!("Failed to read RSS media body {url}: {e}"))?;
+        scry_runtime::http::log_http_response(
+            "rss",
+            "GET",
+            url,
+            status_u16,
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
         if is_html_ct || looks_like_html(&bytes) {
             return Err(format!("Rejected HTML response for RSS media {url}"));
         }

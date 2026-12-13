@@ -1374,7 +1374,9 @@ impl PluginView<RedditCore> for RedditEguiView {
                 emit(RedditMessage::SyncViewport {
                     tab_id,
                     scroll_y: new_y,
+                    viewport_width: vstate.stream.viewport_width.max(0.0),
                     viewport_height: new_h,
+                    content_height: vstate.stream.content_height.max(0.0),
                 });
             }
         }

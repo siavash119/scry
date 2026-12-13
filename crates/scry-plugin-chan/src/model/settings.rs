@@ -1349,6 +1349,7 @@ pub struct ChanSettingsState {
     pub extra_flags_assets_base_input: String,
     pub extra_flags_level_options: Vec<Vec<String>>,
     pub extra_flags_loading_level: Option<usize>,
+    pub extra_flags_cache_dir: PathBuf,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -1432,6 +1433,7 @@ impl ChanSettingsState {
             extra_flags_assets_base_input: settings.extra_flags_assets_base.clone(),
             extra_flags_level_options: Vec::new(),
             extra_flags_loading_level: None,
+            extra_flags_cache_dir: settings.storage_directory.join("extra_flags_cache"),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -3571,6 +3573,31 @@ fn build_external_archives_section_spec(
         description: Some(format!("Active chain: {active_region_summary}")),
         buttons: region_buttons,
     });
+
+    if settings.extra_flags_region.len() >= 2
+        && let Some(country_name) = settings.extra_flags_region.first()
+        && let Some(sub_chain) = settings.extra_flags_region.get(1..)
+    {
+        let mut preview_images = Vec::new();
+        for (lvl, seg_name) in sub_chain.iter().enumerate() {
+            if let Some(p) = crate::model::extra_flags::local_flag_png_path(
+                &state.extra_flags_cache_dir,
+                country_name,
+                sub_chain,
+                lvl,
+            ) && p.is_file()
+            {
+                preview_images.push((p, seg_name.clone()));
+            }
+        }
+        if !preview_images.is_empty() {
+            ef_controls.push(SettingsControlSpec::ImagePreviewRow {
+                label: "Selected Flag Preview".to_string(),
+                description: Some(sub_chain.join(" -> ")),
+                images: preview_images,
+            });
+        }
+    }
 
     for (depth, opts) in state.extra_flags_level_options.iter().enumerate() {
         if opts.is_empty() {

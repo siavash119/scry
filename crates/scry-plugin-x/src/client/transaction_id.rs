@@ -447,6 +447,8 @@ impl XTransactionSigner {
 
         let mut last_err = "unable to bootstrap x-client-transaction-id".to_string();
         for page_url in candidate_pages {
+            let safe_page = scry_runtime::http::redact_url_for_log(&page_url);
+            crate::client::log_x_request("GET", &safe_page);
             let resp = match http
                 .get(&page_url)
                 .header(
@@ -456,8 +458,12 @@ impl XTransactionSigner {
                 .send()
                 .await
             {
-                Ok(r) => r,
+                Ok(r) => {
+                    crate::client::log_x_response("GET", &safe_page, r.status());
+                    r
+                }
                 Err(e) => {
+                    crate::client::log_x_network_error("GET", &safe_page, &e);
                     last_err = format!("GET {page_url} failed: {e}");
                     continue;
                 }
@@ -494,8 +500,17 @@ impl XTransactionSigner {
                     if !visited.insert(bundle_url.clone()) {
                         continue;
                     }
-                    let Ok(js_resp) = http.get(&bundle_url).send().await else {
-                        continue;
+                    let safe_bundle = scry_runtime::http::redact_url_for_log(&bundle_url);
+                    crate::client::log_x_request("GET", &safe_bundle);
+                    let js_resp = match http.get(&bundle_url).send().await {
+                        Ok(r) => {
+                            crate::client::log_x_response("GET", &safe_bundle, r.status());
+                            r
+                        }
+                        Err(e) => {
+                            crate::client::log_x_network_error("GET", &safe_bundle, &e);
+                            continue;
+                        }
                     };
                     if !js_resp.status().is_success() {
                         continue;

@@ -3149,11 +3149,25 @@ impl ScopedChanRepo {
                 .build()
                 .map_err(|e| format!("Failed to build soundpost HTTP client: {e}"))?;
 
+            let started = std::time::Instant::now();
+            scry_runtime::http::log_http_request("chan", "GET", &current.normalized_url, "soundpost");
             let mut resp = client
                 .get(&current.normalized_url)
                 .send()
                 .await
-                .map_err(|e| format!("Soundpost audio request failed: {e}"))?;
+                .map_err(|e| {
+                    let msg = format!("Soundpost audio request failed: {e}");
+                    scry_runtime::http::log_http_error("chan", "GET", &current.normalized_url, &msg);
+                    msg
+                })?;
+            scry_runtime::http::log_http_response(
+                "chan",
+                "GET",
+                &current.normalized_url,
+                resp.status().as_u16(),
+                started.elapsed().as_millis(),
+                resp.content_length().unwrap_or(0) as usize,
+            );
 
             if resp.status().is_redirection() {
                 if hop >= MAX_SOUNDPOST_REDIRECT_HOPS {
@@ -3319,6 +3333,8 @@ impl ScopedChanRepo {
             crate::model::extra_flags::percent_encode_path_segment(&post_nrs_csv),
             crate::model::extra_flags::percent_encode_path_segment(&clean_board),
         );
+        let started = std::time::Instant::now();
+        scry_runtime::http::log_http_request("chan", "POST", &url, "extra_flags_batch");
         let resp = client
             .post(&url)
             .header(
@@ -3328,15 +3344,33 @@ impl ScopedChanRepo {
             .body(form_body)
             .send()
             .await
-            .map_err(|e| format!("Extra Flags batch fetch failed: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("Extra Flags batch fetch failed: {e}");
+                scry_runtime::http::log_http_error("chan", "POST", &url, &msg);
+                msg
+            })?;
+        let status_u16 = resp.status().as_u16();
         if !resp.status().is_success() {
-            return Err(format!(
-                "Extra Flags API returned HTTP {}",
-                resp.status().as_u16()
-            ));
+            scry_runtime::http::log_http_response(
+                "chan",
+                "POST",
+                &url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
+            return Err(format!("Extra Flags API returned HTTP {status_u16}"));
         }
         let bytes = Self::read_response_bytes_capped(resp, 4 * 1024 * 1024, "Extra Flags response")
             .await?;
+        scry_runtime::http::log_http_response(
+            "chan",
+            "POST",
+            &url,
+            status_u16,
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("Extra Flags response is not valid UTF-8: {e}"))?;
         let rows = parse_get_flags_api2_response(&text)?;
@@ -3370,6 +3404,8 @@ impl ScopedChanRepo {
             crate::model::extra_flags::percent_encode_path_segment(&clean_board),
             crate::model::extra_flags::percent_encode_path_segment(&regions_str),
         );
+        let started = std::time::Instant::now();
+        scry_runtime::http::log_http_request("chan", "POST", &url, "extra_flags_submit");
         let resp = client
             .post(&url)
             .header(
@@ -3379,12 +3415,22 @@ impl ScopedChanRepo {
             .body(form_body)
             .send()
             .await
-            .map_err(|e| format!("Extra Flag submit failed: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("Extra Flag submit failed: {e}");
+                scry_runtime::http::log_http_error("chan", "POST", &url, &msg);
+                msg
+            })?;
+        let status_u16 = resp.status().as_u16();
+        scry_runtime::http::log_http_response(
+            "chan",
+            "POST",
+            &url,
+            status_u16,
+            started.elapsed().as_millis(),
+            0,
+        );
         if !resp.status().is_success() {
-            return Err(format!(
-                "Extra Flag submit returned HTTP {}",
-                resp.status().as_u16()
-            ));
+            return Err(format!("Extra Flag submit returned HTTP {status_u16}"));
         }
         Ok(())
     }
@@ -3412,22 +3458,50 @@ impl ScopedChanRepo {
         let url = build_flag_png_url(&base, country_name, chain, level_idx)
             .ok_or_else(|| "Invalid Extra Flag segment for URL".to_string())?;
         let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let started = std::time::Instant::now();
+        scry_runtime::http::log_http_request("chan", "GET", &url, "extra_flags_png");
         let resp = client
             .get(&url)
             .send()
             .await
-            .map_err(|e| format!("Extra Flag PNG fetch failed: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("Extra Flag PNG fetch failed: {e}");
+                scry_runtime::http::log_http_error("chan", "GET", &url, &msg);
+                msg
+            })?;
+        let status_u16 = resp.status().as_u16();
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            scry_runtime::http::log_http_response(
+                "chan",
+                "GET",
+                &url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!(
-                "Extra Flag PNG HTTP {}",
-                resp.status().as_u16()
-            ));
+            scry_runtime::http::log_http_response(
+                "chan",
+                "GET",
+                &url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
+            return Err(format!("Extra Flag PNG HTTP {status_u16}"));
         }
         let bytes =
             Self::read_response_bytes_capped(resp, 256 * 1024, "Extra Flag PNG").await?;
+        scry_runtime::http::log_http_response(
+            "chan",
+            "GET",
+            &url,
+            status_u16,
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
         let fmt = scry_runtime::verify_media_payload(&bytes, None)?;
         if fmt != scry_runtime::SniffedMediaFormat::Png {
             return Err(format!("Extra Flag asset is not PNG (got {fmt:?})"));
@@ -3457,22 +3531,50 @@ impl ScopedChanRepo {
         let url = build_flag_list_url(&base, path_segments)
             .ok_or_else(|| "Invalid Extra Flag list URL".to_string())?;
         let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let started = std::time::Instant::now();
+        scry_runtime::http::log_http_request("chan", "GET", &url, "extra_flags_list");
         let resp = client
             .get(&url)
             .send()
             .await
-            .map_err(|e| format!("Extra Flag list fetch failed: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("Extra Flag list fetch failed: {e}");
+                scry_runtime::http::log_http_error("chan", "GET", &url, &msg);
+                msg
+            })?;
+        let status_u16 = resp.status().as_u16();
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            scry_runtime::http::log_http_response(
+                "chan",
+                "GET",
+                &url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Ok(Vec::new());
         }
         if !resp.status().is_success() {
-            return Err(format!(
-                "Extra Flag list HTTP {}",
-                resp.status().as_u16()
-            ));
+            scry_runtime::http::log_http_response(
+                "chan",
+                "GET",
+                &url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
+            return Err(format!("Extra Flag list HTTP {status_u16}"));
         }
         let bytes =
             Self::read_response_bytes_capped(resp, 2 * 1024 * 1024, "Extra Flag list").await?;
+        scry_runtime::http::log_http_response(
+            "chan",
+            "GET",
+            &url,
+            status_u16,
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("Extra Flag list is not valid UTF-8: {e}"))?;
         let _ = scry_runtime::write_atomic_0600(&local_path, text.as_bytes());

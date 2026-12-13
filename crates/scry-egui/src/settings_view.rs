@@ -1747,6 +1747,38 @@ pub fn render_settings_section_spec<M: Clone>(
                                 },
                             );
                         }
+                        SettingsControlSpec::ImagePreviewRow {
+                            label,
+                            description,
+                            images,
+                        } => {
+                            ui_settings_row_inner(
+                                ui,
+                                label,
+                                description.as_deref(),
+                                detail_width,
+                                false,
+                                p,
+                                |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                        for (path, tip_label) in images {
+                                            if path.is_file() {
+                                                let key = scry_core::MediaKey::Disk(path.clone());
+                                                let uri = crate::media_key_to_uri(&key);
+                                                ui.add(
+                                                    egui::Image::from_uri(uri)
+                                                        .fit_to_exact_size(egui::vec2(16.0, 11.0))
+                                                        .corner_radius(egui::CornerRadius::same(1))
+                                                        .sense(egui::Sense::hover()),
+                                                )
+                                                .on_hover_text(tip_label.as_str());
+                                            }
+                                        }
+                                    });
+                                },
+                            );
+                        }
                         SettingsControlSpec::PathRow(data) => {
                             let has_browse =
                                 data.browse_dialog.is_some() || data.on_browse.is_some();

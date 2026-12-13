@@ -1399,6 +1399,51 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                         &p,
                     )
                 }
+                SettingsControlSpec::ImagePreviewRow {
+                    label,
+                    description,
+                    images,
+                } => {
+                    let mut preview_row: iced::widget::Row<Element<'a, E>> =
+                        row![].spacing(6).align_y(Alignment::Center);
+                    for (path, tip_label) in images {
+                        if path.is_file() {
+                            let img_el: Element<'a, E> = iced::widget::image(
+                                iced::widget::image::Handle::from_path(path),
+                            )
+                            .width(Length::Fixed(16.0))
+                            .height(Length::Fixed(11.0))
+                            .boxed();
+                            let tip_el = container(
+                                text(tip_label).size(11).color(p.text_primary),
+                            )
+                            .padding([3, 6])
+                            .style(move |_t| container::Style {
+                                background: Some(p.bg_card.into()),
+                                border: Border {
+                                    color: p.accent,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            });
+                            preview_row = preview_row.push(
+                                tooltip(img_el, tip_el)
+                                    .position(tooltip::Position::Top)
+                                    .gap(4.0)
+                                    .boxed(),
+                            );
+                        }
+                    }
+                    settings_row_inner(
+                        label,
+                        description.as_deref(),
+                        preview_row.wrap().vertical_spacing(4).boxed(),
+                        detail_width,
+                        false,
+                        &p,
+                    )
+                }
                 SettingsControlSpec::PathRow(data) => {
                     let browse_ev = match (data.browse_dialog, wrap_dialog) {
                         (Some(dlg), Some(wd)) => Some(wd(dlg)),

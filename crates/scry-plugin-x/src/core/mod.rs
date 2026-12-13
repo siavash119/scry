@@ -1686,6 +1686,12 @@ impl XCore {
             tab.set_timeline(Some(TimelineData::from_page(cached_feed.page)));
         }
 
+        let cached_thumb_task = if hydrated_cached_at.is_some() {
+            self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_private)
+        } else {
+            PluginTask::none()
+        };
+
         if !force_remote
             && let Some(cached_at_unix) = hydrated_cached_at
             && !scry_runtime::is_cache_stale(
@@ -1696,7 +1702,7 @@ impl XCore {
         {
             tab.loading = false;
             tab.pending_background_poll = false;
-            return self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_private);
+            return cached_thumb_task;
         }
 
         if route_requires_session_immediately(route)
@@ -1708,13 +1714,13 @@ impl XCore {
                 "x.com",
                 route.canonical_url(),
             ));
-            return PluginTask::none();
+            return cached_thumb_task;
         }
 
         let is_bg = matches!(priority, RequestPriority::Background);
         tab.pending_background_poll = is_bg;
 
-        match route {
+        let remote_task = match route {
             XRoute::ConversationThread { status_id, .. } => {
                 tab.loading = true;
                 if !is_bg {
@@ -1915,7 +1921,8 @@ impl XCore {
                     }
                 })
             }
-        }
+        };
+        PluginTask::batch(vec![cached_thumb_task, remote_task])
     }
 
     fn spawn_timeline_cursor_load(

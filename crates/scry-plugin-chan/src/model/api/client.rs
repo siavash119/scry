@@ -3830,7 +3830,8 @@ impl ChanClient {
                         RequestPriority::Interactive,
                     )
                     .await;
-                log_web_request("GET", &url);
+                let safe_captcha_url = scry_runtime::http::redact_url_for_log(&url);
+                log_web_request("GET", &safe_captcha_url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
                 let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = client
@@ -3940,7 +3941,8 @@ impl ChanClient {
                         RequestPriority::Interactive,
                     )
                     .await;
-                log_web_request("GET", &url);
+                let safe_captcha_url = scry_runtime::http::redact_url_for_log(&url);
+                log_web_request("GET", &safe_captcha_url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
                 let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = no_redirect
