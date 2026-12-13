@@ -72,6 +72,10 @@ pub fn tab_close_btn_id(tab_id: TabId) -> Id {
     Id::from(format!("sidebar_close_tab_btn_{tab_id}"))
 }
 
+pub fn tab_collapse_btn_id(tab_id: TabId) -> Id {
+    Id::from(format!("sidebar_collapse_tab_btn_{tab_id}"))
+}
+
 const NAV_BOX_HEIGHT: f32 = 28.0;
 const TOP_ACTIONS_HEIGHT: f32 = 24.0;
 const TABS_HEADER_SPACE_TOP: f32 = 2.0;
@@ -137,6 +141,7 @@ pub enum SidebarMessage<A = ()> {
     NavigateBack,
     NavigateForward,
     TabSelected(TabId),
+    ToggleCollapse(TabId),
     CloseTab(TabId),
     CloseChildTabs(TabId),
     CloseSubtreeDeadTabs(TabId),
@@ -713,7 +718,13 @@ impl Sidebar {
                 has_badge,
                 width,
             );
-            let label = tab.display_label.clone();
+            let show_collapse_btn =
+                (tab.is_container || tab.has_children) && !is_dragging && !is_renaming;
+            let label = if show_collapse_btn {
+                tab.title.clone()
+            } else {
+                tab.display_label.clone()
+            };
 
             let is_target_before = drop_target
                 == Some(DropTarget {
@@ -872,7 +883,7 @@ impl Sidebar {
                     top: 5.0,
                     right: if show_close_btn { 22.0 } else { 6.0 },
                     bottom: 5.0,
-                    left: 6.0,
+                    left: if show_collapse_btn { 22.0 } else { 6.0 },
                 })
                 .style(move |_theme, status| {
                     let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
@@ -1039,6 +1050,78 @@ impl Sidebar {
                     tab_btn.boxed()
                 };
 
+                let collapse_overlay: Option<Element<'_, SidebarMessage<A>>> = if show_collapse_btn
+                {
+                    let chevron_icon = if tab.is_collapsed {
+                        scry_core::IconId::ChevronRight
+                    } else {
+                        scry_core::IconId::ChevronDown
+                    };
+                    let chevron_idle_fg = if is_active {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    };
+                    let chevron_hover_fg = p.accent;
+                    let collapse_btn = container(
+                        button(
+                            container(
+                                iced::widget::svg(crate::icons::svg_handle(chevron_icon))
+                                    .width(Length::Fixed(9.0))
+                                    .height(Length::Fixed(9.0))
+                                    .style(move |_theme, status| iced::widget::svg::Style {
+                                        color: Some(
+                                            if matches!(status, iced::widget::svg::Status::Hovered)
+                                            {
+                                                chevron_hover_fg
+                                            } else {
+                                                chevron_idle_fg
+                                            },
+                                        ),
+                                    }),
+                            )
+                            .center_x(Length::Fixed(16.0))
+                            .center_y(Length::Fixed(16.0)),
+                        )
+                        .padding(0)
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(16.0))
+                        .style(move |_theme, status| {
+                            let hovered = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            iced::widget::button::Style {
+                                background: if hovered {
+                                    Some(p.bg_input.into())
+                                } else {
+                                    None
+                                },
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        })
+                        .on_press(SidebarMessage::ToggleCollapse(id)),
+                    )
+                    .id(tab_collapse_btn_id(id));
+
+                    Some(
+                        container(collapse_btn)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Left)
+                            .align_y(iced::alignment::Vertical::Center)
+                            .padding([0, 3])
+                            .boxed(),
+                    )
+                } else {
+                    None
+                };
+
                 if show_close_btn {
                     let close_idle_fg = if is_active {
                         p.text_secondary
@@ -1105,8 +1188,20 @@ impl Sidebar {
                         .align_y(iced::alignment::Vertical::Center)
                         .padding([0, 3]);
 
-                    tab_entry = tab_entry.push(
+                    let stacked = if let Some(col_ov) = collapse_overlay {
+                        stack![pill_el, col_ov, close_overlay]
+                    } else {
                         stack![pill_el, close_overlay]
+                    };
+                    tab_entry = tab_entry.push(
+                        stacked
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .boxed(),
+                    );
+                } else if let Some(col_ov) = collapse_overlay {
+                    tab_entry = tab_entry.push(
+                        stack![pill_el, col_ov]
                             .width(Length::Fill)
                             .height(Length::Fill)
                             .boxed(),
@@ -2695,6 +2790,139 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, SidebarMessage::TabPressed(_))),
             "Clicking tab '✕' button must NOT trigger TabPressed selection/drag, got: {close_tab_msgs:?}"
+        );
+    }
+
+    #[test]
+    fn test_sidebar_collapse_arrow_click_emits_toggle_collapse_without_tab_pressed() {
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("vello-cpu"),
+            ),
+        )
+        .expect("vello-cpu renderer");
+
+        let mut tab_tree: TabTree<DummyRoute> = TabTree::new();
+        let parent = tab_tree.add_tab(
+            None,
+            "Parent Branch".to_string(),
+            scry_core::ShellTabKind::View(DummyRoute),
+        );
+        let _child = tab_tree.add_tab(
+            Some(parent),
+            "Child Tab".to_string(),
+            scry_core::ShellTabKind::View(DummyRoute),
+        );
+        let closed_history = scry_core::ClosedHistorySlice {
+            tabs: &[],
+            windows: &[],
+            is_private_scope: false,
+        };
+
+        struct FindIdBounds {
+            target: Id,
+            found: Option<iced::Rectangle>,
+        }
+        impl iced::advanced::widget::Operation for FindIdBounds {
+            fn container(
+                &mut self,
+                id: Option<&Id>,
+                bounds: iced::Rectangle,
+                _viewport: &iced::Rectangle,
+            ) {
+                if id == Some(&self.target) {
+                    self.found = Some(bounds);
+                }
+            }
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+                operate(self);
+            }
+        }
+
+        let window_size = Size::new(250.0, 420.0);
+        let viewport = iced::Rectangle::with_size(window_size);
+        let root_layout = iced::advanced::Layout::new(window_size);
+        let headless_win = iced::window::Headless;
+
+        let mut sidebar_el: Element<'_, SidebarMessage<()>> = Sidebar::view_for_window(
+            SidebarViewParams {
+                window_id: None,
+                tab_tree: &tab_tree,
+                closed_history,
+                url_input: "",
+                url_placeholder: "Enter URL...",
+                header_buttons: vec![SidebarHeaderButton::HistoryToggle],
+                dragged_tab: None,
+                drop_target: None,
+                context_menu_tab: None,
+                renaming_tab: None,
+                renaming_title: "",
+                is_history_open: false,
+                smooth_wheel_scrolling: false,
+                ui_font_size: 13,
+                tab_font_size: 12,
+                tab_style: SidebarTabStyle::Filled,
+                palette: DARK_PALETTE,
+                tab_blink: None,
+            },
+            250.0,
+        );
+        let mut tree = Tree::empty();
+        tree.diff(&mut sidebar_el);
+        sidebar_el.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, window_size),
+        );
+
+        let mut find_collapse = FindIdBounds {
+            target: tab_collapse_btn_id(parent),
+            found: None,
+        };
+        sidebar_el.operate(
+            &mut tree,
+            root_layout,
+            &viewport,
+            &renderer,
+            &mut find_collapse,
+        );
+        let collapse_bounds = find_collapse
+            .found
+            .expect("expected collapse arrow button on parent tab with children");
+        let center = collapse_bounds.center();
+
+        let mut bus = iced::advanced::shell::Bus::new();
+        for ev in [
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ] {
+            let mut sh = iced::advanced::Shell::new(
+                &headless_win,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            sidebar_el.update(
+                &mut tree,
+                &ev,
+                root_layout,
+                iced::advanced::mouse::Cursor::Available(center),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let msgs: Vec<_> = bus.into_iter().collect();
+        assert!(
+            msgs.iter()
+                .any(|m| matches!(m, SidebarMessage::ToggleCollapse(id) if *id == parent)),
+            "Clicking collapse arrow must emit ToggleCollapse(parent), got: {msgs:?}"
+        );
+        assert!(
+            !msgs.iter().any(|m| matches!(m, SidebarMessage::TabPressed(_))),
+            "Clicking collapse arrow must NOT trigger TabPressed, got: {msgs:?}"
         );
     }
 }

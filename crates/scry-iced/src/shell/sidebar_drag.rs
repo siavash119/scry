@@ -27,6 +27,16 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            SidebarMessage::ToggleCollapse(id) => {
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                    return self.dispatch_core(ShellAction::ModifyTab {
+                        window_id: wid,
+                        op: TabModifyOp::ToggleCollapse(id),
+                    });
+                }
+                Task::none()
+            }
             SidebarMessage::CloseTab(id) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
                     self.core.window_chrome_mut(wid).context_menu_tab = None;
