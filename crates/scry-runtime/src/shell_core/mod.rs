@@ -1565,6 +1565,33 @@ where
         }
     }
 
+    /// Builds [`crate::HostEffectPolicyInput`] lazily for `batch`, avoiding expensive RGBA→PNG
+    /// re-encoding of cached internal clipboard screenshots on batches that do not read images.
+    pub fn host_effect_policy_for_batch(
+        &self,
+        batch: &crate::host_effects::RuntimeEffectBatch,
+    ) -> crate::host_effects::HostEffectPolicyInput<'_> {
+        let needs_internal = self.settings.profile().is_sandboxed || !self.capabilities.image_clipboard;
+        let internal_text_clipboard = if needs_internal && batch.has_clipboard_reads() {
+            self.read_internal_clipboard(ClipboardReadKind::Text)
+        } else {
+            ClipboardReadData::default()
+        };
+        let internal_image_clipboard = if needs_internal && batch.has_image_clipboard_reads() {
+            self.read_internal_clipboard(ClipboardReadKind::Image)
+        } else {
+            ClipboardReadData::default()
+        };
+        crate::host_effects::HostEffectPolicyInput {
+            is_sandboxed: self.settings.profile().is_sandboxed,
+            capabilities: self.capabilities,
+            screenshot_pool: &self.screenshot_pool,
+            private_bytes: self.media.private_bytes(),
+            internal_text_clipboard,
+            internal_image_clipboard,
+        }
+    }
+
     // --- Internal Implementation ---
 
     pub(super) fn can_open_settings_window(&self) -> bool {
