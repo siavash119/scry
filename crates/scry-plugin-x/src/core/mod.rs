@@ -17,21 +17,12 @@ use std::time::Duration;
 use scry_core::{
     ArchiveToggleEffect, AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec,
     CustomColors, FeedItem, FullMediaButtonState, MediaKey, NavAction, PluginCliSubcommand,
-    PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM,
-    STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
-    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
-    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
-    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_OPEN_LIGHTBOX, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
-    STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
-    STREAM_ACTION_REFRESH, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
-    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
-    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
-    STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
-    ScreenshotCaptureScope, ScreenshotFilenameContext, SharedStreamAction, StreamJumpEntry,
-    TabBadge, TabId, ThreadArchiveState, VirtualStream, clamp_stream_item_key,
+    PluginKeybindSpec, PluginTabStore, ScreenshotCaptureScope, ScreenshotFilenameContext,
+    SharedStreamAction, StreamJumpEntry, TabBadge, TabId, ThreadArchiveState, VirtualStream,
+    clamp_stream_item_key,
 };
+#[cfg(test)]
+use scry_core::{STREAM_ACTION_NEXT, STREAM_ACTION_PREV};
 use scry_runtime::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, AuthRecoveryRequest, ClipboardReadData,
     CrossUrlMode, EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer,
@@ -3668,125 +3659,6 @@ impl PluginCore for XCore {
 
     fn supports_shared_stream_keybinds(&self) -> bool {
         true
-    }
-
-    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
-        &[
-            (STREAM_ACTION_NEXT, STREAM_ACTION_NEXT),
-            (STREAM_ACTION_PREV, STREAM_ACTION_PREV),
-            ("scroll_top", STREAM_ACTION_TOP),
-            (STREAM_ACTION_TOP, STREAM_ACTION_TOP),
-            ("scroll_bottom", STREAM_ACTION_BOTTOM),
-            (STREAM_ACTION_BOTTOM, STREAM_ACTION_BOTTOM),
-            (STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_ALIGN_TOP),
-            (STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_BOTTOM),
-            (STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SCROLL_UP),
-            (STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_DOWN),
-            (STREAM_ACTION_PAGE_UP, STREAM_ACTION_PAGE_UP),
-            (STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_DOWN),
-            (STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_BACK),
-            (STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_FORWARD),
-            (
-                STREAM_ACTION_TOGGLE_POST_NESTING,
-                STREAM_ACTION_TOGGLE_POST_NESTING,
-            ),
-            (
-                "toggle_sub_nesting",
-                STREAM_ACTION_TOGGLE_ROOT_NESTING,
-            ),
-            (
-                STREAM_ACTION_TOGGLE_ROOT_NESTING,
-                STREAM_ACTION_TOGGLE_ROOT_NESTING,
-            ),
-            (STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_NEXT_NESTED),
-            (STREAM_ACTION_PREV_NESTED, STREAM_ACTION_PREV_NESTED),
-            (STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_CLOSE_NESTED),
-            (
-                STREAM_ACTION_JUMP_TO_NESTED_POST,
-                STREAM_ACTION_JUMP_TO_NESTED_POST,
-            ),
-            (STREAM_ACTION_ACTIVATE, STREAM_ACTION_ACTIVATE),
-            (
-                STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-                STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-            ),
-            (
-                STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
-                STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
-            ),
-            (
-                STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
-                STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
-            ),
-            (STREAM_ACTION_ZOOM_MEDIA, STREAM_ACTION_ZOOM_MEDIA),
-            (STREAM_ACTION_OPEN_LIGHTBOX, STREAM_ACTION_OPEN_LIGHTBOX),
-            (ACTION_MEDIA_TILE_PREV, STREAM_ACTION_PREV_ATTACHMENT),
-            (STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_ATTACHMENT),
-            (ACTION_MEDIA_TILE_NEXT, STREAM_ACTION_NEXT_ATTACHMENT),
-            (STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_ATTACHMENT),
-            (
-                ACTION_OPEN_EXTERNAL_PLAYER,
-                STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-            ),
-            (
-                STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-                STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-            ),
-            (STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_IN_BROWSER),
-            ("refresh_stream", STREAM_ACTION_REFRESH),
-            (STREAM_ACTION_REFRESH, STREAM_ACTION_REFRESH),
-            (
-                STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-                STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-            ),
-            (
-                STREAM_ACTION_TOGGLE_MEDIA_ONLY,
-                STREAM_ACTION_TOGGLE_MEDIA_ONLY,
-            ),
-            (STREAM_ACTION_COPY_TEXT, STREAM_ACTION_COPY_TEXT),
-            ("delete_focused_post", scry_core::STREAM_ACTION_DELETE_POST),
-            (
-                scry_core::STREAM_ACTION_DELETE_POST,
-                scry_core::STREAM_ACTION_DELETE_POST,
-            ),
-            (
-                scry_core::STREAM_ACTION_OPEN_COMPOSER,
-                scry_core::STREAM_ACTION_OPEN_COMPOSER,
-            ),
-            ("reply_focused_post", scry_core::STREAM_ACTION_REPLY_POST),
-            (
-                scry_core::STREAM_ACTION_REPLY_POST,
-                scry_core::STREAM_ACTION_REPLY_POST,
-            ),
-            (
-                "submit_composer",
-                scry_core::STREAM_ACTION_SUBMIT_COMPOSER,
-            ),
-            (
-                scry_core::STREAM_ACTION_SUBMIT_COMPOSER,
-                scry_core::STREAM_ACTION_SUBMIT_COMPOSER,
-            ),
-            (
-                scry_core::STREAM_ACTION_PASTE_COMPOSER,
-                scry_core::STREAM_ACTION_PASTE_COMPOSER,
-            ),
-            (
-                scry_core::STREAM_ACTION_ATTACH_COMPOSER,
-                scry_core::STREAM_ACTION_ATTACH_COMPOSER,
-            ),
-            (
-                ACTION_TOGGLE_PIN_THREAD,
-                scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
-            ),
-            (
-                scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
-                scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
-            ),
-            (
-                scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
-                scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
-            ),
-        ]
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {

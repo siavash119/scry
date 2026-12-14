@@ -1464,11 +1464,7 @@ pub fn view_container_overview_from_rows<'a>(
             }
 
             let child_icon_el: Element<'a, DefaultViewMessage> =
-                if let Some(icon_id) = scry_core::IconId::from_legacy_glyph(&child.icon) {
-                    crate::icons::icon(icon_id, 13.0, p.text_primary)
-                } else {
-                    text(child.icon.clone()).size(14).color(p.text_primary).boxed()
-                };
+                crate::icons::icon(scry_core::IconId::FileLines, 13.0, p.text_primary);
             let focus_btn = button(
                 row![
                     child_icon_el,

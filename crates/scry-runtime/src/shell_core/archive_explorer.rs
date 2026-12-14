@@ -1150,18 +1150,6 @@ mod tests {
         assert_eq!(r_http_8.archive_site_filter(), Some("8chan.moe"));
         assert_eq!(r_http_8.archive_container_filter(), Some("v"));
 
-        let r_legacy = RuntimeRouter::parse_system_archive_url("8chan.moe:/v/archive")
-            .expect("legacy site-prefixed archive URI");
-        assert_eq!(r_legacy.archive_plugin_filter(), Some("chan"));
-        assert_eq!(r_legacy.archive_site_filter(), Some("8chan.moe"));
-        assert_eq!(r_legacy.archive_container_filter(), Some("v"));
-
-        let r_legacy_root = RuntimeRouter::parse_system_archive_url("8chan.moe:archive")
-            .expect("legacy site-only archive URI");
-        assert_eq!(r_legacy_root.archive_plugin_filter(), Some("chan"));
-        assert_eq!(r_legacy_root.archive_site_filter(), Some("8chan.moe"));
-        assert_eq!(r_legacy_root.archive_container_filter(), None);
-
         let r_mixed = RuntimeRouter::parse_system_archive_url("Chan://g/archives")
             .expect("mixed-case plural chan:// archive shorthand");
         assert_eq!(r_mixed.archive_plugin_filter(), Some("chan"));

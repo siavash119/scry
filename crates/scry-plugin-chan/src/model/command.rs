@@ -638,9 +638,7 @@ impl ChanCommand {
                 Some(ChanCommand::ScrollViewPageDown)
             }
             STREAM_ACTION_FOCUS_FILTER => Some(ChanCommand::FocusFilterInput),
-            "scroll_post_body_bottom" | "archive_cycle_board" => {
-                Some(ChanCommand::ScrollPostBodyBottom)
-            }
+            "scroll_post_body_bottom" => Some(ChanCommand::ScrollPostBodyBottom),
             "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
             "toggle_catalog_navigation_mode" => Some(ChanCommand::ToggleCatalogNavigationMode),
             STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
@@ -1272,17 +1270,5 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), expected_unique.len());
-    }
-
-    #[test]
-    fn test_legacy_archive_cycle_board_alias_maps_to_scroll_post_body_bottom() {
-        assert_eq!(
-            ChanCommand::from_action_name("archive_cycle_board"),
-            Some(ChanCommand::ScrollPostBodyBottom)
-        );
-        assert_eq!(
-            ChanCommand::from_action_name("scroll_post_body_bottom"),
-            Some(ChanCommand::ScrollPostBodyBottom)
-        );
     }
 }

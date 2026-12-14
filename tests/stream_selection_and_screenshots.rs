@@ -515,29 +515,28 @@ fn test_stream_selection_and_shared_keybind_rebind_across_x_chan_and_unified_fee
 fn test_legacy_chan_migration_archive_relative_routing_and_private_tab_screenshot_safety() {
     let sandbox = TestSandbox::new("legacy_migration_and_private_safety");
 
-    // 1. Write legacy screenshot settings into `plugins/chan.json` WITHOUT `shell.json` screenshot fields
+    // 1. Configure screenshot settings in `shell.json`
     let base_profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
-    let plugins_cfg_dir = base_profile.config_dir.join("plugins");
-    std::fs::create_dir_all(&plugins_cfg_dir).expect("create plugins config dir");
+    std::fs::create_dir_all(&base_profile.config_dir).expect("create config dir");
     let custom_shots = sandbox.join("migrated_shots");
     std::fs::write(
-        plugins_cfg_dir.join("chan.json"),
+        base_profile.shell_settings_path(),
         serde_json::json!({
-            "screenshot_save_to_archive": true,
+            "screenshot_save_to_disk": true,
             "screenshot_copy_to_clipboard": true,
-            "screenshots_directory": custom_shots,
-            "screenshot_storage_mode": "relative_to_data",
+            "screenshots_directory_override": custom_shots,
+            "screenshot_storage_mode": "relative_to_archive",
             "screenshot_filename_config": {
                 "thread_template": "{plugin}_{collection}_{stream}_{target}.png",
                 "container_template": "container_{stream}_{target}.png",
                 "target_single_post": "p{post}",
                 "target_selected_posts": "sel_{count}",
-                "target_full_thread": "full"
+                "target_full_stream": "full"
             }
         })
         .to_string(),
     )
-    .expect("write legacy chan.json");
+    .expect("write shell.json");
 
     let mut shell = build_iced_multi_shell(&sandbox);
     assert!(shell.settings().screenshot_save_to_disk);

@@ -1523,7 +1523,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
 }
 
 #[test]
-fn separate_rolling_cache_and_pinned_archive_dirs_with_naming_templates_and_legacy_compat() {
+fn separate_rolling_cache_and_pinned_archive_dirs_with_naming_templates() {
     use scry_plugin_x::{XArchiveNamingConfig, XSettings};
 
     let sandbox = TestSandbox::new("x_separate_dirs_and_templates");
@@ -1531,96 +1531,12 @@ fn separate_rolling_cache_and_pinned_archive_dirs_with_naming_templates_and_lega
     let custom_pinned_dir = sandbox.join("nas_pinned_archive");
     let custom_rolling_dir = sandbox.join("nvme_rolling_cache");
 
-    // 1. Seed a legacy `x_store.db` + `media/orig/` + `media/thumbs/` inside `default_data_dir`
-    std::fs::create_dir_all(default_data_dir.join("media/thumbs")).expect("mkdir legacy thumbs");
-    std::fs::create_dir_all(default_data_dir.join("media/orig")).expect("mkdir legacy orig");
-    let legacy_thumb_file = default_data_dir.join("media/thumbs/m_900_small.png");
-    let legacy_orig_file = default_data_dir.join("media/orig/m_900_orig.png");
-    std::fs::write(&legacy_thumb_file, b"\x89PNG\r\n\x1a\nlegacyT").expect("legacy thumb");
-    std::fs::write(&legacy_orig_file, b"\x89PNG\r\n\x1a\nlegacyO").expect("legacy orig");
-    {
-        let conn = rusqlite::Connection::open(default_data_dir.join("x_store.db")).expect("open legacy db");
-        conn.execute_batch(
-            r#"
-            CREATE TABLE posts (
-                status_id INTEGER PRIMARY KEY,
-                author_handle TEXT NOT NULL,
-                created_at_unix INTEGER NOT NULL,
-                ingested_at_unix INTEGER NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                post_json TEXT NOT NULL
-            );
-            CREATE TABLE threads (
-                focal_status_id INTEGER PRIMARY KEY,
-                ingested_at_unix INTEGER NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                thread_json TEXT NOT NULL
-            );
-            CREATE TABLE thread_posts (
-                focal_status_id INTEGER NOT NULL,
-                status_id INTEGER NOT NULL,
-                PRIMARY KEY (focal_status_id, status_id)
-            );
-            CREATE TABLE media_assets (
-                media_id TEXT PRIMARY KEY,
-                status_id INTEGER NOT NULL,
-                thumb_rel_path TEXT,
-                orig_rel_path TEXT,
-                thumb_bytes INTEGER NOT NULL DEFAULT 0,
-                orig_bytes INTEGER NOT NULL DEFAULT 0,
-                updated_at_unix INTEGER NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE feed_views (
-                route_key TEXT PRIMARY KEY,
-                updated_at_unix INTEGER NOT NULL,
-                profile_json TEXT,
-                page_json TEXT NOT NULL
-            );
-            "#,
-        )
-        .expect("legacy schema");
-        let legacy_th = sample_thread(900, 901, "Legacy archived thread", 1_700_000_000);
-        let legacy_fp = legacy_th.focal_post.as_ref().expect("fp");
-        conn.execute(
-            "INSERT INTO threads (focal_status_id, ingested_at_unix, pinned, deleted, thread_json) VALUES (?1, ?2, 1, 0, ?3)",
-            rusqlite::params![900i64, 1_700_000_000i64, serde_json::to_string(&legacy_th).expect("j")],
-        )
-        .expect("ins legacy thread");
-        conn.execute(
-            "INSERT INTO posts (status_id, author_handle, created_at_unix, ingested_at_unix, pinned, deleted, post_json) VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
-            rusqlite::params![900i64, "focal_dev", 1_700_000_000i64, 1_700_000_000i64, serde_json::to_string(legacy_fp).expect("pj")],
-        )
-        .expect("ins legacy post");
-        conn.execute(
-            "INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned) VALUES ('m_900', 900, 'thumbs/m_900_small.png', 'orig/m_900_orig.png', 16, 16, 1_700_000_000, 1)",
-            [],
-        )
-        .expect("ins legacy media");
-    }
-
-    // Verify legacy `media/orig/` & `media/thumbs/` continue to load 100% intact
-    let default_store = XStore::from_settings(&default_data_dir, &XSettings::default());
-    let loaded_legacy = default_store
-        .load_thread(900)
-        .expect("load legacy")
-        .expect("legacy 900 present");
-    assert_eq!(
-        loaded_legacy.media_thumbs.get("m_900").and_then(|k| k.as_disk_path()),
-        Some(legacy_thumb_file.as_path())
-    );
-    assert_eq!(
-        loaded_legacy.media_origs.get("m_900").and_then(|k| k.as_disk_path()),
-        Some(legacy_orig_file.as_path())
-    );
     assert_eq!(
         XArchiveNamingConfig::default().preview_sample(),
         "threads/rustlang/2026-11/1800000000000000000/1800000000000000000_1_media1.jpg"
     );
 
-    // 2. Configure separate `pinned_archive_dir` + `rolling_cache_dir` + custom templates (including traversal defense!)
+    // Configure separate `pinned_archive_dir` + `rolling_cache_dir` + custom templates (including traversal defense!)
     let settings = XSettings {
         pinned_archive_dir: Some(custom_pinned_dir.clone()),
         rolling_cache_dir: Some(custom_rolling_dir.clone()),
@@ -2011,39 +1927,6 @@ async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_sem
         archive_full_media_by_default: true,
     };
     assert_eq!(fresh.effective_archive_settings(custom_global), custom_global);
-
-    // 2. Legacy x.json with explicit non-default retention_policy / rolling_max_age_days migrates to custom override
-    let legacy_json = r#"{
-        "default_conversation_mode": "threaded_tree",
-        "card_width_mode": "fixed",
-        "max_card_width": 800,
-        "blur_sensitive_media": true,
-        "enforce_rate_limits": true,
-        "retention_policy": "pinned_only",
-        "rolling_max_age_days": 14,
-        "rolling_max_size_mib": 1024
-    }"#;
-    let migrated: XSettings = serde_json::from_str(legacy_json).expect("legacy x.json parses");
-    assert!(!migrated.archive_override.inherit_global);
-    assert_eq!(
-        migrated.archive_override.settings.retention_policy,
-        RetentionPolicy::ArchivedOnly
-    );
-    assert_eq!(migrated.archive_override.settings.rolling_max_age_days, 14);
-    assert_eq!(migrated.archive_override.settings.rolling_max_size_mib, 1024);
-
-    // Legacy x.json with auto_pin_threads: true and no archive_override migrates once to ArchiveEverything
-    let legacy_auto_pin_json = r#"{
-        "retention_policy": "RollingWithPinned",
-        "auto_pin_threads": true
-    }"#;
-    let migrated_auto: XSettings =
-        serde_json::from_str(legacy_auto_pin_json).expect("legacy auto_pin x.json parses");
-    assert!(!migrated_auto.archive_override.inherit_global);
-    assert_eq!(
-        migrated_auto.archive_override.settings.retention_policy,
-        RetentionPolicy::ArchiveEverything
-    );
 
     // Legacy x.json with all-default values stays inherited
     let legacy_default_json = r#"{

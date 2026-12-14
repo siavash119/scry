@@ -146,8 +146,7 @@ impl SharedCookieStore {
     ) -> Self {
         let path_buf = path.as_ref().to_path_buf();
         let store = match std::fs::read_to_string(&path_buf) {
-            Ok(raw) => CookieStore::load_or_migrate(&raw, legacy_fallback_domain, domain_specs)
-                .unwrap_or_default(),
+            Ok(raw) => CookieStore::load_from_json(&raw, domain_specs).unwrap_or_default(),
             Err(_) => CookieStore::new(),
         };
         Self {
@@ -2807,27 +2806,23 @@ fn parse_cli_raw_batch(
         && parsed.user_agents.is_empty()
         && parsed.metadata.is_empty()
         && raw.trim().starts_with('{')
+        && let Ok(loaded) = CookieStore::load_from_json(raw, specs)
     {
-        let legacy_dom = fallback_domain
-            .or_else(|| specs.first().map(|s| s.primary_domain.as_str()))
-            .unwrap_or("");
-        if let Ok(loaded) = CookieStore::load_or_migrate(raw, legacy_dom, specs) {
-            for (dkey, jar) in loaded.origins {
-                if let Some(ua) = jar.user_agent {
-                    parsed.user_agents.insert(dkey.clone(), ua);
-                    if jar.ua_verified && !parsed.verified_ua_domains.contains(&dkey) {
-                        parsed.verified_ua_domains.push(dkey);
-                    }
-                }
-                for (_, cookie) in jar.cookies {
-                    parsed.entries.push(ImportedCookieEntry {
-                        domain_key: resolve_domain_key(&cookie.domain, specs),
-                        cookie,
-                    });
+        for (dkey, jar) in loaded.origins {
+            if let Some(ua) = jar.user_agent {
+                parsed.user_agents.insert(dkey.clone(), ua);
+                if jar.ua_verified && !parsed.verified_ua_domains.contains(&dkey) {
+                    parsed.verified_ua_domains.push(dkey);
                 }
             }
-            parsed.metadata = loaded.metadata;
+            for (_, cookie) in jar.cookies {
+                parsed.entries.push(ImportedCookieEntry {
+                    domain_key: resolve_domain_key(&cookie.domain, specs),
+                    cookie,
+                });
+            }
         }
+        parsed.metadata = loaded.metadata;
     }
     parsed
 }
@@ -3077,12 +3072,15 @@ mod tests {
             CookieDomainSpec::new("archive.4plebs.org"),
         ];
 
-        // 1. Legacy migration on load + atomic 0600 save + CF challenge tracking
+        // 1. Canonical origins load + atomic 0600 save + CF challenge tracking
         let chan_cookie_path = sandbox.join("plugins/chan/cookies.json");
         std::fs::create_dir_all(chan_cookie_path.parent().unwrap()).unwrap();
+        let mut seed = CookieStore::new();
+        seed.metadata
+            .insert("captcha_ticket".to_string(), "tkt_1".to_string());
         std::fs::write(
             &chan_cookie_path,
-            r#"{"cookies":{"cf_clearance":"leg_cf","user_pass":"leg_pass"},"captcha_ticket":"tkt_1"}"#,
+            serde_json::to_string_pretty(&seed).unwrap(),
         )
         .unwrap();
 

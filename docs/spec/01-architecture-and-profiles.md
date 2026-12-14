@@ -61,7 +61,7 @@ When a user enters text in the URL bar, passes positional URLs on the CLI, click
      - `r:` → `https://www.reddit.com/`
 3. **System Routes (`plugin_id = "__scry__"`):**
    - `scry://settings` (optional `?q=<query>` or `#<section>`) → Settings tab
-   - `scry://archive` / `scry://archive/<plugin>` (optional `?plugin=<id>&site=<site>&container=<container>` or `board=<board>`) plus archive shorthands (`archive`, `archives`, `about:archive`, `chan://archive`, `chan://{board}/archive`, `/{board}/archive`, `https://boards.4chan.org/{board}/archive`, `https://8chan.moe/{board}/archive`, and legacy `4chan:/{board}/archive` / `8chan.moe:/{board}/archive`) → `ArchiveExplorer` tab
+   - `scry://archive` / `scry://archive/<plugin>` (optional `?plugin=<id>&site=<site>&container=<container>` or `board=<board>`) plus archive shorthands (`archive`, `archives`, `about:archive`, `chan://archive`, `chan://{board}/archive`, `/{board}/archive`, `https://boards.4chan.org/{board}/archive`, `https://8chan.moe/{board}/archive`) → `ArchiveExplorer` tab
    - `scry://unclaimed?url=<encoded>` → Unclaimed URL fallback page (offers "Open in External Browser" and "Copy URL")
 4. **Plugin Routing (`RuntimeRouter`):**
    - Query enabled plugins in configured `plugin_order` (plugins not listed in `plugin_order` follow in registration order; plugins in `disabled_plugins` are skipped).

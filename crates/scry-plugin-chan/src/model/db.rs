@@ -168,103 +168,8 @@ impl ArchiveDatabase {
         Self::open(&db_path)
     }
 
-    /// Initializes the multi-site database schema and indexes (migrating legacy site-less tables if present).
+    /// Initializes the multi-site database schema and indexes.
     pub fn init(&self) -> SqlResult<()> {
-        let needs_site_migration = self.table_exists_without_column("threads", "site");
-        if needs_site_migration {
-            let _ = self.conn.execute("ALTER TABLE threads ADD COLUMN is_fully_archived INTEGER NOT NULL DEFAULT 0;", []);
-            self.conn.execute_batch(
-                r#"
-                BEGIN;
-                ALTER TABLE threads RENAME TO threads_legacy;
-                CREATE TABLE threads (
-                    site TEXT NOT NULL DEFAULT '4chan',
-                    board TEXT NOT NULL,
-                    thread_no INTEGER NOT NULL,
-                    op_time INTEGER NOT NULL,
-                    last_modified INTEGER NOT NULL,
-                    subject TEXT,
-                    comment TEXT,
-                    author TEXT,
-                    tripcode TEXT,
-                    replies_count INTEGER NOT NULL,
-                    images_count INTEGER NOT NULL,
-                    is_closed INTEGER NOT NULL DEFAULT 0,
-                    is_sticky INTEGER NOT NULL DEFAULT 0,
-                    is_dead INTEGER NOT NULL DEFAULT 0,
-                    op_media_tim INTEGER,
-                    op_media_filename TEXT,
-                    op_media_ext TEXT,
-                    op_media_w INTEGER,
-                    op_media_h INTEGER,
-                    op_media_size INTEGER,
-                    op_media_md5 TEXT,
-                    op_media_sha256 TEXT,
-                    folder_path TEXT NOT NULL,
-                    has_thumbnail INTEGER NOT NULL DEFAULT 0,
-                    has_original_media INTEGER NOT NULL DEFAULT 0,
-                    is_fully_archived INTEGER NOT NULL DEFAULT 0,
-                    scanned_at INTEGER NOT NULL,
-                    PRIMARY KEY (site, board, thread_no)
-                );
-                INSERT OR IGNORE INTO threads (
-                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
-                    replies_count, images_count, is_closed, is_sticky, is_dead,
-                    op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
-                )
-                SELECT
-                    '4chan', board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
-                    replies_count, images_count, is_closed, is_sticky, is_dead,
-                    op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
-                FROM threads_legacy;
-                DROP TABLE threads_legacy;
-                COMMIT;
-                "#,
-            )?;
-        }
-        if self.table_exists_without_column("user_posts", "site") {
-            self.conn.execute_batch(
-                r#"
-                BEGIN;
-                ALTER TABLE user_posts RENAME TO user_posts_legacy;
-                CREATE TABLE user_posts (
-                    site TEXT NOT NULL DEFAULT '4chan',
-                    board TEXT NOT NULL,
-                    thread_no INTEGER NOT NULL,
-                    post_no INTEGER NOT NULL,
-                    password TEXT NOT NULL DEFAULT '',
-                    created_at INTEGER NOT NULL,
-                    PRIMARY KEY (site, board, post_no)
-                );
-                INSERT OR IGNORE INTO user_posts (site, board, thread_no, post_no, password, created_at)
-                SELECT '4chan', board, thread_no, post_no, password, created_at FROM user_posts_legacy;
-                DROP TABLE user_posts_legacy;
-                COMMIT;
-                "#,
-            )?;
-        }
-        if self.table_exists_without_column("post_index", "site") {
-            self.conn.execute_batch(
-                r#"
-                BEGIN;
-                ALTER TABLE post_index RENAME TO post_index_legacy;
-                CREATE TABLE post_index (
-                    site TEXT NOT NULL DEFAULT '4chan',
-                    board TEXT NOT NULL,
-                    post_no INTEGER NOT NULL,
-                    thread_no INTEGER NOT NULL,
-                    PRIMARY KEY (site, board, post_no)
-                );
-                INSERT OR IGNORE INTO post_index (site, board, post_no, thread_no)
-                SELECT '4chan', board, post_no, thread_no FROM post_index_legacy;
-                DROP TABLE post_index_legacy;
-                COMMIT;
-                "#,
-            )?;
-        }
-
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS threads (
@@ -343,11 +248,6 @@ impl ArchiveDatabase {
             );
             "#,
         )?;
-
-        let _ = self.conn.execute(
-            "ALTER TABLE threads ADD COLUMN op_media_sha256 TEXT;",
-            [],
-        );
         Ok(())
     }
 
@@ -422,28 +322,6 @@ impl ArchiveDatabase {
             }
         }
         out
-    }
-
-    fn table_exists_without_column(&self, table: &str, column: &str) -> bool {
-        let mut stmt = match self
-            .conn
-            .prepare(&format!("PRAGMA table_info({table});"))
-        {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
-            return false;
-        };
-        let mut any_col = false;
-        let mut has_target = false;
-        for col in rows.flatten() {
-            any_col = true;
-            if col.eq_ignore_ascii_case(column) {
-                has_target = true;
-            }
-        }
-        any_col && !has_target
     }
 
     /// Returns the filesystem path to the active SQLite database file.

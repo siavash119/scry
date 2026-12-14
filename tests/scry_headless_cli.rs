@@ -150,7 +150,7 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
         !x_raw.contains("cf_clearance"),
         "Top-level scry import-cookies must enforce XPlugin allowlist and drop cf_clearance!"
     );
-    let x_store = CookieStore::load_or_migrate(&x_raw, "x.com", &[]).expect("parse x store");
+    let x_store = CookieStore::load_from_json(&x_raw, &[]).expect("parse x store");
     assert_eq!(
         x_store.origins["x.com"].cookies["auth_token"].value,
         "brave_newest_tok",
@@ -158,8 +158,7 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
     );
 
     let chan_raw = std::fs::read_to_string(&chan_cookie_path).expect("chan cookies.json created");
-    let chan_store =
-        CookieStore::load_or_migrate(&chan_raw, "4chan.org", &[]).expect("parse chan store");
+    let chan_store = CookieStore::load_from_json(&chan_raw, &[]).expect("parse chan store");
     assert_eq!(
         chan_store.origins["4chan.org"].cookies["4chan_pass"].value,
         "ff_4chan_pass"
@@ -167,9 +166,8 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
 
     // 2. Top-level `scry import-cookies --from-browser firefox:work` imports strictly from `firefox:work` and consolidates `.twitter.com` -> `x.com`!
     run_scry(&["import-cookies", "--from-browser", "firefox:work"]);
-    let x_work = CookieStore::load_or_migrate(
+    let x_work = CookieStore::load_from_json(
         &std::fs::read_to_string(&x_cookie_path).expect("x cookies"),
-        "x.com",
         &[],
     )
     .expect("parse x store");
@@ -185,9 +183,8 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
         "--from-browser",
         "firefox:default-release",
     ]);
-    let x_ff_def = CookieStore::load_or_migrate(
+    let x_ff_def = CookieStore::load_from_json(
         &std::fs::read_to_string(&x_cookie_path).expect("x cookies"),
-        "x.com",
         &[],
     )
     .expect("parse x store");
@@ -213,9 +210,8 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
         "curl 'https://x.com/home' -H 'Cookie: ct0=raw_top_ct0; guest_id=drop_me'",
     ]);
 
-    let x_after_raw = CookieStore::load_or_migrate(
+    let x_after_raw = CookieStore::load_from_json(
         &std::fs::read_to_string(&x_cookie_path).expect("x cookies"),
-        "x.com",
         &[],
     )
     .expect("parse x store");
@@ -225,9 +221,8 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
     );
     assert!(!x_after_raw.origins["x.com"].cookies.contains_key("guest_id"));
 
-    let chan_after_file = CookieStore::load_or_migrate(
+    let chan_after_file = CookieStore::load_from_json(
         &std::fs::read_to_string(&chan_cookie_path).expect("chan cookies"),
-        "4chan.org",
         &[],
     )
     .expect("parse chan store");

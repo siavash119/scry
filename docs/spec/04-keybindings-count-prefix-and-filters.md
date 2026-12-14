@@ -193,7 +193,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Quick Reply Panel | `qr_toggle_pin` | Panel(`quick_reply`, input-allowed) | `Alt+i` | Toggle keeping `QuickReply` open after submit |
 | Quick Reply Panel | `qr_toggle_detach` | Panel(`quick_reply`, input-allowed) | `Alt+d` | Detach / dock `QuickReply` window |
 | Filter & Refresh | `refresh_all_threads` | Tab | `R` | Refresh all live open thread tabs |
-| Filter & Refresh | `scroll_post_body_bottom` | Tab | `B` | Scroll focused post body to bottom (legacy `chan.json` alias: `archive_cycle_board`) |
+| Filter & Refresh | `scroll_post_body_bottom` | Tab | `B` | Scroll focused post body to bottom |
 
 #### `x` Plugin (16 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |

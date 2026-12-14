@@ -313,63 +313,6 @@ impl IconId {
             IconId::Clover => "Chan",
         }
     }
-
-    /// Maps legacy emoji/symbol strings (e.g. from plugin badges or settings sections) to a
-    /// canonical [`IconId`], enabling incremental migration without breaking legacy strings.
-    pub fn from_legacy_glyph(s: &str) -> Option<Self> {
-        let trimmed = s.trim().trim_end_matches('\u{fe0f}');
-        match trimmed {
-            "💾" => Some(IconId::BoxArchive),
-            "⬇" => Some(IconId::Download),
-            "🔄" | "↻" => Some(IconId::RotateRight),
-            "⚙" => Some(IconId::Gear),
-            "🔍" => Some(IconId::MagnifyingGlass),
-            "📁" => Some(IconId::Folder),
-            "📂" => Some(IconId::FolderOpen),
-            "📌" => Some(IconId::Thumbtack),
-            "🗑" => Some(IconId::Trash),
-            "✏" | "✍" => Some(IconId::Pen),
-            "📸" | "📷" => Some(IconId::Camera),
-            "📋" => Some(IconId::Copy),
-            "🔊" => Some(IconId::VolumeHigh),
-            "🔇" => Some(IconId::VolumeXmark),
-            "🕶" => Some(IconId::UserSecret),
-            "🔖" => Some(IconId::Bookmark),
-            "📥" => Some(IconId::Inbox),
-            "📝" => Some(IconId::NoteSticky),
-            "📰" => Some(IconId::Newspaper),
-            "🌐" => Some(IconId::Globe),
-            "📄" | "📜" => Some(IconId::FileLines),
-            "⏱" => Some(IconId::Clock),
-            "🔒" => Some(IconId::Lock),
-            "🛡" => Some(IconId::ShieldHalved),
-            "👁" => Some(IconId::Eye),
-            "💬" => Some(IconId::Comment),
-            "↩" => Some(IconId::Reply),
-            "🔁" => Some(IconId::Retweet),
-            "♥" | "🤍" => Some(IconId::Heart),
-            "▶" => Some(IconId::Play),
-            "🖼" => Some(IconId::Image),
-            "📊" => Some(IconId::ChartColumn),
-            "🍪" => Some(IconId::Cookie),
-            "🔌" => Some(IconId::Plug),
-            "🧪" => Some(IconId::Flask),
-            "🌳" => Some(IconId::Sitemap),
-            "+" => Some(IconId::Plus),
-            "✕" => Some(IconId::Xmark),
-            "✓" => Some(IconId::Check),
-            "⚠" => Some(IconId::TriangleExclamation),
-            "⏳" => Some(IconId::Spinner),
-            "←" => Some(IconId::ArrowLeft),
-            "→" => Some(IconId::ArrowRight),
-            "↗" => Some(IconId::ArrowUpRightFromSquare),
-            "◀" => Some(IconId::ChevronLeft),
-            "▼" => Some(IconId::ChevronDown),
-            "▲" => Some(IconId::ChevronUp),
-            "🍀" => Some(IconId::Clover),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]

@@ -875,14 +875,13 @@ where
     /// `initial_tree` is `None`), initializing all registered plugins, and reconciling the initial
     /// workspace topology.
     pub fn boot(boot: ShellBoot<R>) -> (Self, HostEffects) {
-        let mut settings = SettingsController::load(boot.profile);
+        let settings = SettingsController::load(boot.profile);
         let default_geom = WindowGeometry {
             width: settings.window_width.max(480.0),
             height: settings.window_height.max(360.0),
             sidebar_visible: true,
         };
         let mut router = boot.router;
-        let _ = settings.apply_plugin_keybind_migrations(&mut router);
         let is_standalone = settings.profile().is_standalone;
 
         let (workspace, init_ws_fx) = if let Some(tree) = boot.initial_tree {

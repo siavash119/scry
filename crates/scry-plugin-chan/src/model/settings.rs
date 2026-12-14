@@ -98,12 +98,6 @@ struct AppSettingsWire {
     archive_naming_config: ArchiveNamingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site_registry: Option<SiteRegistry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    site: Option<ChanSite>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    api_base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    auto_archive: Option<bool>,
     #[serde(default = "default_true")]
     auto_update_threads: bool,
     #[serde(default = "default_auto_update_interval_secs")]
@@ -116,8 +110,6 @@ struct AppSettingsWire {
     auto_scroll_background_at_bottom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     post_font_size: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    post_font_scale: Option<f32>,
     #[serde(default = "default_op_comment_max_height")]
     op_comment_max_height: f32,
     #[serde(default)]
@@ -185,9 +177,6 @@ impl From<AppSettings> for AppSettingsWire {
             card_layout_override: Some(s.card_layout_override),
             archive_naming_config: s.archive_naming_config,
             site_registry: Some(s.site_registry),
-            site: None,
-            api_base_url: None,
-            auto_archive: None,
             auto_update_threads: s.auto_update_threads,
             auto_update_interval_secs: s.auto_update_interval_secs,
             auto_refresh_stale_boards_mins: AppSettings::clamp_auto_refresh_stale_boards_mins(
@@ -196,7 +185,6 @@ impl From<AppSettings> for AppSettingsWire {
             auto_scroll_at_bottom: s.auto_scroll_at_bottom,
             auto_scroll_background_at_bottom: s.auto_scroll_background_at_bottom,
             post_font_size: Some(AppSettings::clamp_post_font_size(s.post_font_size)),
-            post_font_scale: None,
             op_comment_max_height: s.op_comment_max_height,
             post_card_width_mode: s.post_card_width_mode,
             post_card_max_width: s.post_card_max_width,
@@ -251,30 +239,6 @@ impl From<AppSettingsWire> for AppSettings {
         let site_registry = if let Some(mut reg) = w.site_registry {
             reg.normalize();
             reg
-        } else if let Some(mut legacy_site) = w.site {
-            let trimmed_name = legacy_site.name.trim();
-            if trimmed_name.is_empty() || trimmed_name.eq_ignore_ascii_case(FOUR_CHAN_SITE_ID) {
-                legacy_site.id = SiteId::four_chan();
-                legacy_site.dialect = ChanDialect::FourChan;
-            } else if trimmed_name.eq_ignore_ascii_case(EIGHT_CHAN_MOE_SITE_ID) {
-                legacy_site.id = SiteId::eight_chan_moe();
-                legacy_site.dialect = ChanDialect::LynxChan;
-            } else if legacy_site.id == FOUR_CHAN_SITE_ID {
-                legacy_site.id = SiteId::parse(trimmed_name)
-                    .or_else(|| SiteId::slugify(trimmed_name))
-                    .unwrap_or_else(SiteId::four_chan);
-            }
-            legacy_site.normalize();
-            let mut reg = SiteRegistry::with_default_site(legacy_site);
-            reg.normalize();
-            reg
-        } else if let Some(legacy_api) = w.api_base_url.filter(|u| !u.trim().is_empty()) {
-            let mut site = ChanSite::four_chan();
-            site.api_base = legacy_api;
-            site.normalize();
-            let mut reg = SiteRegistry::with_default_site(site);
-            reg.normalize();
-            reg
         } else {
             SiteRegistry::default()
         };
@@ -284,54 +248,22 @@ impl From<AppSettingsWire> for AppSettings {
         }
         w.archive_naming_config.normalize();
 
-        let post_font_size = match w.post_font_size {
-            Some(pt) => AppSettings::clamp_post_font_size(pt),
-            None => w
-                .post_font_scale
-                .filter(|s| s.is_finite() && *s > 0.0)
-                .map(|s| AppSettings::clamp_post_font_size((s * 13.0).round() as u16))
-                .unwrap_or(DEFAULT_POST_FONT_SIZE_PT),
-        };
+        let post_font_size = w
+            .post_font_size
+            .map(AppSettings::clamp_post_font_size)
+            .unwrap_or(DEFAULT_POST_FONT_SIZE_PT);
 
         let rolling_cache_dir = w
             .rolling_cache_dir
             .filter(|p| !p.as_os_str().is_empty());
 
-        let archive_override = match (w.archive_override, w.auto_archive) {
-            (Some(ov), _) => ov,
-            (None, Some(true)) => {
-                scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
-                    retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
-                    ..scry_core::ArchiveSettings::default()
-                })
-            }
-            (None, Some(false)) => {
-                scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
-                    retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
-                    ..scry_core::ArchiveSettings::default()
-                })
-            }
-            (None, None) => scry_core::PluginArchiveOverride::inherited(),
-        };
+        let archive_override = w
+            .archive_override
+            .unwrap_or_else(scry_core::PluginArchiveOverride::inherited);
 
-        let card_layout_override = match w.card_layout_override {
-            Some(ov) => ov,
-            None => {
-                let width_u32 = w.post_card_max_width.max(0.0).round() as u32;
-                let legacy_custom = w.post_card_width_mode != PostCardWidthMode::Tight
-                    || width_u32 != 0
-                    || w.gallery_layout_mode != GalleryLayoutMode::Tight;
-                if legacy_custom {
-                    scry_core::PluginCardLayoutOverride::custom(scry_core::CardLayoutSettings {
-                        card_width_mode: w.post_card_width_mode,
-                        max_card_width: width_u32,
-                        gallery_layout_mode: w.gallery_layout_mode,
-                    })
-                } else {
-                    scry_core::PluginCardLayoutOverride::inherited()
-                }
-            }
-        };
+        let card_layout_override = w
+            .card_layout_override
+            .unwrap_or_else(scry_core::PluginCardLayoutOverride::inherited);
 
         Self {
             storage_directory,
@@ -4959,45 +4891,27 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_json_with_shadow_shell_fields_deserializes_cleanly() {
-        let temp_dir = TestSandbox::new("settings_legacy_json");
+    fn test_unknown_shell_fields_ignored_on_chan_json_load() {
+        let temp_dir = TestSandbox::new("settings_unknown_fields");
         let temp_file = temp_dir.join("settings.json");
 
-        let legacy_json = r#"{
-            "storage_directory": "/tmp/scry-chan-legacy-archives",
-            "api_base_url": "https://api.example.invalid/",
+        let json = r#"{
+            "storage_directory": "/tmp/scry-chan-custom-archives",
             "theme": "light",
             "sidebar_width": 300.0,
-            "quick_reply_detached": true,
-            "quick_reply_width": 500.0,
-            "quick_reply_height": 420.0,
-            "settings_window_width": 900.0,
-            "settings_window_height": 700.0,
-            "config_path": "/tmp/old_settings.json",
-            "session_path": "/tmp/old_session.json",
-            "keybinds": { "navigate_next": ["j"] },
-            "auto_archive": false,
             "auto_update_threads": true,
-            "post_font_scale": 1.3
+            "post_font_size": 17
         }"#;
-        std::fs::write(&temp_file, legacy_json).expect("write legacy settings.json");
+        std::fs::write(&temp_file, json).expect("write settings.json");
 
         let loaded =
-            AppSettings::load_from(&temp_file).expect("legacy settings.json must deserialize");
+            AppSettings::load_from(&temp_file).expect("settings.json with unknown fields must load");
         assert_eq!(
             loaded.storage_directory,
-            PathBuf::from("/tmp/scry-chan-legacy-archives")
-        );
-        assert_eq!(
-            loaded.default_site_config().api_base,
-            "https://api.example.invalid"
+            PathBuf::from("/tmp/scry-chan-custom-archives")
         );
         assert!(loaded.site_registry.get("8chan.moe").is_some());
-        assert!(!loaded.archive_override.inherit_global);
-        assert_eq!(
-            loaded.archive_override.settings.retention_policy,
-            scry_core::RetentionPolicy::ArchivedOnly
-        );
+        assert!(loaded.archive_override.inherit_global);
         assert!(loaded.auto_update_threads);
         assert_eq!(loaded.post_font_size, 17);
     }
@@ -5732,14 +5646,13 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_auto_archive_migration_and_global_inheritance() {
+    fn test_archive_override_defaults_to_global_inheritance() {
         let global = scry_core::ArchiveSettings::default();
         assert_eq!(
             global.retention_policy,
             scry_core::RetentionPolicy::RollingWithArchived
         );
 
-        // Brand-new default inherits global RollingWithArchived
         let fresh = AppSettings::default();
         assert!(fresh.archive_override.inherit_global);
         assert_eq!(
@@ -5747,25 +5660,6 @@ mod tests {
             scry_core::RetentionPolicy::RollingWithArchived
         );
 
-        // Legacy chan.json with explicit auto_archive: true -> ArchiveEverything override
-        let legacy_true: AppSettings =
-            serde_json::from_str(r#"{"auto_archive": true}"#).expect("legacy true");
-        assert!(!legacy_true.archive_override.inherit_global);
-        assert_eq!(
-            legacy_true.effective_archive_settings(global).retention_policy,
-            scry_core::RetentionPolicy::ArchiveEverything
-        );
-
-        // Legacy chan.json with explicit auto_archive: false -> ArchivedOnly override
-        let legacy_false: AppSettings =
-            serde_json::from_str(r#"{"auto_archive": false}"#).expect("legacy false");
-        assert!(!legacy_false.archive_override.inherit_global);
-        assert_eq!(
-            legacy_false.effective_archive_settings(global).retention_policy,
-            scry_core::RetentionPolicy::ArchivedOnly
-        );
-
-        // Empty JSON {} -> inherits global RollingWithArchived
         let empty_json: AppSettings = serde_json::from_str("{}").expect("empty json");
         assert!(empty_json.archive_override.inherit_global);
         assert_eq!(
@@ -5773,7 +5667,6 @@ mod tests {
             scry_core::RetentionPolicy::RollingWithArchived
         );
 
-        // Re-serializing AppSettings never emits legacy `auto_archive` shadow field
         let serialized = serde_json::to_string(&empty_json).expect("serialize");
         assert!(!serialized.contains("auto_archive"));
     }

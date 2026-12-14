@@ -9,20 +9,40 @@ fn test_chan_plugin_migrates_legacy_flat_cookies_exposes_domain_specs_and_syncs_
     let sandbox = scry_core::TestSandbox::new("chan_cookie_slice1");
     let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
 
-    // 1. Seed a legacy flat `plugins/chan/cookies.json` before `init_all`
+    // 1. Seed a canonical `plugins/chan/cookies.json` before `init_all`
     let chan_data_dir = profile.data_dir.join("plugins").join(CHAN_PLUGIN_ID);
     std::fs::create_dir_all(&chan_data_dir).expect("create chan plugin data dir");
     let cookie_file = chan_data_dir.join("cookies.json");
-    let legacy_json = r#"{
-        "cookies": {
-            "4chan_pass": "legacy_verified_email_tok",
-            "pass_id": "legacy_pass_id_99",
-            "pass_enabled": "1",
-            "cf_clearance": "legacy_cf_tok"
-        },
-        "captcha_ticket": "legacy_tkt_42"
-    }"#;
-    std::fs::write(&cookie_file, legacy_json).expect("seed legacy cookies.json");
+    let mut seed_store = scry_core::CookieStore::new();
+    for (name, val, class) in [
+        ("4chan_pass", "legacy_verified_email_tok", CookieClass::Account),
+        ("pass_id", "legacy_pass_id_99", CookieClass::Account),
+        ("pass_enabled", "1", CookieClass::Account),
+        ("cf_clearance", "legacy_cf_tok", CookieClass::Access),
+    ] {
+        let _ = seed_store.upsert_cookie(
+            scry_core::StoredCookie {
+                name: name.to_string(),
+                value: val.to_string(),
+                domain: "4chan.org".to_string(),
+                host_only: false,
+                path: "/".to_string(),
+                secure: true,
+                expires_at: None,
+                class,
+                class_overridden: false,
+            },
+            &[],
+        );
+    }
+    seed_store
+        .metadata
+        .insert("captcha_ticket".to_string(), "legacy_tkt_42".to_string());
+    std::fs::write(
+        &cookie_file,
+        serde_json::to_string_pretty(&seed_store).expect("serialize cookies.json"),
+    )
+    .expect("seed cookies.json");
 
     let mut settings = SettingsController::load(profile.clone());
     let mut router = RuntimeRouter::new();

@@ -347,27 +347,23 @@ impl SettingsController {
             && parsed.user_agents.is_empty()
             && parsed.metadata.is_empty()
             && raw.trim().starts_with('{')
+            && let Ok(loaded) = CookieStore::load_from_json(raw, specs)
         {
-            let legacy_dom = fallback_domain
-                .or_else(|| specs.first().map(|s| s.primary_domain.as_str()))
-                .unwrap_or("");
-            if let Ok(loaded) = CookieStore::load_or_migrate(raw, legacy_dom, specs) {
-                for (dkey, jar) in loaded.origins {
-                    if let Some(ua) = jar.user_agent {
-                        parsed.user_agents.insert(dkey.clone(), ua);
-                        if jar.ua_verified && !parsed.verified_ua_domains.contains(&dkey) {
-                            parsed.verified_ua_domains.push(dkey.clone());
-                        }
-                    }
-                    for (_, cookie) in jar.cookies {
-                        parsed.entries.push(scry_core::ImportedCookieEntry {
-                            domain_key: dkey.clone(),
-                            cookie,
-                        });
+            for (dkey, jar) in loaded.origins {
+                if let Some(ua) = jar.user_agent {
+                    parsed.user_agents.insert(dkey.clone(), ua);
+                    if jar.ua_verified && !parsed.verified_ua_domains.contains(&dkey) {
+                        parsed.verified_ua_domains.push(dkey.clone());
                     }
                 }
-                parsed.metadata = loaded.metadata;
+                for (_, cookie) in jar.cookies {
+                    parsed.entries.push(scry_core::ImportedCookieEntry {
+                        domain_key: dkey.clone(),
+                        cookie,
+                    });
+                }
             }
+            parsed.metadata = loaded.metadata;
         }
         parsed
     }

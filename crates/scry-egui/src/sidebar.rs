@@ -245,13 +245,12 @@ pub fn ui_sidebar_for_window(
                     label,
                     is_active,
                 } => {
-                    let parsed_icon = scry_core::IconId::from_legacy_glyph(icon);
-                    let display_lbl = if parsed_icon.is_some() || icon.is_empty() {
+                    let display_lbl = if icon.is_empty() {
                         label.clone()
                     } else {
                         format!("{icon} {label}")
                     };
-                    if draw_hdr_btn(ui, parsed_icon, &display_lbl, *is_active).clicked() {
+                    if draw_hdr_btn(ui, None, &display_lbl, *is_active).clicked() {
                         ops.push(DeferredSidebarOp::PluginHeaderAction {
                             plugin_id: plugin_id.clone(),
                             action_id: action_id.clone(),

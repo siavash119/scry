@@ -74,15 +74,4 @@ mod tests {
             assert_eq!(perm, 0o600);
         }
     }
-
-    #[test]
-    fn test_retention_policy_deserializes_legacy_pinned_aliases() {
-        let legacy_roll: RetentionPolicy =
-            serde_json::from_str("\"RollingWithPinned\"").expect("legacy RollingWithPinned");
-        assert_eq!(legacy_roll, RetentionPolicy::RollingWithArchived);
-
-        let legacy_only: RetentionPolicy =
-            serde_json::from_str("\"PinnedOnly\"").expect("legacy PinnedOnly");
-        assert_eq!(legacy_only, RetentionPolicy::ArchivedOnly);
-    }
 }

@@ -1483,12 +1483,9 @@ impl CookieStore {
         (count, batch)
     }
 
-    /// Loads [`CookieStore`] from JSON, seamlessly migrating legacy flat
-    /// `{"cookies": {...}, "captcha_ticket": "..."}` files into `legacy_fallback_domain`
-    /// (`"default"` when empty) + `metadata["captcha_ticket"]`.
-    pub fn load_or_migrate(
+    /// Loads [`CookieStore`] from JSON and normalizes domain keys against `domain_specs`.
+    pub fn load_from_json(
         json_str: &str,
-        legacy_fallback_domain: &str,
         domain_specs: &[CookieDomainSpec],
     ) -> Result<Self, String> {
         let trimmed = json_str.trim();
@@ -1497,71 +1494,8 @@ impl CookieStore {
         }
         let val: serde_json::Value =
             serde_json::from_str(trimmed).map_err(|e| format!("Invalid cookies JSON: {e}"))?;
-        let Some(obj) = val.as_object() else {
+        if !val.is_object() {
             return Err("Invalid cookies JSON: top-level value must be an object".to_string());
-        };
-
-        // Detect legacy flat `cookies.json` (`{"cookies": {...}, "captcha_ticket": ...}`)
-        if !obj.contains_key("origins")
-            && (obj.contains_key("cookies") || obj.contains_key("captcha_ticket"))
-        {
-            let mut migrated = Self::new();
-            let raw_fallback = if legacy_fallback_domain.trim().is_empty() {
-                "default"
-            } else {
-                legacy_fallback_domain.trim()
-            };
-            let target_domain = resolve_domain_key(raw_fallback, domain_specs);
-            let target_domain = if target_domain.is_empty() {
-                "default".to_string()
-            } else {
-                target_domain
-            };
-
-            if let Some(cookies_obj) = obj.get("cookies").and_then(|c| c.as_object()) {
-                for (k, v) in cookies_obj {
-                    let Some(val_str) = v.as_str() else {
-                        continue;
-                    };
-                    let clean_name = k.trim();
-                    let clean_val = val_str.trim();
-                    if clean_name.is_empty()
-                        || clean_val.is_empty()
-                        || clean_val.eq_ignore_ascii_case("deleted")
-                    {
-                        continue;
-                    }
-                    let class =
-                        CookieClass::classify_default(clean_name, &target_domain, domain_specs);
-                    let _ = migrated.upsert_cookie(
-                        StoredCookie {
-                            name: clean_name.to_string(),
-                            value: clean_val.to_string(),
-                            domain: target_domain.clone(),
-                            host_only: false,
-                            path: "/".to_string(),
-                            secure: target_domain != "default",
-                            expires_at: None,
-                            class,
-                            class_overridden: false,
-                        },
-                        domain_specs,
-                    );
-                }
-            }
-
-            if let Some(ticket) = obj
-                .get("captcha_ticket")
-                .and_then(|t| t.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                migrated
-                    .metadata
-                    .insert("captcha_ticket".to_string(), ticket.to_string());
-            }
-
-            return Ok(migrated);
         }
 
         let mut raw_store: Self =
@@ -3330,18 +3264,31 @@ mod tests {
         ];
         let now = 1_750_000_000u64;
 
-        // 1. Legacy flat `cookies.json` migration into `legacy_fallback_domain` + `metadata["captcha_ticket"]`
-        let legacy_json = r#"{
-            "cookies": {
-                "cf_clearance": "working_cf_tok",
-                "__cf_bm": "initial_bm",
-                "user_session": "secret_acct_tok"
-            },
-            "captcha_ticket": "ticket_abc_999"
-        }"#;
-        let mut store =
-            CookieStore::load_or_migrate(legacy_json, "primary-board.example", &specs)
-                .expect("migrate legacy cookies.json");
+        // 1. Seed CookieStore with initial cookies and metadata["captcha_ticket"]
+        let mut store = CookieStore::new();
+        for (name, val, class) in [
+            ("cf_clearance", "working_cf_tok", CookieClass::Access),
+            ("__cf_bm", "initial_bm", CookieClass::Access),
+            ("user_session", "secret_acct_tok", CookieClass::Account),
+        ] {
+            let _ = store.upsert_cookie(
+                StoredCookie {
+                    name: name.to_string(),
+                    value: val.to_string(),
+                    domain: "primary-board.example".to_string(),
+                    host_only: false,
+                    path: "/".to_string(),
+                    secure: true,
+                    expires_at: None,
+                    class,
+                    class_overridden: false,
+                },
+                &specs,
+            );
+        }
+        store
+            .metadata
+            .insert("captcha_ticket".to_string(), "ticket_abc_999".to_string());
         assert_eq!(
             store.metadata.get("captcha_ticket").map(String::as_str),
             Some("ticket_abc_999")
@@ -3463,9 +3410,7 @@ mod tests {
         // Serialized JSON excludes `private_overlay`
         let serialized = serde_json::to_string_pretty(&store).expect("serialize store");
         assert!(!serialized.contains("ephemeral_private_bm"));
-        let reloaded =
-            CookieStore::load_or_migrate(&serialized, "primary-board.example", &specs)
-                .expect("reload new schema");
+        let reloaded = CookieStore::load_from_json(&serialized, &specs).expect("reload schema");
         assert_eq!(reloaded.origins, store.origins);
         assert_eq!(reloaded.metadata, store.metadata);
 

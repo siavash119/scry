@@ -555,15 +555,13 @@ async fn test_loopback_listing_all_six_media_shapes_and_morechildren() {
 }
 
 #[test]
-fn test_two_tier_store_archive_all_and_legacy_retention_policy_serde() {
+fn test_two_tier_store_archive_all_and_retention_policy_serde() {
     let sandbox = scry_core::TestSandbox::new("reddit_store");
     let store = RedditStore::new(sandbox.path().to_path_buf());
 
-    // Legacy serde aliases from XPlugin's old `RollingWithPinned`/`PinnedOnly` must still deserialize
     let p1: RetentionPolicy =
-        serde_json::from_str("\"RollingWithPinned\"").expect("legacy RollingWithPinned alias");
-    let p2: RetentionPolicy =
-        serde_json::from_str("\"PinnedOnly\"").expect("legacy PinnedOnly alias");
+        serde_json::from_str("\"RollingWithArchived\"").expect("RollingWithArchived");
+    let p2: RetentionPolicy = serde_json::from_str("\"ArchivedOnly\"").expect("ArchivedOnly");
     assert_eq!(p1, RetentionPolicy::RollingWithArchived);
     assert_eq!(p2, RetentionPolicy::ArchivedOnly);
     assert_eq!(p1.label(), "Rolling Cache + Archived");
@@ -2918,7 +2916,7 @@ fn test_reddit_op_image_expand_and_zoom_keybinds() {
 
 
 #[test]
-fn test_t5_settings_legacy_migration_and_global_archive_inheritance_override() {
+fn test_t5_settings_global_archive_inheritance_override() {
     use scry_core::PluginTabStore;
     use scry_runtime::plugin::{PluginStateRef, PluginTopology, PluginUpdateContext};
     use scry_runtime::{MediaStore, ShellWorkspace};
@@ -2928,37 +2926,7 @@ fn test_t5_settings_legacy_migration_and_global_archive_inheritance_override() {
     assert!(fresh.archive_override.inherit_global);
     assert_eq!(fresh.archive_override, scry_core::PluginArchiveOverride::inherited());
 
-    // 2. Legacy reddit.json with default values stays inherited
-    let legacy_default: RedditSettings = serde_json::from_str(
-        r#"{"retention_policy":"RollingWithArchived","archive_download_media":false,"rolling_cache_max_threads":500}"#,
-    )
-    .expect("deserialize legacy default");
-    assert!(legacy_default.archive_override.inherit_global);
-
-    // 3. Legacy reddit.json with non-default retention_policy migrates to custom override
-    let legacy_arch_all: RedditSettings =
-        serde_json::from_str(r#"{"retention_policy":"ArchiveEverything"}"#)
-            .expect("deserialize legacy archive all");
-    assert!(!legacy_arch_all.archive_override.inherit_global);
-    assert_eq!(
-        legacy_arch_all.archive_override.settings.retention_policy,
-        RetentionPolicy::ArchiveEverything
-    );
-    assert!(!legacy_arch_all.archive_override.settings.archive_full_media_by_default);
-
-    // 4. Legacy reddit.json with archive_download_media: true migrates to custom override
-    let legacy_media: RedditSettings = serde_json::from_str(
-        r#"{"retention_policy":"PinnedOnly","archive_download_media":true}"#,
-    )
-    .expect("deserialize legacy media");
-    assert!(!legacy_media.archive_override.inherit_global);
-    assert_eq!(
-        legacy_media.archive_override.settings.retention_policy,
-        RetentionPolicy::ArchivedOnly
-    );
-    assert!(legacy_media.archive_override.settings.archive_full_media_by_default);
-
-    // 5. RedditCore inherits ShellSettings::archive via on_shell_settings_changed, then overrides locally
+    // 2. RedditCore inherits ShellSettings::archive via on_shell_settings_changed, then overrides locally
     let mut core = RedditCore::new();
     let shell = scry_core::ShellSettings {
         archive: scry_core::ArchiveSettings {

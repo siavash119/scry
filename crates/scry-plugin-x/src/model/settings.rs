@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use super::filter::XFilterRule;
 use super::post::{ConversationDisplayMode, ConversationThreadData};
-use super::store::RetentionPolicy;
 
 pub const DEFAULT_AUTO_REFRESH_INTERVAL_SECS: u32 = 60;
 pub const DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS: u32 = 0;
@@ -277,22 +276,6 @@ impl XExternalPlaybackMode {
     }
 }
 
-const fn default_auto_refresh_interval_secs() -> u32 {
-    DEFAULT_AUTO_REFRESH_INTERVAL_SECS
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_card_width_mode() -> CardWidthMode {
-    CardWidthMode::Fixed
-}
-
-const fn default_max_card_width() -> u32 {
-    DEFAULT_CARD_MAX_WIDTH
-}
-
 fn default_trend_woeid() -> u32 {
     1
 }
@@ -301,175 +284,29 @@ fn default_trend_location_label() -> String {
     "Worldwide".to_string()
 }
 
-#[derive(Debug, Deserialize)]
-struct XSettingsWire {
-    #[serde(default)]
-    default_conversation_mode: ConversationDisplayMode,
-    #[serde(default)]
-    default_listing_view_mode: ListingViewMode,
-    #[serde(default = "default_card_width_mode")]
-    card_width_mode: CardWidthMode,
-    #[serde(default = "default_max_card_width")]
-    max_card_width: u32,
-    #[serde(default)]
-    gallery_layout_mode: GalleryLayoutMode,
-    #[serde(default)]
-    card_layout_override: Option<PluginCardLayoutOverride>,
-    #[serde(default = "default_true")]
-    blur_sensitive_media: bool,
-    #[serde(default = "default_true")]
-    enforce_rate_limits: bool,
-    #[serde(default = "default_trend_woeid")]
-    default_trend_woeid: u32,
-    #[serde(default = "default_trend_location_label")]
-    default_trend_location_label: String,
-    #[serde(default)]
-    archive_override: Option<PluginArchiveOverride>,
-    #[serde(default)]
-    retention_policy: Option<RetentionPolicy>,
-    #[serde(default)]
-    auto_pin_threads: Option<bool>,
-    #[serde(default)]
-    rolling_max_age_days: Option<u32>,
-    #[serde(default)]
-    rolling_max_size_mib: Option<u32>,
-    #[serde(default)]
-    filter_rules: Vec<XFilterRule>,
-    #[serde(default = "default_auto_refresh_interval_secs")]
-    auto_refresh_interval_secs: u32,
-    #[serde(default)]
-    auto_refresh_stale_pages_mins: u32,
-    #[serde(default)]
-    external_playback_mode: XExternalPlaybackMode,
-    #[serde(default = "default_true")]
-    prefer_status_url_for_player: bool,
-    #[serde(default)]
-    hide_posts_before_op: bool,
-    #[serde(default)]
-    pinned_archive_dir: Option<PathBuf>,
-    #[serde(default)]
-    rolling_cache_dir: Option<PathBuf>,
-    #[serde(default)]
-    archive_naming: XArchiveNamingConfig,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "XSettingsWire")]
+#[serde(default)]
 pub struct XSettings {
     pub default_conversation_mode: ConversationDisplayMode,
-    #[serde(default)]
     pub default_listing_view_mode: ListingViewMode,
     pub card_width_mode: CardWidthMode,
     pub max_card_width: u32,
-    #[serde(default)]
     pub gallery_layout_mode: GalleryLayoutMode,
-    #[serde(default)]
     pub card_layout_override: PluginCardLayoutOverride,
     pub blur_sensitive_media: bool,
     pub enforce_rate_limits: bool,
-    #[serde(default = "default_trend_woeid")]
     pub default_trend_woeid: u32,
-    #[serde(default = "default_trend_location_label")]
     pub default_trend_location_label: String,
-    #[serde(default)]
     pub archive_override: PluginArchiveOverride,
-    #[serde(default)]
     pub filter_rules: Vec<XFilterRule>,
-    #[serde(default = "default_auto_refresh_interval_secs")]
     pub auto_refresh_interval_secs: u32,
-    #[serde(default)]
     pub auto_refresh_stale_pages_mins: u32,
-    #[serde(default)]
     pub external_playback_mode: XExternalPlaybackMode,
-    #[serde(default = "default_true")]
     pub prefer_status_url_for_player: bool,
-    #[serde(default)]
     pub hide_posts_before_op: bool,
-    #[serde(default)]
     pub pinned_archive_dir: Option<PathBuf>,
-    #[serde(default)]
     pub rolling_cache_dir: Option<PathBuf>,
-    #[serde(default)]
     pub archive_naming: XArchiveNamingConfig,
-}
-
-impl From<XSettingsWire> for XSettings {
-    fn from(wire: XSettingsWire) -> Self {
-        let auto_pin_threads = wire.auto_pin_threads.unwrap_or(false);
-        let archive_override = match wire.archive_override {
-            Some(ov) => ov,
-            None => {
-                let defaults = ArchiveSettings::default();
-                let legacy_policy = wire.retention_policy.unwrap_or(defaults.retention_policy);
-                let legacy_age = wire
-                    .rolling_max_age_days
-                    .unwrap_or(defaults.rolling_max_age_days);
-                let legacy_size = wire
-                    .rolling_max_size_mib
-                    .unwrap_or(defaults.rolling_max_size_mib);
-                let has_non_default_legacy = legacy_policy != defaults.retention_policy
-                    || legacy_age != defaults.rolling_max_age_days
-                    || legacy_size != defaults.rolling_max_size_mib
-                    || auto_pin_threads;
-                if has_non_default_legacy {
-                    let migrated_policy = if auto_pin_threads
-                        && legacy_policy == RetentionPolicy::RollingWithArchived
-                    {
-                        RetentionPolicy::ArchiveEverything
-                    } else {
-                        legacy_policy
-                    };
-                    PluginArchiveOverride::custom(ArchiveSettings {
-                        retention_policy: migrated_policy,
-                        rolling_max_age_days: legacy_age,
-                        rolling_max_size_mib: legacy_size,
-                        archive_full_media_by_default: false,
-                    })
-                } else {
-                    PluginArchiveOverride::inherited()
-                }
-            }
-        };
-        let card_layout_override = match wire.card_layout_override {
-            Some(ov) => ov,
-            None => {
-                let legacy_custom = wire.card_width_mode != default_card_width_mode()
-                    || wire.max_card_width != default_max_card_width()
-                    || wire.gallery_layout_mode != GalleryLayoutMode::Tight;
-                if legacy_custom {
-                    PluginCardLayoutOverride::custom(CardLayoutSettings {
-                        card_width_mode: wire.card_width_mode,
-                        max_card_width: wire.max_card_width,
-                        gallery_layout_mode: wire.gallery_layout_mode,
-                    })
-                } else {
-                    PluginCardLayoutOverride::inherited()
-                }
-            }
-        };
-        Self {
-            default_conversation_mode: wire.default_conversation_mode,
-            default_listing_view_mode: wire.default_listing_view_mode,
-            card_width_mode: wire.card_width_mode,
-            max_card_width: wire.max_card_width,
-            gallery_layout_mode: wire.gallery_layout_mode,
-            card_layout_override,
-            blur_sensitive_media: wire.blur_sensitive_media,
-            enforce_rate_limits: wire.enforce_rate_limits,
-            default_trend_woeid: wire.default_trend_woeid,
-            default_trend_location_label: wire.default_trend_location_label,
-            archive_override,
-            filter_rules: wire.filter_rules,
-            auto_refresh_interval_secs: wire.auto_refresh_interval_secs,
-            auto_refresh_stale_pages_mins: wire.auto_refresh_stale_pages_mins,
-            external_playback_mode: wire.external_playback_mode,
-            prefer_status_url_for_player: wire.prefer_status_url_for_player,
-            hide_posts_before_op: wire.hide_posts_before_op,
-            pinned_archive_dir: wire.pinned_archive_dir,
-            rolling_cache_dir: wire.rolling_cache_dir,
-            archive_naming: wire.archive_naming,
-        }
-    }
 }
 
 impl XSettings {
