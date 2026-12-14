@@ -129,11 +129,12 @@ pub struct SidebarActionSpec<A> {
     pub action: A,
 }
 
-/// Ordered button slot in the sidebar's top action row (alongside `🕓 History`).
+/// Ordered button slot in the sidebar's top action row (alongside History & Settings).
 #[derive(Debug, Clone)]
 pub enum SidebarHeaderButton<A> {
     Host(SidebarActionSpec<A>),
     HistoryToggle,
+    OpenSettings { is_active: bool, action: A },
 }
 
 #[derive(Debug, Clone)]
@@ -291,12 +292,10 @@ fn header_buttons_from_model(
             }),
             SidebarHeaderButtonModel::HistoryToggle { .. } => SidebarHeaderButton::HistoryToggle,
             SidebarHeaderButtonModel::OpenSettings { is_active } => {
-                SidebarHeaderButton::Host(SidebarActionSpec {
-                    icon: "⚙".to_string(),
-                    label: "Settings".to_string(),
+                SidebarHeaderButton::OpenSettings {
                     is_active: *is_active,
                     action: RouterHeaderAction::OpenSettings,
-                })
+                }
             }
         })
         .collect()
@@ -652,6 +651,30 @@ impl Sidebar {
                             toolbar_toggle_button_style(&p, is_active, status)
                         });
                     top_actions = top_actions.push(btn.boxed());
+                }
+                SidebarHeaderButton::OpenSettings { is_active, action } => {
+                    let is_active = *is_active;
+                    let fg = if is_active {
+                        contrast_text_on_color(&p, p.accent)
+                    } else {
+                        p.text_secondary
+                    };
+                    let settings_btn = button(
+                        row![
+                            crate::icons::icon(scry_core::IconId::Gear, ui_small_pt, fg),
+                            text("Settings")
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(SidebarMessage::HeaderAction(action.clone()))
+                    .padding([4, 6])
+                    .style(move |_theme, status| {
+                        toolbar_toggle_button_style(&p, is_active, status)
+                    });
+                    top_actions = top_actions.push(settings_btn.boxed());
                 }
                 SidebarHeaderButton::HistoryToggle => {
                     let hist_fg = if is_history_open {
