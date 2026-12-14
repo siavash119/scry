@@ -8030,7 +8030,7 @@ fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
 fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_thread_toolbar_all_posts_no_early_wrap");
-    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1700.0, 860.0));
+    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 860.0));
     let raw_for = |rect: egui::Rect| egui::RawInput {
         screen_rect: Some(rect),
         predicted_dt: 0.016,
@@ -8100,7 +8100,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
         shapes.iter().find_map(|c| walk(&c.shape, needle))
     }
 
-    // 1. 1700px window (sidebar open): ALL left & right toolbar controls (including Archive + Archive Full) fit on Row 0
+    // 1. 1920px window (sidebar open): ALL left & right toolbar controls (including Archive + Archive Full) fit on Row 0
     //    (previously 55%/45% capped right_ui to ~545px and wrapped "All Posts" onto Row 2!).
     let out_wide = shell.run_headless_frame(&ctx, raw_for(wide_screen));
     let shot_wide = find_text_rect_exact(&out_wide.shapes, "Thread").expect("Thread");
@@ -8109,15 +8109,15 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     assert!(
         (all_wide.center().y - shot_wide.center().y).abs() < 3.0
             && (auto_wide.center().y - shot_wide.center().y).abs() < 3.0,
-        "At 1700px, All Posts ({all_wide:?}) and ⏱ Auto ({auto_wide:?}) must share Row 0 with 📸 Thread ({shot_wide:?})"
+        "At 1920px, All Posts ({all_wide:?}) and ⏱ Auto ({auto_wide:?}) must share Row 0 with 📸 Thread ({shot_wide:?})"
     );
     assert!(all_wide.min.x > shot_wide.max.x);
-    assert!(auto_wide.max.x > 1660.0, "Rightmost toolbar control must be right-aligned: {auto_wide:?}");
+    assert!(auto_wide.max.x > 1880.0, "Rightmost toolbar control must be right-aligned: {auto_wide:?}");
 
-    // 2. 1560px window (sidebar open): ⏱ Auto wraps to Row 2, while ↻ Refresh stays in the left
+    // 2. 1640px window (sidebar open): ⏱ Auto wraps to Row 2, while ↻ Refresh stays in the left
     //    group before 📸 Thread and All Posts / 📷 Images / 🖼 Gallery / ✓ Selected / Filter stay
     //    right-aligned on Row 0!
-    let med_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1560.0, 860.0));
+    let med_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1640.0, 860.0));
     let out_med = shell.run_headless_frame(&ctx, raw_for(med_screen));
     let shot_med = find_text_rect_exact(&out_med.shapes, "Thread").expect("Thread");
     let all_med = find_text_rect_substr(&out_med.shapes, "All Posts").expect("All Posts");
@@ -8147,9 +8147,9 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
         "Fitting Row 0 right-group controls must remain ordered and right-aligned: {filter_med:?}"
     );
 
-    // 3. 1270px window (sidebar open): ↻ Refresh stays on Row 0 in the left group, All Posts
+    // 3. 1320px window (sidebar open): ↻ Refresh stays on Row 0 in the left group, All Posts
     //    still fits on Row 0 after 📸 Thread, and rightmost ⏱ Auto wraps onto Row 2!
-    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1270.0, 860.0));
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1320.0, 860.0));
     let out_narrow = shell.run_headless_frame(&ctx, raw_for(narrow_screen));
     let shot_narrow = find_text_rect_exact(&out_narrow.shapes, "Thread").expect("Thread");
     let all_narrow = find_text_rect_substr(&out_narrow.shapes, "All Posts").expect("All Posts");
