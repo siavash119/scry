@@ -314,7 +314,7 @@ impl XIcedView {
             let mut tiles: Vec<scry_core::CatalogTileSpec> = Vec::new();
             let mut tile_meta: Vec<(u64, String)> = Vec::new();
             let mut focused_tile_idx: Option<usize> = None;
-            let mut load_more_state: Option<bool> = None;
+            let mut load_more_state: Option<(bool, bool)> = None;
             for (idx, it) in items.iter().enumerate() {
                 match it {
                     XStreamItem::Post { post, .. } => {
@@ -338,7 +338,11 @@ impl XIcedView {
                         tile_meta.push((post.status_id, post.author.handle.clone()));
                     }
                     XStreamItem::LoadMoreTimeline { .. } => {
-                        load_more_state = Some(tab.loading_more);
+                        let is_focused = idx == focused_idx;
+                        if is_focused {
+                            focused_tile_idx = Some(tiles.len());
+                        }
+                        load_more_state = Some((tab.loading_more, is_focused));
                     }
                     _ => {}
                 }
@@ -347,7 +351,7 @@ impl XIcedView {
             let layout_mode = core.settings.gallery_layout_mode;
             let avail_inner_w = (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
                 .max(metrics.outer_width);
-            let load_more_tile = load_more_state.map(|loading| {
+            let load_more_tile = load_more_state.map(|(loading, is_focused)| {
                 scry_iced::catalog::CatalogLoadMoreTile {
                     label: if loading {
                         "Loading more…".to_string()
@@ -355,6 +359,7 @@ impl XIcedView {
                         "Load More Posts".to_string()
                     },
                     loading,
+                    is_focused,
                     on_press: (!loading).then_some(ViewEvent::Core(
                         XMessage::LoadNextTimelinePage(tab_id),
                     )),

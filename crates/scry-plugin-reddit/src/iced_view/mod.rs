@@ -1108,6 +1108,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                             "Load more".to_string()
                         },
                         loading: sess.loading_more,
+                        is_focused: sess.stream.focused_idx == tiles.len(),
                         on_press: (!sess.loading_more).then_some(ViewEvent::Core(
                             RedditMessage::LoadMoreListing(tab_id),
                         )),
@@ -1143,7 +1144,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                         geometry_key: geometry_key ^ 0xCA7A_1060 ^ ((layout_mode as u64) << 4),
                         scroller_id: reddit_scroller_id(tab_id),
                         viewport_height: vp_h,
-                        focused_item_idx: (sess.stream.focused_idx < tiles.len())
+                        focused_item_idx: (sess.stream.focused_idx < total_grid_items)
                             .then_some(sess.stream.focused_idx),
                         smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,
                         header: header_el,

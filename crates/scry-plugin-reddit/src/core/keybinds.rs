@@ -668,6 +668,29 @@ impl RedditCore {
                 }
             }
             SharedStreamAction::Activate => {
+                // In Catalog mode, pressing Enter while focused on the trailing `Load more` tile
+                // triggers pagination directly.
+                let catalog_load_more_focused = state.tab(tab_id).is_some_and(|sess| {
+                    if sess.effective_listing_view_mode(&self.settings)
+                        != scry_core::ListingViewMode::Catalog
+                    {
+                        return false;
+                    }
+                    let has_more = sess.listing.as_ref().is_some_and(|p| p.after.is_some());
+                    if !has_more {
+                        return false;
+                    }
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    sess.stream.focused_idx == cards.len()
+                });
+                if catalog_load_more_focused {
+                    let already_loading = state.tab(tab_id).is_some_and(|s| s.loading_more);
+                    if !already_loading {
+                        return self.update(ctx, state, RedditMessage::LoadMoreListing(tab_id));
+                    }
+                    return out;
+                }
                 // Inside a thread, activating the OP card when it is an inline-expandable image or
                 // gallery expands/collapses the media inline instead of opening `i.redd.it` in the
                 // external web browser. External link posts still open their link URL as before.
@@ -1152,64 +1175,103 @@ impl RedditCore {
                             let grid_nav_2d = sess
                                 .effective_catalog_navigation_mode(&self.settings)
                                 .is_2d();
-                            let grid_dir = match nested_cmd {
-                                NestedStreamCommand::Stream(StreamCommand::Next) => {
-                                    Some(scry_core::CatalogGridDir::Down)
+                            let has_load_more =
+                                sess.listing.as_ref().is_some_and(|p| p.after.is_some());
+                            let cards = sess.project_cards(
+                                &self.settings,
+                                TimestampDisplayMode::SystemTime,
+                            );
+                            let total_tiles = cards.len() + usize::from(has_load_more);
+                            let target_and_dir: Option<(usize, bool)> = match nested_cmd {
+                                NestedStreamCommand::Stream(StreamCommand::Top) => {
+                                    if total_tiles == 0 {
+                                        None
+                                    } else {
+                                        let idx = count
+                                            .map(|c| {
+                                                (c.saturating_sub(1) as usize)
+                                                    .min(total_tiles - 1)
+                                            })
+                                            .unwrap_or(0);
+                                        Some((idx, false))
+                                    }
                                 }
-                                NestedStreamCommand::Stream(StreamCommand::Prev) => {
-                                    Some(scry_core::CatalogGridDir::Up)
+                                NestedStreamCommand::Stream(StreamCommand::Bottom) => {
+                                    if total_tiles == 0 {
+                                        None
+                                    } else {
+                                        let idx = count
+                                            .map(|c| {
+                                                (c.saturating_sub(1) as usize)
+                                                    .min(total_tiles - 1)
+                                            })
+                                            .unwrap_or(total_tiles - 1);
+                                        Some((idx, true))
+                                    }
                                 }
-                                NestedStreamCommand::NestParent if grid_nav_2d => {
-                                    Some(scry_core::CatalogGridDir::Left)
+                                _ => {
+                                    let grid_dir = match nested_cmd {
+                                        NestedStreamCommand::Stream(StreamCommand::Next) => {
+                                            Some(scry_core::CatalogGridDir::Down)
+                                        }
+                                        NestedStreamCommand::Stream(StreamCommand::Prev) => {
+                                            Some(scry_core::CatalogGridDir::Up)
+                                        }
+                                        NestedStreamCommand::NestParent if grid_nav_2d => {
+                                            Some(scry_core::CatalogGridDir::Left)
+                                        }
+                                        NestedStreamCommand::NestChild if grid_nav_2d => {
+                                            Some(scry_core::CatalogGridDir::Right)
+                                        }
+                                        _ => None,
+                                    };
+                                    grid_dir.and_then(|dir| {
+                                        if total_tiles == 0 {
+                                            return None;
+                                        }
+                                        let vp_w = (sess.stream.viewport_width
+                                            - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                                            .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
+                                        let cols = scry_core::compute_uniform_grid_columns(
+                                            vp_w,
+                                            scry_core::CATALOG_CARD_OUTER_WIDTH,
+                                            scry_core::GRID_CARD_GAP,
+                                        );
+                                        let cur = sess.stream.focused_idx.min(total_tiles - 1);
+                                        let next = scry_core::step_catalog_grid(
+                                            cur,
+                                            total_tiles,
+                                            cols,
+                                            dir,
+                                            grid_nav_2d,
+                                            count.unwrap_or(1).max(1) as usize,
+                                        );
+                                        let is_down = matches!(
+                                            dir,
+                                            scry_core::CatalogGridDir::Down
+                                                | scry_core::CatalogGridDir::Right
+                                        );
+                                        Some((next, is_down))
+                                    })
                                 }
-                                NestedStreamCommand::NestChild if grid_nav_2d => {
-                                    Some(scry_core::CatalogGridDir::Right)
-                                }
-                                _ => None,
                             };
-                            if let Some(dir) = grid_dir {
-                                let cards = sess.project_cards(
-                                    &self.settings,
-                                    TimestampDisplayMode::SystemTime,
-                                );
-                                if cards.is_empty() {
-                                    return out;
-                                }
-                                let vp_w = (sess.stream.viewport_width
-                                    - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
-                                    .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
-                                let cols = scry_core::compute_uniform_grid_columns(
-                                    vp_w,
-                                    scry_core::CATALOG_CARD_OUTER_WIDTH,
-                                    scry_core::GRID_CARD_GAP,
-                                );
-                                let cur = sess.stream.focused_idx.min(cards.len() - 1);
-                                let next = scry_core::step_catalog_grid(
-                                    cur,
-                                    cards.len(),
-                                    cols,
-                                    dir,
-                                    grid_nav_2d,
-                                    count.unwrap_or(1).max(1) as usize,
-                                );
+                            if let Some((next, is_down)) = target_and_dir {
                                 let _ = sess.stream.set_focus(next, None);
-                                let is_down = matches!(
-                                    dir,
-                                    scry_core::CatalogGridDir::Down
-                                        | scry_core::CatalogGridDir::Right
-                                );
-                                if let Some((k, _)) = cards.get(next) {
-                                    out.scroll_intents.push(ScrollIntent {
-                                        tab_id,
-                                        scroller: StreamScrollerKind::Primary,
-                                        op: ScrollOp::AlignItem {
-                                            item_key: reddit_card_stream_key(k),
-                                            sub_path: None,
-                                            slot: ScrollSlot::Card,
-                                            mode: ScrollAlignMode::FocusStep { is_down },
-                                        },
-                                    });
-                                }
+                                let item_key = if let Some((k, _)) = cards.get(next) {
+                                    reddit_card_stream_key(k)
+                                } else {
+                                    scry_core::CATALOG_LOAD_MORE_ITEM_KEY
+                                };
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::FocusStep { is_down },
+                                    },
+                                });
                                 return out;
                             }
                         }

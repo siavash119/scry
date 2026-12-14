@@ -21,11 +21,13 @@ pub enum CatalogTileClickKind {
     LoadMore,
 }
 
-/// Optional clickable pagination tile appended as the final tile in [`ui_catalog_grid`].
+/// Optional clickable/keyboard-focusable pagination tile appended as the final tile in
+/// [`ui_catalog_grid`].
 #[derive(Debug, Clone)]
 pub struct CatalogLoadMoreTile {
     pub label: String,
     pub loading: bool,
+    pub is_focused: bool,
 }
 
 /// Interaction event emitted by [`ui_catalog_grid`].
@@ -322,7 +324,7 @@ pub fn ui_catalog_grid(
             tiles
                 .get(idx)
                 .map(|t| t.item_key)
-                .unwrap_or(u64::MAX.wrapping_sub(1))
+                .unwrap_or(scry_core::CATALOG_LOAD_MORE_ITEM_KEY)
         },
         |idx| {
             if let Some(t) = tiles.get(idx) {
@@ -366,14 +368,14 @@ pub fn ui_catalog_grid(
                 ui.painter().rect(
                     rect,
                     CornerRadius::same(6),
-                    if hovered {
+                    if lm.is_focused || hovered {
                         palette.bg_card_hover
                     } else {
                         palette.bg_card
                     },
                     Stroke::new(
-                        1.0,
-                        if hovered {
+                        if lm.is_focused { 2.0 } else { 1.0 },
+                        if lm.is_focused || hovered {
                             palette.accent
                         } else {
                             palette.border_subtle
@@ -413,7 +415,7 @@ pub fn ui_catalog_grid(
                 if resp.clicked() && !lm.loading {
                     events.push(CatalogGridEvent {
                         index: idx,
-                        item_key: u64::MAX.wrapping_sub(1),
+                        item_key: scry_core::CATALOG_LOAD_MORE_ITEM_KEY,
                         kind: CatalogTileClickKind::LoadMore,
                     });
                 }
@@ -489,6 +491,7 @@ mod tests {
         let load_more = CatalogLoadMoreTile {
             label: "Load more".to_string(),
             loading: false,
+            is_focused: true,
         };
         let load_more_h = metrics.thumb_box.min(120.0);
         let layout = UniformGridLayout::from_item_heights(
