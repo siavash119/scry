@@ -211,7 +211,7 @@ fn workspace_zero_legacy_names_across_all_paths_and_files() {
 fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
     let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
-    // 1. Verify all 10 workspace packages are present and non-empty with zero production `.unwrap(` / `.expect(`
+    // 1. Verify all 12 workspace packages are present and non-empty with zero production `.unwrap(` / `.expect(`
     let package_src_dirs = [
         "src",
         "crates/scry-core/src",

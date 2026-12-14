@@ -27,7 +27,7 @@ For portable architecture, profiles, and plugin lifecycle contracts, see [`docs/
 
 - **Zero-GUI headless build:** `cargo test --no-default-features` compiles `scry`, `scry-runtime`, and all 5 `*Core` plugins with zero GUI crates, dispatching via `RuntimeRouter::run_headless` / `RuntimeRouter::run_headless_standalone`.
 - **Toolkit selection:** Root and standalone launchers resolve `--toolkit iced|egui` via `scry_runtime::resolve_process_launch_toolkit`, delegating to `scry_iced::BrowserShell` or `scry_egui::BrowserShell`.
-- **Automated boundary enforcement:** `ten_package_workspace_architecture_and_zero_panic_invariants` in `tests/workspace_hygiene_and_arch_guards.rs` verifies crate boundaries, cross-toolkit isolation, and zero `.unwrap()`/`.expect()` in production paths.
+- **Automated boundary enforcement:** `twelve_package_workspace_architecture_and_zero_panic_invariants` in `tests/workspace_hygiene_and_arch_guards.rs` verifies crate boundaries, cross-toolkit isolation, and zero `.unwrap()`/`.expect()` in production paths.
 
 ---
 

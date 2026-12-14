@@ -20,7 +20,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn strip_cfg_test_module(src: &str) -> &str {
-    for marker in ["#[cfg(test)]", "#[cfg(all(test"] {
+    for marker in ["#![cfg(test)]", "#[cfg(test)]", "#[cfg(all(test"] {
         if let Some(idx) = src.find(marker) {
             return &src[..idx];
         }

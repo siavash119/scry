@@ -41,7 +41,7 @@ fn make_op(thread_no: u64, tim: u64, time: u64) -> Post {
 }
 
 #[test]
-fn phase1_scenario1_unarchive_to_rolling_keeps_expanded_original_media_peekable() {
+fn test_unarchive_to_rolling_keeps_expanded_original_media_peekable() {
     let sb = TestSandbox::new("phase1_s1_unarchive");
     let store = ArchiveStore::new(sb.join("archive"))
         .with_rolling_cache_dir(Some(sb.join("rolling_cache")));
@@ -76,7 +76,7 @@ fn phase1_scenario1_unarchive_to_rolling_keeps_expanded_original_media_peekable(
 }
 
 #[test]
-fn phase1_scenario2_rolling_thread_original_peekable_without_warm_thread_dirs_cache() {
+fn test_rolling_thread_original_peekable_without_warm_thread_dirs_cache() {
     let sb = TestSandbox::new("phase1_s2_rolling_cold_peek");
     let arch_dir = sb.join("archive");
     let roll_dir = sb.join("rolling_cache");
@@ -109,7 +109,7 @@ fn phase1_scenario2_rolling_thread_original_peekable_without_warm_thread_dirs_ca
 }
 
 #[test]
-fn phase1_scenario3_ephemeral_expanded_original_survives_scroll_offscreen_and_return() {
+fn test_ephemeral_expanded_original_survives_scroll_offscreen_and_return() {
     let store = MediaStore::new();
     store.set_residency_config(MediaResidencyConfig {
         policy: MediaResidencyPolicy::EvictOnCollapse,

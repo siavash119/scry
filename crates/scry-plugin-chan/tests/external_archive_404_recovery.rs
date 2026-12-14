@@ -1,5 +1,5 @@
 
-#[cfg(any(feature = "iced", feature = "egui"))]
+#[cfg(feature = "iced")]
 mod common;
 use scry_core::{PluginTabStore, TestSandbox};
 use scry_plugin_chan::core::{ChanCore, ChanOutcome, ChanTopology, Message};

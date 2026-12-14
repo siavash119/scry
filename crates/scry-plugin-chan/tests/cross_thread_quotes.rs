@@ -1,5 +1,5 @@
 
-#[cfg(any(feature = "iced", feature = "egui"))]
+#[cfg(feature = "iced")]
 mod common;
 use scry_plugin_chan::model::api::external_archive::parse_foolfuuka_thread_response;
 use scry_plugin_chan::model::api::post::{
