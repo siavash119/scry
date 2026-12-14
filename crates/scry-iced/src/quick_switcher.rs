@@ -16,6 +16,8 @@ use crate::theme::{AppPalette, text_input_style};
 use crate::toolbar::toolbar_pill;
 
 const QUICK_SWITCHER_INPUT_ID_PREFIX: &str = "quick_switcher_input";
+const QUICK_SWITCHER_SCROLL_ID_PREFIX: &str = "quick_switcher_scroll";
+const QUICK_SWITCHER_ROW_ID_PREFIX: &str = "quick_switcher_row";
 const MODAL_MAX_WIDTH: f32 = 640.0;
 const MODAL_MAX_HEIGHT: f32 = 460.0;
 
@@ -28,6 +30,22 @@ pub fn quick_switcher_input_id(window_id: impl Into<Option<iced::window::Id>>) -
     }
 }
 
+/// Returns the deterministic [`Id`] for the `QuickSwitcher` results `Scrollable`.
+pub fn quick_switcher_scroll_id(window_id: impl Into<Option<iced::window::Id>>) -> Id {
+    match window_id.into() {
+        Some(wid) => Id::from(format!("{QUICK_SWITCHER_SCROLL_ID_PREFIX}_{wid}")),
+        None => Id::new(QUICK_SWITCHER_SCROLL_ID_PREFIX),
+    }
+}
+
+/// Returns the deterministic [`Id`] for result row `idx` inside `QuickSwitcher`.
+pub fn quick_switcher_row_id(window_id: impl Into<Option<iced::window::Id>>, idx: usize) -> Id {
+    match window_id.into() {
+        Some(wid) => Id::from(format!("{QUICK_SWITCHER_ROW_ID_PREFIX}_{wid}_{idx}")),
+        None => Id::from(format!("{QUICK_SWITCHER_ROW_ID_PREFIX}_{idx}")),
+    }
+}
+
 /// Renders the centered `QuickSwitcher` modal overlay over a full-window dimmed backdrop.
 pub fn view_quick_switcher<'a>(
     window_id: impl Into<Option<iced::window::Id>>,
@@ -35,11 +53,12 @@ pub fn view_quick_switcher<'a>(
     palette: AppPalette,
 ) -> Element<'a, QuickSwitcherAction> {
     let p = palette;
+    let wid = window_id.into();
     let input = text_input(
         "Search tabs, bookmarks, history, archives, commands...",
         &state.query,
     )
-    .id(quick_switcher_input_id(window_id))
+    .id(quick_switcher_input_id(wid))
     .on_input(QuickSwitcherAction::SetQuery)
     .on_submit(QuickSwitcherAction::Activate(None))
     .padding([10, 12])
@@ -49,7 +68,7 @@ pub fn view_quick_switcher<'a>(
     let body: Element<'a, QuickSwitcherAction> = if state.items.is_empty() {
         build_empty_state(state, &p)
     } else {
-        build_results_list(&state.items, state.selected_idx, &p)
+        build_results_list(wid, &state.items, state.selected_idx, &p)
     };
 
     let modal_card = container(
@@ -131,16 +150,23 @@ fn build_empty_state<'a>(
 }
 
 fn build_results_list<'a>(
+    window_id: Option<iced::window::Id>,
     items: &'a [QuickSwitcherItem],
     selected_idx: usize,
     palette: &AppPalette,
 ) -> Element<'a, QuickSwitcherAction> {
     let mut list = column![].spacing(4).width(Length::Fill);
     for (idx, item) in items.iter().enumerate() {
-        list = list.push(build_result_row(idx, item, idx == selected_idx, palette));
+        list = list.push(
+            container(build_result_row(idx, item, idx == selected_idx, palette))
+                .id(quick_switcher_row_id(window_id, idx))
+                .width(Length::Fill)
+                .boxed(),
+        );
     }
 
     scrollable(list)
+        .id(quick_switcher_scroll_id(window_id))
         .direction(crate::scroll_ops::slim_vertical_scrollbar())
         .auto_scroll(true)
         .width(Length::Fill)

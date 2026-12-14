@@ -30,7 +30,9 @@ use crate::plugin::{
 };
 use crate::profile::{ShellProfile, os_file_dialog_task};
 use crate::keybind_help::keybind_help_input_id;
-use crate::quick_switcher::quick_switcher_input_id;
+use crate::quick_switcher::{
+    quick_switcher_input_id, quick_switcher_row_id, quick_switcher_scroll_id,
+};
 use crate::router::{
     IcedPreprocessedMessage, IcedViewTable, RouterHeaderAction, RouterMessage, ViewRouter,
     ViewRouterMut, ViewRouterRef, plugin_task_to_iced,
@@ -178,6 +180,8 @@ pub struct BrowserShell {
     pub(crate) core: ShellCore,
     pub(crate) views: IcedViewTable,
     pub(crate) settings_chrome: IcedSettingsChrome,
+    pub(crate) last_quick_switcher_selection_rev: u64,
+    pub(crate) last_quick_switcher_selected_idx: usize,
     pub(crate) window_ids: WindowIdBijection,
     pub(crate) window_positions: HashMap<RuntimeWindowId, iced::Point>,
     pub(crate) window_scale_factors: HashMap<iced::window::Id, f32>,
@@ -434,6 +438,8 @@ impl BrowserShell {
             core,
             views,
             settings_chrome,
+            last_quick_switcher_selection_rev: 0,
+            last_quick_switcher_selected_idx: 0,
             window_ids: WindowIdBijection::default(),
             window_positions: HashMap::new(),
             window_scale_factors: HashMap::new(),
@@ -1272,6 +1278,25 @@ impl BrowserShell {
         self.settings_chrome.sync_palettes(self.core.settings());
         self.settings_chrome
             .sync_text_areas(self.core.settings(), Some(self.core.router()));
+
+        let qs = self.core.quick_switcher();
+        if qs.is_open && qs.selection_rev != self.last_quick_switcher_selection_rev {
+            self.last_quick_switcher_selection_rev = qs.selection_rev;
+            if !qs.items.is_empty() {
+                let iid = qs
+                    .window_id
+                    .and_then(|rwid| self.to_iced_wid(rwid))
+                    .or_else(|| self.focused_window_id());
+                let sel_idx = qs.selected_idx.min(qs.items.len() - 1);
+                let is_down = sel_idx >= self.last_quick_switcher_selected_idx;
+                self.last_quick_switcher_selected_idx = sel_idx;
+                tasks.push(crate::scroll_ops::scroll_into_view(
+                    quick_switcher_scroll_id(iid),
+                    quick_switcher_row_id(iid, sel_idx),
+                    scry_core::ScrollAlignmentMode::FocusStep { is_down },
+                ));
+            }
+        }
 
         // 1. Closed OS browser windows
         for wid in &fx.closed_windows {
