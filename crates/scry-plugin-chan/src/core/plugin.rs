@@ -29,7 +29,7 @@ use crate::model::command::{
 use crate::model::cookie_store::ChanCookieStore;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::{
-    AppSettings, chan_settings_section_spec_with_global_archive,
+    AppSettings, chan_settings_section_spec_with_globals,
 };
 use crate::model::tab::{ChanRoute, TabKind};
 
@@ -1428,6 +1428,12 @@ impl PluginCore for ChanCore {
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive = settings.archive;
+        self.global_card_layout = settings.card_layout;
+        self.settings.sync_effective_card_layout(self.global_card_layout);
+        if self.settings.card_layout_override.inherit_global {
+            self.settings_state.card_layout_max_width_draft =
+                self.global_card_layout.max_card_width.to_string();
+        }
         self.repo
             .set_archive_settings(self.effective_archive_settings());
         if let Some(ref mut ctx) = self.plugin_ctx
@@ -1799,13 +1805,14 @@ impl PluginCore for ChanCore {
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
         let default_storage = self.default_storage_directory();
         let default_rolling = self.default_rolling_cache_directory();
-        chan_settings_section_spec_with_global_archive(
+        chan_settings_section_spec_with_globals(
             section_id,
             &self.settings_state,
             &self.settings,
             &default_storage,
             &default_rolling,
             self.global_archive,
+            self.global_card_layout,
         )
         .map(Message::Settings)
     }

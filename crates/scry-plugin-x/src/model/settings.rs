@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use scry_core::{
-    ArchiveSettings, CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ListingViewMode,
-    PluginArchiveOverride, format_utc_strftime, sanitize_filename_slug,
+    ArchiveSettings, CardLayoutSettings, CardWidthMode, DEFAULT_CARD_MAX_WIDTH, GalleryLayoutMode,
+    ListingViewMode, PluginArchiveOverride, PluginCardLayoutOverride, format_utc_strftime,
+    sanitize_filename_slug,
 };
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +311,10 @@ struct XSettingsWire {
     card_width_mode: CardWidthMode,
     #[serde(default = "default_max_card_width")]
     max_card_width: u32,
+    #[serde(default)]
+    gallery_layout_mode: GalleryLayoutMode,
+    #[serde(default)]
+    card_layout_override: Option<PluginCardLayoutOverride>,
     #[serde(default = "default_true")]
     blur_sensitive_media: bool,
     #[serde(default = "default_true")]
@@ -356,6 +361,10 @@ pub struct XSettings {
     pub default_listing_view_mode: ListingViewMode,
     pub card_width_mode: CardWidthMode,
     pub max_card_width: u32,
+    #[serde(default)]
+    pub gallery_layout_mode: GalleryLayoutMode,
+    #[serde(default)]
+    pub card_layout_override: PluginCardLayoutOverride,
     pub blur_sensitive_media: bool,
     pub enforce_rate_limits: bool,
     #[serde(default = "default_trend_woeid")]
@@ -421,11 +430,30 @@ impl From<XSettingsWire> for XSettings {
                 }
             }
         };
+        let card_layout_override = match wire.card_layout_override {
+            Some(ov) => ov,
+            None => {
+                let legacy_custom = wire.card_width_mode != default_card_width_mode()
+                    || wire.max_card_width != default_max_card_width()
+                    || wire.gallery_layout_mode != GalleryLayoutMode::Tight;
+                if legacy_custom {
+                    PluginCardLayoutOverride::custom(CardLayoutSettings {
+                        card_width_mode: wire.card_width_mode,
+                        max_card_width: wire.max_card_width,
+                        gallery_layout_mode: wire.gallery_layout_mode,
+                    })
+                } else {
+                    PluginCardLayoutOverride::inherited()
+                }
+            }
+        };
         Self {
             default_conversation_mode: wire.default_conversation_mode,
             default_listing_view_mode: wire.default_listing_view_mode,
             card_width_mode: wire.card_width_mode,
             max_card_width: wire.max_card_width,
+            gallery_layout_mode: wire.gallery_layout_mode,
+            card_layout_override,
             blur_sensitive_media: wire.blur_sensitive_media,
             enforce_rate_limits: wire.enforce_rate_limits,
             default_trend_woeid: wire.default_trend_woeid,
@@ -447,6 +475,17 @@ impl From<XSettingsWire> for XSettings {
 impl XSettings {
     pub fn effective_archive_settings(&self, global: ArchiveSettings) -> ArchiveSettings {
         self.archive_override.resolve(global)
+    }
+
+    pub fn effective_card_layout(&self, global: CardLayoutSettings) -> CardLayoutSettings {
+        self.card_layout_override.resolve(global)
+    }
+
+    pub fn sync_effective_card_layout(&mut self, global: CardLayoutSettings) {
+        let eff = self.effective_card_layout(global);
+        self.card_width_mode = eff.card_width_mode;
+        self.max_card_width = eff.max_card_width;
+        self.gallery_layout_mode = eff.gallery_layout_mode;
     }
 
     pub fn effective_pinned_archive_dir(&self, plugin_data_dir: &Path) -> PathBuf {
@@ -473,8 +512,10 @@ impl Default for XSettings {
         Self {
             default_conversation_mode: ConversationDisplayMode::FlatChronological,
             default_listing_view_mode: ListingViewMode::Stream,
-            card_width_mode: CardWidthMode::Fixed,
+            card_width_mode: CardWidthMode::Tight,
             max_card_width: DEFAULT_CARD_MAX_WIDTH,
+            gallery_layout_mode: GalleryLayoutMode::Tight,
+            card_layout_override: PluginCardLayoutOverride::inherited(),
             blur_sensitive_media: true,
             enforce_rate_limits: true,
             default_trend_woeid: default_trend_woeid(),

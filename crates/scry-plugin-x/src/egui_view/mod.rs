@@ -444,6 +444,7 @@ impl XEguiView {
                 }
             }
             let metrics = scry_core::compute_catalog_card_metrics(scale);
+            let layout_mode = core.settings.gallery_layout_mode;
             let pad_i8 = scry_core::GRID_VIEWPORT_PADDING.round() as i8;
             let mut events = Vec::new();
             let mut load_more_clicked = false;
@@ -466,7 +467,13 @@ impl XEguiView {
                                 metrics.outer_width,
                                 scry_core::GRID_CARD_GAP,
                                 scry_core::GRID_CARD_GAP,
-                                |_| metrics.card_height,
+                                |idx| {
+                                    scry_core::compute_catalog_tile_height(
+                                        &tiles[idx],
+                                        metrics,
+                                        layout_mode,
+                                    )
+                                },
                             );
                             events = scry_egui::catalog::ui_catalog_grid(
                                 ui,
@@ -476,6 +483,7 @@ impl XEguiView {
                                 avail_w,
                                 &grid_layout,
                                 metrics,
+                                layout_mode,
                                 tab_id,
                                 &p,
                                 scroll_plan,

@@ -982,6 +982,7 @@ pub enum XMessage {
     },
     SetDefaultConversationMode(ConversationDisplayMode),
     SetDefaultListingViewMode(scry_core::ListingViewMode),
+    CardLayoutSettings(scry_runtime::CardLayoutSettingsAction),
     SetCardWidthMode(CardWidthMode),
     SetMaxCardWidthInput(String),
     CommitMaxCardWidthInput,
@@ -1266,6 +1267,7 @@ pub enum XMessage {
 pub struct XCore {
     pub settings: XSettings,
     pub global_archive: scry_core::ArchiveSettings,
+    pub global_card_layout: scry_core::CardLayoutSettings,
     pub endpoints: XEndpoints,
     pub cookie_store: XCookieStore,
     pub ops_registry: GraphQlOpsRegistry,
@@ -1367,6 +1369,7 @@ impl XCore {
         Self {
             settings,
             global_archive: scry_core::ArchiveSettings::default(),
+            global_card_layout: scry_core::CardLayoutSettings::default(),
             endpoints,
             cookie_store,
             ops_registry,
@@ -5378,6 +5381,21 @@ impl PluginCore for XCore {
                 self.settings.default_listing_view_mode = mode;
                 PluginOutcome::none().with_save_settings()
             }
+            XMessage::CardLayoutSettings(action) => {
+                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut self.settings.card_layout_override,
+                    self.global_card_layout,
+                    &mut self.max_card_width_draft,
+                    action,
+                );
+                self.settings
+                    .sync_effective_card_layout(self.global_card_layout);
+                if changed {
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    PluginOutcome::none()
+                }
+            }
             XMessage::SetCardWidthMode(mode) => {
                 self.settings.card_width_mode = mode;
                 PluginOutcome::none().with_save_settings()
@@ -7340,6 +7358,12 @@ impl PluginCore for XCore {
         self.external_player_command = settings.external_player_command.clone();
         self.yt_dlp_command = settings.yt_dlp_command.clone();
         self.global_archive = settings.archive;
+        self.global_card_layout = settings.card_layout;
+        self.settings
+            .sync_effective_card_layout(self.global_card_layout);
+        if self.settings.card_layout_override.inherit_global {
+            self.max_card_width_draft = self.global_card_layout.max_card_width.to_string();
+        }
         if let Some(ref override_dir) = settings.saved_media_dir_override
             && !override_dir.as_os_str().is_empty()
         {

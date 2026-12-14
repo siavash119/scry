@@ -1089,6 +1089,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                 let (routes, tiles): (Vec<RedditRoute>, Vec<scry_core::CatalogTileSpec>) =
                     projected.into_iter().unzip();
                 let metrics = scry_core::compute_catalog_card_metrics(font_scale);
+                let layout_mode = core.settings.gallery_layout_mode;
                 let vp_w = if sess.stream.viewport_width > 1.0 {
                     sess.stream.viewport_width.max(320.0)
                 } else {
@@ -1102,7 +1103,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                     metrics.outer_width,
                     scry_core::GRID_CARD_GAP,
                     scry_core::GRID_CARD_GAP,
-                    |_| metrics.card_height,
+                    |idx| scry_core::compute_catalog_tile_height(&tiles[idx], metrics, layout_mode),
                 );
                 let footer_el: Option<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
                     sess.listing
@@ -1136,9 +1137,10 @@ impl PluginView<RedditCore> for RedditIcedView {
                     scry_iced::catalog::CatalogGridViewSpec {
                         layout: &grid_layout,
                         metrics,
+                        layout_mode,
                         stream: &sess.stream,
                         cache: &measured_cache,
-                        geometry_key: geometry_key ^ 0xCA7A_1060,
+                        geometry_key: geometry_key ^ 0xCA7A_1060 ^ ((layout_mode as u64) << 4),
                         scroller_id: reddit_scroller_id(tab_id),
                         viewport_height: vp_h,
                         focused_item_idx: (sess.stream.focused_idx < tiles.len())

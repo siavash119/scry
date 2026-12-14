@@ -25,6 +25,35 @@ pub const GRID_CARD_GAP: f32 = 12.0;
 /// Standard outer viewport padding (`16.0`px) around `Gallery` and `Catalog` grids.
 pub const GRID_VIEWPORT_PADDING: f32 = 16.0;
 
+/// Controls how Gallery and Catalog mode cards size their vertical height (`Tight` vs `Fixed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GalleryLayoutMode {
+    /// Hug each card's thumbnail and text content without vertical letterboxing.
+    #[default]
+    Tight,
+    /// Allocate uniform media (`150×150`) and text slots so every card has the exact same height.
+    Fixed,
+}
+
+impl GalleryLayoutMode {
+    pub const ALL: [Self; 2] = [Self::Tight, Self::Fixed];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tight => "Tight (Hug Content)",
+            Self::Fixed => "Fixed (Uniform Grid)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Tight => "Tight",
+            Self::Fixed => "Fixed",
+        }
+    }
+}
+
 /// Per-tab / default layout projection mode for feed & listing routes (X feeds, Reddit listings):
 /// vertical `UniversalCard` stream (`Stream`, default) vs. 2D uniform-column `CatalogGrid` (`Catalog`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -176,6 +205,74 @@ pub fn compute_catalog_card_metrics(font_scale: f32) -> CatalogCardMetrics {
     }
 }
 
+/// Computes the effective card height for a [`CatalogTileSpec`] under [`GalleryLayoutMode`].
+///
+/// - [`GalleryLayoutMode::Fixed`]: returns `metrics.card_height` (uniform across all tiles).
+/// - [`GalleryLayoutMode::Tight`]: hugs the tile's actual eyebrow, optional thumbnail, wrapped
+///   title/teaser lines, and stats line cleanly (capped at `metrics.card_height`).
+pub fn compute_catalog_tile_height(
+    spec: &CatalogTileSpec,
+    metrics: CatalogCardMetrics,
+    layout_mode: GalleryLayoutMode,
+) -> f32 {
+    if layout_mode == GalleryLayoutMode::Fixed {
+        return metrics.card_height;
+    }
+    let mut h = 16.0; // top + bottom card padding (8 + 8)
+    let mut sections = 0usize;
+
+    if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
+        h += (metrics.eyebrow_font_pt * 1.45).ceil();
+        sections += 1;
+    }
+
+    let has_thumb = spec.thumbnail.is_some();
+    if has_thumb {
+        h += metrics.thumb_box;
+        sections += 1;
+    }
+
+    let approx_chars_per_line = ((metrics.inner_width / (metrics.teaser_font_pt * 0.56)).floor() as usize).max(12);
+    let title_chars_per_line = ((metrics.inner_width / (metrics.title_font_pt * 0.60)).floor() as usize).max(10);
+
+    let title_max_chars = if has_thumb { 64 } else { 96 };
+    let teaser_max_chars = if has_thumb { 110 } else { 280 };
+    let max_teaser_lines = if has_thumb { 4 } else { 8 };
+
+    let mut text_h = 0.0;
+    if let Some(ref title) = spec.title
+        && !title.trim().is_empty()
+    {
+        let chars = title.trim().chars().count().min(title_max_chars);
+        let lines = chars.div_ceil(title_chars_per_line).clamp(1, CATALOG_MAX_SUBJECT_ROWS);
+        text_h += (lines as f32) * (metrics.title_font_pt * 1.32).ceil();
+    }
+    if !spec.teaser.trim().is_empty() {
+        let chars = spec.teaser.trim().chars().count().min(teaser_max_chars);
+        let lines = chars.div_ceil(approx_chars_per_line).clamp(1, max_teaser_lines);
+        if text_h > 0.0 {
+            text_h += 3.0;
+        }
+        text_h += (lines as f32) * (metrics.teaser_font_pt * 1.32).ceil();
+    }
+    if text_h > 0.0 {
+        h += text_h + 4.0;
+        sections += 1;
+    }
+
+    if !spec.stats_line.trim().is_empty() {
+        h += (metrics.stats_font_pt * 1.5).ceil();
+        sections += 1;
+    }
+
+    if sections > 1 {
+        h += ((sections - 1) as f32) * 4.0;
+    }
+
+    let min_h = 72.0;
+    h.ceil().clamp(min_h, metrics.card_height)
+}
+
 /// Toolkit-agnostic data model for a single tile inside a shared [`CatalogGrid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogTileSpec {
@@ -239,5 +336,32 @@ mod tests {
         assert_eq!(step_catalog_grid(1, 10, 4, CatalogGridDir::Down, false, 1), 2);
         assert_eq!(step_catalog_grid(1, 10, 4, CatalogGridDir::Up, false, 1), 0);
         assert_eq!(step_catalog_grid(0, 0, 4, CatalogGridDir::Down, true, 1), 0);
+    }
+
+    #[test]
+    fn tight_catalog_tile_height_hugs_short_text_only_content() {
+        let metrics = compute_catalog_card_metrics(1.0);
+        let short_tile = CatalogTileSpec {
+            item_key: 1,
+            thumbnail: None,
+            media_badge: None,
+            sensitive_blurred: false,
+            header_eyebrow: Some("r/rust · 1h".to_string()),
+            title: Some("Short title".to_string()),
+            flair: None,
+            teaser: "Brief note.".to_string(),
+            stats_line: "▲ 10 · 2 comments".to_string(),
+            is_focused: false,
+            is_matched: false,
+            is_selected: false,
+            is_sticky: false,
+        };
+        let fixed_h = compute_catalog_tile_height(&short_tile, metrics, GalleryLayoutMode::Fixed);
+        let tight_h = compute_catalog_tile_height(&short_tile, metrics, GalleryLayoutMode::Tight);
+        assert_eq!(fixed_h, metrics.card_height);
+        assert!(
+            tight_h < fixed_h - 60.0,
+            "Tight text-only tile ({tight_h}) should hug content well below Fixed ({fixed_h})"
+        );
     }
 }

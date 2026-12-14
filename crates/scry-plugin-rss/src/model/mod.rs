@@ -325,6 +325,7 @@ pub struct RssSettings {
     #[serde(default = "default_rolling_max_mb")]
     pub rolling_cache_max_mb: u32,
     pub archive_override: PluginArchiveOverride,
+    pub card_layout_override: scry_core::PluginCardLayoutOverride,
     pub user_agent: Option<String>,
 }
 
@@ -341,12 +342,26 @@ impl Default for RssSettings {
             rolling_cache_max_age_days: DEFAULT_ROLLING_MAX_AGE_DAYS,
             rolling_cache_max_mb: DEFAULT_ROLLING_MAX_SIZE_MIB,
             archive_override: PluginArchiveOverride::default(),
+            card_layout_override: scry_core::PluginCardLayoutOverride::inherited(),
             user_agent: None,
         }
     }
 }
 
 impl RssSettings {
+    pub fn effective_card_layout(
+        &self,
+        global: scry_core::CardLayoutSettings,
+    ) -> scry_core::CardLayoutSettings {
+        self.card_layout_override.resolve(global)
+    }
+
+    pub fn sync_effective_card_layout(&mut self, global: scry_core::CardLayoutSettings) {
+        let eff = self.effective_card_layout(global);
+        self.card_width_mode = eff.card_width_mode;
+        self.max_card_width = eff.max_card_width;
+    }
+
     pub fn effective_user_agent(&self, shell_ua: Option<&str>) -> String {
         if let Some(ref custom) = self.user_agent {
             let trimmed = custom.trim();

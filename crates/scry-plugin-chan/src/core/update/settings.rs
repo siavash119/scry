@@ -322,12 +322,13 @@ impl ChanCore {
                 let prev = self.settings.clone();
                 let default_storage = self.default_storage_directory();
                 let default_rolling = self.default_rolling_cache_directory();
-                let outcome = self.settings_state.apply_message_with_rolling_default(
+                let outcome = self.settings_state.apply_message_with_globals(
                     &mut self.settings,
                     &mut self.cookie_store,
                     &default_storage,
                     &default_rolling,
                     self.global_archive,
+                    self.global_card_layout,
                     other,
                 );
                 let diff = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));

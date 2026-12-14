@@ -841,6 +841,17 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::CardLayout(action) => {
+                if crate::card_layout_settings_ui::apply_global_card_layout_action(
+                    &mut self.settings.card_layout,
+                    &mut self.card_layout_max_width_draft,
+                    action,
+                ) {
+                    self.persist_shell_settings();
+                    host.sync_shell_settings(&self.settings);
+                }
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ArchiveSettings(action) => {
                 if crate::archive_settings_ui::apply_global_archive_settings_action(
                     &mut self.settings.archive,
@@ -1805,6 +1816,20 @@ impl SettingsController {
                 }
             }
         }
+
+        // 5b. Global Card & Catalog Layout (default inherited by all plugins unless overridden)
+        cards.push(crate::card_layout_settings_ui::build_card_layout_settings_card(
+            crate::card_layout_settings_ui::CardLayoutSettingsCardConfig {
+                id_prefix: "scry_global".to_string(),
+                title: "Card & Catalog Layout".to_string(),
+                subtitle: "Default card width mode, post card max/fixed width, and Gallery & Catalog card layout inherited by all plugins unless overridden per-plugin.".to_string(),
+                inherit_toggle: None,
+                active_settings: self.settings.card_layout,
+                max_width_draft: self.card_layout_max_width_draft.clone(),
+                show_gallery_layout: true,
+                on_action: Arc::new(ShellSettingsMessage::CardLayout),
+            },
+        ));
 
         // 6. Unified Feed Cards
         let uf_mode = self.settings.unified_feed_card_width_mode;

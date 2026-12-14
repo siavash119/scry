@@ -214,6 +214,7 @@ pub enum ShellSettingsMessage {
     SetShortProtocolsText(String),
     ResetShortProtocols,
     ArchiveSettings(crate::archive_settings_ui::ArchiveSettingsAction),
+    CardLayout(crate::card_layout_settings_ui::CardLayoutSettingsAction),
     SetGlobalRollingCacheDirInput(String),
     SaveGlobalRollingCacheDir,
     ResetGlobalRollingCacheDir,
@@ -1061,6 +1062,7 @@ pub struct SettingsController {
     yt_dlp_draft: String,
     media_warm_budget_draft: String,
     unified_feed_max_card_width_draft: String,
+    card_layout_max_width_draft: String,
     screenshot_render_width_draft: String,
     default_user_agent_draft: String,
     cookie_import_scope: String,
@@ -1238,6 +1240,7 @@ impl SettingsController {
             scry_core::normalize_media_warm_budget_mib(settings.media_warm_budget_mib).to_string();
         let unified_feed_max_card_width_draft =
             settings.unified_feed_max_card_width.clamp(320, 2400).to_string();
+        let card_layout_max_width_draft = settings.card_layout.max_card_width.to_string();
         let screenshot_render_width_draft =
             scry_core::normalize_screenshot_render_width(settings.screenshot_render_width)
                 .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET)
@@ -1289,6 +1292,7 @@ impl SettingsController {
             yt_dlp_draft,
             media_warm_budget_draft,
             unified_feed_max_card_width_draft,
+            card_layout_max_width_draft,
             screenshot_render_width_draft,
             default_user_agent_draft,
             cookie_import_scope: ALL_PLUGINS_COOKIE_SCOPE.to_string(),
@@ -1419,6 +1423,7 @@ impl SettingsController {
             .unified_feed_max_card_width
             .clamp(320, 2400)
             .to_string();
+        self.card_layout_max_width_draft = self.settings.card_layout.max_card_width.to_string();
         self.screenshot_render_width_draft =
             scry_core::normalize_screenshot_render_width(self.settings.screenshot_render_width)
                 .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET)
@@ -2043,6 +2048,7 @@ impl SettingsController {
             | ShellSettingsMessage::SetShortProtocolsText(_)
             | ShellSettingsMessage::ResetShortProtocols
             | ShellSettingsMessage::ArchiveSettings(_)
+            | ShellSettingsMessage::CardLayout(_)
             | ShellSettingsMessage::SetGlobalRollingCacheDirInput(_)
             | ShellSettingsMessage::SaveGlobalRollingCacheDir
             | ShellSettingsMessage::ResetGlobalRollingCacheDir

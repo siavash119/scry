@@ -4,15 +4,13 @@
 
 use std::sync::Arc;
 
-use scry_core::CardWidthMode;
 use scry_runtime::{
     ArchiveSettingsCardConfig, FileDialogRequest, PluginSettingsSection, SettingsBadgeSpec,
-    SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
-    SettingsInlineInput, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
-    build_archive_settings_card,
+    SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec, SettingsPathRowData,
+    SettingsSectionSpec, SettingsTone, build_archive_settings_card,
 };
 
-use crate::model::{DEFAULT_RSS_AUTO_REFRESH_MINUTES, DEFAULT_RSS_MAX_CARD_WIDTH_PX};
+use crate::model::DEFAULT_RSS_AUTO_REFRESH_MINUTES;
 
 use super::{RssCore, RssMessage};
 
@@ -40,112 +38,62 @@ impl RssCore {
     fn build_general_settings_spec(&self) -> SettingsSectionSpec<RssMessage> {
         let s = &self.settings;
 
-        let width_opts: Vec<SettingsChoiceOption<RssMessage>> = [
-            (CardWidthMode::Tight, "Tight (Hug Content)"),
-            (CardWidthMode::Fixed, "Fixed Width"),
-            (CardWidthMode::Expand, "Expand (Full Width)"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| {
-            SettingsChoiceOption::new(
-                format!("rss_card_width_{label}"),
-                label,
-                s.card_width_mode == mode,
-                RssMessage::SetCardWidthMode(mode),
-            )
-        })
-        .collect();
-
         let refresh_label = if s.auto_refresh_minutes == 0 {
             "Off (Manual)".to_string()
         } else {
             format!("{} min", s.auto_refresh_minutes)
         };
 
-        let reading_card = SettingsCardSpec::new(
-            "Reading & Subscriptions",
-            vec![
-                SettingsControlSpec::Toggle {
-                    id: Some("rss_show_unread_only_default".to_string()),
-                    label: "Show Unread Only by Default".to_string(),
-                    description: Some(
-                        "Hide already-read articles when opening a feed or subscriptions tab."
-                            .to_string(),
-                    ),
-                    value: s.show_unread_only_default,
-                    enabled: true,
-                    on_toggle: Arc::new(RssMessage::ToggleShowUnreadOnlyDefault),
-                },
-                SettingsControlSpec::Stepper {
-                    label: "Auto-Refresh Interval".to_string(),
-                    description: Some(
-                        "Automatically refresh stale feeds older than this many minutes (0 = manual only)."
-                            .to_string(),
-                    ),
-                    value_display: refresh_label,
-                    inline_input: None,
-                    decrement_label: "−5m".to_string(),
-                    on_decrement: (s.auto_refresh_minutes > 0)
-                        .then_some(RssMessage::StepAutoRefreshMinutes(-5)),
-                    increment_label: "+5m".to_string(),
-                    on_increment: Some(RssMessage::StepAutoRefreshMinutes(5)),
-                    extra_chips: Vec::new(),
-                    reset: (s.auto_refresh_minutes != DEFAULT_RSS_AUTO_REFRESH_MINUTES).then(
-                        || {
-                            SettingsButtonSpec::chip(
-                                "Reset",
-                                RssMessage::SetAutoRefreshMinutes(DEFAULT_RSS_AUTO_REFRESH_MINUTES),
-                            )
-                        },
-                    ),
-                },
-                SettingsControlSpec::SegmentedChoices {
-                    label: Some("Card Width Mode".to_string()),
-                    description: Some(
-                        "Tight shrinks cards horizontally up to max width; Fixed forces exact width; Expand stretches full width."
-                            .to_string(),
-                    ),
-                    options: width_opts,
-                    trailing_badges: Vec::new(),
-                    reset: None,
-                },
-                SettingsControlSpec::Stepper {
-                    label: "Card Max / Fixed Width".to_string(),
-                    description: Some(
-                        "Width in px for Tight max width or Fixed width (0 = unlimited, or >= 240px)."
-                            .to_string(),
-                    ),
-                    value_display: if s.max_card_width == 0 {
-                        "Unlimited".to_string()
-                    } else {
-                        format!("{} px", s.max_card_width)
-                    },
-                    inline_input: Some(
-                        SettingsInlineInput::new(
-                            self.max_card_width_draft.clone(),
-                            DEFAULT_RSS_MAX_CARD_WIDTH_PX.to_string(),
-                            68.0,
-                            RssMessage::SetMaxCardWidthInput,
-                        )
-                        .with_submit(RssMessage::CommitMaxCardWidthInput),
-                    ),
-                    decrement_label: "−40px".to_string(),
-                    on_decrement: Some(RssMessage::StepMaxCardWidth(-40)),
-                    increment_label: "+40px".to_string(),
-                    on_increment: Some(RssMessage::StepMaxCardWidth(40)),
-                    extra_chips: vec![SettingsButtonSpec::chip(
-                        "0 (No Cap)",
-                        RssMessage::SetMaxCardWidth(0),
-                    )],
-                    reset: (s.max_card_width != DEFAULT_RSS_MAX_CARD_WIDTH_PX).then(|| {
-                        SettingsButtonSpec::chip(
-                            "Reset",
-                            RssMessage::SetMaxCardWidth(DEFAULT_RSS_MAX_CARD_WIDTH_PX),
-                        )
-                    }),
-                },
-            ],
-        );
+        let mut reading_controls = vec![
+            SettingsControlSpec::Toggle {
+                id: Some("rss_show_unread_only_default".to_string()),
+                label: "Show Unread Only by Default".to_string(),
+                description: Some(
+                    "Hide already-read articles when opening a feed or subscriptions tab."
+                        .to_string(),
+                ),
+                value: s.show_unread_only_default,
+                enabled: true,
+                on_toggle: Arc::new(RssMessage::ToggleShowUnreadOnlyDefault),
+            },
+            SettingsControlSpec::Stepper {
+                label: "Auto-Refresh Interval".to_string(),
+                description: Some(
+                    "Automatically refresh stale feeds older than this many minutes (0 = manual only)."
+                        .to_string(),
+                ),
+                value_display: refresh_label,
+                inline_input: None,
+                decrement_label: "−5m".to_string(),
+                on_decrement: (s.auto_refresh_minutes > 0)
+                    .then_some(RssMessage::StepAutoRefreshMinutes(-5)),
+                increment_label: "+5m".to_string(),
+                on_increment: Some(RssMessage::StepAutoRefreshMinutes(5)),
+                extra_chips: Vec::new(),
+                reset: (s.auto_refresh_minutes != DEFAULT_RSS_AUTO_REFRESH_MINUTES).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Reset",
+                        RssMessage::SetAutoRefreshMinutes(DEFAULT_RSS_AUTO_REFRESH_MINUTES),
+                    )
+                }),
+            },
+        ];
+        reading_controls.extend(scry_runtime::build_card_layout_controls(
+            &scry_runtime::CardLayoutSettingsCardConfig {
+                id_prefix: "rss".to_string(),
+                title: "Reading & Subscriptions".to_string(),
+                subtitle: String::new(),
+                inherit_toggle: Some((
+                    s.card_layout_override.inherit_global,
+                    self.global_card_layout,
+                )),
+                active_settings: s.effective_card_layout(self.global_card_layout),
+                max_width_draft: self.max_card_width_draft.clone(),
+                show_gallery_layout: false,
+                on_action: Arc::new(RssMessage::CardLayoutSettings),
+            },
+        ));
+        let reading_card = SettingsCardSpec::new("Reading & Subscriptions", reading_controls);
 
         let storage_and_opml_card = SettingsCardSpec::new(
             "Storage & OPML",

@@ -344,6 +344,7 @@ impl XIcedView {
                 }
             }
             let metrics = scry_core::compute_catalog_card_metrics(scale);
+            let layout_mode = core.settings.gallery_layout_mode;
             let avail_inner_w = (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
                 .max(metrics.outer_width);
             let grid_layout = scry_core::UniformGridLayout::from_item_heights(
@@ -352,7 +353,7 @@ impl XIcedView {
                 metrics.outer_width,
                 scry_core::GRID_CARD_GAP,
                 scry_core::GRID_CARD_GAP,
-                |_| metrics.card_height,
+                |idx| scry_core::compute_catalog_tile_height(&tiles[idx], metrics, layout_mode),
             );
             let cat_geom_key = compute_stream_geometry_key(
                 vp_w,
@@ -360,7 +361,7 @@ impl XIcedView {
                 scale,
                 width_mode,
                 max_card_width,
-                state_hash ^ 0xCA7A_1060,
+                state_hash ^ 0xCA7A_1060 ^ ((layout_mode as u64) << 4),
                 false,
             );
             let footer_el: Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
@@ -400,6 +401,7 @@ impl XIcedView {
                 scry_iced::catalog::CatalogGridViewSpec {
                     layout: &grid_layout,
                     metrics,
+                    layout_mode,
                     stream: &tab.stream,
                     cache: &measured_cache,
                     geometry_key: cat_geom_key,

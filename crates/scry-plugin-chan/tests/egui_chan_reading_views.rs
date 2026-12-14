@@ -6667,9 +6667,9 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_middle_click_toggle_vs_hold_drag_autoscroll");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
-    let mut sim_time = 1.0_f64;
+    let mut sim_time = 100.0_f64;
     let mut run_events = |shell: &mut BrowserShell, events: Vec<egui::Event>| {
-        sim_time += 0.04;
+        sim_time = sim_time.max(ctx.input(|i| i.time)) + 0.04;
         shell.run_headless_frame(
             &ctx,
             egui::RawInput {
@@ -7226,9 +7226,9 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_1to1_expanded_image_2d_autoscroll");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 760.0));
-    let mut sim_time = 1.0_f64;
+    let mut sim_time = 100.0_f64;
     let mut run_events = |shell: &mut BrowserShell, events: Vec<egui::Event>| {
-        sim_time += 0.04;
+        sim_time = sim_time.max(ctx.input(|i| i.time)) + 0.04;
         shell.run_headless_frame(
             &ctx,
             egui::RawInput {

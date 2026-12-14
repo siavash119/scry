@@ -782,6 +782,87 @@ impl PluginArchiveOverride {
     }
 }
 
+const fn default_card_layout_width_mode() -> crate::virtual_stream::CardWidthMode {
+    crate::virtual_stream::CardWidthMode::Tight
+}
+
+const fn default_card_layout_max_width() -> u32 {
+    0
+}
+
+/// Global default card width and gallery/catalog layout settings stored in [`ShellSettings::card_layout`].
+///
+/// Plugins inherit these defaults unless their per-plugin [`PluginCardLayoutOverride`] sets
+/// `inherit_global = false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardLayoutSettings {
+    #[serde(default = "default_card_layout_width_mode")]
+    pub card_width_mode: crate::virtual_stream::CardWidthMode,
+    /// Maximum/fixed post card width in logical pixels (`0` = unlimited, otherwise `>= 240`).
+    #[serde(default = "default_card_layout_max_width")]
+    pub max_card_width: u32,
+    #[serde(default)]
+    pub gallery_layout_mode: crate::catalog::GalleryLayoutMode,
+}
+
+impl Default for CardLayoutSettings {
+    fn default() -> Self {
+        Self {
+            card_width_mode: default_card_layout_width_mode(),
+            max_card_width: default_card_layout_max_width(),
+            gallery_layout_mode: crate::catalog::GalleryLayoutMode::Tight,
+        }
+    }
+}
+
+impl CardLayoutSettings {
+    pub fn normalized(mut self) -> Self {
+        if self.max_card_width != 0 {
+            self.max_card_width = self.max_card_width.max(240);
+        }
+        self
+    }
+}
+
+/// Per-plugin override for [`CardLayoutSettings`], mirroring [`PluginArchiveOverride`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCardLayoutOverride {
+    #[serde(default = "default_true")]
+    pub inherit_global: bool,
+    #[serde(default)]
+    pub settings: CardLayoutSettings,
+}
+
+impl Default for PluginCardLayoutOverride {
+    fn default() -> Self {
+        Self {
+            inherit_global: true,
+            settings: CardLayoutSettings::default(),
+        }
+    }
+}
+
+impl PluginCardLayoutOverride {
+    pub fn inherited() -> Self {
+        Self::default()
+    }
+
+    pub fn custom(settings: CardLayoutSettings) -> Self {
+        Self {
+            inherit_global: false,
+            settings: settings.normalized(),
+        }
+    }
+
+    pub fn resolve(self, global: CardLayoutSettings) -> CardLayoutSettings {
+        if self.inherit_global {
+            global.normalized()
+        } else {
+            self.settings.normalized()
+        }
+    }
+}
+
 /// Opt-in desktop notification policy for background tab activity (`TabBadge` increments).
 /// Notifications never fire from `PrivateTab`s or `PrivateWindow`s regardless of this setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -883,6 +964,10 @@ pub struct ShellSettings {
     pub cookie_import_source: crate::cookie::CookieImportSource,
     #[serde(default = "default_true")]
     pub unified_feed_newest_first: bool,
+    /// Global default card width mode, max/fixed post card width, and gallery/catalog card layout
+    /// inherited by all plugins unless overridden per-plugin.
+    #[serde(default)]
+    pub card_layout: CardLayoutSettings,
     /// Explicit card width mode for `UnifiedFeed` containers (`None` = `Auto`, inheriting the
     /// preferred card width mode of participating plugins in the container).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -984,6 +1069,7 @@ impl Default for ShellSettings {
             use_account_cookies_in_private_tabs: false,
             cookie_import_source: crate::cookie::CookieImportSource::Auto,
             unified_feed_newest_first: true,
+            card_layout: CardLayoutSettings::default(),
             unified_feed_card_width_mode: None,
             unified_feed_max_card_width: default_unified_feed_max_card_width(),
             unified_feed_media_only: false,

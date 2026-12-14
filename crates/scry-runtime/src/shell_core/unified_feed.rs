@@ -139,8 +139,12 @@ where
             return (
                 self.settings
                     .unified_feed_card_width_mode
-                    .unwrap_or(scry_core::CardWidthMode::Fixed),
-                self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+                    .unwrap_or(self.settings.card_layout.card_width_mode),
+                if self.settings.unified_feed_card_width_mode.is_some() {
+                    self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32
+                } else {
+                    self.settings.card_layout.max_card_width as f32
+                },
             );
         };
         self.effective_unified_feed_card_width_for_tree(win.tab_tree(), container_id)
@@ -190,8 +194,8 @@ where
             }
         }
         (
-            scry_core::CardWidthMode::Fixed,
-            self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+            self.settings.card_layout.card_width_mode,
+            self.settings.card_layout.max_card_width as f32,
         )
     }
 

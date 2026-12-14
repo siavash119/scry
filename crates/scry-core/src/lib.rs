@@ -34,8 +34,8 @@ pub use catalog::{
     CATALOG_CARD_INNER_WIDTH, CATALOG_CARD_OUTER_WIDTH, CATALOG_CARD_THUMB_BOX,
     CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS, CATALOG_NO_FILE_TIGHT_SLOT_H,
     CATALOG_TEXT_ONLY_MAX_TEASER_ROWS, CatalogCardMetrics, CatalogGridDir, CatalogTileSpec,
-    GRID_CARD_GAP, GRID_VIEWPORT_PADDING, ListingViewMode, compute_catalog_card_metrics,
-    step_catalog_grid,
+    GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryLayoutMode, ListingViewMode,
+    compute_catalog_card_metrics, compute_catalog_tile_height, step_catalog_grid,
 };
 pub use icons::IconId;
 pub use toast::{TabToast, TabToastTone};
@@ -156,7 +156,8 @@ pub use rich_text::{
     trim_url_candidate,
 };
 pub use profile::{
-    ArchiveSettings, DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_MEDIA_WARM_BUDGET_MIB,
+    ArchiveSettings, CardLayoutSettings, DEFAULT_EXTERNAL_PLAYER_COMMAND,
+    DEFAULT_MEDIA_WARM_BUDGET_MIB,
     DEFAULT_POST_FONT_SIZE_PT, DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB,
     DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DEFAULT_SHELL_USER_AGENT,
     DEFAULT_TAB_FONT_SIZE_PT, DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB, DEFAULT_UI_FONT_SIZE_PT,
@@ -166,7 +167,8 @@ pub use profile::{
     MIN_MEDIA_WARM_BUDGET_MIB, MIN_POST_FONT_SIZE_PT, MIN_SETTINGS_WINDOW_HEIGHT,
     MIN_SETTINGS_WINDOW_WIDTH, MIN_TAB_FONT_SIZE_PT, MIN_UI_FONT_SIZE_PT, MIN_UI_SCALE,
     MediaPinScope, MediaResidencyConfig, MediaResidencyPolicy, ParsedShellCli,
-    PluginArchiveOverride, PluginCliSubcommand, RetentionPolicy, SETTINGS_BUNDLE_VERSION,
+    PluginArchiveOverride, PluginCardLayoutOverride, PluginCliSubcommand, RetentionPolicy,
+    SETTINGS_BUNDLE_VERSION,
     ScrollPrefs, SettingsBundle, ShellSettings, ShortProtocolMapping, SidebarTabStyle, TestSandbox,
     TimestampDisplayMode, UI_SCALE_STEP, cleanup_test_temp_root, default_short_protocols,
     expand_short_protocol, format_shell_help, format_short_protocols_text, is_test_env,
