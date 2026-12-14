@@ -282,6 +282,14 @@ _Avoid_: RawKeyIntercept, GlobalComposerHook
 A domain-neutral structured card surface arranging header metadata, right-aligned actions, optional single or multi-tile `CardMediaGrid` attachments, body content, and optional nested child cards with consistent width sizing, alternating row backgrounds, and semantic focus or highlight borders across plugins and built-in feeds.
 _Avoid_: GenericPost, BaseCard
 
+**CatalogGrid**:
+A virtualized 2D uniform-column overview layout mode projecting a stream or board listing into compact **CatalogTile**s with shared 2D keyboard navigation (`h`/`j`/`k`/`l`), toggled via `toggle_catalog` (`V`) without re-fetching feed data.
+_Avoid_: GridView, MasonryGrid, CardWall
+
+**CatalogTile**:
+A single compact card inside a **CatalogGrid** presenting an optional thumbnail (with media-type badge and sensitive blur), header/author metadata, clamped title and teaser snippet (expanding cleanly for text-only posts), and a stats footer.
+_Avoid_: GridCell, ThumbCard, CatalogItem
+
 **CardMediaGrid**:
 A 1-to-4 attachment media layout inside a `UniversalCard` supporting per-tile inline expansion, full-resolution zoom, and media-type badges.
 _Avoid_: GalleryStrip, AttachmentBox

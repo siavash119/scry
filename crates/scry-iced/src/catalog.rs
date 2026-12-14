@@ -1,0 +1,379 @@
+//! Shared virtualized 2D [`CatalogGrid`] / [`CatalogTileSpec`] renderer for `scry-iced`.
+
+use std::sync::{Arc, RwLock};
+
+use iced::widget::text::{Ellipsis, Wrapping};
+use iced::widget::{column, container, image, mouse_area, row, stack, text};
+use iced::{Alignment, ContentFit, Element, Length, Widget};
+use scry_core::{
+    CatalogCardMetrics, CatalogTileSpec, GRID_VIEWPORT_PADDING, UniformGridLayout, VirtualStream,
+};
+
+use crate::media::MediaCache;
+use crate::theme::{AppPalette, contrast_text_on_color};
+use crate::virtual_stream::{MeasuredLayoutCache, VirtualGridSpec, view_virtual_grid};
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Renders a single uniform [`CatalogTileSpec`] card for `scry-iced`.
+///
+/// - When `spec.thumbnail` is `Some(key)`, renders a centered `metrics.thumb_box × metrics.thumb_box`
+///   thumbnail with optional media-type badge and sensitive-blur overlay.
+/// - When `spec.thumbnail` is `None`, omits the image slot cleanly so title and teaser fill the card.
+pub fn view_catalog_tile<'a, Message: 'a + Clone>(
+    spec: &CatalogTileSpec,
+    metrics: CatalogCardMetrics,
+    media: &'a MediaCache,
+    palette: &AppPalette,
+    on_click: Message,
+    on_middle_click: Option<Message>,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let border_color = if spec.is_focused {
+        p.accent
+    } else if spec.is_selected {
+        p.accent_green
+    } else if spec.is_matched {
+        p.match_highlight
+    } else {
+        p.border_color
+    };
+    let border_width = if spec.is_focused || spec.is_selected || spec.is_matched {
+        2.0
+    } else {
+        1.0
+    };
+
+    let mut body_col = column![]
+        .spacing(4)
+        .width(Length::Fixed(metrics.inner_width))
+        .height(Length::Fill);
+
+    // 1. Optional eyebrow + sticky/flair row
+    if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
+        let mut top_row = row![].spacing(4).align_y(Alignment::Center);
+        if spec.is_sticky {
+            top_row = top_row.push(crate::icons::icon(
+                scry_core::IconId::Thumbtack,
+                (metrics.eyebrow_font_pt - 0.5).max(8.5),
+                p.accent_green,
+            ));
+        }
+        if let Some(ref eyebrow) = spec.header_eyebrow {
+            top_row = top_row.push(
+                text(eyebrow.clone())
+                    .size(metrics.eyebrow_font_pt)
+                    .color(p.text_muted)
+                    .wrapping(Wrapping::None)
+                    .ellipsis(Ellipsis::End)
+                    .width(Length::Fill)
+                    .boxed(),
+            );
+        }
+        if let Some(ref flair) = spec.flair {
+            let fg = contrast_text_on_color(&p, p.bg_input);
+            top_row = top_row.push(
+                container(
+                    text(truncate_chars(flair, 16))
+                        .size((metrics.eyebrow_font_pt - 1.0).max(8.5))
+                        .color(fg)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([1, 4])
+                .style(move |_| container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        width: 1.0,
+                        color: p.border_subtle,
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
+            );
+        }
+        body_col = body_col.push(top_row.width(Length::Fill).boxed());
+    }
+
+    // 2. Optional thumbnail slot (cleanly omitted for text-only posts)
+    let has_thumb = spec.thumbnail.is_some();
+    if let Some(ref thumb_key) = spec.thumbnail {
+        let thumb_box = metrics.thumb_box;
+        let thumb_widget: Element<'a, Message> = if spec.sensitive_blurred {
+            let blur_fg = contrast_text_on_color(&p, p.bg_input);
+            container(
+                text("Sensitive")
+                    .size(metrics.stats_font_pt)
+                    .color(blur_fg),
+            )
+            .width(Length::Fixed(thumb_box))
+            .height(Length::Fixed(thumb_box))
+            .center_x(Length::Fixed(thumb_box))
+            .center_y(Length::Fixed(thumb_box))
+            .style(move |_| container::Style {
+                background: Some(p.bg_input.into()),
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    width: 1.0,
+                    color: p.border_subtle,
+                },
+                ..Default::default()
+            })
+            .boxed()
+        } else {
+            let img_el = image(media.resolve_handle_nonblocking(thumb_key))
+                .width(Length::Fixed(thumb_box))
+                .height(Length::Fixed(thumb_box))
+                .content_fit(ContentFit::Contain);
+            let base = container(img_el)
+                .width(Length::Fixed(thumb_box))
+                .height(Length::Fixed(thumb_box))
+                .center_x(Length::Fixed(thumb_box))
+                .center_y(Length::Fixed(thumb_box))
+                .boxed();
+            if let Some(ref badge) = spec.media_badge {
+                let badge_bg = iced::Color {
+                    a: 0.85,
+                    ..p.bg_base
+                };
+                let badge_fg = contrast_text_on_color(&p, p.bg_base);
+                let badge_el = container(
+                    container(
+                        text(badge.clone())
+                            .size(9.5)
+                            .color(badge_fg)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([1, 5])
+                    .style(move |_| container::Style {
+                        background: Some(badge_bg.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            width: 1.0,
+                            color: p.border_color,
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .width(Length::Fixed(thumb_box))
+                .height(Length::Fixed(thumb_box))
+                .align_x(iced::alignment::Horizontal::Left)
+                .align_y(iced::alignment::Vertical::Bottom)
+                .padding(3)
+                .boxed();
+                stack![base, badge_el]
+                    .width(Length::Fixed(thumb_box))
+                    .height(Length::Fixed(thumb_box))
+                    .boxed()
+            } else {
+                base
+            }
+        };
+        body_col = body_col.push(
+            container(thumb_widget)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .boxed(),
+        );
+    }
+
+    // 3. Title + teaser inside a clipped fill container so wrapped text never overlaps stats
+    let title_max_chars = if has_thumb { 64 } else { 96 };
+    let teaser_max_chars = if has_thumb { 110 } else { 280 };
+    let mut text_col = column![].spacing(3).width(Length::Fill);
+    if let Some(ref title) = spec.title
+        && !title.trim().is_empty()
+    {
+        text_col = text_col.push(
+            text(truncate_chars(title, title_max_chars))
+                .size(metrics.title_font_pt)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                })
+                .color(p.text_primary)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .boxed(),
+        );
+    }
+    if !spec.teaser.trim().is_empty() {
+        text_col = text_col.push(
+            text(truncate_chars(&spec.teaser, teaser_max_chars))
+                .size(metrics.teaser_font_pt)
+                .color(p.text_secondary)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .boxed(),
+        );
+    }
+    body_col = body_col.push(
+        container(text_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+            .boxed(),
+    );
+
+    // 4. Bottom stats line
+    if !spec.stats_line.trim().is_empty() {
+        body_col = body_col.push(
+            text(spec.stats_line.clone())
+                .size(metrics.stats_font_pt)
+                .color(p.text_muted)
+                .wrapping(Wrapping::None)
+                .ellipsis(Ellipsis::End)
+                .width(Length::Fill)
+                .boxed(),
+        );
+    }
+
+    let card_btn = iced::widget::button(body_col)
+        .width(Length::Fixed(metrics.outer_width))
+        .height(Length::Fixed(metrics.card_height))
+        .padding(8)
+        .clip(true)
+        .style(move |_, status| {
+            let bg = if matches!(
+                status,
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+            ) {
+                p.bg_card_hover
+            } else {
+                p.bg_card
+            };
+            iced::widget::button::Style {
+                background: Some(bg.into()),
+                border: iced::Border {
+                    color: border_color,
+                    width: border_width,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(on_click);
+
+    if let Some(mid) = on_middle_click {
+        mouse_area(card_btn).on_middle_press(mid).boxed()
+    } else {
+        card_btn.boxed()
+    }
+}
+
+/// Configuration for [`view_catalog_grid`].
+pub struct CatalogGridViewSpec<'s, 'a, Message, SubKey = ()> {
+    pub layout: &'s UniformGridLayout,
+    pub metrics: CatalogCardMetrics,
+    pub stream: &'s VirtualStream<SubKey>,
+    pub cache: &'s Arc<RwLock<MeasuredLayoutCache>>,
+    pub geometry_key: u64,
+    pub scroller_id: iced::widget::Id,
+    pub viewport_height: f32,
+    pub focused_item_idx: Option<usize>,
+    pub smooth_wheel_scrolling: bool,
+    pub header: Option<Element<'a, Message>>,
+    pub footer: Option<Element<'a, Message>>,
+}
+
+/// Renders a virtualized multi-column [`CatalogGrid`] of uniform [`CatalogTileSpec`] cards using
+/// [`view_virtual_grid`] and [`view_catalog_tile`].
+///
+/// `tile_id` attaches a deterministic `iced::widget::Id` to each tile so `ScrollOp::AlignItem`
+/// can scroll to any focused tile on keyboard navigation.
+#[allow(clippy::too_many_arguments)]
+pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
+    spec: CatalogGridViewSpec<'s, 'a, Message, SubKey>,
+    tiles: &'s [CatalogTileSpec],
+    media: &'a MediaCache,
+    palette: &AppPalette,
+    tile_id: impl Fn(usize, u64) -> iced::widget::Id + 'a,
+    on_click: impl Fn(usize, u64) -> Message + 'a,
+    on_middle_click: impl Fn(usize, u64) -> Option<Message> + 'a,
+    on_scroll: impl Fn(iced::widget::scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
+    let metrics = spec.metrics;
+    let p = *palette;
+    view_virtual_grid(
+        VirtualGridSpec {
+            layout: spec.layout,
+            stream: spec.stream,
+            cache: spec.cache,
+            geometry_key: spec.geometry_key,
+            scroller_id: spec.scroller_id,
+            viewport_height: spec.viewport_height,
+            overscan_px: 600.0,
+            padding: GRID_VIEWPORT_PADDING,
+            focused_item_idx: spec.focused_item_idx,
+            unvirtualized_row_threshold: 8,
+            cache_row_layouts: true,
+            center_rows: true,
+            smooth_wheel_scrolling: spec.smooth_wheel_scrolling,
+            header: spec.header,
+            footer: spec.footer,
+        },
+        |idx| tiles.get(idx).map(|t| t.item_key).unwrap_or(0),
+        |idx| {
+            tiles.get(idx).map_or(0, |t| {
+                u64::from(t.is_focused)
+                    | (u64::from(t.is_matched) << 1)
+                    | (u64::from(t.is_selected) << 2)
+                    | (u64::from(t.sensitive_blurred) << 3)
+            })
+        },
+        |idx| {
+            if let Some(tile) = tiles.get(idx) {
+                let card = view_catalog_tile(
+                    tile,
+                    metrics,
+                    media,
+                    &p,
+                    on_click(idx, tile.item_key),
+                    on_middle_click(idx, tile.item_key),
+                );
+                container(card).id(tile_id(idx, tile.item_key)).boxed()
+            } else {
+                iced::widget::Space::new().boxed()
+            }
+        },
+        on_scroll,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::compute_catalog_card_metrics;
+
+    #[test]
+    fn view_catalog_tile_builds_for_media_and_text_only_specs() {
+        let media = MediaCache::new();
+        let pal = crate::theme::DARK_PALETTE;
+        let metrics = compute_catalog_card_metrics(1.0);
+        let text_tile = CatalogTileSpec {
+            item_key: 1,
+            thumbnail: None,
+            media_badge: None,
+            sensitive_blurred: false,
+            header_eyebrow: Some("r/rust · 1h".to_string()),
+            title: Some("Text-only post".to_string()),
+            flair: Some("Discussion".to_string()),
+            teaser: "Long body snippet without a thumbnail.".to_string(),
+            stats_line: "▲ 120 · 14 comments".to_string(),
+            is_focused: true,
+            is_matched: false,
+            is_selected: false,
+            is_sticky: true,
+        };
+        let _el = view_catalog_tile(&text_tile, metrics, &media, &pal, 1u64, Some(2u64));
+    }
+}

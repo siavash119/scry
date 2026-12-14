@@ -95,7 +95,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 4. All 59 `SharedKeybind` Actions
+## 4. All 60 `SharedKeybind` Actions
 
 Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`, and `UnifiedFeed`):
 
@@ -160,10 +160,11 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 57 | `save_focused_media` | Quick-Save Focused Media | Tab | `S` |
 | 58 | `save_focused_media_as` | Save Focused Media As… | Tab | `Alt+Shift+s` |
 | 59 | `open_file_explorer` | Open Archive / Cache Folder in File Manager | Tab | `Ctrl+e` |
+| 60 | `toggle_catalog` | Toggle Catalog View | Tab | `V` |
 
-### Plugin-Specific Keybinds (54 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
+### Plugin-Specific Keybinds (53 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
 
-#### `chan` Plugin (27 Actions)
+#### `chan` Plugin (26 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | Post & Thread Navigation | `jump_to_new_posts` | Tab | `Alt+n` | Jump to first unread post in active thread |
@@ -175,7 +176,6 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Post & Thread Navigation | `toggle_poster_id_filter` | Tab | `Alt+Shift+i` | Toggle filter-only narrowing (`[Only]`) on the active or focused `PosterId` |
 | Post & Thread Navigation | `navigate_next_poster_id` | Tab | `>` | Jump to next post by the active (or focused) `PosterId` |
 | Post & Thread Navigation | `navigate_prev_poster_id` | Tab | `<` | Jump to previous post by the active (or focused) `PosterId` |
-| View Modes, Media & Appearance | `toggle_catalog` | Tab | `V` | Toggle Board Index ↔ Catalog grid |
 | View Modes, Media & Appearance | `cycle_catalog_sort` | Tab | `s` | Cycle `Bump → Date → Replies → Images` |
 | View Modes, Media & Appearance | `toggle_catalog_navigation_mode` | Tab | `Alt+Shift+g` | Toggle catalog navigation between Linear and 2D Vim Grid |
 | View Modes, Media & Appearance | `toggle_gallery` | Tab | `v` | Toggle Thread / Container Gallery mode |

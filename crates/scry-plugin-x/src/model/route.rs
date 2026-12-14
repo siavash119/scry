@@ -106,6 +106,21 @@ pub enum XRoute {
     },
 }
 
+impl XRoute {
+    /// Returns `true` for listing/feed routes that support toggling between [`scry_core::ListingViewMode::Stream`]
+    /// and [`scry_core::ListingViewMode::Catalog`].
+    pub const fn supports_catalog_view(&self) -> bool {
+        matches!(
+            self,
+            Self::HomeTimeline { .. }
+                | Self::UserProfile { .. }
+                | Self::Search { .. }
+                | Self::Bookmarks
+                | Self::List { .. }
+        )
+    }
+}
+
 const CLAIMED_HOSTS: &[&str] = &[
     "x.com",
     "www.x.com",

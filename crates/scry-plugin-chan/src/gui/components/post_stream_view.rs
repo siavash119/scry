@@ -624,6 +624,7 @@ impl PostStreamView {
                             center_rows: false,
                             smooth_wheel_scrolling: ctx.smooth_wheel_scrolling,
                             header: None,
+                            footer: None,
                         },
                         |idx| {
                             let tile = &gallery_tiles[idx];

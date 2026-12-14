@@ -884,6 +884,30 @@ impl PluginView<RedditCore> for RedditIcedView {
             }
         }
 
+        if route.supports_catalog_view() {
+            let is_cat = sess.effective_listing_view_mode(&core.settings)
+                == scry_core::ListingViewMode::Catalog;
+            tb = tb
+                .push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                    scry_core::IconId::WindowRestore,
+                    11.5,
+                    "Catalog",
+                    12.0,
+                    is_cat,
+                    &p,
+                    ViewEvent::Core(RedditMessage::ToggleListingViewMode(tab_id)),
+                ))
+                .push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                    scry_core::IconId::Image,
+                    11.5,
+                    "Media Only",
+                    12.0,
+                    sess.media_only,
+                    &p,
+                    ViewEvent::Core(RedditMessage::ToggleMediaOnly(tab_id)),
+                ));
+        }
+
         let toolbar = tb
             .search_for_tab(tab_id, "Filter", &sess.filter_query, move |q| {
                 ViewEvent::Core(RedditMessage::SetFilterQuery { tab_id, query: q })
@@ -1044,6 +1068,123 @@ impl PluginView<RedditCore> for RedditIcedView {
                 },
             );
             list_col = list_col.push(vcol.into_element());
+        } else if sess.effective_listing_view_mode(&core.settings)
+            == scry_core::ListingViewMode::Catalog
+        {
+            let match_set: std::collections::HashSet<usize> =
+                sess.search_matches.iter().copied().collect();
+            let projected = sess.project_catalog_tiles(
+                &core.settings,
+                ctx.timestamp_display_mode,
+                &match_set,
+            );
+            if projected.is_empty() && !sess.loading {
+                list_col = list_col.push(
+                    text("No Reddit items loaded yet. Click Refresh to fetch.")
+                        .size(scaled_pt(13.0, font_scale))
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else if !projected.is_empty() {
+                let (routes, tiles): (Vec<RedditRoute>, Vec<scry_core::CatalogTileSpec>) =
+                    projected.into_iter().unzip();
+                let metrics = scry_core::compute_catalog_card_metrics(font_scale);
+                let vp_w = if sess.stream.viewport_width > 1.0 {
+                    sess.stream.viewport_width.max(320.0)
+                } else {
+                    (stream_avail_w + 32.0).max(320.0)
+                };
+                let avail_inner_w = (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                    .max(metrics.outer_width);
+                let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                    tiles.len(),
+                    avail_inner_w,
+                    metrics.outer_width,
+                    scry_core::GRID_CARD_GAP,
+                    scry_core::GRID_CARD_GAP,
+                    |_| metrics.card_height,
+                );
+                let footer_el: Option<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
+                    sess.listing
+                        .as_ref()
+                        .is_some_and(|page| page.after.is_some())
+                        .then(|| {
+                            let lbl = if sess.loading_more {
+                                "Loading more…"
+                            } else {
+                                "Load more"
+                            };
+                            container(
+                                button(text(lbl).size(scaled_pt(12.0, font_scale)))
+                                    .padding([8, 16])
+                                    .style(move |_theme, status| toolbar_button_style(&p, status))
+                                    .on_press_maybe((!sess.loading_more).then_some(
+                                        ViewEvent::Core(RedditMessage::LoadMoreListing(tab_id)),
+                                    )),
+                            )
+                            .width(Length::Fill)
+                            .center_x(Length::Fill)
+                            .padding([8, 0])
+                            .boxed()
+                        });
+                let routes_rc = Arc::new(routes);
+                let routes_mid = Arc::clone(&routes_rc);
+                let cmd_held = ctx.modifiers.command();
+                let header_el = (sess.auth_recovery.is_some() || sess.error_message.is_some())
+                    .then(|| list_col.boxed());
+                let grid_el = scry_iced::catalog::view_catalog_grid(
+                    scry_iced::catalog::CatalogGridViewSpec {
+                        layout: &grid_layout,
+                        metrics,
+                        stream: &sess.stream,
+                        cache: &measured_cache,
+                        geometry_key: geometry_key ^ 0xCA7A_1060,
+                        scroller_id: reddit_scroller_id(tab_id),
+                        viewport_height: vp_h,
+                        focused_item_idx: (sess.stream.focused_idx < tiles.len())
+                            .then_some(sess.stream.focused_idx),
+                        smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,
+                        header: header_el,
+                        footer: footer_el,
+                    },
+                    &tiles,
+                    media_cache,
+                    &p,
+                    move |_, item_key| reddit_card_id(tab_id, item_key),
+                    move |idx, _| {
+                        let r = routes_rc.get(idx).cloned().unwrap_or_else(|| {
+                            RedditRoute::Subreddit {
+                                subreddit: "popular".to_string(),
+                                sort: RedditListingSort::Hot,
+                                time: None,
+                            }
+                        });
+                        ViewEvent::Core(RedditMessage::OpenSubmissionThread {
+                            tab_id,
+                            route: r,
+                            background: cmd_held,
+                        })
+                    },
+                    move |idx, _| {
+                        let r = routes_mid.get(idx)?.clone();
+                        Some(ViewEvent::Core(RedditMessage::OpenSubmissionThread {
+                            tab_id,
+                            route: r,
+                            background: true,
+                        }))
+                    },
+                    move |vp| {
+                        ViewEvent::Core(RedditMessage::SyncViewport {
+                            tab_id,
+                            scroll_y: vp.absolute_offset().y,
+                            viewport_width: vp.bounds.width,
+                            viewport_height: vp.bounds.height,
+                            content_height: vp.content.height,
+                        })
+                    },
+                );
+                return PageLayout::view(toolbar, grid_el, &p);
+            }
         } else {
             let cards = sess.project_cards(&core.settings, ctx.timestamp_display_mode);
             if cards.is_empty() && !sess.loading {

@@ -195,6 +195,7 @@ fn settings_filter_hash(settings: &XSettings) -> u64 {
 #[derive(Debug, Clone)]
 pub struct XTabSession {
     display_mode: ConversationDisplayMode,
+    listing_view_mode: Option<scry_core::ListingViewMode>,
     thread: Option<ConversationThreadData>,
     timeline: Option<TimelineData>,
     pub user_profile: Option<XUserProfile>,
@@ -247,6 +248,7 @@ impl Default for XTabSession {
             scry_core::InlineReplyTree::with_config(MAX_X_NESTED_DEPTH - 1, false, true);
         Self {
             display_mode: ConversationDisplayMode::default(),
+            listing_view_mode: None,
             thread: None,
             timeline: None,
             user_profile: None,
@@ -310,6 +312,23 @@ impl XTabSession {
 
     pub fn display_mode(&self) -> ConversationDisplayMode {
         self.display_mode
+    }
+
+    pub fn effective_listing_view_mode(
+        &self,
+        route: &XRoute,
+        settings: &XSettings,
+    ) -> scry_core::ListingViewMode {
+        if !route.supports_catalog_view() {
+            return scry_core::ListingViewMode::Stream;
+        }
+        self.listing_view_mode
+            .unwrap_or(settings.default_listing_view_mode)
+    }
+
+    pub fn set_listing_view_mode(&mut self, mode: scry_core::ListingViewMode) {
+        self.listing_view_mode = Some(mode);
+        self.bump_content_revision();
     }
 
     pub fn hide_reposts(&self) -> bool {
@@ -816,6 +835,20 @@ pub enum XMessage {
     Noop,
     RefreshTab(TabId),
     ToggleConversationMode(TabId),
+    ToggleListingViewMode(TabId),
+    SyncViewport {
+        tab_id: TabId,
+        scroll_y: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+        content_height: f32,
+    },
+    OpenConversationThread {
+        tab_id: TabId,
+        status_id: u64,
+        author_hint: Option<String>,
+        background: bool,
+    },
     ConversationLoaded {
         tab_id: TabId,
         status_id: u64,
@@ -948,6 +981,7 @@ pub enum XMessage {
         scroll_y: f32,
     },
     SetDefaultConversationMode(ConversationDisplayMode),
+    SetDefaultListingViewMode(scry_core::ListingViewMode),
     SetCardWidthMode(CardWidthMode),
     SetMaxCardWidthInput(String),
     CommitMaxCardWidthInput,
@@ -3862,6 +3896,86 @@ impl PluginCore for XCore {
                 let task = self.spawn_route_load_force_remote(tab_id, &route, is_priv, tab);
                 PluginOutcome::from_task(task)
             }
+            XMessage::SyncViewport {
+                tab_id,
+                scroll_y,
+                viewport_width,
+                viewport_height,
+                content_height,
+            } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    if scroll_y.is_finite() {
+                        tab.stream.scroll_y = scroll_y.max(0.0);
+                    }
+                    if viewport_width.is_finite() && viewport_width > 0.0 {
+                        tab.stream.viewport_width = viewport_width;
+                    }
+                    if viewport_height.is_finite() && viewport_height > 0.0 {
+                        tab.stream.viewport_height = viewport_height;
+                    }
+                    if content_height.is_finite() && content_height >= 0.0 {
+                        tab.stream.content_height = content_height;
+                    }
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ToggleListingViewMode(tab_id) => {
+                let Some(route) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                if !route.supports_catalog_view() {
+                    return PluginOutcome::none();
+                }
+                let settings_snap = self.settings.clone();
+                let Some(tab) = state.tab_mut(tab_id) else {
+                    return PluginOutcome::none();
+                };
+                let prev_items = tab.projected_items_with_settings(&settings_snap);
+                let prev_focused_sid = prev_items
+                    .get(tab.stream.focused_idx)
+                    .map(XStreamItem::stream_key);
+                let next_mode = tab
+                    .effective_listing_view_mode(&route, &settings_snap)
+                    .toggle();
+                tab.set_listing_view_mode(next_mode);
+                tab.stream.sub_focus = None;
+                if let Some(pk) = prev_focused_sid {
+                    let new_items = tab.projected_items_with_settings(&settings_snap);
+                    if let Some(new_idx) = new_items.iter().position(|it| it.stream_key() == pk) {
+                        let _ = tab.stream.set_focus(new_idx, None);
+                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: pk,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top: true },
+                            },
+                        });
+                    }
+                }
+                PluginOutcome::none()
+            }
+            XMessage::OpenConversationThread {
+                tab_id,
+                status_id,
+                author_hint,
+                background,
+            } => {
+                let hint = author_hint.filter(|h| !h.trim().is_empty() && h != "unknown");
+                let route = XRoute::ConversationThread {
+                    status_id,
+                    author_hint: hint,
+                };
+                let title = route.default_title();
+                let nav = if background {
+                    NavAction::OpenBackground { title, route }
+                } else {
+                    NavAction::OpenNew { title, route }
+                };
+                PluginOutcome::none().with_nav(Some(tab_id), nav)
+            }
             XMessage::ToggleConversationMode(tab_id) => {
                 let settings_snap = self.settings.clone();
                 let Some(tab) = state.tab_mut(tab_id) else {
@@ -5258,6 +5372,10 @@ impl PluginCore for XCore {
             }
             XMessage::SetDefaultConversationMode(mode) => {
                 self.settings.default_conversation_mode = mode;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetDefaultListingViewMode(mode) => {
+                self.settings.default_listing_view_mode = mode;
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::SetCardWidthMode(mode) => {

@@ -36,6 +36,7 @@ const LOAD_MORE_ITEM_KEY: u64 = VIRTUAL_STREAM_SENTINEL_START - 1;
 #[derive(Default)]
 struct RedditEguiTabCache {
     stream: EguiVirtualStreamState<String>,
+    catalog_scroll: scry_egui::EguiScrollSurface,
     last_viewport: Option<(f32, f32)>,
 }
 
@@ -1068,6 +1069,32 @@ impl PluginView<RedditCore> for RedditEguiView {
                         msgs.push(RedditMessage::ScreenshotSelected(tab_id));
                     }
                 }
+                if route.supports_catalog_view() {
+                    let is_cat = sess.effective_listing_view_mode(&core.settings)
+                        == scry_core::ListingViewMode::Catalog;
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        ui,
+                        scry_core::IconId::WindowRestore,
+                        "Catalog",
+                        is_cat,
+                        &p,
+                    )
+                    .clicked()
+                    {
+                        msgs.push(RedditMessage::ToggleListingViewMode(tab_id));
+                    }
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        ui,
+                        scry_core::IconId::Image,
+                        "Media Only",
+                        sess.media_only,
+                        &p,
+                    )
+                    .clicked()
+                    {
+                        msgs.push(RedditMessage::ToggleMediaOnly(tab_id));
+                    }
+                }
                 if matches!(route, RedditRoute::Thread { .. }) {
                     let thread_mode = sess.effective_thread_view_mode(&core.settings);
                     let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
@@ -1292,7 +1319,116 @@ impl PluginView<RedditCore> for RedditEguiView {
                 vstate.record_slot_rects(child_key, None, slots);
             }
             synced_viewport = true;
+        } else if sess.effective_listing_view_mode(&core.settings)
+            == scry_core::ListingViewMode::Catalog
+        {
+            let match_set: std::collections::HashSet<usize> =
+                sess.search_matches.iter().copied().collect();
+            let projected = sess.project_catalog_tiles(
+                &core.settings,
+                ctx.timestamp_display_mode,
+                &match_set,
+            );
+            if projected.is_empty() && !sess.loading && !has_load_more {
+                Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                    ui.label(
+                        RichText::new("No Reddit items loaded yet. Click Refresh to fetch.")
+                            .size(scaled_pt(13.0, font_scale))
+                            .color(p.text_muted),
+                    );
+                });
+            } else {
+                let (routes, tiles): (Vec<RedditRoute>, Vec<scry_core::CatalogTileSpec>) =
+                    projected.into_iter().unzip();
+                let metrics = scry_core::compute_catalog_card_metrics(font_scale);
+                let pad_i8 = scry_core::GRID_VIEWPORT_PADDING.round() as i8;
+                let mut events = Vec::new();
+                let mut load_more_clicked = false;
+                vstate.clear_pending_ops();
+                let surf = tab_cache.catalog_scroll.show_viewport(
+                    ui,
+                    ("reddit_egui_catalog_scroll", tab_id),
+                    ctx.scroll.smooth_keyboard,
+                    ctx.scroll.focus_alignment,
+                    &p,
+                    |ui, rel_viewport, scroll_plan| {
+                        Frame::NONE
+                            .inner_margin(Margin::same(pad_i8))
+                            .show(ui, |ui| {
+                                let avail_w = ui.available_width().max(metrics.outer_width);
+                                let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                                    tiles.len(),
+                                    avail_w,
+                                    metrics.outer_width,
+                                    scry_core::GRID_CARD_GAP,
+                                    scry_core::GRID_CARD_GAP,
+                                    |_| metrics.card_height,
+                                );
+                                events = scry_egui::catalog::ui_catalog_grid(
+                                    ui,
+                                    rel_viewport,
+                                    scry_core::GRID_VIEWPORT_PADDING,
+                                    vp_h,
+                                    avail_w,
+                                    &grid_layout,
+                                    metrics,
+                                    tab_id,
+                                    &p,
+                                    scroll_plan,
+                                    &tiles,
+                                    |ui| {
+                                        if has_load_more {
+                                            ui.vertical_centered(|ui| {
+                                                let lbl = if sess.loading_more {
+                                                    "Loading more…"
+                                                } else {
+                                                    "Load more"
+                                                };
+                                                let btn_resp = egui_scaled_card_button(
+                                                    ui,
+                                                    lbl,
+                                                    scaled_pt(12.0, font_scale),
+                                                    egui::vec2(16.0, 8.0),
+                                                    &p,
+                                                );
+                                                if btn_resp.clicked() && !sess.loading_more {
+                                                    load_more_clicked = true;
+                                                }
+                                            });
+                                        }
+                                    },
+                                );
+                            });
+                    },
+                );
+                for ev in events {
+                    if let Some(route) = routes.get(ev.index).cloned() {
+                        emit(RedditMessage::OpenSubmissionThread {
+                            tab_id,
+                            route,
+                            background: ev.kind
+                                == scry_egui::catalog::CatalogTileClickKind::Background,
+                        });
+                    }
+                }
+                if load_more_clicked {
+                    emit(RedditMessage::LoadMoreListing(tab_id));
+                }
+                if (surf.scroll_y - sess.stream.scroll_y).abs() >= 1.0
+                    || (surf.viewport_rect.width() - sess.stream.viewport_width).abs() >= 1.0
+                    || (surf.viewport_rect.height() - sess.stream.viewport_height).abs() >= 1.0
+                {
+                    emit(RedditMessage::SyncViewport {
+                        tab_id,
+                        scroll_y: surf.scroll_y,
+                        viewport_width: surf.viewport_rect.width(),
+                        viewport_height: surf.viewport_rect.height(),
+                        content_height: surf.content_height,
+                    });
+                }
+            }
         } else {
+            tab_cache.catalog_scroll.clear_pending_ops();
             let cards = sess.project_cards(&core.settings, ctx.timestamp_display_mode);
             if cards.is_empty() && !sess.loading && !has_load_more {
                 Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -1399,9 +1535,9 @@ impl PluginView<RedditCore> for RedditEguiView {
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         let is_priv = self.tabs.is_private(intent.tab_id);
-        self.ensure_tab_mut(intent.tab_id, is_priv)
-            .stream
-            .queue_scroll_intent(intent);
+        let tab = self.ensure_tab_mut(intent.tab_id, is_priv);
+        tab.stream.queue_scroll_intent(intent);
+        tab.catalog_scroll.push_op(intent.op.clone());
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {

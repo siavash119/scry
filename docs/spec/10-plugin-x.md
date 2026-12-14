@@ -129,3 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_feed_views_updated
 - **Multi-Attachment Cards:** Supports up to 4 photos, animated GIFs (expanding inline via `ffmpeg` MP4-to-GIF transcoding when `ffmpeg` is on `PATH`, with external player fallback and direct MP4 playback via `Play` / `Shift+Enter`), native videos (highest-bitrate MP4 or HLS via `yt-dlp`), and embedded quote-tweets.
 - **Filter Rules (`XFilterRule`):** Hide or collapse-stub posts by handle, keyword/regex, repost/reply status, or media-only toggle (`i`).
 - **CLI Subcommands (`scry x ...` / `scry-x ...`):** `import-cookies`, `download <URL>`, `screenshot <URL> [--width N]`, `trends [REGION]`, `post "<TEXT>"`.
+- **Listing `CatalogGrid` View (`ListingViewMode`):**
+  - Listing routes (`HomeTimeline`, `UserProfile`, `Search`, `Bookmarks`, `List`) support toggling between `Stream` (default) and `Catalog` via `V` (`SharedStreamAction::ToggleCatalog`) or the toolbar `Catalog` toggle button; `ConversationThread` and `Trends` always stay in `Stream` mode.
+  - Configurable default in `XSettings::default_listing_view_mode` (`Stream` | `Catalog`) under **Reading → Default Listing Layout**.
+  - Renders `XPost` items via the shared `CatalogGrid` renderer across all native frontends with 2D `h`/`j`/`k`/`l` grid stepping (`step_catalog_grid`), click/`Enter` thread open, middle-click/Ctrl-click background thread open, and `Load More Posts` pagination footer.

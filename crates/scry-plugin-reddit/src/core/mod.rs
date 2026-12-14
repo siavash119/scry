@@ -127,6 +127,8 @@ pub struct RedditTabSession {
     pub revealed_sensitive: HashSet<String>,
     pub revealed_stubs: HashSet<String>,
     pub thread_view_mode: Option<RedditThreadViewMode>,
+    pub listing_view_mode: Option<scry_core::ListingViewMode>,
+    pub media_only: bool,
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
     pub stream: VirtualStream<String>,
@@ -175,6 +177,8 @@ impl RedditTabSession {
             revealed_sensitive: HashSet::new(),
             revealed_stubs: HashSet::new(),
             thread_view_mode: None,
+            listing_view_mode: None,
+            media_only: false,
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
             stream: VirtualStream::new(),
@@ -187,6 +191,77 @@ impl RedditTabSession {
     /// preferring any per-tab toggle over `settings.thread_view_mode`.
     pub fn effective_thread_view_mode(&self, settings: &RedditSettings) -> RedditThreadViewMode {
         self.thread_view_mode.unwrap_or(settings.thread_view_mode)
+    }
+
+    /// Resolves the effective listing display mode (`Stream` vs `Catalog`) for this tab.
+    /// Always returns `ListingViewMode::Stream` on `RedditRoute::Thread`.
+    pub fn effective_listing_view_mode(
+        &self,
+        settings: &RedditSettings,
+    ) -> scry_core::ListingViewMode {
+        if !self.route.supports_catalog_view() {
+            return scry_core::ListingViewMode::Stream;
+        }
+        self.listing_view_mode
+            .unwrap_or(settings.default_listing_view_mode)
+    }
+
+    /// Projects visible listing submissions into `(thread_route, CatalogTileSpec)` pairs for
+    /// the shared `CatalogGrid` renderer.
+    pub fn project_catalog_tiles(
+        &self,
+        settings: &RedditSettings,
+        timestamp_mode: TimestampDisplayMode,
+        match_set: &HashSet<usize>,
+    ) -> Vec<(RedditRoute, scry_core::CatalogTileSpec)> {
+        let Some(page) = &self.listing else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(RedditRoute, &crate::model::submission::RedditSubmission, u64)> =
+            Vec::new();
+        for sub_idx in self.visible_submission_indices(settings) {
+            if let Some(sub) = page.submissions.get(sub_idx) {
+                let key = format!("sub:{}", sub.id);
+                let item_key = reddit_card_stream_key(&key);
+                if self.stream.is_selected_only() && !self.stream.is_card_selected(item_key) {
+                    continue;
+                }
+                let route = RedditRoute::Thread {
+                    subreddit: sub.subreddit.clone(),
+                    submission_id: sub.id.clone(),
+                    slug: None,
+                    comment_id: None,
+                    sort: None,
+                };
+                entries.push((route, sub, item_key));
+            }
+        }
+        let focused_idx = if entries.is_empty() {
+            0
+        } else {
+            self.stream.focused_idx.min(entries.len() - 1)
+        };
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (route, sub, item_key))| {
+                let media_key = crate::core::card_spec::submission_catalog_thumb_url(sub)
+                    .and_then(|u| self.media_key_for_url(u));
+                let is_selected = self.stream.is_card_selected(item_key);
+                let tile = crate::core::card_spec::build_reddit_catalog_tile_spec(
+                    sub,
+                    item_key,
+                    media_key,
+                    settings,
+                    timestamp_mode,
+                    &self.revealed_sensitive,
+                    idx == focused_idx,
+                    match_set.contains(&idx),
+                    is_selected,
+                );
+                (route, tile)
+            })
+            .collect()
     }
 
     /// Resolves the [`MediaKey`] stored in `MediaStore` for a downloaded media URL, if ready.
@@ -219,6 +294,14 @@ impl RedditTabSession {
                     .iter()
                     .any(|r| r.action == RedditFilterAction::Hide && r.matches_submission(sub));
                 if hidden_by_rule {
+                    return false;
+                }
+                if self.media_only
+                    && matches!(
+                        sub.media,
+                        crate::model::submission::RedditMediaKind::SelfText
+                    )
+                {
                     return false;
                 }
                 if !q.is_empty() {
@@ -1426,6 +1509,14 @@ pub enum RedditMessage {
     },
     ToggleThreadViewMode(TabId),
     SetDefaultThreadViewMode(RedditThreadViewMode),
+    ToggleListingViewMode(TabId),
+    ToggleMediaOnly(TabId),
+    SetDefaultListingViewMode(scry_core::ListingViewMode),
+    OpenSubmissionThread {
+        tab_id: TabId,
+        route: RedditRoute,
+        background: bool,
+    },
     SaveMedia {
         tab_id: TabId,
         url: String,
@@ -3013,6 +3104,58 @@ impl PluginCore for RedditCore {
             RedditMessage::SetDefaultThreadViewMode(mode) => {
                 self.settings.thread_view_mode = mode;
                 out.save_settings = true;
+            }
+            RedditMessage::ToggleListingViewMode(tab_id) => {
+                if let Some(sess) = state.tabs.get_mut(tab_id)
+                    && sess.route.supports_catalog_view()
+                {
+                    let next = sess.effective_listing_view_mode(&self.settings).toggle();
+                    sess.listing_view_mode = Some(next);
+                    let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    if let Some((k, _)) = cards.get(sess.stream.focused_idx) {
+                        let item_key = if next == scry_core::ListingViewMode::Catalog {
+                            reddit_card_stream_key(k)
+                        } else {
+                            sess.stream.focused_idx as u64
+                        };
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top: true },
+                            },
+                        });
+                    }
+                }
+            }
+            RedditMessage::ToggleMediaOnly(tab_id) => {
+                if let Some(sess) = state.tabs.get_mut(tab_id)
+                    && sess.route.supports_catalog_view()
+                {
+                    sess.media_only = !sess.media_only;
+                    let len = sess.visible_submission_indices(&self.settings).len();
+                    sess.stream.clamp_focus_index(len);
+                }
+            }
+            RedditMessage::SetDefaultListingViewMode(mode) => {
+                self.settings.default_listing_view_mode = mode;
+                out.save_settings = true;
+            }
+            RedditMessage::OpenSubmissionThread {
+                tab_id,
+                route,
+                background,
+            } => {
+                let title = route.default_title();
+                let nav = if background {
+                    NavAction::OpenBackground { title, route }
+                } else {
+                    NavAction::OpenNew { title, route }
+                };
+                out.nav_actions.push((Some(tab_id), nav));
             }
             RedditMessage::SaveMedia {
                 tab_id,

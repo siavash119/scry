@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use scry_core::{ArchiveSettings, CardWidthMode, PluginArchiveOverride, RetentionPolicy};
+use scry_core::{
+    ArchiveSettings, CardWidthMode, ListingViewMode, PluginArchiveOverride, RetentionPolicy,
+};
 use scry_runtime::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +180,7 @@ pub struct RedditSettings {
     pub default_subreddit_sort: RedditListingSort,
     pub default_comment_sort: RedditCommentSort,
     pub thread_view_mode: RedditThreadViewMode,
+    pub default_listing_view_mode: ListingViewMode,
     pub max_comment_indent_depth: u16,
     pub blur_nsfw_media: bool,
     pub blur_spoiler_media: bool,
@@ -207,6 +210,7 @@ struct RedditSettingsSerde {
     default_subreddit_sort: RedditListingSort,
     default_comment_sort: RedditCommentSort,
     thread_view_mode: RedditThreadViewMode,
+    default_listing_view_mode: ListingViewMode,
     max_comment_indent_depth: u16,
     blur_nsfw_media: bool,
     blur_spoiler_media: bool,
@@ -233,6 +237,7 @@ impl Default for RedditSettingsSerde {
             default_subreddit_sort: d.default_subreddit_sort,
             default_comment_sort: d.default_comment_sort,
             thread_view_mode: d.thread_view_mode,
+            default_listing_view_mode: d.default_listing_view_mode,
             max_comment_indent_depth: d.max_comment_indent_depth,
             blur_nsfw_media: d.blur_nsfw_media,
             blur_spoiler_media: d.blur_spoiler_media,
@@ -277,6 +282,7 @@ impl From<RedditSettingsSerde> for RedditSettings {
             default_subreddit_sort: raw.default_subreddit_sort,
             default_comment_sort: raw.default_comment_sort,
             thread_view_mode: raw.thread_view_mode,
+            default_listing_view_mode: raw.default_listing_view_mode,
             max_comment_indent_depth: raw.max_comment_indent_depth,
             blur_nsfw_media: raw.blur_nsfw_media,
             blur_spoiler_media: raw.blur_spoiler_media,
@@ -299,6 +305,7 @@ impl Default for RedditSettings {
             default_subreddit_sort: RedditListingSort::Hot,
             default_comment_sort: RedditCommentSort::Best,
             thread_view_mode: RedditThreadViewMode::Flat,
+            default_listing_view_mode: ListingViewMode::Stream,
             max_comment_indent_depth: DEFAULT_MAX_COMMENT_INDENT_DEPTH,
             blur_nsfw_media: true,
             blur_spoiler_media: true,
