@@ -5071,11 +5071,8 @@ fn test_reddit_tab_activated_rehydrates_evicted_media_and_prunes_stale_keys() {
             }
         });
 
-        let unique_dir = std::env::temp_dir().join(format!(
-            "scry-reddit-rehydrate-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&unique_dir);
+        let sandbox = scry_core::TestSandbox::new("reddit_rehydrate_test");
+        let unique_dir = sandbox.path().to_path_buf();
         let mut core = RedditCore::with_base_url(format!("http://{addr}"), unique_dir.clone());
         let ws = ShellWorkspace::new();
         let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();

@@ -1,7 +1,7 @@
 # Coding Standards (`scry`, `scry-chan`, & `scry-x`)
 
 ## 1. Zero-Panic Stability
-- Never `.unwrap()` or `.expect()` on untrusted input, network responses, filesystem state, SQLite rows, or layout bounds in production paths (`#[cfg(test)]` excluded; enforced across all 12 workspace packages by `ten_package_workspace_architecture_and_zero_panic_invariants` in `tests/workspace_hygiene_and_arch_guards.rs`).
+- Never `.unwrap()` or `.expect()` on untrusted input, network responses, filesystem state, SQLite rows, or layout bounds in production paths (`#[cfg(test)]` / `#![cfg(test)]` excluded; enforced across all 12 workspace packages by `twelve_package_workspace_architecture_and_zero_panic_invariants` in `tests/workspace_hygiene_and_arch_guards.rs`).
 - Always check UTF-8 character boundaries (`str::is_char_boundary`) before slicing strings by byte index.
 - Use saturating or checked arithmetic (`saturating_add`, `saturating_sub`, `.max(1)`) for layout dimensions, pixel buffers, and scroll offset calculations.
 

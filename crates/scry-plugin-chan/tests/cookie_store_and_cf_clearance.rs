@@ -1,5 +1,5 @@
 
-#[cfg(any(feature = "iced", feature = "egui"))]
+#[cfg(feature = "iced")]
 mod common;
 use scry_core::{CookieClass, DEFAULT_SHELL_USER_AGENT};
 use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanCore};
