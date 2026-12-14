@@ -1090,8 +1090,15 @@ impl PluginView<RedditCore> for RedditIcedView {
                         .boxed(),
                 );
             } else if !projected.is_empty() || has_load_more {
-                let (routes, tiles): (Vec<RedditRoute>, Vec<scry_core::CatalogTileSpec>) =
+                let (routes, mut tiles): (Vec<RedditRoute>, Vec<scry_core::CatalogTileSpec>) =
                     projected.into_iter().unzip();
+                for tile in &mut tiles {
+                    if tile.thumbnail_dims.is_none()
+                        && let Some(ref k) = tile.thumbnail
+                    {
+                        tile.thumbnail_dims = media_cache.resolve_full_dimensions(k.clone());
+                    }
+                }
                 let metrics = scry_core::compute_catalog_card_metrics(font_scale);
                 let layout_mode = core.settings.gallery_layout_mode;
                 let vp_w = if sess.stream.viewport_width > 1.0 {

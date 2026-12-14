@@ -153,14 +153,21 @@ pub fn ui_catalog_tile(
             let has_thumb = spec.thumbnail.is_some();
             if let Some(ref thumb_key) = spec.thumbnail {
                 let thumb_box = metrics.thumb_box;
+                let (slot_w, slot_h) = if spec.sensitive_blurred {
+                    (thumb_box, thumb_box)
+                } else {
+                    scry_core::compute_catalog_thumb_slot_size(
+                        thumb_box,
+                        spec.thumbnail_dims,
+                        layout_mode,
+                    )
+                };
                 let (slot_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(metrics.inner_width, thumb_box),
+                    Vec2::new(metrics.inner_width, slot_h),
                     Sense::hover(),
                 );
-                let img_rect = Rect::from_center_size(
-                    slot_rect.center(),
-                    Vec2::new(thumb_box, thumb_box),
-                );
+                let img_rect =
+                    Rect::from_center_size(slot_rect.center(), Vec2::new(slot_w, slot_h));
                 if spec.sensitive_blurred {
                     let blur_fg = contrast_text_on_color(p, p.bg_input);
                     ui.painter().rect(
@@ -238,8 +245,16 @@ pub fn ui_catalog_tile(
             );
             text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
 
-            let title_max_chars = if has_thumb { 64 } else { 96 };
-            let teaser_max_chars = if has_thumb { 110 } else { 280 };
+            let title_max_chars = if has_thumb {
+                scry_core::CATALOG_TITLE_MAX_CHARS_WITH_THUMB
+            } else {
+                scry_core::CATALOG_TITLE_MAX_CHARS_TEXT_ONLY
+            };
+            let teaser_max_chars = if has_thumb {
+                scry_core::CATALOG_TEASER_MAX_CHARS_WITH_THUMB
+            } else {
+                scry_core::CATALOG_TEASER_MAX_CHARS_TEXT_ONLY
+            };
             if let Some(ref title) = spec.title
                 && !title.trim().is_empty()
             {
@@ -443,6 +458,7 @@ mod tests {
         let tile = CatalogTileSpec {
             item_key: 1,
             thumbnail: None,
+            thumbnail_dims: None,
             media_badge: None,
             sensitive_blurred: false,
             header_eyebrow: Some("@rustlang · 1h".to_string()),
@@ -476,6 +492,7 @@ mod tests {
         let tiles = vec![CatalogTileSpec {
             item_key: 1,
             thumbnail: None,
+            thumbnail_dims: None,
             media_badge: None,
             sensitive_blurred: false,
             header_eyebrow: Some("r/rust".to_string()),

@@ -58,9 +58,28 @@ pub fn build_reddit_catalog_tile_spec(
     };
     let stats_line = format!("▲ {} · {} comments", sub.score, sub.num_comments);
 
+    let thumbnail_dims = match &sub.media {
+        RedditMediaKind::Image {
+            width: Some(w),
+            height: Some(h),
+            ..
+        }
+        | RedditMediaKind::Video {
+            width: Some(w),
+            height: Some(h),
+            ..
+        } if *w > 0 && *h > 0 => Some((*w, *h)),
+        RedditMediaKind::Gallery { items } => items.first().and_then(|it| match (it.width, it.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        }),
+        _ => None,
+    };
+
     scry_core::CatalogTileSpec {
         item_key,
         thumbnail: media_key,
+        thumbnail_dims,
         media_badge,
         sensitive_blurred,
         header_eyebrow: Some(eyebrow),
