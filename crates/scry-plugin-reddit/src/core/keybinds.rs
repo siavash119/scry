@@ -1181,6 +1181,11 @@ impl RedditCore {
                                 &self.settings,
                                 TimestampDisplayMode::SystemTime,
                             );
+                            if nested_cmd == NestedStreamCommand::Stream(StreamCommand::ToggleSelection)
+                                && sess.stream.focused_idx >= cards.len()
+                            {
+                                return out;
+                            }
                             let total_tiles = cards.len() + usize::from(has_load_more);
                             let target_and_dir: Option<(usize, bool)> = match nested_cmd {
                                 NestedStreamCommand::Stream(StreamCommand::Top) => {

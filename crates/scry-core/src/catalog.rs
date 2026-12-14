@@ -25,7 +25,11 @@ pub const GRID_CARD_GAP: f32 = 12.0;
 /// Standard outer viewport padding (`16.0`px) around `Gallery` and `Catalog` grids.
 pub const GRID_VIEWPORT_PADDING: f32 = 16.0;
 /// Stable sentinel stream item key for the trailing `Load More` tile in shared `CatalogGrid` views.
-pub const CATALOG_LOAD_MORE_ITEM_KEY: u64 = u64::MAX - 1;
+/// Placed strictly below [`crate::virtual_stream::VIRTUAL_STREAM_SENTINEL_START`] and below
+/// `clamp_stream_item_key`'s ceiling (`VIRTUAL_STREAM_SENTINEL_START - 1`) so it never collides
+/// with virtual-column spacers or clamped post keys.
+pub const CATALOG_LOAD_MORE_ITEM_KEY: u64 =
+    crate::virtual_stream::VIRTUAL_STREAM_SENTINEL_START - 2;
 
 /// Controls how Gallery and Catalog mode cards size their vertical height (`Tight` vs `Fixed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -118,8 +122,8 @@ impl CatalogNavigationMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Linear => "Linear (j/k next/prev)",
-            Self::VimGrid => "Vim Grid (2D h/j/k/l)",
+            Self::Linear => "Linear (Sequential)",
+            Self::VimGrid => "Vim Grid (2D)",
         }
     }
 

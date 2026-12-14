@@ -22,7 +22,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `smooth_wheel_scrolling` | `boolean` | `false` | Smooth mouse wheel animation |
 | `smooth_keyboard_scrolling` | `boolean` | `false` | Smooth keyboard scroll animation |
 | `focus_scroll_alignment` | `FocusScrollAlignment` | `"nearest_edge"` | Keyboard `FocusStep` viewport alignment (`nearest_edge`, `top_when_scrolling`, `always_top`) |
-| `card_layout` | `CardLayoutSettings` | See below | Global Appearance defaults for `card_width_mode`, `max_card_width`, and `gallery_layout_mode` (inherited by plugins unless overridden via `card_layout_override`) |
+| `card_layout` | `CardLayoutSettings` | See below | Global Appearance defaults for `card_width_mode`, `max_card_width`, `gallery_layout_mode`, and `catalog_navigation_mode` (inherited by plugins unless overridden via `card_layout_override`) |
 | `plugin_themes` | `map<string, PluginThemeOverride>` | `{}` | `{ theme: string, custom_colors?: CustomColors }` |
 | `shell_keybinds` | `map<string, string[]>` | `{}` | Overrides `ShellCommand` defaults by `action_id` |
 | `stream_keybinds` | `map<string, string[]>` | `{}` | Overrides `SharedKeybind` defaults by `action_id` |
@@ -77,7 +77,8 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 {
   "card_width_mode": "tight",
   "max_card_width": 0,
-  "gallery_layout_mode": "tight"
+  "gallery_layout_mode": "tight",
+  "catalog_navigation_mode": "linear"
 }
 ```
 Plugins (`chan`, `x`, `reddit`, `rss`) persist an optional `card_layout_override` (`{ "inherit_global": boolean, "settings": CardLayoutSettings }`), defaulting to `inherit_global: true` so every plugin follows Main Appearance defaults until explicitly customized.
