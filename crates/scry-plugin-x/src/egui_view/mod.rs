@@ -417,7 +417,7 @@ impl XEguiView {
             let focused_idx = tab.stream.focused_idx.min(items.len().saturating_sub(1));
             let mut tiles: Vec<scry_core::CatalogTileSpec> = Vec::new();
             let mut tile_meta: Vec<(u64, String)> = Vec::new();
-            let mut load_more_state: Option<bool> = None;
+            let mut load_more_state: Option<(bool, bool)> = None;
             for (idx, it) in items.iter().enumerate() {
                 match it {
                     XStreamItem::Post { post, .. } => {
@@ -438,7 +438,7 @@ impl XEguiView {
                         tile_meta.push((post.status_id, post.author.handle.clone()));
                     }
                     XStreamItem::LoadMoreTimeline { .. } => {
-                        load_more_state = Some(tab.loading_more);
+                        load_more_state = Some((tab.loading_more, idx == focused_idx));
                     }
                     _ => {}
                 }
@@ -461,7 +461,7 @@ impl XEguiView {
                         .inner_margin(Margin::same(pad_i8))
                         .show(ui, |ui| {
                             let avail_w = ui.available_width().max(metrics.outer_width);
-                            let load_more_tile = load_more_state.map(|loading| {
+                            let load_more_tile = load_more_state.map(|(loading, is_focused)| {
                                 scry_egui::catalog::CatalogLoadMoreTile {
                                     label: if loading {
                                         "Loading more…".to_string()
@@ -469,6 +469,7 @@ impl XEguiView {
                                         "Load More Posts".to_string()
                                     },
                                     loading,
+                                    is_focused,
                                 }
                             });
                             let load_more_h = metrics.thumb_box.min(120.0);

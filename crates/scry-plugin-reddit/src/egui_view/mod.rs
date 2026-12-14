@@ -1365,6 +1365,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                                             "Load more".to_string()
                                         },
                                         loading: sess.loading_more,
+                                        is_focused: sess.stream.focused_idx == tiles.len(),
                                     }
                                 });
                                 let load_more_h = metrics.thumb_box.min(120.0);

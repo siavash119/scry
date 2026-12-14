@@ -273,10 +273,12 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     }
 }
 
-/// Optional clickable pagination tile appended as the final tile in [`view_catalog_grid`].
+/// Optional clickable/keyboard-focusable pagination tile appended as the final tile in
+/// [`view_catalog_grid`].
 pub struct CatalogLoadMoreTile<Message> {
     pub label: String,
     pub loading: bool,
+    pub is_focused: bool,
     pub on_press: Option<Message>,
 }
 
@@ -339,7 +341,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
             tiles
                 .get(idx)
                 .map(|t| t.item_key)
-                .unwrap_or(u64::MAX.wrapping_sub(1))
+                .unwrap_or(scry_core::CATALOG_LOAD_MORE_ITEM_KEY)
         },
         |idx| {
             if let Some(t) = tiles.get(idx) {
@@ -348,7 +350,9 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                     | (u64::from(t.is_selected) << 2)
                     | (u64::from(t.sensitive_blurred) << 3)
             } else if idx == tiles.len() {
-                load_more.as_ref().map_or(0, |lm| u64::from(lm.loading) << 4)
+                load_more.as_ref().map_or(0, |lm| {
+                    (u64::from(lm.loading) << 4) | (u64::from(lm.is_focused) << 5)
+                })
             } else {
                 0
             }
@@ -390,31 +394,36 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                 .center_x(Length::Fixed(metrics.outer_width))
                 .center_y(Length::Fixed(metrics.thumb_box.min(120.0)));
                 let lm_loading = lm.loading;
+                let lm_focused = lm.is_focused;
                 let btn = iced::widget::button(inner)
                     .padding(0)
                     .style(move |_theme, status| {
                         let hovered = matches!(status, iced::widget::button::Status::Hovered);
                         iced::widget::button::Style {
-                            background: Some(iced::Background::Color(if hovered && !lm_loading {
-                                p.bg_card_hover
-                            } else {
-                                p.bg_card
-                            })),
+                            background: Some(iced::Background::Color(
+                                if lm_focused || (hovered && !lm_loading) {
+                                    p.bg_card_hover
+                                } else {
+                                    p.bg_card
+                                },
+                            )),
                             text_color: p.text_primary,
                             border: iced::Border {
-                                color: if hovered && !lm_loading {
+                                color: if lm_focused || (hovered && !lm_loading) {
                                     p.accent
                                 } else {
                                     p.border_subtle
                                 },
-                                width: 1.0,
+                                width: if lm_focused { 2.0 } else { 1.0 },
                                 radius: 6.0.into(),
                             },
                             ..Default::default()
                         }
                     })
                     .on_press_maybe(if lm_loading { None } else { lm.on_press.clone() });
-                btn.boxed()
+                container(btn)
+                    .id(tile_id(idx, scry_core::CATALOG_LOAD_MORE_ITEM_KEY))
+                    .boxed()
             } else {
                 iced::widget::Space::new().boxed()
             }

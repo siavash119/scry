@@ -159,7 +159,13 @@ impl XCore {
                 let post_indices: Vec<usize> = items
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, it)| matches!(it, XStreamItem::Post { .. }).then_some(i))
+                    .filter_map(|(i, it)| {
+                        matches!(
+                            it,
+                            XStreamItem::Post { .. } | XStreamItem::LoadMoreTimeline { .. }
+                        )
+                        .then_some(i)
+                    })
                     .collect();
                 let grid_nav_2d = tab
                     .effective_catalog_navigation_mode(&settings_snap)
@@ -240,12 +246,17 @@ impl XCore {
                 if let Some((next_tile, is_down)) = target_tile_and_dir {
                     let next_item_idx = post_indices[next_tile];
                     let _ = tab.stream.set_focus(next_item_idx, None);
-                    if let Some(pk) = items.get(next_item_idx).map(XStreamItem::stream_key) {
+                    if let Some(it) = items.get(next_item_idx) {
+                        let item_key = if matches!(it, XStreamItem::LoadMoreTimeline { .. }) {
+                            scry_core::CATALOG_LOAD_MORE_ITEM_KEY
+                        } else {
+                            clamp_stream_item_key(it.stream_key())
+                        };
                         return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::AlignItem {
-                                item_key: clamp_stream_item_key(pk),
+                                item_key,
                                 sub_path: None,
                                 slot: ScrollSlot::Card,
                                 mode: ScrollAlignMode::FocusStep { is_down },

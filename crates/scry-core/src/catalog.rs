@@ -24,6 +24,8 @@ pub const CATALOG_TEXT_ONLY_MAX_TEASER_ROWS: usize = 10;
 pub const GRID_CARD_GAP: f32 = 12.0;
 /// Standard outer viewport padding (`16.0`px) around `Gallery` and `Catalog` grids.
 pub const GRID_VIEWPORT_PADDING: f32 = 16.0;
+/// Stable sentinel stream item key for the trailing `Load More` tile in shared `CatalogGrid` views.
+pub const CATALOG_LOAD_MORE_ITEM_KEY: u64 = u64::MAX - 1;
 
 /// Controls how Gallery and Catalog mode cards size their vertical height (`Tight` vs `Fixed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

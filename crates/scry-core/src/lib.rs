@@ -32,10 +32,11 @@ pub use archive_state::{
 pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState};
 pub use catalog::{
     CATALOG_CARD_INNER_WIDTH, CATALOG_CARD_OUTER_WIDTH, CATALOG_CARD_THUMB_BOX,
-    CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS, CATALOG_NO_FILE_TIGHT_SLOT_H,
-    CATALOG_TEXT_ONLY_MAX_TEASER_ROWS, CatalogCardMetrics, CatalogGridDir, CatalogNavigationMode,
-    CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryLayoutMode, ListingViewMode,
-    compute_catalog_card_metrics, compute_catalog_tile_height, step_catalog_grid,
+    CATALOG_LOAD_MORE_ITEM_KEY, CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS,
+    CATALOG_NO_FILE_TIGHT_SLOT_H, CATALOG_TEXT_ONLY_MAX_TEASER_ROWS, CatalogCardMetrics,
+    CatalogGridDir, CatalogNavigationMode, CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
+    GalleryLayoutMode, ListingViewMode, compute_catalog_card_metrics, compute_catalog_tile_height,
+    step_catalog_grid,
 };
 pub use icons::IconId;
 pub use toast::{TabToast, TabToastTone};

@@ -3135,6 +3135,9 @@ impl PluginCore for RedditCore {
                     let next = sess.effective_listing_view_mode(&self.settings).toggle();
                     sess.listing_view_mode = Some(next);
                     let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    if next == scry_core::ListingViewMode::Stream && !cards.is_empty() {
+                        sess.stream.clamp_focus_index(cards.len());
+                    }
                     if let Some((k, _)) = cards.get(sess.stream.focused_idx) {
                         let item_key = if next == scry_core::ListingViewMode::Catalog {
                             reddit_card_stream_key(k)
