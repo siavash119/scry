@@ -10,7 +10,7 @@ use scry_core::{
     CardMediaTileKind, CardPadding, CardWidthMode, MIN_NESTED_CARD_WIDTH_PX,
     NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree, TabId, TabViewCache, TimestampDisplayMode,
     VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
-    compute_nested_card_outer_width, nested_card_rail_overhead, resolve_nested_tree_outer_widths,
+    compute_nested_card_outer_width, nested_card_rail_overhead,
 };
 use scry_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
@@ -23,7 +23,7 @@ use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes};
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
-    effective_reddit_nested_root_max_width, min_readable_nested_comment_width_px,
+    min_readable_nested_comment_width_px,
 };
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::route::{
@@ -247,16 +247,12 @@ fn resolve_egui_reddit_nested_widths(
     font_scale: f32,
 ) -> NestedCardWidthTree {
     let rail_overhead = nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
-    let effective_max_w =
-        effective_reddit_nested_root_max_width(root, max_visual_depth, rail_overhead, stream_avail_w);
-    resolve_nested_tree_outer_widths(
+    crate::core::card_spec::resolve_reddit_nested_tree_widths(
         root,
-        root.spec.width_mode,
-        effective_max_w,
         stream_avail_w,
+        max_visual_depth,
         rail_overhead,
-        &|n: &RedditNestedCardNode| n.children.as_slice(),
-        &|n: &RedditNestedCardNode, avail_w: f32| n.spec.tight_width_px(avail_w, font_scale),
+        font_scale,
     )
 }
 
@@ -1604,6 +1600,11 @@ pub fn render_reddit_screenshot_job(
     opts.palette = Some(palette);
     opts.crop_to_content_width = job.crop_to_content_width;
 
+    let nested_roots =
+        crate::core::card_spec::build_nested_nodes_from_captured_cards(&job.captured_cards);
+    let stream_avail_w = (job.render_width - 24.0).max(240.0);
+    let max_visual_depth = 5u16;
+
     render_egui_offscreen_with_options(&opts, private_bytes.clone(), |ui| {
         Frame::NONE
             .fill(palette.bg_base)
@@ -1612,14 +1613,20 @@ pub fn render_reddit_screenshot_job(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = VIRTUAL_STREAM_CARD_SPACING;
                     let mut noop_emit = |_msg: RedditMessage| {};
-                    for (idx, (_, spec)) in job.captured_cards.iter().enumerate() {
-                        let _ = render_egui_reddit_card(
+                    let mut nested_slots = Vec::new();
+                    for node in &nested_roots {
+                        let _ = render_egui_nested_node(
                             ui,
                             job.tab_id,
-                            idx as u64,
-                            spec,
+                            node.item_key as usize,
+                            node,
+                            None,
                             &job.tab_state,
                             &media_store,
+                            0,
+                            max_visual_depth,
+                            stream_avail_w,
+                            &mut nested_slots,
                             scale,
                             true,
                             &palette,

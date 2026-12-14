@@ -1233,24 +1233,25 @@ pub fn estimate_nested_replies_height_headless(
     max_card_width: f32,
     viewport_width: f32,
     viewport_height: f32,
-) -> f32 {
+) -> (f32, f32) {
     if nodes.is_empty() {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let scale = font_scale.clamp(0.5, 3.0);
-    let nested_vp_w = (viewport_width - 28.0).max(200.0);
+    let nested_vp_w = (viewport_width - 38.0).max(200.0);
     let nested_max_exp_h = (viewport_height - 110.0).max(200.0);
     let mut total_h = 0.0_f32;
+    let mut max_child_w = 0.0_f32;
 
     for (idx, node) in nodes.iter().enumerate() {
         if idx > 0 {
             total_h += 8.0;
         }
-        let card_h = match &node.kind {
-            ProjectedNestedKind::Status { .. } => (36.0 * scale).max(32.0),
-            ProjectedNestedKind::CloudflareChallenge { .. } => (132.0 * scale).max(110.0),
+        let (card_w, card_h) = match &node.kind {
+            ProjectedNestedKind::Status { .. } => (0.0, (36.0 * scale).max(32.0)),
+            ProjectedNestedKind::CloudflareChallenge { .. } => (0.0, (132.0 * scale).max(110.0)),
             ProjectedNestedKind::Post(p) => {
-                let deeper_h = estimate_nested_replies_height_headless(
+                let (deeper_h, deeper_min_w) = estimate_nested_replies_height_headless(
                     &p.children,
                     scale,
                     width_mode,
@@ -1265,11 +1266,11 @@ pub fn estimate_nested_replies_height_headless(
                     false,
                     None,
                     nested_max_exp_h,
-                    0.0,
+                    deeper_min_w,
                     deeper_h,
                     scry_core::TimestampDisplayMode::SystemTime,
                 );
-                let (_, _, h) = compute_universal_card_geometry(
+                let (_, outer_w, h) = compute_universal_card_geometry(
                     &spec,
                     width_mode,
                     max_card_width,
@@ -1279,12 +1280,13 @@ pub fn estimate_nested_replies_height_headless(
                     false,
                     None,
                 );
-                h
+                (outer_w + scry_core::NESTED_CARD_RAIL_INDENT, h)
             }
         };
         total_h += card_h;
+        max_child_w = max_child_w.max(card_w);
     }
-    total_h
+    (total_h, max_child_w)
 }
 
 /// Scalar viewport and width-mode parameters for stream `PostCard` geometry estimation.
@@ -1386,13 +1388,13 @@ pub fn build_stream_post_universal_card_spec<'a>(
         .get(&post_key)
         .map(String::as_str);
 
-    let extra_children_height = if session.nested_quotes().is_empty()
+    let (extra_children_height, nested_min_inner_width) = if session.nested_quotes().is_empty()
         || !session
             .nested_quotes()
             .iter()
             .any(|(p, _)| p.first().copied() == Some(post_key))
     {
-        0.0
+        (0.0, 0.0)
     } else if let Some(s_ref) = stream {
         let projected = project_stream_nested_replies(
             session,
@@ -1434,7 +1436,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
                 vh,
             )
         } else {
-            0.0
+            (0.0, 0.0)
         }
     };
 
@@ -1473,7 +1475,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
         is_body_expanded: false,
         footer_min_width: 0.0,
         extra_children_height,
-        min_inner_width: 0.0,
+        min_inner_width: nested_min_inner_width,
     });
     if post.attachment_count() >= 2 {
         spec.with_media_items(post_media_items_spec_from_metadata(
