@@ -292,6 +292,7 @@ pub struct XSettings {
     pub card_width_mode: CardWidthMode,
     pub max_card_width: u32,
     pub gallery_layout_mode: GalleryLayoutMode,
+    pub catalog_navigation_mode: scry_core::CatalogNavigationMode,
     pub card_layout_override: PluginCardLayoutOverride,
     pub blur_sensitive_media: bool,
     pub enforce_rate_limits: bool,
@@ -323,6 +324,7 @@ impl XSettings {
         self.card_width_mode = eff.card_width_mode;
         self.max_card_width = eff.max_card_width;
         self.gallery_layout_mode = eff.gallery_layout_mode;
+        self.catalog_navigation_mode = eff.catalog_navigation_mode;
     }
 
     pub fn effective_pinned_archive_dir(&self, plugin_data_dir: &Path) -> PathBuf {
@@ -352,6 +354,7 @@ impl Default for XSettings {
             card_width_mode: CardWidthMode::Tight,
             max_card_width: DEFAULT_CARD_MAX_WIDTH,
             gallery_layout_mode: GalleryLayoutMode::Tight,
+            catalog_navigation_mode: scry_core::CatalogNavigationMode::Linear,
             card_layout_override: PluginCardLayoutOverride::inherited(),
             blur_sensitive_media: true,
             enforce_rate_limits: true,

@@ -222,6 +222,15 @@ impl RedditCore {
             SharedStreamAction::ToggleCatalog => {
                 return self.update(ctx, state, RedditMessage::ToggleListingViewMode(tab_id));
             }
+            SharedStreamAction::ToggleCatalogNavigationMode => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let next = sess
+                        .effective_catalog_navigation_mode(&self.settings)
+                        .toggle();
+                    sess.catalog_navigation_mode_override = Some(next);
+                }
+                return out;
+            }
             SharedStreamAction::ToggleMediaOnly => {
                 return self.update(ctx, state, RedditMessage::ToggleMediaOnly(tab_id));
             }
@@ -1140,6 +1149,9 @@ impl RedditCore {
                         if sess.effective_listing_view_mode(&self.settings)
                             == scry_core::ListingViewMode::Catalog
                         {
+                            let grid_nav_2d = sess
+                                .effective_catalog_navigation_mode(&self.settings)
+                                .is_2d();
                             let grid_dir = match nested_cmd {
                                 NestedStreamCommand::Stream(StreamCommand::Next) => {
                                     Some(scry_core::CatalogGridDir::Down)
@@ -1147,10 +1159,10 @@ impl RedditCore {
                                 NestedStreamCommand::Stream(StreamCommand::Prev) => {
                                     Some(scry_core::CatalogGridDir::Up)
                                 }
-                                NestedStreamCommand::NestParent => {
+                                NestedStreamCommand::NestParent if grid_nav_2d => {
                                     Some(scry_core::CatalogGridDir::Left)
                                 }
-                                NestedStreamCommand::NestChild => {
+                                NestedStreamCommand::NestChild if grid_nav_2d => {
                                     Some(scry_core::CatalogGridDir::Right)
                                 }
                                 _ => None,
@@ -1177,7 +1189,7 @@ impl RedditCore {
                                     cards.len(),
                                     cols,
                                     dir,
-                                    true,
+                                    grid_nav_2d,
                                     count.unwrap_or(1).max(1) as usize,
                                 );
                                 let _ = sess.stream.set_focus(next, None);

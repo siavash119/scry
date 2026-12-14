@@ -461,18 +461,35 @@ impl XEguiView {
                         .inner_margin(Margin::same(pad_i8))
                         .show(ui, |ui| {
                             let avail_w = ui.available_width().max(metrics.outer_width);
+                            let load_more_tile = load_more_state.map(|loading| {
+                                scry_egui::catalog::CatalogLoadMoreTile {
+                                    label: if loading {
+                                        "Loading more…".to_string()
+                                    } else {
+                                        "Load More Posts".to_string()
+                                    },
+                                    loading,
+                                }
+                            });
+                            let load_more_h = metrics.thumb_box.min(120.0);
+                            let total_grid_items =
+                                tiles.len() + usize::from(load_more_tile.is_some());
                             let grid_layout = scry_core::UniformGridLayout::from_item_heights(
-                                tiles.len(),
+                                total_grid_items,
                                 avail_w,
                                 metrics.outer_width,
                                 scry_core::GRID_CARD_GAP,
                                 scry_core::GRID_CARD_GAP,
                                 |idx| {
-                                    scry_core::compute_catalog_tile_height(
-                                        &tiles[idx],
-                                        metrics,
-                                        layout_mode,
-                                    )
+                                    if let Some(tile) = tiles.get(idx) {
+                                        scry_core::compute_catalog_tile_height(
+                                            tile,
+                                            metrics,
+                                            layout_mode,
+                                        )
+                                    } else {
+                                        load_more_h
+                                    }
                                 },
                             );
                             events = scry_egui::catalog::ui_catalog_grid(
@@ -488,36 +505,16 @@ impl XEguiView {
                                 &p,
                                 scroll_plan,
                                 &tiles,
-                                |ui| {
-                                    if let Some(loading) = load_more_state {
-                                        ui.vertical_centered(|ui| {
-                                            let lbl = if loading {
-                                                "Loading more posts…"
-                                            } else {
-                                                "Load More Posts"
-                                            };
-                                            let icon = if loading {
-                                                scry_core::IconId::Spinner
-                                            } else {
-                                                scry_core::IconId::Download
-                                            };
-                                            if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                                                ui, icon, lbl, loading, &p,
-                                            )
-                                            .clicked()
-                                                && !loading
-                                            {
-                                                load_more_clicked = true;
-                                            }
-                                        });
-                                    }
-                                },
+                                load_more_tile.as_ref(),
+                                |_| {},
                             );
                         });
                 },
             );
             for ev in events {
-                if let Some((status_id, handle)) = tile_meta.get(ev.index).cloned() {
+                if ev.kind == scry_egui::catalog::CatalogTileClickKind::LoadMore {
+                    load_more_clicked = true;
+                } else if let Some((status_id, handle)) = tile_meta.get(ev.index).cloned() {
                     emit(XMessage::OpenConversationThread {
                         tab_id,
                         status_id,

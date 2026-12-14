@@ -273,6 +273,13 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     }
 }
 
+/// Optional clickable pagination tile appended as the final tile in [`view_catalog_grid`].
+pub struct CatalogLoadMoreTile<Message> {
+    pub label: String,
+    pub loading: bool,
+    pub on_press: Option<Message>,
+}
+
 /// Configuration for [`view_catalog_grid`].
 pub struct CatalogGridViewSpec<'s, 'a, Message, SubKey = ()> {
     pub layout: &'s UniformGridLayout,
@@ -287,6 +294,7 @@ pub struct CatalogGridViewSpec<'s, 'a, Message, SubKey = ()> {
     pub smooth_wheel_scrolling: bool,
     pub header: Option<Element<'a, Message>>,
     pub footer: Option<Element<'a, Message>>,
+    pub load_more: Option<CatalogLoadMoreTile<Message>>,
 }
 
 /// Renders a virtualized multi-column [`CatalogGrid`] of uniform [`CatalogTileSpec`] cards using
@@ -308,6 +316,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
     let metrics = spec.metrics;
     let layout_mode = spec.layout_mode;
     let p = *palette;
+    let load_more = spec.load_more;
     view_virtual_grid(
         VirtualGridSpec {
             layout: spec.layout,
@@ -321,19 +330,28 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
             focused_item_idx: spec.focused_item_idx,
             unvirtualized_row_threshold: 8,
             cache_row_layouts: true,
-            center_rows: true,
+            center_rows: false,
             smooth_wheel_scrolling: spec.smooth_wheel_scrolling,
             header: spec.header,
             footer: spec.footer,
         },
-        |idx| tiles.get(idx).map(|t| t.item_key).unwrap_or(0),
         |idx| {
-            tiles.get(idx).map_or(0, |t| {
+            tiles
+                .get(idx)
+                .map(|t| t.item_key)
+                .unwrap_or(u64::MAX.wrapping_sub(1))
+        },
+        |idx| {
+            if let Some(t) = tiles.get(idx) {
                 u64::from(t.is_focused)
                     | (u64::from(t.is_matched) << 1)
                     | (u64::from(t.is_selected) << 2)
                     | (u64::from(t.sensitive_blurred) << 3)
-            })
+            } else if idx == tiles.len() {
+                load_more.as_ref().map_or(0, |lm| u64::from(lm.loading) << 4)
+            } else {
+                0
+            }
         },
         |idx| {
             if let Some(tile) = tiles.get(idx) {
@@ -347,6 +365,56 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                     on_middle_click(idx, tile.item_key),
                 );
                 container(card).id(tile_id(idx, tile.item_key)).boxed()
+            } else if idx == tiles.len()
+                && let Some(lm) = load_more.as_ref()
+            {
+                let icon_el = crate::icons::icon(
+                    if lm.loading {
+                        scry_core::IconId::Spinner
+                    } else {
+                        scry_core::IconId::Download
+                    },
+                    18.0,
+                    if lm.loading { p.text_muted } else { p.accent },
+                );
+                let label_el = text(lm.label.clone())
+                    .size(metrics.title_font_pt)
+                    .color(if lm.loading { p.text_muted } else { p.text_primary });
+                let inner = container(
+                    column![icon_el, label_el]
+                        .spacing(8)
+                        .align_x(iced::Alignment::Center),
+                )
+                .width(Length::Fixed(metrics.outer_width))
+                .height(Length::Fixed(metrics.thumb_box.min(120.0)))
+                .center_x(Length::Fixed(metrics.outer_width))
+                .center_y(Length::Fixed(metrics.thumb_box.min(120.0)));
+                let lm_loading = lm.loading;
+                let btn = iced::widget::button(inner)
+                    .padding(0)
+                    .style(move |_theme, status| {
+                        let hovered = matches!(status, iced::widget::button::Status::Hovered);
+                        iced::widget::button::Style {
+                            background: Some(iced::Background::Color(if hovered && !lm_loading {
+                                p.bg_card_hover
+                            } else {
+                                p.bg_card
+                            })),
+                            text_color: p.text_primary,
+                            border: iced::Border {
+                                color: if hovered && !lm_loading {
+                                    p.accent
+                                } else {
+                                    p.border_subtle
+                                },
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press_maybe(if lm_loading { None } else { lm.on_press.clone() });
+                btn.boxed()
             } else {
                 iced::widget::Space::new().boxed()
             }

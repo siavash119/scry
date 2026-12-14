@@ -791,6 +791,8 @@ pub struct CardLayoutSettings {
     pub max_card_width: u32,
     #[serde(default)]
     pub gallery_layout_mode: crate::catalog::GalleryLayoutMode,
+    #[serde(default)]
+    pub catalog_navigation_mode: crate::catalog::CatalogNavigationMode,
 }
 
 impl Default for CardLayoutSettings {
@@ -799,6 +801,7 @@ impl Default for CardLayoutSettings {
             card_width_mode: default_card_layout_width_mode(),
             max_card_width: default_card_layout_max_width(),
             gallery_layout_mode: crate::catalog::GalleryLayoutMode::Tight,
+            catalog_navigation_mode: crate::catalog::CatalogNavigationMode::Linear,
         }
     }
 }

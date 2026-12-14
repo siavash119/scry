@@ -1097,37 +1097,37 @@ impl PluginView<RedditCore> for RedditIcedView {
                 };
                 let avail_inner_w = (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
                     .max(metrics.outer_width);
+                let load_more_tile = sess
+                    .listing
+                    .as_ref()
+                    .is_some_and(|page| page.after.is_some())
+                    .then(|| scry_iced::catalog::CatalogLoadMoreTile {
+                        label: if sess.loading_more {
+                            "Loading more…".to_string()
+                        } else {
+                            "Load more".to_string()
+                        },
+                        loading: sess.loading_more,
+                        on_press: (!sess.loading_more).then_some(ViewEvent::Core(
+                            RedditMessage::LoadMoreListing(tab_id),
+                        )),
+                    });
+                let load_more_h = metrics.thumb_box.min(120.0);
+                let total_grid_items = tiles.len() + usize::from(load_more_tile.is_some());
                 let grid_layout = scry_core::UniformGridLayout::from_item_heights(
-                    tiles.len(),
+                    total_grid_items,
                     avail_inner_w,
                     metrics.outer_width,
                     scry_core::GRID_CARD_GAP,
                     scry_core::GRID_CARD_GAP,
-                    |idx| scry_core::compute_catalog_tile_height(&tiles[idx], metrics, layout_mode),
+                    |idx| {
+                        if let Some(tile) = tiles.get(idx) {
+                            scry_core::compute_catalog_tile_height(tile, metrics, layout_mode)
+                        } else {
+                            load_more_h
+                        }
+                    },
                 );
-                let footer_el: Option<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
-                    sess.listing
-                        .as_ref()
-                        .is_some_and(|page| page.after.is_some())
-                        .then(|| {
-                            let lbl = if sess.loading_more {
-                                "Loading more…"
-                            } else {
-                                "Load more"
-                            };
-                            container(
-                                button(text(lbl).size(scaled_pt(12.0, font_scale)))
-                                    .padding([8, 16])
-                                    .style(move |_theme, status| toolbar_button_style(&p, status))
-                                    .on_press_maybe((!sess.loading_more).then_some(
-                                        ViewEvent::Core(RedditMessage::LoadMoreListing(tab_id)),
-                                    )),
-                            )
-                            .width(Length::Fill)
-                            .center_x(Length::Fill)
-                            .padding([8, 0])
-                            .boxed()
-                        });
                 let routes_rc = Arc::new(routes);
                 let routes_mid = Arc::clone(&routes_rc);
                 let cmd_held = ctx.modifiers.command();
@@ -1147,7 +1147,8 @@ impl PluginView<RedditCore> for RedditIcedView {
                             .then_some(sess.stream.focused_idx),
                         smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,
                         header: header_el,
-                        footer: footer_el,
+                        footer: None,
+                        load_more: load_more_tile,
                     },
                     &tiles,
                     media_cache,

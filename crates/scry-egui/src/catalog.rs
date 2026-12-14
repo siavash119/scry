@@ -17,6 +17,15 @@ pub enum CatalogTileClickKind {
     Primary,
     /// Middle-click or Ctrl/Cmd-click (open in background child tab).
     Background,
+    /// Click on the trailing `Load More` pagination tile.
+    LoadMore,
+}
+
+/// Optional clickable pagination tile appended as the final tile in [`ui_catalog_grid`].
+#[derive(Debug, Clone)]
+pub struct CatalogLoadMoreTile {
+    pub label: String,
+    pub loading: bool,
 }
 
 /// Interaction event emitted by [`ui_catalog_grid`].
@@ -295,9 +304,11 @@ pub fn ui_catalog_grid(
     palette: &AppPalette,
     scroll_plan: &mut NonVirtualScrollPlan,
     tiles: &[CatalogTileSpec],
+    load_more: Option<&CatalogLoadMoreTile>,
     footer: impl FnOnce(&mut Ui),
 ) -> Vec<CatalogGridEvent> {
     let mut events = Vec::new();
+    let load_more_h = metrics.thumb_box.min(120.0);
     let _rendered = show_virtual_uniform_grid_rows(
         ui,
         rel_viewport,
@@ -307,12 +318,20 @@ pub fn ui_catalog_grid(
         layout,
         8,
         scroll_plan,
-        |idx| tiles.get(idx).map(|t| t.item_key).unwrap_or(0),
         |idx| {
             tiles
                 .get(idx)
-                .map(|t| compute_catalog_tile_height(t, metrics, layout_mode))
-                .unwrap_or(metrics.card_height)
+                .map(|t| t.item_key)
+                .unwrap_or(u64::MAX.wrapping_sub(1))
+        },
+        |idx| {
+            if let Some(t) = tiles.get(idx) {
+                compute_catalog_tile_height(t, metrics, layout_mode)
+            } else if idx == tiles.len() && load_more.is_some() {
+                load_more_h
+            } else {
+                metrics.card_height
+            }
         },
         |ui, idx| {
             if let Some(tile) = tiles.get(idx) {
@@ -331,6 +350,74 @@ pub fn ui_catalog_grid(
                     });
                 }
                 resp.rect
+            } else if idx == tiles.len()
+                && let Some(lm) = load_more
+            {
+                let btn_size = egui::vec2(metrics.outer_width, load_more_h);
+                let (rect, resp) = ui.allocate_exact_size(
+                    btn_size,
+                    if lm.loading {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
+                );
+                let hovered = resp.hovered() && !lm.loading;
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(6),
+                    if hovered {
+                        palette.bg_card_hover
+                    } else {
+                        palette.bg_card
+                    },
+                    Stroke::new(
+                        1.0,
+                        if hovered {
+                            palette.accent
+                        } else {
+                            palette.border_subtle
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                let icon_id = if lm.loading {
+                    scry_core::IconId::Spinner
+                } else {
+                    scry_core::IconId::Download
+                };
+                let icon_color = if lm.loading {
+                    palette.text_muted
+                } else {
+                    palette.accent
+                };
+                let label_color = if lm.loading {
+                    palette.text_muted
+                } else {
+                    palette.text_primary
+                };
+                let mut child = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rect.shrink(8.0))
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                child.add_space(((load_more_h - 48.0) * 0.5).max(4.0));
+                let (icon_rect, _) = child.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                crate::icons::paint_icon(&child, icon_rect, icon_id, icon_color);
+                child.add_space(6.0);
+                child.label(
+                    RichText::new(&lm.label)
+                        .size(metrics.title_font_pt)
+                        .color(label_color),
+                );
+                if resp.clicked() && !lm.loading {
+                    events.push(CatalogGridEvent {
+                        index: idx,
+                        item_key: u64::MAX.wrapping_sub(1),
+                        kind: CatalogTileClickKind::LoadMore,
+                    });
+                }
+                rect
             } else {
                 Rect::NOTHING
             }
@@ -374,6 +461,70 @@ mod tests {
                 let tight_resp =
                     ui_catalog_tile(ui, &tile, metrics, GalleryLayoutMode::Tight, 1, &pal);
                 assert!(tight_resp.rect.height() < metrics.card_height);
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn ui_catalog_grid_renders_inline_load_more_final_tile() {
+        let ctx = egui::Context::default();
+        let pal = crate::theme::DARK_PALETTE;
+        let metrics = compute_catalog_card_metrics(1.0);
+        let tiles = vec![CatalogTileSpec {
+            item_key: 1,
+            thumbnail: None,
+            media_badge: None,
+            sensitive_blurred: false,
+            header_eyebrow: Some("r/rust".to_string()),
+            title: Some("Post 1".to_string()),
+            flair: None,
+            teaser: "Body".to_string(),
+            stats_line: "10 pts".to_string(),
+            is_focused: true,
+            is_matched: false,
+            is_selected: false,
+            is_sticky: false,
+        }];
+        let load_more = CatalogLoadMoreTile {
+            label: "Load more".to_string(),
+            loading: false,
+        };
+        let load_more_h = metrics.thumb_box.min(120.0);
+        let layout = UniformGridLayout::from_item_heights(
+            tiles.len() + 1,
+            800.0,
+            metrics.outer_width,
+            scry_core::GRID_CARD_GAP,
+            scry_core::GRID_CARD_GAP,
+            |idx| {
+                if let Some(t) = tiles.get(idx) {
+                    compute_catalog_tile_height(t, metrics, GalleryLayoutMode::Tight)
+                } else {
+                    load_more_h
+                }
+            },
+        );
+        let mut plan = NonVirtualScrollPlan::new(0.0, None, None);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let events = ui_catalog_grid(
+                    ui,
+                    Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)),
+                    scry_core::GRID_VIEWPORT_PADDING,
+                    600.0,
+                    800.0,
+                    &layout,
+                    metrics,
+                    GalleryLayoutMode::Tight,
+                    1,
+                    &pal,
+                    &mut plan,
+                    &tiles,
+                    Some(&load_more),
+                    |_| {},
+                );
+                assert!(events.is_empty());
             });
         });
         out.textures_delta.clear();
