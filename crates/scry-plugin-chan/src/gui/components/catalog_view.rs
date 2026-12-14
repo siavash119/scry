@@ -755,7 +755,7 @@ impl CatalogView {
                     focused_item_idx: (focused_idx < threads.len()).then_some(focused_idx),
                     unvirtualized_row_threshold: 8,
                     cache_row_layouts: true,
-                    center_rows: true,
+                    center_rows: false,
                     smooth_wheel_scrolling: ctx.smooth_wheel_scrolling,
                     header: banner_opt,
                     footer: None,

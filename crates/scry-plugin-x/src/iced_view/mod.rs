@@ -347,13 +347,34 @@ impl XIcedView {
             let layout_mode = core.settings.gallery_layout_mode;
             let avail_inner_w = (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
                 .max(metrics.outer_width);
+            let load_more_tile = load_more_state.map(|loading| {
+                scry_iced::catalog::CatalogLoadMoreTile {
+                    label: if loading {
+                        "Loading more…".to_string()
+                    } else {
+                        "Load More Posts".to_string()
+                    },
+                    loading,
+                    on_press: (!loading).then_some(ViewEvent::Core(
+                        XMessage::LoadNextTimelinePage(tab_id),
+                    )),
+                }
+            });
+            let load_more_h = metrics.thumb_box.min(120.0);
+            let total_grid_items = tiles.len() + usize::from(load_more_tile.is_some());
             let grid_layout = scry_core::UniformGridLayout::from_item_heights(
-                tiles.len(),
+                total_grid_items,
                 avail_inner_w,
                 metrics.outer_width,
                 scry_core::GRID_CARD_GAP,
                 scry_core::GRID_CARD_GAP,
-                |idx| scry_core::compute_catalog_tile_height(&tiles[idx], metrics, layout_mode),
+                |idx| {
+                    if let Some(tile) = tiles.get(idx) {
+                        scry_core::compute_catalog_tile_height(tile, metrics, layout_mode)
+                    } else {
+                        load_more_h
+                    }
+                },
             );
             let cat_geom_key = compute_stream_geometry_key(
                 vp_w,
@@ -364,36 +385,6 @@ impl XIcedView {
                 state_hash ^ 0xCA7A_1060 ^ ((layout_mode as u64) << 4),
                 false,
             );
-            let footer_el: Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
-                load_more_state.map(|loading| {
-                    let lbl = if loading {
-                        "Loading more posts…"
-                    } else {
-                        "Load More Posts"
-                    };
-                    let msg = if loading {
-                        XMessage::Noop
-                    } else {
-                        XMessage::LoadNextTimelinePage(tab_id)
-                    };
-                    container(scry_iced::icons::toolbar_icon_label_button(
-                        if loading {
-                            scry_core::IconId::Spinner
-                        } else {
-                            scry_core::IconId::Download
-                        },
-                        12.0,
-                        lbl,
-                        13.0,
-                        &p,
-                        loading.then_some(p.accent),
-                        ViewEvent::Core(msg),
-                    ))
-                    .width(Length::Fill)
-                    .center_x(Length::Fill)
-                    .padding([8, 0])
-                    .boxed()
-                });
             let tile_meta_rc = Arc::new(tile_meta);
             let tile_meta_mid = Arc::clone(&tile_meta_rc);
             let cmd_held = ctx.modifiers.command();
@@ -410,7 +401,8 @@ impl XIcedView {
                     focused_item_idx: focused_tile_idx,
                     smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,
                     header: None,
-                    footer: footer_el,
+                    footer: None,
+                    load_more: load_more_tile,
                 },
                 &tiles,
                 media_cache,
@@ -2526,22 +2518,22 @@ impl PluginView<XCore> for XIcedView {
             let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
             let mo = tab_opt.is_some_and(XTabSession::media_only);
             toolbar = toolbar
-                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                .push_right(scry_iced::icons::toolbar_icon_toggle_button(
                     scry_core::IconId::Retweet,
                     11.5,
                     "Hide Reposts",
                     12.0,
+                    hr,
                     &p,
-                    hr.then_some(p.accent),
                     ViewEvent::Core(XMessage::ToggleHideReposts(tab_id)),
                 ))
-                .push_right(scry_iced::icons::toolbar_icon_label_button(
+                .push_right(scry_iced::icons::toolbar_icon_toggle_button(
                     scry_core::IconId::Image,
                     11.5,
                     "Media Only",
                     12.0,
+                    mo,
                     &p,
-                    mo.then_some(p.accent),
                     ViewEvent::Core(XMessage::ToggleMediaOnly(tab_id)),
                 ));
         }

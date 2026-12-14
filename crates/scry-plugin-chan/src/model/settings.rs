@@ -32,17 +32,7 @@ pub use scry_core::{
 pub type PostCardWidthMode = scry_core::CardWidthMode;
 
 /// Re-export shared [`scry_core::GalleryLayoutMode`] (`Tight` vs `Fixed`).
-pub use scry_core::GalleryLayoutMode;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CatalogNavigationMode {
-    /// Default sequential catalog navigation (`j` next thread, `k` previous thread).
-    #[default]
-    Linear,
-    /// 2D Vim grid navigation (`h` left, `j` down one row, `k` up one row, `l` right).
-    VimGrid,
-}
+pub use scry_core::{CatalogNavigationMode, GalleryLayoutMode};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AppSettingsWire", into = "AppSettingsWire")]
@@ -677,13 +667,15 @@ impl AppSettings {
         self.card_layout_override.resolve(global)
     }
 
-    /// Synchronizes the resolved `post_card_width_mode`, `post_card_max_width`, and
-    /// `gallery_layout_mode` fields from `card_layout_override.resolve(global)`.
+    /// Synchronizes the resolved `post_card_width_mode`, `post_card_max_width`,
+    /// `gallery_layout_mode`, and `catalog_navigation_mode` fields from
+    /// `card_layout_override.resolve(global)`.
     pub fn sync_effective_card_layout(&mut self, global: scry_core::CardLayoutSettings) {
         let eff = self.effective_card_layout(global);
         self.post_card_width_mode = eff.card_width_mode;
         self.post_card_max_width = eff.max_card_width as f32;
         self.gallery_layout_mode = eff.gallery_layout_mode;
+        self.catalog_navigation_mode = eff.catalog_navigation_mode;
     }
 
     fn bind_dir_field(
@@ -2120,7 +2112,13 @@ impl ChanSettingsState {
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::CatalogNavigationModeSelected(mode) => {
-                settings.catalog_navigation_mode = mode;
+                let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut settings.card_layout_override,
+                    global_card_layout,
+                    &mut self.card_layout_max_width_draft,
+                    scry_runtime::CardLayoutSettingsAction::SetCatalogNavigationMode(mode),
+                );
+                settings.sync_effective_card_layout(global_card_layout);
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::FilterCategorySelected(category) => {
@@ -3829,35 +3827,6 @@ fn build_general_section_spec(
         },
     );
     appearance_controls.extend(vec![
-        SettingsControlSpec::SegmentedChoices {
-            label: Some("Catalog Grid Navigation".to_string()),
-                description: Some(
-                    "Linear steps sequentially through catalog threads; Vim Grid navigates in 2D across rows and columns.".to_string(),
-                ),
-                options: vec![
-                    SettingsChoiceOption::new(
-                        "catalog_nav_linear",
-                        "Linear",
-                        settings.catalog_navigation_mode == CatalogNavigationMode::Linear,
-                        SettingsMessage::CatalogNavigationModeSelected(
-                            CatalogNavigationMode::Linear,
-                        ),
-                    ),
-                    SettingsChoiceOption::new(
-                        "catalog_nav_vim_grid",
-                        "Vim Grid",
-                        settings.catalog_navigation_mode == CatalogNavigationMode::VimGrid,
-                        SettingsMessage::CatalogNavigationModeSelected(
-                            CatalogNavigationMode::VimGrid,
-                        ),
-                    ),
-                ],
-                trailing_badges: Vec::new(),
-                reset: Some(SettingsButtonSpec::reset_chip_if(
-                    settings.catalog_navigation_mode != CatalogNavigationMode::Linear,
-                    SettingsMessage::CatalogNavigationModeSelected(CatalogNavigationMode::Linear),
-                )),
-            },
             numeric_stepper_control(
                 state,
                 NumericStepperUiSpec {

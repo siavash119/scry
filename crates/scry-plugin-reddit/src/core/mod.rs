@@ -128,6 +128,7 @@ pub struct RedditTabSession {
     pub revealed_stubs: HashSet<String>,
     pub thread_view_mode: Option<RedditThreadViewMode>,
     pub listing_view_mode: Option<scry_core::ListingViewMode>,
+    pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     pub media_only: bool,
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
@@ -178,6 +179,7 @@ impl RedditTabSession {
             revealed_stubs: HashSet::new(),
             thread_view_mode: None,
             listing_view_mode: None,
+            catalog_navigation_mode_override: None,
             media_only: false,
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
@@ -204,6 +206,14 @@ impl RedditTabSession {
         }
         self.listing_view_mode
             .unwrap_or(settings.default_listing_view_mode)
+    }
+
+    pub fn effective_catalog_navigation_mode(
+        &self,
+        settings: &RedditSettings,
+    ) -> scry_core::CatalogNavigationMode {
+        self.catalog_navigation_mode_override
+            .unwrap_or(settings.catalog_navigation_mode)
     }
 
     /// Projects visible listing submissions into `(thread_route, CatalogTileSpec)` pairs for
@@ -1564,6 +1574,7 @@ pub struct RedditCore {
     pub settings: RedditSettings,
     pub global_archive: ArchiveSettings,
     pub global_card_layout: scry_core::CardLayoutSettings,
+    last_content_size: Option<(f32, f32)>,
     pub cookies: SharedCookieStore,
     pub client: RedditClient,
     pub store: RedditStore,
@@ -1612,6 +1623,7 @@ impl RedditCore {
             settings,
             global_archive,
             global_card_layout: scry_core::CardLayoutSettings::default(),
+            last_content_size: None,
             cookies,
             client,
             store,
@@ -3712,6 +3724,13 @@ impl PluginCore for RedditCore {
                 content_height,
                 ..
             } => {
+                if content_width.is_finite()
+                    && content_width > 0.0
+                    && content_height.is_finite()
+                    && content_height > 0.0
+                {
+                    self.last_content_size = Some((content_width, content_height));
+                }
                 for (_, tab) in state.tabs.iter_live_mut() {
                     tab.stream.set_viewport_size(content_width, content_height);
                 }
@@ -3721,6 +3740,10 @@ impl PluginCore for RedditCore {
                 route,
                 is_private,
             } => {
+                if let Some((cw, ch)) = self.last_content_size {
+                    let sess = state.tab_or_default(tab_id, is_private);
+                    sess.stream.set_viewport_size(cw, ch);
+                }
                 let already_loaded = state.tab(tab_id).is_some_and(|s| {
                     s.route == route && (s.listing.is_some() || s.thread.is_some() || s.loading)
                 });

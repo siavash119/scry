@@ -187,6 +187,7 @@ fn settings_filter_hash(settings: &XSettings) -> u64 {
 pub struct XTabSession {
     display_mode: ConversationDisplayMode,
     listing_view_mode: Option<scry_core::ListingViewMode>,
+    pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     thread: Option<ConversationThreadData>,
     timeline: Option<TimelineData>,
     pub user_profile: Option<XUserProfile>,
@@ -240,6 +241,7 @@ impl Default for XTabSession {
         Self {
             display_mode: ConversationDisplayMode::default(),
             listing_view_mode: None,
+            catalog_navigation_mode_override: None,
             thread: None,
             timeline: None,
             user_profile: None,
@@ -320,6 +322,14 @@ impl XTabSession {
     pub fn set_listing_view_mode(&mut self, mode: scry_core::ListingViewMode) {
         self.listing_view_mode = Some(mode);
         self.bump_content_revision();
+    }
+
+    pub fn effective_catalog_navigation_mode(
+        &self,
+        settings: &XSettings,
+    ) -> scry_core::CatalogNavigationMode {
+        self.catalog_navigation_mode_override
+            .unwrap_or(settings.catalog_navigation_mode)
     }
 
     pub fn hide_reposts(&self) -> bool {
@@ -1259,6 +1269,7 @@ pub struct XCore {
     pub settings: XSettings,
     pub global_archive: scry_core::ArchiveSettings,
     pub global_card_layout: scry_core::CardLayoutSettings,
+    last_content_size: Option<(f32, f32)>,
     pub endpoints: XEndpoints,
     pub cookie_store: XCookieStore,
     pub ops_registry: GraphQlOpsRegistry,
@@ -1362,6 +1373,7 @@ impl XCore {
             settings,
             global_archive: scry_core::ArchiveSettings::default(),
             global_card_layout: scry_core::CardLayoutSettings::default(),
+            last_content_size: None,
             endpoints,
             cookie_store,
             ops_registry,
@@ -3824,7 +3836,7 @@ impl PluginCore for XCore {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::AlignItem {
-                                item_key: pk,
+                                item_key: clamp_stream_item_key(pk),
                                 sub_path: None,
                                 slot: ScrollSlot::Card,
                                 mode: ScrollAlignMode::AlignEdge { align_top: true },
@@ -3878,7 +3890,7 @@ impl PluginCore for XCore {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::AlignItem {
-                                item_key: pk,
+                                item_key: clamp_stream_item_key(pk),
                                 sub_path: None,
                                 slot: ScrollSlot::Card,
                                 mode: ScrollAlignMode::AlignEdge { align_top: true },
@@ -6774,6 +6786,13 @@ impl PluginCore for XCore {
                 content_height,
                 ..
             } => {
+                if content_width.is_finite()
+                    && content_width > 0.0
+                    && content_height.is_finite()
+                    && content_height > 0.0
+                {
+                    self.last_content_size = Some((content_width, content_height));
+                }
                 for (_, tab) in state.tabs.iter_live_mut() {
                     tab.stream.set_viewport_size(content_width, content_height);
                 }
@@ -6822,6 +6841,9 @@ impl PluginCore for XCore {
                     .is_some_and(|b| b.primary_count > 0 || b.highlight_count > 0);
                 let eff_priv = is_private || state.is_tab_private(tab_id);
                 let tab = state.tab_or_default(tab_id, is_private);
+                if let Some((cw, ch)) = self.last_content_size {
+                    tab.stream.set_viewport_size(cw, ch);
+                }
                 let had_unread = !tab.unread_status_ids.is_empty()
                     || !tab.highlighted_status_ids.is_empty()
                     || topo_unread;

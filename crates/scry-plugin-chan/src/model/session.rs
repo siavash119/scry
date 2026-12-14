@@ -718,6 +718,7 @@ pub struct TabSession {
     dirty_base_epoch: u64,
     dirty_all_epoch: u64,
     dirty_posts_buf: Vec<u64>,
+    pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
     visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
 }
@@ -766,6 +767,7 @@ impl Default for TabSession {
             dirty_base_epoch: 0,
             dirty_all_epoch: 0,
             dirty_posts_buf: Vec::new(),
+            catalog_navigation_mode_override: None,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
@@ -6564,6 +6566,15 @@ impl TabSession {
             .max(1)
     }
 
+    /// Effective catalog navigation mode for this tab (per-tab toggle override or resolved setting).
+    pub fn effective_catalog_navigation_mode(
+        &self,
+        default_mode: scry_core::CatalogNavigationMode,
+    ) -> scry_core::CatalogNavigationMode {
+        self.catalog_navigation_mode_override
+            .unwrap_or(default_mode)
+    }
+
     /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) for `Catalog` views.
     ///
     /// - `Left` / `Right` move within the current row, clamping at row edges.
@@ -6574,6 +6585,17 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
         direction: CatalogGridDirection,
+    ) -> SessionTransition {
+        self.navigate_catalog_grid_with_count(tab_kind, filters, direction, 1)
+    }
+
+    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) with a Vim `[count]` step multiplier.
+    pub fn navigate_catalog_grid_with_count(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        direction: CatalogGridDirection,
+        count: usize,
     ) -> SessionTransition {
         let total_items = self.stream_item_len(tab_kind, filters);
         if total_items == 0 {
@@ -6611,7 +6633,8 @@ impl TabSession {
             CatalogGridDirection::Down => scry_core::CatalogGridDir::Down,
             CatalogGridDirection::Up => scry_core::CatalogGridDir::Up,
         };
-        let target_vis_pos = scry_core::step_catalog_grid(vis_pos, len, cols, dir, true, 1);
+        let target_vis_pos =
+            scry_core::step_catalog_grid(vis_pos, len, cols, dir, true, count.max(1));
         if target_vis_pos == vis_pos {
             return match direction {
                 CatalogGridDirection::Down if row >= last_row => self.apply_scroll_target_transition(

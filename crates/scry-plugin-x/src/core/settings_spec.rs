@@ -467,7 +467,7 @@ impl XCore {
                         SettingsControlSpec::SegmentedChoices {
                             label: Some("Default Listing Layout".to_string()),
                             description: Some(
-                                "Choose vertical Stream or multi-column Catalog Grid for timelines, profiles, search, bookmarks, and lists (can also be toggled per tab from the toolbar)."
+                                "Choose vertical Stream or multi-column Catalog Grid for timelines, profiles, search, bookmarks, and lists. Toggle per tab with `V` or from the toolbar."
                                     .to_string(),
                             ),
                             options: vec![
@@ -487,7 +487,16 @@ impl XCore {
                                 ),
                             ],
                             trailing_badges: Vec::new(),
-                            reset: None,
+                            reset: (self.settings.default_listing_view_mode
+                                != ListingViewMode::Stream)
+                                .then(|| {
+                                    SettingsButtonSpec::chip(
+                                        "Reset",
+                                        XMessage::SetDefaultListingViewMode(
+                                            ListingViewMode::Stream,
+                                        ),
+                                    )
+                                }),
                         },
                         SettingsControlSpec::toggle(
                             "Hide Posts Written Before OP (Platform Ads)",

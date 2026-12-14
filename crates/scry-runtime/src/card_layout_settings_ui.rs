@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use scry_core::{
-    CardLayoutSettings, CardWidthMode, DEFAULT_CARD_MAX_WIDTH, GalleryLayoutMode,
-    PluginCardLayoutOverride,
+    CardLayoutSettings, CardWidthMode, CatalogNavigationMode, DEFAULT_CARD_MAX_WIDTH,
+    GalleryLayoutMode, PluginCardLayoutOverride,
 };
 
 use crate::settings_spec::{
@@ -24,6 +24,7 @@ pub enum CardLayoutSettingsAction {
     StepMaxCardWidth(i32),
     SetMaxCardWidth(u32),
     SetGalleryLayoutMode(GalleryLayoutMode),
+    SetCatalogNavigationMode(CatalogNavigationMode),
     ResetToDefaults,
 }
 
@@ -111,6 +112,13 @@ pub fn apply_global_card_layout_action(
             settings.gallery_layout_mode = mode;
             true
         }
+        CardLayoutSettingsAction::SetCatalogNavigationMode(mode) => {
+            if settings.catalog_navigation_mode == mode {
+                return false;
+            }
+            settings.catalog_navigation_mode = mode;
+            true
+        }
         CardLayoutSettingsAction::ResetToDefaults => {
             let defaults = CardLayoutSettings::default();
             *max_width_draft = defaults.max_card_width.to_string();
@@ -191,10 +199,11 @@ pub fn build_card_layout_controls<Message: Clone + 'static>(
         let g = global.normalized();
         let summary = if cfg.show_gallery_layout {
             format!(
-                "Follow Main Appearance defaults ({:?}, {}, Gallery/Catalog: {}). Disable to customize for this plugin.",
+                "Follow Main Appearance defaults ({:?}, {}, Gallery/Catalog: {}, Grid Nav: {}). Disable to customize for this plugin.",
                 g.card_width_mode,
                 format_max_card_width_display(g.max_card_width),
                 g.gallery_layout_mode.short_label(),
+                g.catalog_navigation_mode.short_label(),
             )
         } else {
             format!(
@@ -319,6 +328,33 @@ pub fn build_card_layout_controls<Message: Clone + 'static>(
             trailing_badges: Vec::new(),
             reset: None,
         });
+        controls.push(SettingsControlSpec::SegmentedChoices {
+            label: Some("Catalog Grid Navigation".to_string()),
+            description: Some(
+                "Linear steps sequentially through catalog tiles (j/k); Vim Grid navigates in 2D across rows and columns (h/j/k/l). Toggle per tab with Alt+Shift+g."
+                    .to_string(),
+            ),
+            options: vec![
+                SettingsChoiceOption::new(
+                    format!("{}_catalog_nav_linear", cfg.id_prefix),
+                    CatalogNavigationMode::Linear.label(),
+                    active.catalog_navigation_mode == CatalogNavigationMode::Linear,
+                    on(CardLayoutSettingsAction::SetCatalogNavigationMode(
+                        CatalogNavigationMode::Linear,
+                    )),
+                ),
+                SettingsChoiceOption::new(
+                    format!("{}_catalog_nav_vim_grid", cfg.id_prefix),
+                    CatalogNavigationMode::VimGrid.label(),
+                    active.catalog_navigation_mode == CatalogNavigationMode::VimGrid,
+                    on(CardLayoutSettingsAction::SetCatalogNavigationMode(
+                        CatalogNavigationMode::VimGrid,
+                    )),
+                ),
+            ],
+            trailing_badges: Vec::new(),
+            reset: None,
+        });
     }
 
     controls
@@ -355,6 +391,7 @@ mod tests {
             card_width_mode: CardWidthMode::Fixed,
             max_card_width: 920,
             gallery_layout_mode: GalleryLayoutMode::Fixed,
+            catalog_navigation_mode: CatalogNavigationMode::VimGrid,
         };
         let mut ov = PluginCardLayoutOverride::inherited();
         let mut draft = "920".to_string();

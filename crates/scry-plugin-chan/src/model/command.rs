@@ -23,7 +23,8 @@ use scry_core::{
     STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
     STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
     STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-    STREAM_ACTION_TOGGLE_CATALOG, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+    STREAM_ACTION_TOGGLE_CATALOG, STREAM_ACTION_TOGGLE_CATALOG_NAVIGATION_MODE,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND,
     STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
@@ -152,7 +153,6 @@ impl ChanCommand {
             title: "View Modes, Media & Appearance",
             commands: &[
                 ChanCommand::CycleCatalogSort,
-                ChanCommand::ToggleCatalogNavigationMode,
                 ChanCommand::ToggleGallery,
                 ChanCommand::ToggleVideoPlayback,
                 ChanCommand::ToggleVideoMute,
@@ -320,6 +320,7 @@ impl ChanCommand {
                 | ChanCommand::ToggleAutoUpdate
                 | ChanCommand::ToggleImagesOnly
                 | ChanCommand::ToggleCatalog
+                | ChanCommand::ToggleCatalogNavigationMode
                 | ChanCommand::CopyPostText
                 | ChanCommand::CopyPostMedia
                 | ChanCommand::CopyPostUrl
@@ -434,7 +435,7 @@ impl ChanCommand {
             ChanCommand::FocusFilterInput => STREAM_ACTION_FOCUS_FILTER,
             ChanCommand::ScrollPostBodyBottom => "scroll_post_body_bottom",
             ChanCommand::CycleCatalogSort => "cycle_catalog_sort",
-            ChanCommand::ToggleCatalogNavigationMode => "toggle_catalog_navigation_mode",
+            ChanCommand::ToggleCatalogNavigationMode => STREAM_ACTION_TOGGLE_CATALOG_NAVIGATION_MODE,
             ChanCommand::CopyPostText => STREAM_ACTION_COPY_TEXT,
             ChanCommand::CopyPostMedia => STREAM_ACTION_COPY_MEDIA,
             ChanCommand::CopyPostUrl => STREAM_ACTION_COPY_URL,
@@ -640,7 +641,7 @@ impl ChanCommand {
             STREAM_ACTION_FOCUS_FILTER => Some(ChanCommand::FocusFilterInput),
             "scroll_post_body_bottom" => Some(ChanCommand::ScrollPostBodyBottom),
             "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
-            "toggle_catalog_navigation_mode" => Some(ChanCommand::ToggleCatalogNavigationMode),
+            STREAM_ACTION_TOGGLE_CATALOG_NAVIGATION_MODE => Some(ChanCommand::ToggleCatalogNavigationMode),
             STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
             STREAM_ACTION_COPY_MEDIA => Some(ChanCommand::CopyPostMedia),
             STREAM_ACTION_COPY_URL => Some(ChanCommand::CopyPostUrl),
@@ -754,10 +755,6 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("prev_page".to_string(), vec!["Alt+PageUp".to_string()]);
     m.insert("scroll_post_body_bottom".to_string(), vec!["B".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
-    m.insert(
-        "toggle_catalog_navigation_mode".to_string(),
-        vec!["Alt+Shift+g".to_string()],
-    );
     m.insert("toggle_quick_reply".to_string(), vec!["Q".to_string()]);
     m.insert(
         "toggle_post_preview".to_string(),
@@ -978,9 +975,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_60_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_61_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 60);
+        assert_eq!(shared.len(), 61);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

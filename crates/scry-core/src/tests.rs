@@ -2194,7 +2194,7 @@ fn test_multi_media_universal_card_spec_zero_one_parity_and_per_attachment_strea
 fn test_shared_stream_keybind_registry_scoped_compilation_dedup_and_categories() {
     // 1. All 59 canonical SharedKeybind actions with Design B2 defaults and zero conflicts
     let specs = default_stream_keybind_specs();
-    assert_eq!(specs.len(), 60);
+    assert_eq!(specs.len(), 61);
 
     let expected_actions = [
         (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2242,6 +2242,7 @@ fn test_shared_stream_keybind_registry_scoped_compilation_dedup_and_categories()
         (STREAM_ACTION_TOGGLE_AUTO_REFRESH, "toggle_auto_refresh", KeybindScope::Tab, &["u"][..], false),
         (STREAM_ACTION_TOGGLE_MEDIA_ONLY, "toggle_media_only", KeybindScope::Tab, &["i"][..], false),
         (STREAM_ACTION_TOGGLE_CATALOG, "toggle_catalog", KeybindScope::Tab, &["V"][..], false),
+        (STREAM_ACTION_TOGGLE_CATALOG_NAVIGATION_MODE, "toggle_catalog_navigation_mode", KeybindScope::Tab, &["Alt+Shift+g"][..], false),
         (STREAM_ACTION_COPY_TEXT, "copy_post_text", KeybindScope::Tab, &["y"][..], false),
         (STREAM_ACTION_COPY_MEDIA, "copy_post_media", KeybindScope::Tab, &["Y"][..], false),
         (STREAM_ACTION_COPY_URL, "copy_post_url", KeybindScope::Tab, &["Alt+y"][..], false),

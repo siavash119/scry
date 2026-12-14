@@ -161,12 +161,29 @@ impl XCore {
                     .enumerate()
                     .filter_map(|(i, it)| matches!(it, XStreamItem::Post { .. }).then_some(i))
                     .collect();
+                let grid_nav_2d = tab
+                    .effective_catalog_navigation_mode(&settings_snap)
+                    .is_2d();
                 let target_tile_and_dir: Option<(usize, bool)> = match nested_cmd {
                     NestedStreamCommand::Stream(StreamCommand::Top) => {
-                        (!post_indices.is_empty()).then_some((0, false))
+                        if post_indices.is_empty() {
+                            None
+                        } else {
+                            let idx = count
+                                .map(|c| (c.saturating_sub(1) as usize).min(post_indices.len() - 1))
+                                .unwrap_or(0);
+                            Some((idx, false))
+                        }
                     }
                     NestedStreamCommand::Stream(StreamCommand::Bottom) => {
-                        (!post_indices.is_empty()).then_some((post_indices.len() - 1, true))
+                        if post_indices.is_empty() {
+                            None
+                        } else {
+                            let idx = count
+                                .map(|c| (c.saturating_sub(1) as usize).min(post_indices.len() - 1))
+                                .unwrap_or(post_indices.len() - 1);
+                            Some((idx, true))
+                        }
                     }
                     _ => {
                         let grid_dir = match nested_cmd {
@@ -176,10 +193,10 @@ impl XCore {
                             NestedStreamCommand::Stream(StreamCommand::Prev) => {
                                 Some(scry_core::CatalogGridDir::Up)
                             }
-                            NestedStreamCommand::NestParent => {
+                            NestedStreamCommand::NestParent if grid_nav_2d => {
                                 Some(scry_core::CatalogGridDir::Left)
                             }
-                            NestedStreamCommand::NestChild => {
+                            NestedStreamCommand::NestChild if grid_nav_2d => {
                                 Some(scry_core::CatalogGridDir::Right)
                             }
                             _ => None,
@@ -209,7 +226,7 @@ impl XCore {
                                 post_indices.len(),
                                 cols,
                                 dir,
-                                true,
+                                grid_nav_2d,
                                 count.unwrap_or(1).max(1) as usize,
                             );
                             let is_down = matches!(
@@ -366,7 +383,11 @@ impl XCore {
                 }
                 Some(PluginOutcome::none())
             } else {
-                if res.scroll_to_y.is_none() && res.scroll_delta.is_some() {
+                let in_catalog_mode = route_opt.as_ref().is_some_and(|r| {
+                    tab.effective_listing_view_mode(r, &settings_snap)
+                        == scry_core::ListingViewMode::Catalog
+                });
+                if res.scroll_to_y.is_none() && res.scroll_delta.is_some() && !in_catalog_mode {
                     let vp_w = tab.stream.viewport_width.max(320.0);
                     let vp_h = tab.stream.viewport_height.max(240.0);
                     let empty_own = HashSet::new();
@@ -1017,6 +1038,16 @@ impl XCore {
             }
             SharedStreamAction::ToggleCatalog => {
                 self.update(ctx, state, XMessage::ToggleListingViewMode(tab_id))
+            }
+            SharedStreamAction::ToggleCatalogNavigationMode => {
+                let settings_snap = self.settings.clone();
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    let next = tab
+                        .effective_catalog_navigation_mode(&settings_snap)
+                        .toggle();
+                    tab.catalog_navigation_mode_override = Some(next);
+                }
+                PluginOutcome::none()
             }
             _ => PluginOutcome::none(),
         }

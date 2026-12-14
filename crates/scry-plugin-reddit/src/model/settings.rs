@@ -189,6 +189,7 @@ pub struct RedditSettings {
     pub card_width_mode: CardWidthMode,
     pub max_card_width_px: u32,
     pub gallery_layout_mode: GalleryLayoutMode,
+    pub catalog_navigation_mode: scry_core::CatalogNavigationMode,
     pub card_layout_override: PluginCardLayoutOverride,
 
     // Storage & Archiving
@@ -218,6 +219,7 @@ impl Default for RedditSettings {
             card_width_mode: CardWidthMode::Tight,
             max_card_width_px: DEFAULT_REDDIT_MAX_CARD_WIDTH_PX,
             gallery_layout_mode: GalleryLayoutMode::Tight,
+            catalog_navigation_mode: scry_core::CatalogNavigationMode::Linear,
             card_layout_override: PluginCardLayoutOverride::inherited(),
             archive_override: PluginArchiveOverride::inherited(),
             custom_data_dir: None,
@@ -245,6 +247,7 @@ impl RedditSettings {
         self.card_width_mode = eff.card_width_mode;
         self.max_card_width_px = eff.max_card_width;
         self.gallery_layout_mode = eff.gallery_layout_mode;
+        self.catalog_navigation_mode = eff.catalog_navigation_mode;
     }
 
     pub fn effective_user_agent(&self, shell_default_ua: Option<&str>) -> String {

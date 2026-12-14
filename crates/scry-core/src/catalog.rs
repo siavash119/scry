@@ -89,6 +89,46 @@ impl ListingViewMode {
     }
 }
 
+/// Keyboard navigation style inside 2D `Catalog` grids (`Linear` vs `VimGrid`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogNavigationMode {
+    /// Linear index stepping (`j`/`k` advance or retreat one tile sequentially).
+    #[default]
+    Linear,
+    /// 2D Vim grid navigation (`h` left, `j` down one row, `k` up one row, `l` right).
+    VimGrid,
+}
+
+impl CatalogNavigationMode {
+    pub const ALL: [Self; 2] = [Self::Linear, Self::VimGrid];
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Linear => Self::VimGrid,
+            Self::VimGrid => Self::Linear,
+        }
+    }
+
+    pub const fn is_2d(self) -> bool {
+        matches!(self, Self::VimGrid)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear (j/k next/prev)",
+            Self::VimGrid => "Vim Grid (2D h/j/k/l)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::VimGrid => "Vim Grid",
+        }
+    }
+}
+
 /// Cardinal direction for 2D [`CatalogGrid`] keyboard stepping (`h`/`l`/`k`/`j`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CatalogGridDir {
@@ -363,5 +403,24 @@ mod tests {
             tight_h < fixed_h - 60.0,
             "Tight text-only tile ({tight_h}) should hug content well below Fixed ({fixed_h})"
         );
+    }
+
+    #[test]
+    fn catalog_navigation_mode_defaults_toggles_and_roundtrips_serde() {
+        assert_eq!(CatalogNavigationMode::default(), CatalogNavigationMode::Linear);
+        assert!(!CatalogNavigationMode::Linear.is_2d());
+        assert!(CatalogNavigationMode::VimGrid.is_2d());
+        assert_eq!(
+            CatalogNavigationMode::Linear.toggle(),
+            CatalogNavigationMode::VimGrid
+        );
+        assert_eq!(
+            CatalogNavigationMode::VimGrid.toggle(),
+            CatalogNavigationMode::Linear
+        );
+        let json = serde_json::to_string(&CatalogNavigationMode::VimGrid).expect("serialize");
+        assert_eq!(json, "\"vim_grid\"");
+        let parsed: CatalogNavigationMode = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, CatalogNavigationMode::VimGrid);
     }
 }
