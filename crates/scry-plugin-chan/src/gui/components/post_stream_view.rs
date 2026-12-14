@@ -526,6 +526,7 @@ impl PostStreamView {
         let smooth_wheel_scrolling = ctx.smooth_wheel_scrolling;
         let scale_factor = ctx.scale_factor;
         let modifiers = ctx.modifiers;
+        let hint_mode_owned = ctx.hint_mode.cloned();
 
         let body_content: Element<'a, ChanIcedEvent> =
             iced::widget::responsive(move |body_size| {
@@ -554,6 +555,7 @@ impl PostStreamView {
                     smooth_wheel_scrolling,
                     scale_factor,
                     modifiers,
+                    hint_mode: hint_mode_owned.as_ref(),
                 };
                 let palette = ctx.palette;
                 let stream = ctx
@@ -656,13 +658,14 @@ impl PostStreamView {
                     if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
                         guard.ensure_key(geometry_key);
                     }
+                    let hint_active = ctx.hint_mode.is_some_and(|hm| hm.active);
                     let mut post_list = KeyedVirtualColumn::new(
                         Arc::clone(&ctx.view_cache.measured_layout_cache),
                         geometry_key,
                     )
                     .spacing(12.0)
                     .padding(12.0)
-                    .cache_item_layouts(true);
+                    .cache_item_layouts(!hint_active);
 
                     if let Some(rec) = ctx.tab_state.auth_recovery() {
                         let banner = build_chan_auth_recovery_banner_iced(
@@ -1067,13 +1070,14 @@ impl PostStreamView {
 
         let empty_replies = Vec::new();
         let replies_to_this = replies_map.get(&post_key).unwrap_or(&empty_replies);
-        let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
+        let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_hints(
             replies_to_this.clone(),
             &current_path,
             p.bg_input,
             11.0,
             palette,
             ctx.tab_state.you_posts(),
+            (!for_screenshot).then_some(ctx.hint_mode).flatten(),
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => {
                     post_stream_event(PostStreamMessage::QuoteLeftClicked { path, target })

@@ -2256,6 +2256,99 @@ impl PluginCore for RssCore {
         self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
     }
+
+    fn collect_visible_hint_targets(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        _is_private: bool,
+        _viewport_width: f32,
+        viewport_height: f32,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let is_article = matches!(route, RssRoute::Article { .. });
+        let indices = sess.visible_entry_indices();
+        if indices.is_empty() {
+            return Vec::new();
+        }
+        let scroll_y = sess.stream.scroll_y.max(0.0);
+        let vp_h = if sess.stream.viewport_height > 120.0 {
+            sess.stream.viewport_height
+        } else {
+            viewport_height.max(240.0)
+        };
+        let est_h = 150.0f32;
+        let start = ((scroll_y / est_h).floor() as usize).min(indices.len());
+        let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(2);
+        let end = start.saturating_add(vis_count).min(indices.len());
+
+        let mut out = Vec::new();
+        for &entry_idx in &indices[start..end] {
+            let Some(entry) = sess.entries.get(entry_idx) else {
+                continue;
+            };
+            if !is_article {
+                out.push(scry_core::HintCandidate::plugin_action(
+                    format!("rss:read:{}", entry.key),
+                    self.id(),
+                    tab_id,
+                    format!("read:{}", entry.key),
+                    entry.link.clone(),
+                ));
+            }
+            if let Some(ref link) = entry.link
+                && !link.trim().is_empty()
+            {
+                out.push(scry_core::HintCandidate::open_url(
+                    format!("rss:link:{}", entry.key),
+                    link.trim(),
+                ));
+            }
+        }
+        out
+    }
+
+    fn activate_hint_target(
+        &mut self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let Some(key_str) = target_id.strip_prefix("read:") else {
+            return PluginOutcome::none();
+        };
+        let Ok(entry_key) = key_str.parse::<u64>() else {
+            return PluginOutcome::none();
+        };
+        let found = state
+            .tab(tab_id)
+            .and_then(|s| s.entries.iter().find(|e| e.key == entry_key))
+            .map(|e| (e.feed_url.clone(), e.entry_id.clone(), e.title.clone()));
+        let Some((feed_url, entry_id, title)) = found else {
+            return PluginOutcome::none();
+        };
+        let target_route = RssRoute::Article { feed_url, entry_id };
+        let nav = match kind {
+            scry_core::HintActivationKind::Secondary | scry_core::HintActivationKind::Background => {
+                scry_core::NavAction::OpenBackground {
+                    route: target_route,
+                    title,
+                }
+            }
+            _ => scry_core::NavAction::FocusOrOpen {
+                route: target_route,
+                title,
+                focus: true,
+            },
+        };
+        PluginOutcome::none().with_nav(Some(tab_id), nav)
+    }
 }
 
 fn match_rss_entries_for_open_tab(

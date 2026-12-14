@@ -7715,6 +7715,215 @@ impl PluginCore for XCore {
         self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
     }
+
+    fn collect_visible_hint_targets(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        _is_private: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(tab) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let scroll_y = tab.stream.scroll_y.max(0.0);
+        let vp_h = if tab.stream.viewport_height > 120.0 {
+            tab.stream.viewport_height
+        } else {
+            viewport_height.max(240.0)
+        };
+        let mut out = Vec::new();
+
+        if route.supports_catalog_view()
+            && tab.effective_listing_view_mode(route, &self.settings)
+                == scry_core::ListingViewMode::Catalog
+        {
+            let items = tab.projected_items_with_settings(&self.settings);
+            let posts: Vec<&XPost> = items
+                .iter()
+                .filter_map(|it| match it {
+                    XStreamItem::Post { post, .. } => Some(post.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            let has_load_more = items
+                .iter()
+                .any(|it| matches!(it, XStreamItem::LoadMoreTimeline { .. }));
+            let range = scry_core::visible_catalog_grid_range(
+                posts.len(),
+                viewport_width,
+                vp_h,
+                scroll_y,
+                1.0,
+            );
+            let end = range.end;
+            for post in &posts[range] {
+                let item_key = scry_core::clamp_stream_item_key(post.status_id);
+                let copy_url = Some(
+                    XRoute::ConversationThread {
+                        status_id: post.status_id,
+                        author_hint: Some(post.author.handle.clone()),
+                    }
+                    .canonical_url(),
+                );
+                out.push(scry_core::HintCandidate::plugin_action(
+                    format!("cat:{item_key}"),
+                    self.id(),
+                    tab_id,
+                    format!("cat:{}", post.status_id),
+                    copy_url,
+                ));
+            }
+            if end >= posts.len() && has_load_more {
+                out.push(scry_core::HintCandidate::plugin_action(
+                    "cat:load_more",
+                    self.id(),
+                    tab_id,
+                    "cat:load_more",
+                    None,
+                ));
+            }
+            return out;
+        }
+
+        let items = tab.projected_items_with_settings(&self.settings);
+        let posts: Vec<&XPost> = items
+            .iter()
+            .filter_map(|it| match it {
+                XStreamItem::Post { post, .. } => Some(post.as_ref()),
+                _ => None,
+            })
+            .collect();
+        if posts.is_empty() {
+            return Vec::new();
+        }
+        let est_h = 150.0f32;
+        let start = ((scroll_y / est_h).floor() as usize).min(posts.len());
+        let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
+        let end = start.saturating_add(vis_count).min(posts.len());
+
+        for post in &posts[start..end] {
+            let sid = post.status_id;
+            let mut link_idx = 0usize;
+            for span in crate::build_x_rich_spans(&post.text, &[]) {
+                if let Some(link) = span.link {
+                    let id = format!("x:span:{sid}:{link_idx}");
+                    match link {
+                        crate::XRichLink::Url(u) => {
+                            out.push(scry_core::HintCandidate::open_url(id, u));
+                        }
+                        crate::XRichLink::Mention(handle) => {
+                            let url = XRoute::UserProfile {
+                                handle,
+                                tab: UserProfileTab::Posts,
+                            }
+                            .canonical_url();
+                            out.push(scry_core::HintCandidate::open_url(id, url));
+                        }
+                        crate::XRichLink::Hashtag(tag) => {
+                            let url = XRoute::Search {
+                                query: format!("#{tag}"),
+                                tab: SearchTab::Top,
+                            }
+                            .canonical_url();
+                            out.push(scry_core::HintCandidate::open_url(id, url));
+                        }
+                    }
+                    link_idx += 1;
+                }
+            }
+            if let Some(ref qp) = post.quoted_post {
+                let copy_url = Some(
+                    XRoute::ConversationThread {
+                        status_id: qp.status_id,
+                        author_hint: Some(qp.author.handle.clone()),
+                    }
+                    .canonical_url(),
+                );
+                out.push(scry_core::HintCandidate::plugin_action(
+                    format!("x:quote:{sid}"),
+                    self.id(),
+                    tab_id,
+                    format!("quote:{}", qp.status_id),
+                    copy_url,
+                ));
+            }
+        }
+        out
+    }
+
+    fn activate_hint_target(
+        &mut self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let update_ctx = scry_runtime::PluginUpdateContext {
+            active_tab: Some(tab_id),
+            is_private,
+            current_window: None,
+            window_size: scry_core::Size2D::new(1200.0, 800.0),
+            modifiers: scry_core::KeyModifiers::default(),
+        };
+        if target_id == "cat:load_more" {
+            return self.update(update_ctx, state, XMessage::LoadMoreFocal(tab_id));
+        }
+        if let Some(sid_str) = target_id
+            .strip_prefix("cat:")
+            .or_else(|| target_id.strip_prefix("quote:"))
+            && let Ok(status_id) = sid_str.parse::<u64>()
+        {
+            let author_handle = state
+                .tab(tab_id)
+                .and_then(|t| {
+                    let items = t.projected_items_with_settings(&self.settings);
+                    items.iter().find_map(|it| match it {
+                        XStreamItem::Post { post, .. } if post.status_id == status_id => {
+                            Some(post.author.handle.clone())
+                        }
+                        XStreamItem::Post { post, .. } => post
+                            .quoted_post
+                            .as_ref()
+                            .filter(|q| q.status_id == status_id)
+                            .map(|q| q.author.handle.clone()),
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default();
+            let bg = matches!(
+                kind,
+                scry_core::HintActivationKind::Secondary | scry_core::HintActivationKind::Background
+            );
+            let target_route = XRoute::ConversationThread {
+                author_hint: (!author_handle.is_empty()).then_some(author_handle.clone()),
+                status_id,
+            };
+            let title = if author_handle.is_empty() {
+                format!("X Thread {status_id}")
+            } else {
+                format!("@{author_handle} — Thread")
+            };
+            let nav = if bg {
+                scry_core::NavAction::OpenBackground {
+                    route: target_route,
+                    title,
+                }
+            } else {
+                scry_core::NavAction::FocusOrOpen {
+                    route: target_route,
+                    title,
+                    focus: true,
+                }
+            };
+            return PluginOutcome::none().with_nav(Some(tab_id), nav);
+        }
+        PluginOutcome::none()
+    }
 }
 
 fn match_x_post_for_open_tab(

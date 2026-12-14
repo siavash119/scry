@@ -115,6 +115,7 @@ pub fn build_x_catalog_tile_spec(
         is_matched,
         is_selected,
         is_sticky: false,
+        hint_id: Some(format!("cat:{}", scry_core::clamp_stream_item_key(post.status_id))),
     }
 }
 

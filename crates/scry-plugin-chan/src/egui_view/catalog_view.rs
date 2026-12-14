@@ -293,6 +293,12 @@ pub fn ui_catalog_view(
                         &p,
                         out_messages,
                     );
+                    if let Some(badge) = ctx
+                        .hint_mode
+                        .and_then(|hm| hm.badge_for(&format!("cat:{}", thread.no)))
+                    {
+                        scry_egui::hint_mode::paint_hint_corner_badge(row_ui, rect, badge, &p);
+                    }
                     if rect.height() > 0.0 {
                         newly_measured.push((card_keys[idx], rect.height()));
                     }

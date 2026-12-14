@@ -277,13 +277,14 @@ fn render_projected_nested_nodes<'a>(
                 let quoted_post = info.post;
                 let child_you_map = info.you_posts.unwrap_or(&empty_you_map);
                 let replies_row =
-                    crate::gui::components::rich_comment::render_reply_backlinks_with_you(
+                    crate::gui::components::rich_comment::render_reply_backlinks_with_hints(
                         info.replies.clone(),
                         &child_path,
                         p.bg_card,
                         10.0,
                         palette,
                         child_you_map,
+                        (!for_screenshot).then_some(ctx.hint_mode).flatten(),
                         |action| match action {
                             QuoteAction::LeftClicked { path, target } => {
                                 post_stream_event(PostStreamMessage::QuoteLeftClicked {

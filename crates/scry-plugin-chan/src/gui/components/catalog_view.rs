@@ -742,6 +742,9 @@ impl CatalogView {
                 cat_state_hash,
                 false,
             );
+            let hint_hash = ctx
+                .hint_mode
+                .map_or(0u64, scry_core::HintModeState::state_hash);
             view_virtual_grid(
                 VirtualGridSpec {
                     layout: &grid_layout,
@@ -762,16 +765,29 @@ impl CatalogView {
                 },
                 |idx| threads[idx].stream_item_key(board_code),
                 |idx| {
-                    u64::from(idx == focused_idx)
+                    (u64::from(idx == focused_idx)
                         | (u64::from(highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false))
-                            << 1)
+                            << 1))
+                        ^ hint_hash
                 },
                 |idx| {
                     let is_focused = idx == focused_idx;
                     let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-                    Self::card(board_code, threads[idx], is_focused, is_matched, &ctx)
+                    let base_el = Self::card(board_code, threads[idx], is_focused, is_matched, &ctx)
                         .map(cat_ev)
-                        .boxed()
+                        .boxed();
+                    if let Some(badge) = ctx
+                        .hint_mode
+                        .and_then(|hm| hm.badge_for(&format!("cat:{}", threads[idx].no)))
+                    {
+                        let badge_overlay =
+                            container(scry_iced::hint_mode::view_hint_badge(badge, palette))
+                                .padding(4)
+                                .boxed();
+                        iced::widget::stack![base_el, badge_overlay].boxed()
+                    } else {
+                        base_el
+                    }
                 },
                 |vp| ViewEvent::View(ChanViewMessage::CatalogScrolled(vp)),
             )
@@ -903,6 +919,7 @@ mod tests {
                     smooth_wheel_scrolling: false,
                     scale_factor: 1.0,
                     modifiers: iced::keyboard::Modifiers::empty(),
+                    hint_mode: None,
                 };
                 let mut el = CatalogView::card("g", thread, false, matched, &ctx);
                 let mut tree = Tree::empty();
@@ -1082,6 +1099,7 @@ mod tests {
                         smooth_wheel_scrolling: false,
                         scale_factor: 1.0,
                         modifiers: iced::keyboard::Modifiers::empty(),
+                        hint_mode: None,
                     };
 
                     let vp = iced::Rectangle::with_size(Size::new(300.0, 480.0));

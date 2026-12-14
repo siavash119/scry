@@ -414,6 +414,7 @@ impl XIcedView {
                     header: None,
                     footer: None,
                     load_more: load_more_tile,
+                    hint_mode: ctx.hint_mode,
                 },
                 &tiles,
                 media_cache,
@@ -503,10 +504,11 @@ impl XIcedView {
             )
         };
 
+        let hint_active = ctx.hint_mode.is_some_and(|hm| hm.active);
         let mut col = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
             .spacing(VIRTUAL_STREAM_CARD_SPACING)
             .padding(stream_padding)
-            .cache_item_layouts(true);
+            .cache_item_layouts(!hint_active);
 
         let _ = mount_virtual_stream_slice(
             &mut col,
@@ -841,19 +843,36 @@ fn render_iced_static_reply_to<'a>(
     .boxed()
 }
 
-fn render_clickable_body<'a>(
+#[allow(clippy::too_many_arguments)]
+fn render_clickable_body_hinted<'a>(
     tab_id: TabId,
     raw_text: &str,
     search_matcher: Option<&CompiledTextMatcher>,
     scale: f32,
     p: &AppPalette,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
+    hint_status_id: Option<u64>,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let font_sz = (13.5 * scale).round();
     let match_ranges = search_matcher
         .map(|m| m.find_ranges(raw_text))
         .unwrap_or_default();
-    let spans = build_x_rich_spans(raw_text, &match_ranges);
+    let base_spans = build_x_rich_spans(raw_text, &match_ranges);
+    let spans = if let Some(sid) = hint_status_id {
+        let mut link_idx = 0usize;
+        scry_core::inject_hint_badges_in_spans(
+            base_spans,
+            (!for_screenshot).then_some(hint_mode).flatten(),
+            |_| {
+                let id = format!("x:span:{sid}:{link_idx}");
+                link_idx += 1;
+                Some(id)
+            },
+        )
+    } else {
+        base_spans
+    };
     render_rich_text_spans(
         &spans,
         font_sz,
@@ -862,6 +881,26 @@ fn render_clickable_body<'a>(
         true,
         for_screenshot,
         move |lnk| dispatch_iced_x_link(tab_id, lnk),
+    )
+}
+
+fn render_clickable_body<'a>(
+    tab_id: TabId,
+    raw_text: &str,
+    search_matcher: Option<&CompiledTextMatcher>,
+    scale: f32,
+    p: &AppPalette,
+    for_screenshot: bool,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    render_clickable_body_hinted(
+        tab_id,
+        raw_text,
+        search_matcher,
+        scale,
+        p,
+        for_screenshot,
+        None,
+        None,
     )
 }
 
@@ -1428,13 +1467,15 @@ fn render_iced_post_card<'a>(
     }
 
     if !post.text.is_empty() {
-        card = card.body(render_clickable_body(
+        card = card.body(render_clickable_body_hinted(
             tab_id,
             &post.text,
             rcx.search_matcher,
             scale,
             p,
             rcx.for_screenshot,
+            rcx.view_ctx.hint_mode,
+            Some(post.status_id),
         ));
     }
 
@@ -1509,6 +1550,7 @@ fn render_iced_post_card<'a>(
             (rcx.settings.card_width_mode == CardWidthMode::Tight).then_some(inner_w),
             p,
             rcx.for_screenshot,
+            rcx.view_ctx.hint_mode,
         ));
     }
     if !rcx.for_screenshot
@@ -1934,6 +1976,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 (width_mode == CardWidthMode::Tight).then_some(child_inner_w),
                 p,
                 for_screenshot,
+                rcx.view_ctx.hint_mode,
             ));
         }
         if !for_screenshot
@@ -2011,6 +2054,7 @@ fn render_quoted_post_element<'a>(
     tight_max_w: Option<f32>,
     p: &AppPalette,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
     let match_ranges = search_matcher
@@ -2026,16 +2070,24 @@ fn render_quoted_post_element<'a>(
         for_screenshot,
         move |lnk| dispatch_iced_x_link(tab_id, lnk),
     );
-    let mut header_items = vec![
+    let mut header_items = Vec::with_capacity(4);
+    if !for_screenshot
+        && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(&format!("x:quote:{origin_status_id}")))
+    {
+        header_items.push(scry_iced::hint_mode::view_hint_badge(badge, p));
+    }
+    header_items.push(
         text(qp.author.name.clone())
             .size((12.0 * scale).round())
             .color(p.text_primary)
             .boxed(),
+    );
+    header_items.push(
         text(format!("@{}", qp.author.handle))
             .size((11.5 * scale).round())
             .color(p.text_secondary)
             .boxed(),
-    ];
+    );
     let qp_ts = format_x_post_timestamp(qp, timestamp_display_mode);
     if !qp_ts.is_empty() {
         header_items.push(
@@ -2959,6 +3011,7 @@ pub fn render_x_screenshot_job(
     let ctx = PluginViewContext {
         is_private: job.is_private,
         search: None,
+        hint_mode: None,
         palette,
         window_size: iced::Size::new(vp_w, vp_h),
         sidebar_width: 0.0,

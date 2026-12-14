@@ -2392,6 +2392,35 @@ pub trait PluginCore: Any + Send + 'static {
     ) -> PluginOutcome<Self::Route, Self::Message> {
         PluginOutcome::none()
     }
+
+    /// Collects visible-viewport [`scry_core::HintCandidate`]s in reading order (top-to-bottom,
+    /// left-to-right) when `HintMode` is entered on `tab_id`.
+    /// Implementations **MUST NOT** perform synchronous disk/SQLite or network I/O here.
+    fn collect_visible_hint_targets(
+        &self,
+        _tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        _viewport_width: f32,
+        _viewport_height: f32,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::HintCandidate> {
+        Vec::new()
+    }
+
+    /// Activates a plugin-owned `HintTarget` (identified by `target_id`) when the user completes
+    /// its `HintLabel` in `HintMode`.
+    fn activate_hint_target(
+        &mut self,
+        _tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        _target_id: &str,
+        _kind: scry_core::HintActivationKind,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        PluginOutcome::none()
+    }
 }
 
 /// Single matched item returned by [`PluginCore::search_open_tab`] during `OpenTabsSearch`.

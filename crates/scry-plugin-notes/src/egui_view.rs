@@ -222,7 +222,15 @@ impl PluginView<NotesCore> for NotesEguiView {
                                             .size(link_label_pt)
                                             .color(p.text_secondary),
                                     );
-                                    for (label, url) in &d.cross_links {
+                                    for (idx, (label, url)) in d.cross_links.iter().enumerate() {
+                                        if let Some(badge) = ctx
+                                            .hint_mode
+                                            .and_then(|hm| hm.badge_for(&format!("notes:link:{idx}")))
+                                        {
+                                            scry_egui::hint_mode::ui_inline_hint_badge(
+                                                ui, badge, &p,
+                                            );
+                                        }
                                         if ui
                                             .button(RichText::new(label).size(link_btn_pt))
                                             .clicked()

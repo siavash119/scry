@@ -322,6 +322,7 @@ pub fn ui_catalog_grid(
     layout_mode: GalleryLayoutMode,
     tab_id: TabId,
     palette: &AppPalette,
+    hint_mode: Option<&scry_core::HintModeState>,
     scroll_plan: &mut NonVirtualScrollPlan,
     tiles: &[CatalogTileSpec],
     load_more: Option<&CatalogLoadMoreTile>,
@@ -356,6 +357,13 @@ pub fn ui_catalog_grid(
         |ui, idx| {
             if let Some(tile) = tiles.get(idx) {
                 let resp = ui_catalog_tile(ui, tile, metrics, layout_mode, tab_id, palette);
+                if let Some(badge) = hint_mode.and_then(|hm| {
+                    tile.hint_id
+                        .as_deref()
+                        .and_then(|hid| hm.badge_for(hid))
+                }) {
+                    crate::hint_mode::paint_hint_corner_badge(ui, resp.rect, badge, palette);
+                }
                 if resp.middle_clicked || resp.ctrl_clicked {
                     events.push(CatalogGridEvent {
                         index: idx,
@@ -430,6 +438,9 @@ pub fn ui_catalog_grid(
                         .size(metrics.title_font_pt)
                         .color(label_color),
                 );
+                if let Some(badge) = hint_mode.and_then(|hm| hm.badge_for("cat:load_more")) {
+                    crate::hint_mode::paint_hint_corner_badge(ui, rect, badge, palette);
+                }
                 if resp.clicked() && !lm.loading {
                     events.push(CatalogGridEvent {
                         index: idx,
@@ -475,6 +486,7 @@ mod tests {
             is_matched: false,
             is_selected: false,
             is_sticky: true,
+            hint_id: None,
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -511,6 +523,7 @@ mod tests {
             is_matched: false,
             is_selected: false,
             is_sticky: false,
+            hint_id: None,
         }];
         let load_more = CatalogLoadMoreTile {
             label: "Load more".to_string(),
@@ -546,6 +559,7 @@ mod tests {
                     GalleryLayoutMode::Tight,
                     1,
                     &pal,
+                    None,
                     &mut plan,
                     &tiles,
                     Some(&load_more),

@@ -150,6 +150,43 @@ pub fn render_selectable_comment_with_you<'a>(
         }
     };
 
+    if ctx.hint_mode.is_some_and(|h| h.active) {
+        let annotated = resolve_annotated();
+        let match_ranges = ctx
+            .tab_state
+            .active_highlight_matcher()
+            .map(|(_, m)| m.find_ranges(&annotated))
+            .unwrap_or_default();
+        let scale = ctx.font_scale.clamp(0.5, 3.0);
+        let s_body = (base_font_size * scale).round().max(8.0);
+        let path_key = crate::core::plugin::chan_hint_path_key(current_path);
+        let mut span_idx = 0usize;
+        let spans = scry_core::inject_hint_badges_in_spans(
+            build_comment_rich_spans(&annotated, &match_ranges),
+            ctx.hint_mode,
+            |_| {
+                let id = format!("chan:span:{path_key}:{span_idx}");
+                span_idx += 1;
+                Some(id)
+            },
+        );
+        let path_vec = current_path.to_vec();
+        return render_rich_text_spans(
+            &spans,
+            s_body,
+            ctx.palette.text_primary,
+            ctx.palette,
+            true,
+            false,
+            move |target| {
+                post_stream_event(PostStreamMessage::QuoteLeftClicked {
+                    path: path_vec.clone(),
+                    target,
+                })
+            },
+        );
+    }
+
     if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
         let annotated = resolve_annotated();
         let match_ranges = matcher.find_ranges(&annotated);
@@ -554,16 +591,48 @@ pub fn render_reply_backlinks_with_you<'a, Message: 'a + Clone>(
     you_posts: &std::collections::HashMap<u64, String>,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Option<Element<'a, Message>> {
+    render_reply_backlinks_with_hints(
+        replies,
+        current_path,
+        bg_color,
+        text_size,
+        palette,
+        you_posts,
+        None,
+        map_action,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
+    replies: Vec<u64>,
+    current_path: &[u64],
+    bg_color: iced::Color,
+    text_size: f32,
+    palette: &AppPalette,
+    you_posts: &std::collections::HashMap<u64, String>,
+    hint_mode: Option<&scry_core::HintModeState>,
+    map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Option<Element<'a, Message>> {
     if replies.is_empty() {
         return None;
     }
 
     let p = *palette;
+    let path_key = hint_mode
+        .filter(|h| h.active)
+        .map(|_| crate::core::plugin::chan_hint_path_key(current_path));
     let mut r_row = row![text("Replies:").size(text_size).color(p.text_muted)]
         .spacing(6)
         .align_y(iced::Alignment::Center);
 
     for reply_no in replies {
+        if let Some(ref pk) = path_key
+            && let Some(badge) =
+                hint_mode.and_then(|hm| hm.badge_for(&format!("chan:backlink:{pk}:{reply_no}")))
+        {
+            r_row = r_row.push(scry_iced::hint_mode::view_hint_badge(badge, palette));
+        }
         let is_you = you_posts.contains_key(&reply_no);
         let disp = crate::model::api::post::format_post_key_display(reply_no);
         let label = if is_you {

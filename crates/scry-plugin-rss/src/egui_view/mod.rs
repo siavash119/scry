@@ -129,6 +129,7 @@ fn render_egui_rss_entry_card(
     search_highlight_on: bool,
     full_article: bool,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
     p: &AppPalette,
     emit: &mut dyn FnMut(RssMessage),
 ) -> CardSlotRects {
@@ -277,11 +278,29 @@ fn render_egui_rss_entry_card(
 
     if !for_screenshot {
         let feed_url = entry.feed_url.clone();
+        let entry_key = entry.key;
+        let read_badge_owned = hint_mode
+            .and_then(|hm| hm.badge_for(&format!("rss:read:{entry_key}")))
+            .map(|b| (b.label.to_string(), b.matched_len, b.is_dimmed));
+        let link_badge_owned = hint_mode
+            .and_then(|hm| hm.badge_for(&format!("rss:link:{entry_key}")))
+            .map(|b| (b.label.to_string(), b.matched_len, b.is_dimmed));
         let entry_id = entry.entry_id.clone();
         let link_opt = entry.link.clone();
         card = card.footer(move |ui| {
             ui.horizontal_wrapped(|ui| {
                 if !full_article {
+                    if let Some((ref lbl, matched_len, is_dimmed)) = read_badge_owned {
+                        scry_egui::hint_mode::ui_inline_hint_badge(
+                            ui,
+                            scry_core::HintBadgeView {
+                                label: lbl.as_str(),
+                                matched_len,
+                                is_dimmed,
+                            },
+                            p,
+                        );
+                    }
                     if egui_card_action_btn(ui, "Read Article", badge_pt, p).clicked()
                         && let Ok(mut q) = pending_ref.try_borrow_mut()
                     {
@@ -303,6 +322,17 @@ fn render_egui_rss_entry_card(
                 if let Some(ref link) = link_opt
                     && !link.trim().is_empty()
                 {
+                    if let Some((ref lbl, matched_len, is_dimmed)) = link_badge_owned {
+                        scry_egui::hint_mode::ui_inline_hint_badge(
+                            ui,
+                            scry_core::HintBadgeView {
+                                label: lbl.as_str(),
+                                matched_len,
+                                is_dimmed,
+                            },
+                            p,
+                        );
+                    }
                     let link_label = if full_article {
                         "Open in Browser"
                     } else {
@@ -603,6 +633,7 @@ impl PluginView<RssCore> for RssEguiView {
                                     false,
                                     true,
                                     false,
+                                    ctx.hint_mode,
                                     &p,
                                     emit,
                                 );
@@ -725,6 +756,7 @@ impl PluginView<RssCore> for RssEguiView {
                             .is_some_and(|s| s.highlight_enabled && !s.query.trim().is_empty()),
                         false,
                         false,
+                        ctx.hint_mode,
                         &p,
                         emit,
                     );
@@ -850,6 +882,7 @@ pub fn render_rss_screenshot_job(
                             false,
                             job.full_article,
                             true,
+                            None,
                             &palette,
                             &mut noop,
                         );

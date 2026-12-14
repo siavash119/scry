@@ -119,6 +119,41 @@ pub fn render_selectable_rich_comment(
     palette: &AppPalette,
     interactive_quotes: bool,
 ) -> Option<CommentSpanInteraction> {
+    render_selectable_rich_comment_hinted(
+        ui,
+        comment_id,
+        cache,
+        raw_or_clean,
+        is_already_clean,
+        you_posts,
+        clear_epoch,
+        search_highlight,
+        current_path,
+        base_font_size,
+        font_scale,
+        palette,
+        interactive_quotes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_selectable_rich_comment_hinted(
+    ui: &mut Ui,
+    comment_id: Option<Id>,
+    cache: Option<&RichCommentCache>,
+    raw_or_clean: &str,
+    is_already_clean: bool,
+    you_posts: &HashMap<u64, String>,
+    clear_epoch: u64,
+    search_highlight: Option<(&str, &CompiledTextMatcher)>,
+    current_path: &[u64],
+    base_font_size: f32,
+    font_scale: f32,
+    palette: &AppPalette,
+    interactive_quotes: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
+) -> Option<CommentSpanInteraction> {
     let scale = font_scale.clamp(0.5, 3.0);
     let font_size = (base_font_size * scale).round().max(9.0);
     let you_posts_sig = you_posts.keys().fold(you_posts.len() as u64, |acc, &no| {
@@ -132,6 +167,14 @@ pub fn render_selectable_rich_comment(
         q.hash(&mut sig_h);
     } else {
         0u8.hash(&mut sig_h);
+    }
+    if let Some(hm) = interactive_quotes
+        .then_some(hint_mode)
+        .flatten()
+        .filter(|h| h.active)
+    {
+        1u8.hash(&mut sig_h);
+        hm.state_hash().hash(&mut sig_h);
     }
     if current_path.is_empty() {
         raw_or_clean.hash(&mut sig_h);
@@ -167,14 +210,35 @@ pub fn render_selectable_rich_comment(
             let match_ranges = search_highlight
                 .map(|(_, m)| m.find_ranges(&annotated))
                 .unwrap_or_default();
-            build_comment_layout_job_with_matches(
-                &annotated,
-                &match_ranges,
-                wrap_w,
-                eff_font_size,
-                palette.text_primary,
-                palette,
-            )
+            if interactive_quotes && hint_mode.is_some_and(|h| h.active) {
+                let path_key = crate::core::plugin::chan_hint_path_key(current_path);
+                let mut span_idx = 0usize;
+                let spans = scry_core::inject_hint_badges_in_spans(
+                    build_comment_rich_spans(&annotated, &match_ranges),
+                    hint_mode,
+                    |_| {
+                        let id = format!("chan:span:{path_key}:{span_idx}");
+                        span_idx += 1;
+                        Some(id)
+                    },
+                );
+                scry_egui::build_rich_text_layout_job(
+                    &spans,
+                    wrap_w,
+                    eff_font_size,
+                    palette.text_primary,
+                    palette,
+                )
+            } else {
+                build_comment_layout_job_with_matches(
+                    &annotated,
+                    &match_ranges,
+                    wrap_w,
+                    eff_font_size,
+                    palette.text_primary,
+                    palette,
+                )
+            }
         },
     )?;
 

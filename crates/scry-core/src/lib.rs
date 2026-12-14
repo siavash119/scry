@@ -8,6 +8,7 @@ pub mod auth_recovery;
 pub mod catalog;
 pub mod cookie;
 pub mod feed;
+pub mod hint_mode;
 pub mod icons;
 pub mod bookmarks;
 pub mod keybind;
@@ -39,7 +40,12 @@ pub use catalog::{
     CATALOG_TITLE_MAX_CHARS_WITH_THUMB, CatalogCardMetrics, CatalogGridDir, CatalogNavigationMode,
     CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryLayoutMode, ListingViewMode,
     compute_catalog_card_metrics, compute_catalog_thumb_slot_size, compute_catalog_tile_height,
-    step_catalog_grid,
+    step_catalog_grid, visible_catalog_grid_range,
+};
+pub use hint_mode::{
+    DEFAULT_HINT_LABEL_ALPHABET, HintActivationKind, HintBadgeView, HintCandidate, HintKeyOutcome,
+    HintModeState, HintTarget, HintTargetAction, clean_hint_label_alphabet_draft,
+    generate_prefix_free_hint_labels, inject_hint_badges_in_spans, normalize_hint_label_alphabet,
 };
 pub use icons::IconId;
 pub use toast::{TabToast, TabToastTone};

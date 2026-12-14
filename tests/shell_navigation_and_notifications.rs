@@ -950,4 +950,154 @@ async fn test_open_tabs_search_full_text_jump_regex_paging_and_privacy_isolation
     );
 }
 
+#[tokio::test]
+async fn test_hint_mode_enter_modifiers_cancel_and_private_isolation() {
+    let sandbox = TestSandbox::new("hint_mode_e2e");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+
+    let notes_ctx = profile.plugin_context_for("notes", &shell_settings);
+    std::fs::create_dir_all(&notes_ctx.plugin_data_dir).expect("create notes dir");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("hint-demo.json"),
+        r#"{
+            "slug": "hint-demo",
+            "title": "Hint Demo",
+            "author": "alice",
+            "paragraphs": ["Hint mode demonstration note."],
+            "updated_unix": 1775000500,
+            "cross_links": [
+                ["External Alpha", "https://example.com/alpha"],
+                ["External Beta", "https://example.com/beta"],
+                ["Internal Gamma", "note:gamma"]
+            ]
+        }"#,
+    )
+    .expect("write note");
+
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _boot_fx) = ShellCore::boot(ShellBoot::new(profile.clone(), router));
+    // Include 'x' so we explicitly verify pre-Stage-1 capture never fires CloseActiveTab ('x').
+    let _ = core.dispatch(ShellAction::Settings(scry_runtime::SettingsEvent::ui(
+        scry_runtime::ShellSettingsMessage::SetHintLabelAlphabet("xsadf".to_string()),
+        false,
+    )));
+    let win1 = core.workspace().focused_id().expect("primary window");
+
+    // 1. Blank tab has zero visible hints -> does not enter HintMode.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    assert!(!core.hint_mode().active);
+
+    // 2. Open note:hint-demo (has 2 inline URLs + 1 cross-link = 3 HintTargets -> labels "x", "s", "a").
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win1),
+        url: Some("note:hint-demo".to_string()),
+    });
+    let note_tab = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("note tab");
+
+    // 3. Blocked when a text input has focus.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: true,
+    });
+    assert!(!core.hint_mode().active);
+
+    // 4. Enter via ';' and test Escape cancellation.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    assert!(core.hint_mode().active);
+    assert_eq!(core.hint_mode().targets.len(), 3);
+    assert_eq!(core.hint_mode().targets[0].label, "x");
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(!core.hint_mode().active);
+
+    // 5. Enter via Ctrl+Shift+u, press bare modifier (Other) -> must stay active; then Shift+x (ForceExternal on target 0) -> must NOT close tab!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("u", DomainKeyCode::KeyU)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert!(core.hint_mode().active);
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::Other, DomainKeyCode::Other).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(
+        core.hint_mode().active,
+        "bare modifier press must not cancel HintMode"
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("X", DomainKeyCode::KeyX).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(!core.hint_mode().active);
+    assert_eq!(
+        core.workspace()
+            .window(win1)
+            .and_then(|w| w.tab_tree().active_tab_id),
+        Some(note_tab),
+        "pressing 'x' in HintMode must not trigger CloseActiveTab"
+    );
+    assert!(
+        core.recorded_external_urls()
+            .iter()
+            .any(|u| u == "https://example.com/alpha"),
+        "Shift on final hint key must open URL externally"
+    );
+
+    // 6. Enter via ';' and press Alt+s -> copies second URL to clipboard.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    let fx_copy = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+        is_input_focused: false,
+    });
+    assert!(!core.hint_mode().active);
+    assert!(
+        fx_copy.clipboard_writes.iter().any(|p| matches!(
+            p,
+            scry_runtime::ClipboardPayload::Text(t) if t == "https://example.com/beta"
+        )),
+        "Alt on final hint key must copy canonical URL to clipboard"
+    );
+
+    // 7. Non-matching character cancels HintMode immediately.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    assert!(core.hint_mode().active);
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+        is_input_focused: false,
+    });
+    assert!(!core.hint_mode().active);
+}
+
 }

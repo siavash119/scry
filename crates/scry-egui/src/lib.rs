@@ -8,6 +8,7 @@ pub mod default_views;
 pub mod dockable_panel;
 pub(crate) mod expanded_media;
 pub mod fonts;
+pub mod hint_mode;
 pub mod icons;
 pub mod input;
 pub mod keybind_help;

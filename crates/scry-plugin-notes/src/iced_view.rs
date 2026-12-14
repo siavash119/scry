@@ -202,7 +202,13 @@ impl PluginView<NotesCore> for NotesIcedView {
                     row![text("Links:").size(link_label_pt).color(p.text_secondary).boxed()]
                         .spacing(8)
                         .align_y(Alignment::Center);
-                for (label, url) in &d.cross_links {
+                for (idx, (label, url)) in d.cross_links.iter().enumerate() {
+                    if let Some(badge) = ctx
+                        .hint_mode
+                        .and_then(|hm| hm.badge_for(&format!("notes:link:{idx}")))
+                    {
+                        link_row = link_row.push(scry_iced::hint_mode::view_hint_badge(badge, &p));
+                    }
                     link_row = link_row.push(scaled_note_button(
                         label.clone(),
                         link_btn_pt,

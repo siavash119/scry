@@ -1100,6 +1100,30 @@ impl PluginCore for NotesCore {
             },
         })
     }
+
+    fn collect_visible_hint_targets(
+        &self,
+        _tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        _viewport_width: f32,
+        _viewport_height: f32,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(doc) = self.get_note(&route.slug, is_private) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (idx, (_, url)) in doc.cross_links.iter().enumerate() {
+            if !url.trim().is_empty() {
+                out.push(scry_core::HintCandidate::open_url(
+                    format!("notes:link:{idx}"),
+                    url.trim(),
+                ));
+            }
+        }
+        out
+    }
 }
 
 struct NotesAgentOps;

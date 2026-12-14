@@ -31,7 +31,7 @@ use crate::egui_view::media::{
     EguiPostMediaConfig, configure_egui_attachment_media, configure_egui_post_media_items,
     render_post_flag_badge, show_egui_post_media,
 };
-use crate::egui_view::rich_comment::{CommentSpanInteraction, render_selectable_rich_comment};
+use crate::egui_view::rich_comment::CommentSpanInteraction;
 use crate::egui_view::state::RichCommentCache;
 use crate::egui_view::{
     egui_nested_post_card_id, egui_post_backlink_id, egui_post_card_id, egui_post_comment_id,
@@ -56,6 +56,7 @@ pub fn render_reply_backlink_pills(
     font_size: f32,
     palette: &AppPalette,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
 ) -> Option<CommentSpanInteraction> {
     if replies.is_empty() {
         return None;
@@ -70,7 +71,18 @@ pub fn render_reply_backlink_pills(
                 .selectable(false),
         );
 
+        let path_key = (!for_screenshot)
+            .then_some(hint_mode)
+            .flatten()
+            .filter(|h| h.active)
+            .map(|_| crate::core::plugin::chan_hint_path_key(current_path));
         for &reply_no in replies {
+            if let Some(ref pk) = path_key
+                && let Some(badge) =
+                    hint_mode.and_then(|hm| hm.badge_for(&format!("chan:backlink:{pk}:{reply_no}")))
+            {
+                scry_egui::hint_mode::ui_inline_hint_badge(ui, badge, palette);
+            }
             let is_you_reply = you_posts.contains_key(&reply_no);
             let display_reply = format_post_key_display(reply_no);
             let label_str = if is_you_reply {
@@ -181,6 +193,7 @@ pub struct StreamCardEnv<'a> {
     pub image_scaling_mode: ImageScalingMode,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub show_flag_names: bool,
+    pub hint_mode: Option<&'a scry_core::HintModeState>,
     pub for_screenshot: bool,
 }
 
@@ -656,6 +669,7 @@ pub fn render_stream_post_card(
                     (11.0 * scale).round(),
                     &p,
                     for_screenshot,
+                    env.hint_mode,
                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                 {
                     push_comment_interaction_message(act, &mut g);
@@ -678,7 +692,7 @@ pub fn render_stream_post_card(
                 env.session.active_highlight_matcher()
             };
             card = card.body(move |ui| {
-                if let Some(act) = render_selectable_rich_comment(
+                if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                     ui,
                     com_id,
                     comment_cache,
@@ -692,6 +706,7 @@ pub fn render_stream_post_card(
                     scale,
                     &p,
                     !for_screenshot,
+                    env.hint_mode,
                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                 {
                     push_comment_interaction_message(act, &mut g);
@@ -1331,6 +1346,7 @@ fn render_projected_nested_replies(
                                     (10.0 * scale).round(),
                                     &p,
                                     for_screenshot,
+                                    env.hint_mode,
                                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                                 {
                                     push_comment_interaction_message(act, &mut g);
@@ -1353,7 +1369,7 @@ fn render_projected_nested_replies(
                                 env.session.active_highlight_matcher()
                             };
                             card = card.body(move |ui| {
-                                if let Some(act) = render_selectable_rich_comment(
+                                if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                                     ui,
                                     com_id,
                                     comment_cache,
@@ -1367,6 +1383,7 @@ fn render_projected_nested_replies(
                                     scale,
                                     &p,
                                     !for_screenshot,
+                                    env.hint_mode,
                                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                                 {
                                     push_comment_interaction_message(act, &mut g);

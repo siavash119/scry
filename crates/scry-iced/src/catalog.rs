@@ -30,12 +30,14 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 /// - When `spec.thumbnail` is `Some(key)`, renders a centered `metrics.thumb_box × metrics.thumb_box`
 ///   thumbnail with optional media-type badge and sensitive-blur overlay.
 /// - When `spec.thumbnail` is `None`, omits the image slot cleanly so title and teaser fill the card.
+#[allow(clippy::too_many_arguments)]
 pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     spec: &CatalogTileSpec,
     metrics: CatalogCardMetrics,
     layout_mode: GalleryLayoutMode,
     media: &'a MediaCache,
     palette: &AppPalette,
+    hint_badge: Option<scry_core::HintBadgeView<'_>>,
     on_click: Message,
     on_middle_click: Option<Message>,
 ) -> Element<'a, Message> {
@@ -285,10 +287,26 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
         })
         .on_press(on_click);
 
-    if let Some(mid) = on_middle_click {
+    let base_card = if let Some(mid) = on_middle_click {
         mouse_area(card_btn).on_middle_press(mid).boxed()
     } else {
         card_btn.boxed()
+    };
+
+    if let Some(badge) = hint_badge {
+        let badge_overlay = container(crate::hint_mode::view_hint_badge(badge, palette))
+            .width(Length::Fixed(metrics.outer_width))
+            .height(Length::Fixed(card_h))
+            .align_x(iced::alignment::Horizontal::Left)
+            .align_y(iced::alignment::Vertical::Top)
+            .padding(4)
+            .boxed();
+        stack![base_card, badge_overlay]
+            .width(Length::Fixed(metrics.outer_width))
+            .height(Length::Fixed(card_h))
+            .boxed()
+    } else {
+        base_card
     }
 }
 
@@ -316,6 +334,7 @@ pub struct CatalogGridViewSpec<'s, 'a, Message, SubKey = ()> {
     pub header: Option<Element<'a, Message>>,
     pub footer: Option<Element<'a, Message>>,
     pub load_more: Option<CatalogLoadMoreTile<Message>>,
+    pub hint_mode: Option<&'s scry_core::HintModeState>,
 }
 
 /// Renders a virtualized multi-column [`CatalogGrid`] of uniform [`CatalogTileSpec`] cards using
@@ -338,6 +357,8 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
     let layout_mode = spec.layout_mode;
     let p = *palette;
     let load_more = spec.load_more;
+    let hint_mode_ref = spec.hint_mode;
+    let hint_hash = hint_mode_ref.map_or(0u64, scry_core::HintModeState::state_hash);
     view_virtual_grid(
         VirtualGridSpec {
             layout: spec.layout,
@@ -367,14 +388,15 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                 let dims_bits = t
                     .thumbnail_dims
                     .map_or(0u64, |(w, h)| (u64::from(w) << 32) ^ u64::from(h));
-                u64::from(t.is_focused)
+                (u64::from(t.is_focused)
                     | (u64::from(t.is_matched) << 1)
                     | (u64::from(t.is_selected) << 2)
                     | (u64::from(t.sensitive_blurred) << 3)
-                    | (dims_bits.rotate_left(8) & !0x3F)
+                    | (dims_bits.rotate_left(8) & !0x3F))
+                    ^ hint_hash
             } else if idx == tiles.len() {
                 load_more.as_ref().map_or(0, |lm| {
-                    (u64::from(lm.loading) << 4) | (u64::from(lm.is_focused) << 5)
+                    ((u64::from(lm.loading) << 4) | (u64::from(lm.is_focused) << 5)) ^ hint_hash
                 })
             } else {
                 0
@@ -382,12 +404,18 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
         },
         |idx| {
             if let Some(tile) = tiles.get(idx) {
+                let hint_badge = hint_mode_ref.and_then(|hm| {
+                    tile.hint_id
+                        .as_deref()
+                        .and_then(|hid| hm.badge_for(hid))
+                });
                 let card = view_catalog_tile(
                     tile,
                     metrics,
                     layout_mode,
                     media,
                     &p,
+                    hint_badge,
                     on_click(idx, tile.item_key),
                     on_middle_click(idx, tile.item_key),
                 );
@@ -444,7 +472,25 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                         }
                     })
                     .on_press_maybe(if lm_loading { None } else { lm.on_press.clone() });
-                container(btn)
+                let lm_card: Element<'a, Message> = if let Some(badge) =
+                    hint_mode_ref.and_then(|hm| hm.badge_for("cat:load_more"))
+                {
+                    let lm_h = metrics.thumb_box.min(120.0);
+                    let badge_overlay = container(crate::hint_mode::view_hint_badge(badge, &p))
+                        .width(Length::Fixed(metrics.outer_width))
+                        .height(Length::Fixed(lm_h))
+                        .align_x(iced::alignment::Horizontal::Left)
+                        .align_y(iced::alignment::Vertical::Top)
+                        .padding(4)
+                        .boxed();
+                    stack![btn, badge_overlay]
+                        .width(Length::Fixed(metrics.outer_width))
+                        .height(Length::Fixed(lm_h))
+                        .boxed()
+                } else {
+                    btn.boxed()
+                };
+                container(lm_card)
                     .id(tile_id(idx, scry_core::CATALOG_LOAD_MORE_ITEM_KEY))
                     .boxed()
             } else {
@@ -482,6 +528,7 @@ mod tests {
             is_matched: false,
             is_selected: false,
             is_sticky: true,
+            hint_id: None,
         };
         let _el = view_catalog_tile(
             &text_tile,
@@ -489,6 +536,7 @@ mod tests {
             GalleryLayoutMode::Tight,
             &media,
             &pal,
+            None,
             1u64,
             Some(2u64),
         );

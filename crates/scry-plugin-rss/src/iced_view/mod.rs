@@ -301,6 +301,12 @@ fn render_rss_entry_card<'a>(
     if !for_screenshot {
         let mut footer = row![].spacing(6).align_y(Alignment::Center);
         if !full_article {
+            if let Some(badge) = ctx
+                .hint_mode
+                .and_then(|hm| hm.badge_for(&format!("rss:read:{}", entry.key)))
+            {
+                footer = footer.push(scry_iced::hint_mode::view_hint_badge(badge, &pal));
+            }
             footer = footer.push(card_action_btn(
                 "Read Article",
                 badge_pt,
@@ -325,6 +331,12 @@ fn render_rss_entry_card<'a>(
         if let Some(ref link) = entry.link
             && !link.trim().is_empty()
         {
+            if let Some(badge) = ctx
+                .hint_mode
+                .and_then(|hm| hm.badge_for(&format!("rss:link:{}", entry.key)))
+            {
+                footer = footer.push(scry_iced::hint_mode::view_hint_badge(badge, &pal));
+            }
             footer = footer.push(card_action_btn(
                 if full_article {
                     "Open in Browser"
@@ -795,6 +807,7 @@ pub fn render_rss_screenshot_job(
     let ctx = PluginViewContext {
         is_private: job.is_private,
         search: None,
+        hint_mode: None,
         palette,
         window_size: iced::Size::new(vp_w, vp_h),
         sidebar_width: 0.0,

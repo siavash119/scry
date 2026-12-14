@@ -75,6 +75,7 @@ const QUICK_SWITCHER_COMMANDS: &[ShellCommand] = &[
     ShellCommand::ToggleSidebar,
     ShellCommand::OpenSearch,
     ShellCommand::SearchOpenTabs,
+    ShellCommand::EnterHintMode,
     ShellCommand::ReopenClosedTab,
 ];
 

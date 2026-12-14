@@ -779,6 +779,7 @@ fn test_egui_reddit_view_headless_listing_and_thread_render() {
             let vctx = EguiViewContext {
                 is_private: false,
                 search: None,
+                hint_mode: None,
                 palette: AppPalette::default(),
                 window_size: egui::Vec2::new(1280.0, 800.0),
                 sidebar_width: 240.0,
@@ -2445,6 +2446,7 @@ fn test_iced_reddit_virtualized_200_listing_and_200_root_thread() {
     let vctx = PluginViewContext {
         is_private: false,
         search: None,
+        hint_mode: None,
         palette: AppPalette::default(),
         window_size: iced::Size::new(1280.0, 800.0),
         sidebar_width: 240.0,
@@ -2502,6 +2504,7 @@ fn test_iced_reddit_virtualized_200_listing_and_200_root_thread() {
     let thread_vctx = PluginViewContext {
         is_private: false,
         search: None,
+        hint_mode: None,
         palette: AppPalette::default(),
         window_size: iced::Size::new(1280.0, 800.0),
         sidebar_width: 240.0,
@@ -2594,6 +2597,7 @@ fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
                 let vctx = EguiViewContext {
                     is_private: false,
                     search: None,
+                    hint_mode: None,
                     palette: AppPalette::default(),
                     window_size: egui::Vec2::new(1280.0, 800.0),
                     sidebar_width: 240.0,
@@ -2660,6 +2664,7 @@ fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
                 let vctx = EguiViewContext {
                     is_private: false,
                     search: None,
+                    hint_mode: None,
                     palette: AppPalette::default(),
                     window_size: egui::Vec2::new(1280.0, 800.0),
                     sidebar_width: 240.0,
@@ -4562,6 +4567,7 @@ async fn reddit_iced_view_renders_shared_four_action_auth_recovery_banner() {
     let vctx = PluginViewContext {
         is_private: false,
         search: None,
+        hint_mode: None,
         palette: AppPalette::default(),
         window_size: iced::Size::new(1280.0, 800.0),
         sidebar_width: 240.0,
@@ -5360,6 +5366,7 @@ fn test_reddit_flat_expanded_reply_renders_indented_under_parent() {
                 let vctx = EguiViewContext {
                     is_private: false,
                     search: None,
+                    hint_mode: None,
                     palette: AppPalette::default(),
                     window_size: egui::Vec2::new(1280.0, 900.0),
                     sidebar_width: 240.0,

@@ -40,6 +40,7 @@ impl ContentArea {
         let smooth_wheel_scrolling = plugin_ctx.smooth_wheel_scrolling;
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
+        let hint_mode = plugin_ctx.hint_mode;
         let filters = plugin.compiled_filters.as_slice();
         let route_cloned = route.clone();
         let highlight_on = tab_state.in_page_search_highlight()
@@ -105,6 +106,7 @@ impl ContentArea {
                 smooth_wheel_scrolling,
                 scale_factor,
                 modifiers,
+                hint_mode,
             };
 
             match &route_cloned {
@@ -185,6 +187,7 @@ impl ContentArea {
         let smooth_wheel_scrolling = plugin_ctx.smooth_wheel_scrolling;
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
+        let hint_mode = plugin_ctx.hint_mode;
         let filters = plugin.compiled_filters.as_slice();
         let highlight_on = tab_state.in_page_search_highlight()
             || plugin_ctx.search.is_some_and(|s| s.highlight_enabled);
@@ -230,6 +233,7 @@ impl ContentArea {
                 smooth_wheel_scrolling,
                 scale_factor,
                 modifiers,
+                hint_mode,
             };
 
             ContainerMergedView::view(container_title, child_thread_count, ctx)
