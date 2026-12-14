@@ -246,10 +246,13 @@ impl RedditTabSession {
                 entries.push((route, sub, item_key));
             }
         }
-        let focused_idx = if entries.is_empty() {
-            0
+        let has_load_more = page.after.is_some();
+        let focused_idx = if entries.is_empty()
+            || (has_load_more && self.stream.focused_idx == entries.len())
+        {
+            None
         } else {
-            self.stream.focused_idx.min(entries.len() - 1)
+            Some(self.stream.focused_idx.min(entries.len() - 1))
         };
         entries
             .into_iter()
@@ -265,7 +268,7 @@ impl RedditTabSession {
                     settings,
                     timestamp_mode,
                     &self.revealed_sensitive,
-                    idx == focused_idx,
+                    focused_idx == Some(idx),
                     match_set.contains(&idx),
                     is_selected,
                 );
