@@ -658,8 +658,8 @@ fn render_reddit_nested_node<'a>(
 
     let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
     let min_readable_w = min_readable_nested_comment_width_px(font_scale);
-    let can_indent_children = visual_depth < max_visual_depth
-        && (outer_w - rail_overhead) >= min_readable_w;
+    let can_indent_children =
+        visual_depth < max_visual_depth && (avail_width - rail_overhead) >= min_readable_w;
 
     let mut card = build_reddit_universal_card(
         tab_id,
@@ -680,7 +680,7 @@ fn render_reddit_nested_node<'a>(
     let mut flattened_siblings: Vec<RedditNestedCardNode> = Vec::new();
     if !node.children.is_empty() {
         if can_indent_children {
-            let child_avail = child_nested_avail_width(outer_w, rail_overhead);
+            let child_avail = child_nested_avail_width(avail_width, rail_overhead);
             for (child_idx, child) in node.children.into_iter().enumerate() {
                 let child_is_focused = child.spec.is_focused;
                 let child_wt = active_tree.and_then(|t| t.children.get(child_idx));
@@ -723,7 +723,7 @@ fn render_reddit_nested_node<'a>(
                 media_cache,
                 visual_depth,
                 max_visual_depth,
-                outer_w,
+                avail_width,
                 for_screenshot,
                 ctx,
                 &pal,

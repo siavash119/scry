@@ -662,6 +662,7 @@ fn render_egui_nested_node(
     store: &MediaStore,
     visual_depth: u16,
     max_visual_depth: u16,
+    avail_width: f32,
     nested_slots: &mut Vec<(u64, CardSlotRects)>,
     font_scale: f32,
     for_screenshot: bool,
@@ -674,7 +675,7 @@ fn render_egui_nested_node(
     let quote_meta_pt = scaled_pt(11.0, font_scale);
     let quote_body_pt = scaled_pt(12.0, font_scale);
 
-    let avail_w = ui.available_width().max(MIN_NESTED_CARD_WIDTH_PX);
+    let avail_w = avail_width.max(MIN_NESTED_CARD_WIDTH_PX);
     let computed_tree = if width_tree.is_none() {
         Some(resolve_egui_reddit_nested_widths(
             node,
@@ -720,8 +721,8 @@ fn render_egui_nested_node(
 
     let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
     let min_readable_w = min_readable_nested_comment_width_px(font_scale);
-    let can_indent_children = visual_depth < max_visual_depth
-        && (outer_w - rail_overhead) >= min_readable_w;
+    let can_indent_children =
+        visual_depth < max_visual_depth && (avail_w - rail_overhead) >= min_readable_w;
 
     let pending_msgs: RefCell<Vec<RedditMessage>> = RefCell::new(Vec::new());
     let pending_ref = &pending_msgs;
@@ -812,6 +813,7 @@ fn render_egui_nested_node(
 
     if !node.children.is_empty() && can_indent_children {
         let children = &node.children;
+        let child_avail = child_nested_avail_width(avail_w, rail_overhead);
         card = card.extra_children(move |ui| {
             let mut local_slots: Vec<(u64, CardSlotRects)> = Vec::new();
             let mut push_msg = |m: RedditMessage| {
@@ -840,6 +842,7 @@ fn render_egui_nested_node(
                             store,
                             visual_depth.saturating_add(1),
                             max_visual_depth,
+                            child_avail,
                             &mut local_slots,
                             font_scale,
                             for_screenshot,
@@ -888,6 +891,7 @@ fn render_egui_nested_node(
                 store,
                 visual_depth,
                 max_visual_depth,
+                avail_w,
                 nested_slots,
                 font_scale,
                 for_screenshot,
@@ -1295,6 +1299,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                             snap.media,
                             0,
                             max_visual_depth,
+                            stream_avail_w,
                             &mut nested_slots,
                             font_scale,
                             false,

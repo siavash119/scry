@@ -5301,3 +5301,126 @@ fn test_reddit_collapsing_comment_hides_children_not_itself() {
         spec.footer_pills
     );
 }
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_reddit_flat_expanded_reply_renders_indented_under_parent() {
+    use scry_core::{ImageScalingMode, KeyModifiers, PluginTabStore, ScrollPrefs, TabId};
+    use scry_egui::{AppPalette, EguiViewContext, PluginView};
+    use scry_plugin_reddit::egui_view::RedditEguiView;
+    use scry_plugin_reddit::RedditThreadViewMode;
+    use scry_runtime::{MediaStore, PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    let core = RedditCore::new();
+    let mut view = RedditEguiView::new();
+    let workspace = ShellWorkspace::new();
+    let media = MediaStore::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+
+    let tab_id: TabId = 901;
+    let route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "sub99".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = route.clone();
+        sess.thread_view_mode = Some(RedditThreadViewMode::Flat);
+        // build_deep_thread_fixture: c1 ("Root 1") -> (c1a "Child 1a", c1b "Child 1b"), c2 -> (c2a)
+        sess.thread = Some(build_deep_thread_fixture());
+        sess.flat_expanded_replies.insert(vec!["c1".to_string()]);
+    }
+
+    let egui_ctx = egui::Context::default();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1280.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    let mut parent_text_x: Option<f32> = None;
+    let mut close_btn_x: Option<f32> = None;
+    let mut child_xs: Vec<f32> = Vec::new();
+    for _ in 0..2 {
+        parent_text_x = None;
+        close_btn_x = None;
+        child_xs.clear();
+        let snap = PluginSnapshot {
+            tabs: &tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &media,
+        };
+        let mut out = egui_ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let vctx = EguiViewContext {
+                    is_private: false,
+                    search: None,
+                    palette: AppPalette::default(),
+                    window_size: egui::Vec2::new(1280.0, 900.0),
+                    sidebar_width: 240.0,
+                    scale_factor: 1.0,
+                    post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+                    image_scaling_mode: ImageScalingMode::default(),
+                    timestamp_display_mode: TimestampDisplayMode::Relative,
+                    scroll: ScrollPrefs::default(),
+                    smooth_wheel_scrolling: false,
+                    smooth_keyboard_scrolling: false,
+                    modifiers: KeyModifiers::EMPTY,
+                };
+                view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |_| {});
+            });
+        });
+        fn walk(
+            shape: &egui::epaint::Shape,
+            parent_x: &mut Option<f32>,
+            close_x: &mut Option<f32>,
+            child_xs: &mut Vec<f32>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let s = t.galley.text();
+                    if s.contains("Root comment 1") {
+                        *parent_x = Some(t.pos.x);
+                    }
+                    if s.trim() == "Close" {
+                        *close_x = Some(t.pos.x);
+                    }
+                    if s.contains("Child 1a") {
+                        child_xs.push(t.pos.x);
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, parent_x, close_x, child_xs);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut parent_text_x, &mut close_btn_x, &mut child_xs);
+        }
+        out.textures_delta.clear();
+    }
+
+    let px = parent_text_x.expect("parent comment text rendered");
+    let cx = close_btn_x.expect("expanded inline reply 'Close' button rendered");
+    assert!(
+        cx > px + 16.0,
+        "Expanded inline reply in Flat mode must be nested/indented right of parent (parent_x={px}, inline_close_x={cx}, child_xs={child_xs:?})"
+    );
+    assert_eq!(
+        child_xs.len(),
+        2,
+        "Expected both inline expanded reply and chronological root comment for Child 1a, got {child_xs:?}"
+    );
+    assert!(
+        child_xs[0] > px + 16.0 && (child_xs[1] - px).abs() < 1.0,
+        "Inline reply must be indented right of parent ({px}) while chronological root stays flush-left: child_xs={child_xs:?}"
+    );
+}
