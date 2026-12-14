@@ -396,12 +396,19 @@ pub struct CatalogTileSpec {
     pub sensitive_blurred: bool,
     /// Compact top eyebrow line (e.g. `"@rustlang · 2h"`, `"r/rust · 1h"`, `"/g/"`).
     pub header_eyebrow: Option<String>,
-    /// Optional bold title / subject / author display name.
+    /// Optional title / subject / author display name (bold by default; normal weight when
+    /// `title_normal_weight` is `true`).
     pub title: Option<String>,
+    /// When `true`, renders `title` in normal font weight instead of bold (used by Reddit
+    /// catalog tiles so long headlines read comfortably).
+    pub title_normal_weight: bool,
     /// Optional flair / category pill (e.g. `"Showcase"`, `"Long-Form"`).
     pub flair: Option<String>,
     /// Plain-text teaser snippet (clamped to ~4 lines with thumbnail or ~10 lines on text-only tiles).
     pub teaser: String,
+    /// When `true`, renders `teaser` in the theme's URL/link accent color (`palette.accent`)
+    /// instead of `text_secondary` (used when `teaser` displays an external link domain).
+    pub teaser_is_link: bool,
     /// Bottom stats line (e.g. `"R: 42 / I: 12"`, `"42 replies · 318 RP · 2.5K likes"`, `"▲ 1.4K · 94 comments"`).
     pub stats_line: String,
     /// Keyboard focus state (accent border).
@@ -459,8 +466,10 @@ mod tests {
             sensitive_blurred: false,
             header_eyebrow: Some("r/rust · 1h".to_string()),
             title: Some("Short title".to_string()),
+            title_normal_weight: false,
             flair: None,
             teaser: "Brief note.".to_string(),
+            teaser_is_link: false,
             stats_line: "▲ 10 · 2 comments".to_string(),
             is_focused: false,
             is_matched: false,

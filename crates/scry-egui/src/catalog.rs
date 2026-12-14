@@ -258,22 +258,25 @@ pub fn ui_catalog_tile(
             if let Some(ref title) = spec.title
                 && !title.trim().is_empty()
             {
-                text_ui.add(
-                    egui::Label::new(
-                        RichText::new(truncate_chars(title, title_max_chars))
-                            .size(metrics.title_font_pt)
-                            .strong()
-                            .color(p.text_primary),
-                    )
-                    .wrap(),
-                );
+                let mut title_rt = RichText::new(truncate_chars(title, title_max_chars))
+                    .size(metrics.title_font_pt)
+                    .color(p.text_primary);
+                if !spec.title_normal_weight {
+                    title_rt = title_rt.strong();
+                }
+                text_ui.add(egui::Label::new(title_rt).wrap());
             }
             if !spec.teaser.trim().is_empty() {
+                let teaser_color = if spec.teaser_is_link {
+                    p.accent
+                } else {
+                    p.text_secondary
+                };
                 text_ui.add(
                     egui::Label::new(
                         RichText::new(truncate_chars(&spec.teaser, teaser_max_chars))
                             .size(metrics.teaser_font_pt)
-                            .color(p.text_secondary),
+                            .color(teaser_color),
                     )
                     .wrap(),
                 );
@@ -463,8 +466,10 @@ mod tests {
             sensitive_blurred: false,
             header_eyebrow: Some("@rustlang · 1h".to_string()),
             title: Some("Rust Systems".to_string()),
+            title_normal_weight: false,
             flair: Some("Long-Form".to_string()),
             teaser: "Text-only catalog tile test".to_string(),
+            teaser_is_link: false,
             stats_line: "42 replies · 318 RP · 2.5K likes".to_string(),
             is_focused: true,
             is_matched: false,
@@ -497,8 +502,10 @@ mod tests {
             sensitive_blurred: false,
             header_eyebrow: Some("r/rust".to_string()),
             title: Some("Post 1".to_string()),
+            title_normal_weight: true,
             flair: None,
-            teaser: "Body".to_string(),
+            teaser: "example.com".to_string(),
+            teaser_is_link: true,
             stats_line: "10 pts".to_string(),
             is_focused: true,
             is_matched: false,

@@ -49,12 +49,12 @@ pub fn build_reddit_catalog_tile_spec(
         (sub.over_18 && settings.blur_nsfw_media) || (sub.spoiler && settings.blur_spoiler_media);
     let sensitive_blurred = is_sensitive && !revealed_sensitive.contains(&sub.id);
 
-    let teaser = if !sub.selftext.trim().is_empty() {
-        sub.selftext.clone()
+    let (teaser, teaser_is_link) = if !sub.selftext.trim().is_empty() {
+        (sub.selftext.clone(), false)
     } else if !sub.domain.trim().is_empty() && !sub.domain.starts_with("self.") {
-        sub.domain.clone()
+        (sub.domain.clone(), true)
     } else {
-        format!("u/{}", sub.author)
+        (format!("u/{}", sub.author), false)
     };
     let stats_line = format!("▲ {} · {} comments", sub.score, sub.num_comments);
 
@@ -84,8 +84,10 @@ pub fn build_reddit_catalog_tile_spec(
         sensitive_blurred,
         header_eyebrow: Some(eyebrow),
         title: Some(sub.title.clone()),
+        title_normal_weight: true,
         flair: sub.flair_text.clone(),
         teaser,
+        teaser_is_link,
         stats_line,
         is_focused,
         is_matched,
@@ -1231,8 +1233,29 @@ mod catalog_tests {
         assert!(tile.thumbnail.is_none());
         assert!(tile.sensitive_blurred);
         assert!(tile.is_sticky);
+        assert!(tile.title_normal_weight);
+        assert!(!tile.teaser_is_link);
         assert_eq!(tile.flair.as_deref(), Some("Announcement"));
         assert!(tile.stats_line.contains("1420"));
+
+        // External link submissions without selftext color their domain teaser as a link.
+        let mut link_sub = sub.clone();
+        link_sub.selftext.clear();
+        link_sub.domain = "arstechnica.com".to_string();
+        let link_tile = build_reddit_catalog_tile_spec(
+            &link_sub,
+            100,
+            None,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            &revealed,
+            false,
+            false,
+            false,
+        );
+        assert!(link_tile.title_normal_weight);
+        assert!(link_tile.teaser_is_link);
+        assert_eq!(link_tile.teaser, "arstechnica.com");
 
         // Revealing by raw `sub.id` (as `e` / `RevealSensitive` stores it) unblurs the tile.
         revealed.insert(sub.id.clone());
