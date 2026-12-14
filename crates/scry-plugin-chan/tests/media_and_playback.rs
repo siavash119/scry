@@ -1,4 +1,7 @@
 
+#[cfg(unix)]
+static EPHEMERAL_PLAYER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 mod expanded_media_residency {
 use scry_core::{
     EphemeralMediaRole, MediaKey, MediaResidencyConfig, MediaResidencyPolicy, RetentionPolicy,
@@ -247,6 +250,7 @@ fn wait_for_player_log_lines(log_file: &Path, expected_count: usize) -> Vec<Stri
 
 #[tokio::test]
 async fn test_open_video_in_private_tab_stages_ephemeral_media_and_purges_on_close() {
+    let _ephemeral_guard = super::EPHEMERAL_PLAYER_TEST_LOCK.lock().await;
     let sandbox = TestSandbox::new("private_tab_video_e2e");
     let bin_dir = sandbox.path().join("mock_bin");
     let xdg_runtime_dir = sandbox.path().join("xdg_runtime");
@@ -743,6 +747,7 @@ async fn soundpost_loopback_fetch_enforces_size_cap_magic_bytes_redirects_and_co
 #[test]
 fn external_media_player_play_with_audio_passes_mpv_flags_and_rejects_non_mpv_and_purges() {
     use std::os::unix::fs::PermissionsExt;
+    let _ephemeral_guard = super::EPHEMERAL_PLAYER_TEST_LOCK.blocking_lock();
 
     let sandbox = TestSandbox::new("soundpost_mpv_player");
     let log_path = sandbox.join("mock_mpv_args.txt");
