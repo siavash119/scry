@@ -777,6 +777,20 @@ trait ErasedPluginCore: Send + 'static {
         media: &MediaStore,
     ) -> Vec<crate::plugin::OpenTabMatch>;
 
+    fn spawn_cold_open_tab_search_task_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        query: String,
+        media: &MediaStore,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<crate::plugin::OpenTabMatch>> + Send>,
+        >,
+    >;
+
     fn focus_item_in_tab_erased(
         &mut self,
         workspace: &ShellWorkspace,
@@ -1454,6 +1468,29 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         )
     }
 
+    fn spawn_cold_open_tab_search_task_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        query: String,
+        media: &MediaStore,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<crate::plugin::OpenTabMatch>> + Send>,
+        >,
+    > {
+        let typed = route.typed::<C::Route>()?;
+        self.core.spawn_cold_open_tab_search_task(
+            tab_id,
+            typed,
+            is_private,
+            query,
+            self.snapshot(workspace, Some(tab_id), media),
+        )
+    }
+
     fn focus_item_in_tab_erased(
         &mut self,
         workspace: &ShellWorkspace,
@@ -1870,7 +1907,7 @@ impl RuntimeRouter {
             .and_then(|e| e.plugin.preferred_card_width())
     }
 
-    /// Searches a single open tab's content via its owning plugin.
+    /// Searches a single open tab's live in-memory content via its owning plugin.
     pub fn search_open_tab(
         &self,
         workspace: &ShellWorkspace,
@@ -1890,6 +1927,29 @@ impl RuntimeRouter {
         entry
             .plugin
             .search_open_tab_erased(workspace, tab_id, route, is_private, matcher, media)
+    }
+
+    /// Returns an optional off-thread local-store search task for a cold/unhydrated non-private tab.
+    pub fn spawn_cold_open_tab_search_task(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        query: String,
+        media: &MediaStore,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<crate::plugin::OpenTabMatch>> + Send>,
+        >,
+    > {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.plugin.id() == route.plugin_id)?;
+        entry.plugin.spawn_cold_open_tab_search_task_erased(
+            workspace, tab_id, route, is_private, query, media,
+        )
     }
 
     /// Focuses and scrolls to `item_key` inside `tab_id` via its owning plugin.

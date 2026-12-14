@@ -256,7 +256,13 @@ pub fn build_search_snippet(text: &str, match_byte_start: Option<usize>, max_cha
         return normalized;
     }
     let approx_char = match_byte_start
-        .map(|b| text[..b.min(text.len())].chars().count())
+        .map(|b| {
+            let mut end = b.min(text.len());
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text[..end].chars().count()
+        })
         .unwrap_or(0)
         .min(chars.len());
     let half = max_chars / 2;
@@ -366,5 +372,17 @@ mod tests {
         assert!(prefix > subseq);
         assert!(score_fuzzy_match("wayland gpu", "Wayland GPU Research").is_some());
         assert!(score_fuzzy_match("zzz", "Rust Systems Thread").is_none());
+    }
+
+    #[test]
+    fn test_build_search_snippet_handles_non_char_boundary_utf8_indices_safely() {
+        let text = "日本語のテスト文字列と絵文字🎉を含んだとても長いコメント本文です。".repeat(3);
+        // Byte index 1 is strictly inside the 3-byte '日' character; must never panic.
+        let snippet = build_search_snippet(&text, Some(1), 24);
+        assert!(!snippet.is_empty());
+        // Byte index inside a 4-byte emoji mid-string must also floor safely.
+        let emoji_pos = text.find('🎉').expect("emoji");
+        let snippet2 = build_search_snippet(&text, Some(emoji_pos + 2), 24);
+        assert!(snippet2.contains('🎉') || !snippet2.is_empty());
     }
 }

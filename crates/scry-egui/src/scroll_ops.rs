@@ -118,6 +118,49 @@ pub fn compute_expanded_media_scroll_delta(
     )
 }
 
+/// Computes an optional forced vertical scroll offset for uniform-row modal lists
+/// (`QuickSwitcher`, `OpenTabsSearch`) so keyboard selection changes automatically keep
+/// `selected_idx` within `[0, list_max_height]`.
+///
+/// Returns `(scroll_y_mem_id, forced_scroll_y)` so the caller can persist
+/// `scroll_out.state.clamped_offset().y` back under `scroll_y_mem_id`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_modal_list_scroll_offset(
+    ctx: &egui::Context,
+    last_sel_key: &'static str,
+    scroll_y_key: &'static str,
+    selected_idx: usize,
+    selection_rev: u64,
+    item_count: usize,
+    row_height: f32,
+    list_max_height: f32,
+) -> (egui::Id, Option<f32>) {
+    let last_sel_id = egui::Id::unique(last_sel_key);
+    let last_sel: Option<(usize, u64)> = ctx.data_mut(|d| d.get_temp(last_sel_id));
+    let cur_sel = (selected_idx, selection_rev);
+    let selection_changed = last_sel != Some(cur_sel);
+    if selection_changed {
+        ctx.data_mut(|d| d.insert_temp(last_sel_id, cur_sel));
+    }
+
+    let scroll_y_mem_id = egui::Id::unique(scroll_y_key);
+    let prev_scroll_y: f32 = ctx
+        .data_mut(|d| d.get_temp::<f32>(scroll_y_mem_id))
+        .unwrap_or(0.0);
+    let mut forced_scroll_y: Option<f32> = None;
+    if selection_changed && item_count > 0 {
+        let idx = selected_idx.min(item_count - 1);
+        let row_top = (idx as f32) * row_height;
+        let row_bottom = row_top + row_height;
+        if row_top < prev_scroll_y {
+            forced_scroll_y = Some(row_top);
+        } else if row_bottom > prev_scroll_y + list_max_height {
+            forced_scroll_y = Some((row_bottom - list_max_height).max(0.0));
+        }
+    }
+    (scroll_y_mem_id, forced_scroll_y)
+}
+
 /// Returns `true` when `rect` overlaps `viewport_rect` vertically by at least half of
 /// `min(rect.height(), viewport_rect.height() * 0.5)`.
 pub fn is_rect_substantially_visible_in_viewport(rect: Rect, viewport_rect: Rect) -> bool {

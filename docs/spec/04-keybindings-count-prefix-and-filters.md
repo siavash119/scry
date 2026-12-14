@@ -12,7 +12,7 @@ A keybind sequence is a whitespace-separated list of chords (typically 1 chord, 
 When a key press arrives, the runtime resolves it strictly in this order (first match wins):
 
 1. **Stage 1 — Active Modal / Overlay Interception:**
-   - If `QuickSwitcher`, `KeybindCheatSheet`, `MediaLightbox`, or a Keybind Capture Row is open, it consumes keys first (`Escape` always dismisses; `KeybindCheatSheet` also closes on its bound `toggle_keybind_help` chord when allowed while input-focused, such as `F1`).
+   - If `QuickSwitcher`, `OpenTabsSearch`, `KeybindCheatSheet`, `MediaLightbox`, or a Keybind Capture Row is open, it consumes keys first (`Escape` always dismisses; `KeybindCheatSheet` also closes on its bound `toggle_keybind_help` chord when allowed while input-focused, such as `F1`).
 2. **Stage 2 — Active `DockablePanel` Scope (`PanelKeybind` / `AnyPanel`):**
    - If a dockable panel is open and focused (or the binding is marked `allow_while_input_focused = true`), check panel-scoped bindings (e.g., `submit_composer` `Ctrl+Enter`/`Ctrl+s`, `paste_composer_clipboard` `Alt+v`, `attach_composer_file` `Alt+a`, `toggle_scratchpad` `Alt+n`).
 3. **Stage 3 — `CountPrefix` Digit Accumulation (when no text input is focused):**

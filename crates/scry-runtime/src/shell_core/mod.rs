@@ -624,6 +624,10 @@ pub enum ShellAction {
         request_gen: u64,
         entries: Vec<crate::agent_bridge::AgentArchiveEntry>,
     },
+    OpenTabsSearchColdHitsLoaded {
+        request_gen: u64,
+        hits: Vec<scry_core::OpenTabSearchHit>,
+    },
     OpenMediaLightbox {
         window_id: Option<RuntimeWindowId>,
         request: MediaLightboxRequest,
@@ -1754,6 +1758,9 @@ where
                 request_gen,
                 entries,
             } => self.handle_quick_switcher_archives_loaded(request_gen, entries),
+            ShellAction::OpenTabsSearchColdHitsLoaded { request_gen, hits } => {
+                self.handle_open_tabs_search_cold_hits_loaded(request_gen, hits)
+            }
             ShellAction::OpenMediaLightbox { window_id, request } => {
                 self.open_media_lightbox_internal(window_id, request)
             }

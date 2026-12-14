@@ -970,6 +970,21 @@ impl PluginCore for ChanCore {
         self.sync_update_ctx(ctx, state.media);
         let mut out = ChanOutcome::none();
         let task = self.update_inner(tabs, state.media, topo, &mut out, msg);
+        if !self.pending_open_tab_focus.is_empty() {
+            let pending: Vec<(TabId, u64)> = self
+                .pending_open_tab_focus
+                .iter()
+                .map(|(&tid, &key)| (tid, key))
+                .collect();
+            for (tid, item_key) in pending {
+                if let Some(sess) = tabs.get_mut(tid)
+                    && let Some(intent) = try_focus_chan_session_item(tid, sess, item_key)
+                {
+                    self.pending_open_tab_focus.remove(&tid);
+                    out.scroll_intents.push(intent);
+                }
+            }
+        }
         out.with_task(task)
     }
 
@@ -1973,57 +1988,16 @@ impl PluginCore for ChanCore {
     fn search_open_tab(
         &self,
         tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
+        _route: &Self::Route,
+        _is_private: bool,
         matcher: &scry_runtime::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<scry_runtime::OpenTabMatch> {
         let mut out = Vec::new();
-        let mut match_post = |post: &crate::model::api::post::Post, base_score: i32| {
-            let author = if post.name.trim().is_empty() {
-                "Anonymous".to_string()
-            } else {
-                post.name.clone()
-            };
-            let sub = post
-                .sub
-                .as_deref()
-                .map(crate::model::api::post::clean_html_comment)
-                .unwrap_or_default();
-            let com = post
-                .com
-                .as_deref()
-                .map(crate::model::api::post::clean_html_comment)
-                .unwrap_or_default();
-            if let Some(m) = matcher.first_match_range(&sub) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: post.no,
-                    author,
-                    snippet: scry_core::build_search_snippet(&sub, Some(m.0), 140),
-                    score: base_score + 15,
-                });
-            } else if let Some(m) = matcher.first_match_range(&com) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: post.no,
-                    author,
-                    snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
-                    score: base_score,
-                });
-            } else if let Some(ref fname) = post.filename
-                && matcher.is_match(fname)
-            {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: post.no,
-                    author,
-                    snippet: format!("[File] {fname}"),
-                    score: base_score - 10,
-                });
-            }
-        };
         if let Some(sess) = snap.tab(tab_id) {
             if let Some(thread) = sess.thread_data() {
                 for p in &thread.posts {
-                    match_post(p, 100);
+                    match_chan_post_for_open_tab(p, 100, matcher, &mut out);
                 }
                 return out;
             }
@@ -2058,26 +2032,69 @@ impl PluginCore for ChanCore {
                             snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
                             score: 95,
                         });
+                    } else if matcher.first_match_range(&author).is_some() {
+                        let fallback = if !sub.is_empty() { &sub } else { &com };
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: t.no,
+                            author,
+                            snippet: scry_core::build_search_snippet(fallback, None, 140),
+                            score: 85,
+                        });
                     }
                 }
                 return out;
             }
         }
-        // Cold/unhydrated non-private thread fallback via local SQLite ArchiveStore (zero network).
-        if let crate::model::tab::ChanRoute::Thread {
+        out
+    }
+
+    fn spawn_cold_open_tab_search_task(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        query: String,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+        >,
+    > {
+        if is_private {
+            return None;
+        }
+        if let Some(sess) = snap.tab(tab_id)
+            && (sess.thread_data().is_some() || sess.catalog_data().is_some())
+        {
+            return None;
+        }
+        let crate::model::tab::ChanRoute::Thread {
             board_code,
             thread_no,
             ..
         } = route
-            && let Some(thread) = self
-                .repo
-                .cached_thread_for_search(is_private, board_code, *thread_no)
-        {
-            for p in &thread.posts {
-                match_post(p, 95);
-            }
-        }
-        out
+        else {
+            return None;
+        };
+        let repo = self.repo.clone();
+        let board_code = board_code.clone();
+        let thread_no = *thread_no;
+        Some(Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let Some(thread) = repo.cached_thread_for_search(false, &board_code, thread_no)
+                else {
+                    return Vec::new();
+                };
+                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let mut out = Vec::new();
+                for p in &thread.posts {
+                    match_chan_post_for_open_tab(p, 95, &matcher, &mut out);
+                }
+                out
+            })
+            .await
+            .unwrap_or_default()
+        }))
     }
 
     fn focus_item_in_tab(
@@ -2086,40 +2103,108 @@ impl PluginCore for ChanCore {
         item_key: u64,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        if let Some(sess) = state.tab_mut(tab_id) {
-            if let Some(thread) = sess.thread_data()
-                && let Some(pos) = thread.posts.iter().position(|p| p.no == item_key)
-            {
-                sess.focus_item(pos);
-                return PluginOutcome::none().with_scroll_intent(scry_runtime::ScrollIntent {
-                    tab_id,
-                    scroller: scry_runtime::StreamScrollerKind::Primary,
-                    op: scry_runtime::ScrollOp::AlignItem {
-                        item_key,
-                        sub_path: None,
-                        slot: scry_runtime::ScrollSlot::Card,
-                        mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
-                    },
-                });
-            }
-            if let Some(threads) = sess.catalog_data()
-                && let Some(pos) = threads.iter().position(|t| t.no == item_key)
-            {
-                sess.focus_item(pos);
-                return PluginOutcome::none().with_scroll_intent(scry_runtime::ScrollIntent {
-                    tab_id,
-                    scroller: scry_runtime::StreamScrollerKind::Primary,
-                    op: scry_runtime::ScrollOp::AlignItem {
-                        item_key,
-                        sub_path: None,
-                        slot: scry_runtime::ScrollSlot::Card,
-                        mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
-                    },
-                });
-            }
+        if let Some(sess) = state.tab_mut(tab_id)
+            && let Some(intent) = try_focus_chan_session_item(tab_id, sess, item_key)
+        {
+            self.pending_open_tab_focus.remove(&tab_id);
+            return PluginOutcome::none().with_scroll_intent(intent);
         }
+        self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
     }
+}
+
+fn match_chan_post_for_open_tab(
+    post: &crate::model::api::post::Post,
+    base_score: i32,
+    matcher: &scry_runtime::CompiledTextMatcher,
+    out: &mut Vec<scry_runtime::OpenTabMatch>,
+) {
+    let author = if post.name.trim().is_empty() {
+        "Anonymous".to_string()
+    } else {
+        post.name.clone()
+    };
+    let sub = post
+        .sub
+        .as_deref()
+        .map(crate::model::api::post::clean_html_comment)
+        .unwrap_or_default();
+    let com = post
+        .com
+        .as_deref()
+        .map(crate::model::api::post::clean_html_comment)
+        .unwrap_or_default();
+    if let Some(m) = matcher.first_match_range(&sub) {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: post.no,
+            author,
+            snippet: scry_core::build_search_snippet(&sub, Some(m.0), 140),
+            score: base_score + 15,
+        });
+    } else if let Some(m) = matcher.first_match_range(&com) {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: post.no,
+            author,
+            snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
+            score: base_score,
+        });
+    } else if matcher.first_match_range(&author).is_some() {
+        let fallback = if !sub.is_empty() { &sub } else { &com };
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: post.no,
+            author,
+            snippet: scry_core::build_search_snippet(fallback, None, 140),
+            score: base_score - 12,
+        });
+    } else if let Some(ref fname) = post.filename
+        && matcher.is_match(fname)
+    {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: post.no,
+            author,
+            snippet: format!("[File] {fname}"),
+            score: base_score - 10,
+        });
+    }
+}
+
+fn try_focus_chan_session_item(
+    tab_id: TabId,
+    sess: &mut crate::model::session::TabSession,
+    item_key: u64,
+) -> Option<scry_runtime::ScrollIntent> {
+    if let Some(thread) = sess.thread_data()
+        && let Some(pos) = thread.posts.iter().position(|p| p.no == item_key)
+    {
+        sess.focus_item(pos);
+        return Some(scry_runtime::ScrollIntent {
+            tab_id,
+            scroller: scry_runtime::StreamScrollerKind::Primary,
+            op: scry_runtime::ScrollOp::AlignItem {
+                item_key,
+                sub_path: None,
+                slot: scry_runtime::ScrollSlot::Card,
+                mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+            },
+        });
+    }
+    if let Some(threads) = sess.catalog_data()
+        && let Some(pos) = threads.iter().position(|t| t.no == item_key)
+    {
+        sess.focus_item(pos);
+        return Some(scry_runtime::ScrollIntent {
+            tab_id,
+            scroller: scry_runtime::StreamScrollerKind::Primary,
+            op: scry_runtime::ScrollOp::AlignItem {
+                item_key,
+                sub_path: None,
+                slot: scry_runtime::ScrollSlot::Card,
+                mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+            },
+        });
+    }
+    None
 }
 
 struct ChanAgentOps;

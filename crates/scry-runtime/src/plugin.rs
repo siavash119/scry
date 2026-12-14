@@ -2359,8 +2359,10 @@ pub trait PluginCore: Any + Send + 'static {
         None
     }
 
-    /// Searches a single open tab's live in-memory posts/comments (with optional local cache
-    /// fallback for cold/unhydrated tabs, never touching network or disk on private tabs).
+    /// Searches a single open tab's live in-memory posts/comments on the UI thread.
+    /// Implementations **MUST NOT** perform synchronous disk/SQLite or network I/O here;
+    /// cold/unhydrated non-private tabs should instead return a background task from
+    /// [`PluginCore::spawn_cold_open_tab_search_task`].
     fn search_open_tab(
         &self,
         _tab_id: TabId,
@@ -2370,6 +2372,20 @@ pub trait PluginCore: Any + Send + 'static {
         _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<OpenTabMatch> {
         Vec::new()
+    }
+
+    /// Optional off-thread local-store fallback task for a cold/unhydrated non-private tab.
+    /// Returns `None` for private tabs, already-hydrated tabs, or routes without local cache.
+    fn spawn_cold_open_tab_search_task(
+        &self,
+        _tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        _query: String,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Vec<OpenTabMatch>> + Send>>>
+    {
+        None
     }
 
     /// Focuses and emits a `ScrollOp::AlignItem` scroll intent for `item_key` inside `tab_id`

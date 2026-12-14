@@ -517,7 +517,7 @@ async fn test_open_tabs_search_full_text_jump_regex_paging_and_privacy_isolation
     assert!(priv_hits[0].snippet.contains("launch code"));
     assert_eq!(priv_hits[0].window_id, priv_win.0);
 
-    // Escape closes modal cleanly.
+    // Escape closes modal cleanly and MUST purge private query so it never leaks into normal windows.
     let fx_esc = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(priv_win),
         input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
@@ -525,4 +525,26 @@ async fn test_open_tabs_search_full_text_jump_regex_paging_and_privacy_isolation
     });
     assert!(fx_esc.key_consumed);
     assert!(!core.open_tabs_search().is_open);
+    assert!(
+        core.open_tabs_search().query.is_empty(),
+        "closing OpenTabsSearch in PrivateWindow must clear private query"
+    );
+
+    // Re-opening in normal window win1 must start with an empty query (zero leak) and support author search.
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(win1),
+        action: scry_runtime::OpenTabsSearchAction::Open,
+    });
+    assert!(core.open_tabs_search().query.is_empty());
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(win1),
+        action: scry_runtime::OpenTabsSearchAction::SetQuery("alice".to_string()),
+    });
+    assert!(
+        core.open_tabs_search()
+            .hits
+            .iter()
+            .any(|h| h.tab_id == alpha_tab && h.author == "alice"),
+        "OpenTabsSearch must match notes by author"
+    );
 }

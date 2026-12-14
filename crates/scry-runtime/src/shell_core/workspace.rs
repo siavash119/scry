@@ -1518,6 +1518,7 @@ where
             }
         }
         if ws_fx.all_private_closed {
+            self.purge_private_open_tabs_search();
             self.sandbox_clipboard = None;
             self.unified_feeds.purge_all_private();
             self.unified_feed_filters.purge_all_private();

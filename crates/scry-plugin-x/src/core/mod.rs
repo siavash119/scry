@@ -1301,6 +1301,7 @@ pub struct XCore {
     pub archive_naming_draft: XArchiveNamingConfig,
     pub opened_folders: Vec<PathBuf>,
     pub merged_newest_first: bool,
+    pub pending_open_tab_focus: HashMap<TabId, u64>,
 }
 
 pub type XPlugin = XCore;
@@ -1405,6 +1406,7 @@ impl XCore {
             archive_naming_draft: XArchiveNamingConfig::default(),
             opened_folders: Vec::new(),
             merged_newest_first: true,
+            pending_open_tab_focus: HashMap::new(),
         }
     }
 
@@ -3848,7 +3850,7 @@ impl PluginCore for XCore {
         if self.media_store.is_none() {
             self.media_store = Some(state.media.shallow_static_clone());
         }
-        match msg {
+        let mut outcome = match msg {
             XMessage::Noop => PluginOutcome::none(),
             XMessage::RefreshTab(tab_id) => {
                 self.client.reset_circuit_breaker();
@@ -6862,7 +6864,25 @@ impl PluginCore for XCore {
             other => self
                 .handle_composer_message(ctx.is_private, &mut state, other)
                 .unwrap_or_else(PluginOutcome::none),
+        };
+        if !self.pending_open_tab_focus.is_empty() {
+            let settings_snap = self.settings.clone();
+            let pending: Vec<(TabId, u64)> = self
+                .pending_open_tab_focus
+                .iter()
+                .map(|(&tid, &key)| (tid, key))
+                .collect();
+            for (tid, item_key) in pending {
+                if let Some(tab) = state.tab_mut(tid)
+                    && let Some(intent) =
+                        try_focus_x_tab_item(tid, tab, item_key, &settings_snap)
+                {
+                    self.pending_open_tab_focus.remove(&tid);
+                    outcome.scroll_intents.push(intent);
+                }
+            }
         }
+        outcome
     }
 
     fn on_event(
@@ -7696,66 +7716,81 @@ impl PluginCore for XCore {
     fn search_open_tab(
         &self,
         tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
+        _route: &Self::Route,
+        _is_private: bool,
         matcher: &scry_runtime::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<scry_runtime::OpenTabMatch> {
         let mut out = Vec::new();
-        let mut push_post = |post: &XPost, base_score: i32| {
-            if let Some(m) = matcher.first_match_range(&post.text) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: scry_core::clamp_stream_item_key(post.status_id),
-                    author: format!("@{}", post.author.handle),
-                    snippet: scry_core::build_search_snippet(&post.text, Some(m.0), 140),
-                    score: base_score,
-                });
-            } else if matcher.is_match(&post.author.handle) || matcher.is_match(&post.author.name) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: scry_core::clamp_stream_item_key(post.status_id),
-                    author: format!("@{}", post.author.handle),
-                    snippet: scry_core::build_search_snippet(&post.text, None, 140),
-                    score: base_score - 15,
-                });
-            }
-        };
         if let Some(tab) = snap.tab(tab_id) {
             if let Some(th) = tab.thread() {
                 for p in &th.ancestors {
-                    push_post(p, 95);
+                    match_x_post_for_open_tab(p, 95, matcher, &mut out);
                 }
                 if let Some(ref fp) = th.focal_post {
-                    push_post(fp, 115);
+                    match_x_post_for_open_tab(fp, 115, matcher, &mut out);
                 }
                 for (p, _) in &th.replies {
-                    push_post(p, 95);
+                    match_x_post_for_open_tab(p, 95, matcher, &mut out);
                 }
                 return out;
             }
             if let Some(tl) = tab.timeline() {
                 for p in &tl.posts {
-                    push_post(p, 100);
+                    match_x_post_for_open_tab(p, 100, matcher, &mut out);
                 }
                 return out;
             }
         }
-        // Cold/unhydrated non-private thread fallback via local SQLite store (zero network).
-        if !is_private
-            && let XRoute::ConversationThread { status_id, .. } = route
-            && let Some(ref store) = self.store
-            && let Ok(Some(rec)) = store.load_thread(*status_id)
-        {
-            for p in &rec.thread.ancestors {
-                push_post(p, 90);
-            }
-            if let Some(ref fp) = rec.thread.focal_post {
-                push_post(fp, 110);
-            }
-            for (p, _) in &rec.thread.replies {
-                push_post(p, 90);
-            }
-        }
         out
+    }
+
+    fn spawn_cold_open_tab_search_task(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        query: String,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+        >,
+    > {
+        if is_private {
+            return None;
+        }
+        if let Some(tab) = snap.tab(tab_id)
+            && (tab.thread().is_some() || tab.timeline().is_some())
+        {
+            return None;
+        }
+        let XRoute::ConversationThread { status_id, .. } = route else {
+            return None;
+        };
+        let store = self.store.clone()?;
+        let status_id = *status_id;
+        Some(Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let Ok(Some(rec)) = store.load_thread(status_id) else {
+                    return Vec::new();
+                };
+                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let mut out = Vec::new();
+                for p in &rec.thread.ancestors {
+                    match_x_post_for_open_tab(p, 90, &matcher, &mut out);
+                }
+                if let Some(ref fp) = rec.thread.focal_post {
+                    match_x_post_for_open_tab(fp, 110, &matcher, &mut out);
+                }
+                for (p, _) in &rec.thread.replies {
+                    match_x_post_for_open_tab(p, 90, &matcher, &mut out);
+                }
+                out
+            })
+            .await
+            .unwrap_or_default()
+        }))
     }
 
     fn focus_item_in_tab(
@@ -7765,27 +7800,61 @@ impl PluginCore for XCore {
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         let settings_snap = self.settings.clone();
-        if let Some(tab) = state.tab_mut(tab_id) {
-            let items = tab.projected_items_with_settings(&settings_snap);
-            if let Some(pos) = items
-                .iter()
-                .position(|it| scry_core::clamp_stream_item_key(it.stream_key()) == item_key)
-            {
-                let _ = tab.stream.set_focus(pos, None);
-                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                    tab_id,
-                    scroller: StreamScrollerKind::Primary,
-                    op: ScrollOp::AlignItem {
-                        item_key,
-                        sub_path: None,
-                        slot: ScrollSlot::Card,
-                        mode: ScrollAlignMode::AlignEdge { align_top: true },
-                    },
-                });
-            }
+        if let Some(tab) = state.tab_mut(tab_id)
+            && let Some(intent) = try_focus_x_tab_item(tab_id, tab, item_key, &settings_snap)
+        {
+            self.pending_open_tab_focus.remove(&tab_id);
+            return PluginOutcome::none().with_scroll_intent(intent);
         }
+        self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
     }
+}
+
+fn match_x_post_for_open_tab(
+    post: &XPost,
+    base_score: i32,
+    matcher: &scry_runtime::CompiledTextMatcher,
+    out: &mut Vec<scry_runtime::OpenTabMatch>,
+) {
+    if let Some(m) = matcher.first_match_range(&post.text) {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: scry_core::clamp_stream_item_key(post.status_id),
+            author: format!("@{}", post.author.handle),
+            snippet: scry_core::build_search_snippet(&post.text, Some(m.0), 140),
+            score: base_score,
+        });
+    } else if matcher.is_match(&post.author.handle) || matcher.is_match(&post.author.name) {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: scry_core::clamp_stream_item_key(post.status_id),
+            author: format!("@{}", post.author.handle),
+            snippet: scry_core::build_search_snippet(&post.text, None, 140),
+            score: base_score - 15,
+        });
+    }
+}
+
+fn try_focus_x_tab_item(
+    tab_id: TabId,
+    tab: &mut XTabSession,
+    item_key: u64,
+    settings: &XSettings,
+) -> Option<ScrollIntent> {
+    let items = tab.projected_items_with_settings(settings);
+    let pos = items
+        .iter()
+        .position(|it| scry_core::clamp_stream_item_key(it.stream_key()) == item_key)?;
+    let _ = tab.stream.set_focus(pos, None);
+    Some(ScrollIntent {
+        tab_id,
+        scroller: StreamScrollerKind::Primary,
+        op: ScrollOp::AlignItem {
+            item_key,
+            sub_path: None,
+            slot: ScrollSlot::Card,
+            mode: ScrollAlignMode::AlignEdge { align_top: true },
+        },
+    })
 }
 
 struct XAgentOps {

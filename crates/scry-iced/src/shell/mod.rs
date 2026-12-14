@@ -1288,43 +1288,60 @@ impl BrowserShell {
         self.settings_chrome
             .sync_text_areas(self.core.settings(), Some(self.core.router()));
 
-        let qs = self.core.quick_switcher();
-        if qs.is_open && qs.selection_rev != self.last_quick_switcher_selection_rev {
-            self.last_quick_switcher_selection_rev = qs.selection_rev;
-            if !qs.items.is_empty() {
-                let iid = qs
-                    .window_id
-                    .and_then(|rwid| self.to_iced_wid(rwid))
-                    .or_else(|| self.focused_window_id());
-                let sel_idx = qs.selected_idx.min(qs.items.len() - 1);
-                let is_down = sel_idx >= self.last_quick_switcher_selected_idx;
-                self.last_quick_switcher_selected_idx = sel_idx;
-                tasks.push(crate::scroll_ops::scroll_into_view(
-                    quick_switcher_scroll_id(iid),
-                    quick_switcher_row_id(iid, sel_idx),
-                    scry_core::ScrollAlignmentMode::FocusStep { is_down },
-                ));
+        let focused_iid = self.focused_window_id();
+        let window_ids = &self.window_ids;
+        let mut sync_modal_scroll = |is_open: bool,
+                                     window_id: Option<scry_runtime::RuntimeWindowId>,
+                                     item_count: usize,
+                                     selected_idx: usize,
+                                     selection_rev: u64,
+                                     last_rev: &mut u64,
+                                     last_idx: &mut usize,
+                                     scroll_id_fn: fn(Option<iced::window::Id>) -> iced::widget::Id,
+                                     row_id_fn: fn(Option<iced::window::Id>, usize) -> iced::widget::Id| {
+            if is_open && selection_rev != *last_rev {
+                *last_rev = selection_rev;
+                if item_count > 0 {
+                    let iid = window_id
+                        .and_then(|rwid| window_ids.to_iced(rwid))
+                        .or(focused_iid);
+                    let sel_idx = selected_idx.min(item_count - 1);
+                    let is_down = sel_idx >= *last_idx;
+                    *last_idx = sel_idx;
+                    tasks.push(crate::scroll_ops::scroll_into_view(
+                        scroll_id_fn(iid),
+                        row_id_fn(iid, sel_idx),
+                        scry_core::ScrollAlignmentMode::FocusStep { is_down },
+                    ));
+                }
             }
-        }
+        };
+
+        let qs = self.core.quick_switcher();
+        sync_modal_scroll(
+            qs.is_open,
+            qs.window_id,
+            qs.items.len(),
+            qs.selected_idx,
+            qs.selection_rev,
+            &mut self.last_quick_switcher_selection_rev,
+            &mut self.last_quick_switcher_selected_idx,
+            quick_switcher_scroll_id,
+            quick_switcher_row_id,
+        );
 
         let ots = self.core.open_tabs_search();
-        if ots.is_open && ots.selection_rev != self.last_open_tabs_search_selection_rev {
-            self.last_open_tabs_search_selection_rev = ots.selection_rev;
-            if !ots.hits.is_empty() {
-                let iid = ots
-                    .window_id
-                    .and_then(|rwid| self.to_iced_wid(rwid))
-                    .or_else(|| self.focused_window_id());
-                let sel_idx = ots.selected_idx.min(ots.hits.len() - 1);
-                let is_down = sel_idx >= self.last_open_tabs_search_selected_idx;
-                self.last_open_tabs_search_selected_idx = sel_idx;
-                tasks.push(crate::scroll_ops::scroll_into_view(
-                    open_tabs_search_scroll_id(iid),
-                    open_tabs_search_row_id(iid, sel_idx),
-                    scry_core::ScrollAlignmentMode::FocusStep { is_down },
-                ));
-            }
-        }
+        sync_modal_scroll(
+            ots.is_open,
+            ots.window_id,
+            ots.hits.len(),
+            ots.selected_idx,
+            ots.selection_rev,
+            &mut self.last_open_tabs_search_selection_rev,
+            &mut self.last_open_tabs_search_selected_idx,
+            open_tabs_search_scroll_id,
+            open_tabs_search_row_id,
+        );
 
         // 1. Closed OS browser windows
         for wid in &fx.closed_windows {

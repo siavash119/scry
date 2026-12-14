@@ -2202,6 +2202,13 @@ impl PluginCore for RssCore {
                     snippet: scry_core::build_search_snippet(&entry.content_text, Some(m.0), 140),
                     score: 90,
                 });
+            } else if !author.is_empty() && matcher.first_match_range(&author).is_some() {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: idx as u64,
+                    author,
+                    snippet: scry_core::build_search_snippet(&entry.title, None, 140),
+                    score: 85,
+                });
             }
         }
         out

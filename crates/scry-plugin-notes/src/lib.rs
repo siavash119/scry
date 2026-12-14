@@ -1067,6 +1067,17 @@ impl PluginCore for NotesCore {
                 snippet: scry_core::build_search_snippet(&doc.title, Some(m.0), 140),
                 score: 120,
             });
+        } else if let Some(m) = matcher.first_match_range(&doc.author) {
+            out.push(scry_runtime::OpenTabMatch {
+                item_key: 0,
+                author: doc.author.clone(),
+                snippet: scry_core::build_search_snippet(
+                    &format!("{} — {}", doc.author, doc.title),
+                    Some(m.0),
+                    140,
+                ),
+                score: 105,
+            });
         }
         for (idx, para) in doc.paragraphs.iter().enumerate() {
             if let Some(m) = matcher.first_match_range(para) {

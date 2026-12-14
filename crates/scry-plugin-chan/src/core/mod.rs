@@ -236,6 +236,7 @@ pub struct ChanCore {
     pub extra_flags_queried: HashMap<(String, String, u64), Option<u64>>,
     pub extra_flags_png_404: std::collections::HashSet<String>,
     pub extra_flags_cache_dir: PathBuf,
+    pub pending_open_tab_focus: HashMap<TabId, u64>,
 }
 
 impl Default for ChanCore {
@@ -306,6 +307,7 @@ impl ChanCore {
             extra_flags_queried: HashMap::new(),
             extra_flags_png_404: std::collections::HashSet::new(),
             extra_flags_cache_dir,
+            pending_open_tab_focus: HashMap::new(),
         }
     }
 

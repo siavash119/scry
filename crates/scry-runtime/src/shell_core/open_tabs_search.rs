@@ -14,6 +14,46 @@ const MAX_OPEN_TAB_HITS_PER_TAB: usize = 16;
 const MAX_OPEN_TAB_TOTAL_HITS: usize = 120;
 const OPEN_TABS_SEARCH_PAGE_STEP: usize = 8;
 
+/// Shared list navigation step for modal overlays (`QuickSwitcher`, `OpenTabsSearch`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModalListStep {
+    Next,
+    Prev,
+    PageDown(usize),
+    PageUp(usize),
+}
+
+/// Advances a modal overlay's selected row index and bumps its monotonic `selection_rev`.
+pub(super) fn step_modal_list_selection(
+    selected_idx: &mut usize,
+    selection_rev: &mut u64,
+    len: usize,
+    step: ModalListStep,
+) {
+    if len == 0 {
+        return;
+    }
+    match step {
+        ModalListStep::Next => {
+            *selected_idx = (*selected_idx + 1) % len;
+        }
+        ModalListStep::Prev => {
+            *selected_idx = if *selected_idx == 0 {
+                len - 1
+            } else {
+                *selected_idx - 1
+            };
+        }
+        ModalListStep::PageDown(page) => {
+            *selected_idx = selected_idx.saturating_add(page).min(len - 1);
+        }
+        ModalListStep::PageUp(page) => {
+            *selected_idx = selected_idx.saturating_sub(page);
+        }
+    }
+    *selection_rev = selection_rev.wrapping_add(1);
+}
+
 /// Interactive actions emitted by both `scry-iced` and `scry-egui` `OpenTabsSearch` overlays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenTabsSearchAction {
@@ -38,6 +78,7 @@ pub struct OpenTabsSearchState {
     pub all_windows: bool,
     pub selected_idx: usize,
     pub selection_rev: u64,
+    pub search_gen: u64,
     pub hits: Vec<OpenTabSearchHit>,
 }
 
@@ -47,6 +88,21 @@ where
 {
     pub fn open_tabs_search(&self) -> &OpenTabsSearchState {
         &self.open_tabs_search
+    }
+
+    pub(super) fn purge_private_open_tabs_search(&mut self) {
+        if self.open_tabs_search.is_private_window {
+            self.open_tabs_search.query.clear();
+            self.open_tabs_search.hits.clear();
+            self.open_tabs_search.selected_idx = 0;
+            self.open_tabs_search.is_private_window = false;
+            self.open_tabs_search.is_open = false;
+            self.open_tabs_search.window_id = None;
+            self.open_tabs_search.search_gen = self.open_tabs_search.search_gen.wrapping_add(1);
+            if matches!(self.active_modal, ActiveModal::OpenTabsSearch(_)) {
+                self.active_modal = ActiveModal::None;
+            }
+        }
     }
 
     pub(super) fn open_tabs_search_internal(
@@ -61,6 +117,11 @@ where
             .workspace
             .window(wid)
             .is_some_and(|w| w.tab_tree().is_private_window);
+        // Never carry a query across private/normal boundaries or between distinct private windows.
+        if is_priv_win || self.open_tabs_search.is_private_window {
+            self.open_tabs_search.query.clear();
+            self.open_tabs_search.hits.clear();
+        }
         self.open_tabs_search.is_open = true;
         self.open_tabs_search.window_id = Some(wid);
         self.open_tabs_search.is_private_window = is_priv_win;
@@ -70,7 +131,7 @@ where
         self.open_tabs_search.selected_idx = 0;
         self.open_tabs_search.selection_rev = self.open_tabs_search.selection_rev.wrapping_add(1);
         self.active_modal = ActiveModal::OpenTabsSearch(wid);
-        self.rebuild_open_tabs_search_hits();
+        fx.merge(self.rebuild_open_tabs_search_hits());
         fx.focus_requests
             .push(ShellFocusRequest::OpenTabsSearchInput(wid));
         fx
@@ -79,26 +140,44 @@ where
     pub(super) fn close_open_tabs_search_internal(&mut self) -> HostEffects {
         self.open_tabs_search.is_open = false;
         self.open_tabs_search.window_id = None;
+        self.open_tabs_search.search_gen = self.open_tabs_search.search_gen.wrapping_add(1);
+        if self.open_tabs_search.is_private_window {
+            self.open_tabs_search.query.clear();
+            self.open_tabs_search.hits.clear();
+            self.open_tabs_search.is_private_window = false;
+        }
         if matches!(self.active_modal, ActiveModal::OpenTabsSearch(_)) {
             self.active_modal = ActiveModal::None;
         }
         HostEffects::none()
     }
 
-    pub(super) fn rebuild_open_tabs_search_hits(&mut self) {
+    pub(super) fn rebuild_open_tabs_search_hits(&mut self) -> HostEffects {
         self.open_tabs_search.hits.clear();
-        let raw_q = self.open_tabs_search.query.trim();
+        self.open_tabs_search.search_gen = self.open_tabs_search.search_gen.wrapping_add(1);
+        let request_gen = self.open_tabs_search.search_gen;
+        let raw_q = self.open_tabs_search.query.trim().to_string();
         if raw_q.is_empty() {
             self.open_tabs_search.selected_idx = 0;
-            return;
+            return HostEffects::none();
         }
         let Some(owner_wid) = self.open_tabs_search.window_id else {
-            return;
+            return HostEffects::none();
         };
         let is_priv_win = self.open_tabs_search.is_private_window;
         let search_all = self.open_tabs_search.all_windows && !is_priv_win;
-        let matcher = CompiledTextMatcher::compile_search(raw_q);
+        let matcher = CompiledTextMatcher::compile_search(&raw_q);
         let mut hits: Vec<OpenTabSearchHit> = Vec::new();
+        type ColdTask = (
+            u64,
+            scry_core::TabId,
+            String,
+            String,
+            std::pin::Pin<
+                Box<dyn std::future::Future<Output = Vec<crate::plugin::OpenTabMatch>> + Send>,
+            >,
+        );
+        let mut cold_tasks: Vec<ColdTask> = Vec::new();
 
         for &wid in self.workspace.window_ids() {
             let Some(win) = self.workspace.window(wid) else {
@@ -142,6 +221,26 @@ where
                     &matcher,
                     &self.media,
                 );
+                if matches.is_empty()
+                    && !node.is_private
+                    && let Some(fut) = self.router.as_ref().spawn_cold_open_tab_search_task(
+                        &self.workspace,
+                        tid,
+                        route,
+                        node.is_private,
+                        raw_q.clone(),
+                        &self.media,
+                    )
+                {
+                    cold_tasks.push((
+                        wid.0,
+                        tid,
+                        route.plugin_id.clone(),
+                        node.title.clone(),
+                        fut,
+                    ));
+                    continue;
+                }
                 for m in matches.into_iter().take(MAX_OPEN_TAB_HITS_PER_TAB) {
                     hits.push(OpenTabSearchHit {
                         window_id: wid.0,
@@ -157,6 +256,38 @@ where
             }
         }
 
+        Self::sort_and_truncate_open_tab_hits(&mut hits);
+        self.open_tabs_search.hits = hits;
+        self.clamp_open_tabs_search_selection();
+
+        let mut fx = HostEffects::none();
+        if !cold_tasks.is_empty() {
+            fx.shell_tasks.push(Box::pin(async move {
+                let mut cold_hits = Vec::new();
+                for (window_id, tab_id, plugin_id, tab_title, fut) in cold_tasks {
+                    for m in fut.await.into_iter().take(MAX_OPEN_TAB_HITS_PER_TAB) {
+                        cold_hits.push(OpenTabSearchHit {
+                            window_id,
+                            tab_id,
+                            plugin_id: plugin_id.clone(),
+                            tab_title: tab_title.clone(),
+                            item_key: m.item_key,
+                            author: m.author,
+                            snippet: m.snippet,
+                            score: m.score,
+                        });
+                    }
+                }
+                crate::shell_core::ShellAction::OpenTabsSearchColdHitsLoaded {
+                    request_gen,
+                    hits: cold_hits,
+                }
+            }));
+        }
+        fx
+    }
+
+    fn sort_and_truncate_open_tab_hits(hits: &mut Vec<OpenTabSearchHit>) {
         hits.sort_by(|a, b| {
             b.score
                 .cmp(&a.score)
@@ -164,7 +295,9 @@ where
                 .then_with(|| a.item_key.cmp(&b.item_key))
         });
         hits.truncate(MAX_OPEN_TAB_TOTAL_HITS);
-        self.open_tabs_search.hits = hits;
+    }
+
+    fn clamp_open_tabs_search_selection(&mut self) {
         if self.open_tabs_search.hits.is_empty() {
             self.open_tabs_search.selected_idx = 0;
         } else {
@@ -173,6 +306,31 @@ where
                 .selected_idx
                 .min(self.open_tabs_search.hits.len() - 1);
         }
+    }
+
+    pub(super) fn handle_open_tabs_search_cold_hits_loaded(
+        &mut self,
+        request_gen: u64,
+        cold_hits: Vec<OpenTabSearchHit>,
+    ) -> HostEffects {
+        if request_gen != self.open_tabs_search.search_gen
+            || !self.open_tabs_search.is_open
+            || cold_hits.is_empty()
+        {
+            return HostEffects::none();
+        }
+        for hit in cold_hits {
+            if !self.open_tabs_search.hits.iter().any(|existing| {
+                existing.window_id == hit.window_id
+                    && existing.tab_id == hit.tab_id
+                    && existing.item_key == hit.item_key
+            }) {
+                self.open_tabs_search.hits.push(hit);
+            }
+        }
+        Self::sort_and_truncate_open_tab_hits(&mut self.open_tabs_search.hits);
+        self.clamp_open_tabs_search_selection();
+        HostEffects::none()
     }
 
     pub(super) fn handle_open_tabs_search_action(
@@ -188,8 +346,7 @@ where
                 self.open_tabs_search.selected_idx = 0;
                 self.open_tabs_search.selection_rev =
                     self.open_tabs_search.selection_rev.wrapping_add(1);
-                self.rebuild_open_tabs_search_hits();
-                HostEffects::none()
+                self.rebuild_open_tabs_search_hits()
             }
             OpenTabsSearchAction::ToggleAllWindows => {
                 if !self.open_tabs_search.is_private_window {
@@ -197,57 +354,48 @@ where
                     self.open_tabs_search.selected_idx = 0;
                     self.open_tabs_search.selection_rev =
                         self.open_tabs_search.selection_rev.wrapping_add(1);
-                    self.rebuild_open_tabs_search_hits();
+                    return self.rebuild_open_tabs_search_hits();
                 }
                 HostEffects::none()
             }
             OpenTabsSearchAction::StepNext => {
                 let len = self.open_tabs_search.hits.len();
-                if len > 0 {
-                    self.open_tabs_search.selected_idx =
-                        (self.open_tabs_search.selected_idx + 1) % len;
-                    self.open_tabs_search.selection_rev =
-                        self.open_tabs_search.selection_rev.wrapping_add(1);
-                }
+                step_modal_list_selection(
+                    &mut self.open_tabs_search.selected_idx,
+                    &mut self.open_tabs_search.selection_rev,
+                    len,
+                    ModalListStep::Next,
+                );
                 HostEffects::none()
             }
             OpenTabsSearchAction::StepPrev => {
                 let len = self.open_tabs_search.hits.len();
-                if len > 0 {
-                    self.open_tabs_search.selected_idx = if self.open_tabs_search.selected_idx == 0
-                    {
-                        len - 1
-                    } else {
-                        self.open_tabs_search.selected_idx - 1
-                    };
-                    self.open_tabs_search.selection_rev =
-                        self.open_tabs_search.selection_rev.wrapping_add(1);
-                }
+                step_modal_list_selection(
+                    &mut self.open_tabs_search.selected_idx,
+                    &mut self.open_tabs_search.selection_rev,
+                    len,
+                    ModalListStep::Prev,
+                );
                 HostEffects::none()
             }
             OpenTabsSearchAction::PageDown => {
                 let len = self.open_tabs_search.hits.len();
-                if len > 0 {
-                    self.open_tabs_search.selected_idx = self
-                        .open_tabs_search
-                        .selected_idx
-                        .saturating_add(OPEN_TABS_SEARCH_PAGE_STEP)
-                        .min(len - 1);
-                    self.open_tabs_search.selection_rev =
-                        self.open_tabs_search.selection_rev.wrapping_add(1);
-                }
+                step_modal_list_selection(
+                    &mut self.open_tabs_search.selected_idx,
+                    &mut self.open_tabs_search.selection_rev,
+                    len,
+                    ModalListStep::PageDown(OPEN_TABS_SEARCH_PAGE_STEP),
+                );
                 HostEffects::none()
             }
             OpenTabsSearchAction::PageUp => {
                 let len = self.open_tabs_search.hits.len();
-                if len > 0 {
-                    self.open_tabs_search.selected_idx = self
-                        .open_tabs_search
-                        .selected_idx
-                        .saturating_sub(OPEN_TABS_SEARCH_PAGE_STEP);
-                    self.open_tabs_search.selection_rev =
-                        self.open_tabs_search.selection_rev.wrapping_add(1);
-                }
+                step_modal_list_selection(
+                    &mut self.open_tabs_search.selected_idx,
+                    &mut self.open_tabs_search.selection_rev,
+                    len,
+                    ModalListStep::PageUp(OPEN_TABS_SEARCH_PAGE_STEP),
+                );
                 HostEffects::none()
             }
             OpenTabsSearchAction::Activate(explicit_idx) => {
