@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use scry_core::{
-    ArchiveSettings, CardWidthMode, ListingViewMode, PluginArchiveOverride, RetentionPolicy,
+    ArchiveSettings, CardLayoutSettings, CardWidthMode, GalleryLayoutMode, ListingViewMode,
+    PluginArchiveOverride, PluginCardLayoutOverride, RetentionPolicy,
 };
 use scry_runtime::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
@@ -187,6 +188,8 @@ pub struct RedditSettings {
     pub auto_refresh_stale_pages_mins: u32,
     pub card_width_mode: CardWidthMode,
     pub max_card_width_px: u32,
+    pub gallery_layout_mode: GalleryLayoutMode,
+    pub card_layout_override: PluginCardLayoutOverride,
 
     // Storage & Archiving
     pub archive_override: PluginArchiveOverride,
@@ -217,6 +220,8 @@ struct RedditSettingsSerde {
     auto_refresh_stale_pages_mins: u32,
     card_width_mode: CardWidthMode,
     max_card_width_px: u32,
+    gallery_layout_mode: GalleryLayoutMode,
+    card_layout_override: Option<PluginCardLayoutOverride>,
     archive_override: Option<PluginArchiveOverride>,
     // Legacy fields (pre-unified ArchiveSettings)
     retention_policy: Option<RetentionPolicy>,
@@ -244,6 +249,8 @@ impl Default for RedditSettingsSerde {
             auto_refresh_stale_pages_mins: d.auto_refresh_stale_pages_mins,
             card_width_mode: d.card_width_mode,
             max_card_width_px: d.max_card_width_px,
+            gallery_layout_mode: d.gallery_layout_mode,
+            card_layout_override: None,
             archive_override: None,
             retention_policy: None,
             archive_download_media: None,
@@ -278,6 +285,23 @@ impl From<RedditSettingsSerde> for RedditSettings {
                 PluginArchiveOverride::inherited()
             }
         };
+        let card_layout_override = match raw.card_layout_override {
+            Some(ov) => ov,
+            None => {
+                let legacy_custom = raw.card_width_mode != CardWidthMode::Tight
+                    || raw.max_card_width_px != DEFAULT_REDDIT_MAX_CARD_WIDTH_PX
+                    || raw.gallery_layout_mode != GalleryLayoutMode::Tight;
+                if legacy_custom {
+                    PluginCardLayoutOverride::custom(CardLayoutSettings {
+                        card_width_mode: raw.card_width_mode,
+                        max_card_width: raw.max_card_width_px,
+                        gallery_layout_mode: raw.gallery_layout_mode,
+                    })
+                } else {
+                    PluginCardLayoutOverride::inherited()
+                }
+            }
+        };
         Self {
             default_subreddit_sort: raw.default_subreddit_sort,
             default_comment_sort: raw.default_comment_sort,
@@ -289,6 +313,8 @@ impl From<RedditSettingsSerde> for RedditSettings {
             auto_refresh_stale_pages_mins: raw.auto_refresh_stale_pages_mins,
             card_width_mode: raw.card_width_mode,
             max_card_width_px: raw.max_card_width_px,
+            gallery_layout_mode: raw.gallery_layout_mode,
+            card_layout_override,
             archive_override,
             custom_data_dir: raw.custom_data_dir,
             user_agent: raw.user_agent,
@@ -310,8 +336,10 @@ impl Default for RedditSettings {
             blur_nsfw_media: true,
             blur_spoiler_media: true,
             auto_refresh_stale_pages_mins: 0,
-            card_width_mode: CardWidthMode::Fixed,
+            card_width_mode: CardWidthMode::Tight,
             max_card_width_px: DEFAULT_REDDIT_MAX_CARD_WIDTH_PX,
+            gallery_layout_mode: GalleryLayoutMode::Tight,
+            card_layout_override: PluginCardLayoutOverride::inherited(),
             archive_override: PluginArchiveOverride::inherited(),
             custom_data_dir: None,
             user_agent: DEFAULT_REDDIT_USER_AGENT.to_string(),
@@ -327,6 +355,17 @@ impl RedditSettings {
     /// shell's global archive defaults.
     pub fn effective_archive(&self, global: ArchiveSettings) -> ArchiveSettings {
         self.archive_override.resolve(global)
+    }
+
+    pub fn effective_card_layout(&self, global: CardLayoutSettings) -> CardLayoutSettings {
+        self.card_layout_override.resolve(global)
+    }
+
+    pub fn sync_effective_card_layout(&mut self, global: CardLayoutSettings) {
+        let eff = self.effective_card_layout(global);
+        self.card_width_mode = eff.card_width_mode;
+        self.max_card_width_px = eff.max_card_width;
+        self.gallery_layout_mode = eff.gallery_layout_mode;
     }
 
     pub fn effective_user_agent(&self, shell_default_ua: Option<&str>) -> String {

@@ -1512,6 +1512,7 @@ pub enum RedditMessage {
     ToggleListingViewMode(TabId),
     ToggleMediaOnly(TabId),
     SetDefaultListingViewMode(scry_core::ListingViewMode),
+    CardLayoutSettings(scry_runtime::CardLayoutSettingsAction),
     OpenSubmissionThread {
         tab_id: TabId,
         route: RedditRoute,
@@ -1562,6 +1563,7 @@ fn compute_search_matches(
 pub struct RedditCore {
     pub settings: RedditSettings,
     pub global_archive: ArchiveSettings,
+    pub global_card_layout: scry_core::CardLayoutSettings,
     pub cookies: SharedCookieStore,
     pub client: RedditClient,
     pub store: RedditStore,
@@ -1608,6 +1610,7 @@ impl RedditCore {
             archive_drafts,
             settings,
             global_archive,
+            global_card_layout: scry_core::CardLayoutSettings::default(),
             cookies,
             client,
             store,
@@ -2386,6 +2389,12 @@ impl PluginCore for RedditCore {
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive = settings.archive;
+        self.global_card_layout = settings.card_layout;
+        self.settings
+            .sync_effective_card_layout(self.global_card_layout);
+        if self.settings.card_layout_override.inherit_global {
+            self.max_card_width_draft = self.global_card_layout.max_card_width.to_string();
+        }
         self.saved_media_dir = settings
             .saved_media_dir_override
             .clone()
@@ -3143,6 +3152,19 @@ impl PluginCore for RedditCore {
             RedditMessage::SetDefaultListingViewMode(mode) => {
                 self.settings.default_listing_view_mode = mode;
                 out.save_settings = true;
+            }
+            RedditMessage::CardLayoutSettings(action) => {
+                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut self.settings.card_layout_override,
+                    self.global_card_layout,
+                    &mut self.max_card_width_draft,
+                    action,
+                );
+                self.settings
+                    .sync_effective_card_layout(self.global_card_layout);
+                if changed {
+                    out.save_settings = true;
+                }
             }
             RedditMessage::OpenSubmissionThread {
                 tab_id,

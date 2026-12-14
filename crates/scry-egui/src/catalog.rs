@@ -1,7 +1,10 @@
 //! Shared virtualized 2D [`CatalogGrid`] / [`CatalogTileSpec`] renderer for `scry-egui`.
 
 use egui::{Align, CornerRadius, CursorIcon, Frame, Image, Layout, Margin, PointerButton, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
-use scry_core::{CatalogCardMetrics, CatalogTileSpec, TabId, UniformGridLayout};
+use scry_core::{
+    CatalogCardMetrics, CatalogTileSpec, GalleryLayoutMode, TabId, UniformGridLayout,
+    compute_catalog_tile_height,
+};
 
 use crate::media::{media_key_to_uri, record_tab_private_media, trilinear_mipmap_texture_options};
 use crate::scroll_ops::{NonVirtualScrollPlan, show_virtual_uniform_grid_rows};
@@ -53,10 +56,12 @@ pub fn ui_catalog_tile(
     ui: &mut Ui,
     spec: &CatalogTileSpec,
     metrics: CatalogCardMetrics,
+    layout_mode: GalleryLayoutMode,
     tab_id: TabId,
     palette: &AppPalette,
 ) -> CatalogTileResponse {
     let p = palette;
+    let card_h = compute_catalog_tile_height(spec, metrics, layout_mode);
     let (border_color, border_width) = if spec.is_focused {
         (p.accent, 2.0)
     } else if spec.is_selected {
@@ -68,7 +73,7 @@ pub fn ui_catalog_tile(
     };
 
     let (card_rect, resp) = ui.allocate_exact_size(
-        Vec2::new(metrics.outer_width, metrics.card_height),
+        Vec2::new(metrics.outer_width, card_h),
         Sense::click(),
     );
     let hovered = resp.hovered();
@@ -91,7 +96,7 @@ pub fn ui_catalog_tile(
         .inner_margin(Margin::same(8))
         .show(&mut child_ui, |ui| {
             ui.set_width(metrics.inner_width);
-            ui.set_height((metrics.card_height - 16.0).max(40.0));
+            ui.set_height((card_h - 16.0).max(40.0));
             ui.spacing_mut().item_spacing.y = 4.0;
 
             // 1. Optional eyebrow + sticky/flair
@@ -285,6 +290,7 @@ pub fn ui_catalog_grid(
     avail_w: f32,
     layout: &UniformGridLayout,
     metrics: CatalogCardMetrics,
+    layout_mode: GalleryLayoutMode,
     tab_id: TabId,
     palette: &AppPalette,
     scroll_plan: &mut NonVirtualScrollPlan,
@@ -302,10 +308,15 @@ pub fn ui_catalog_grid(
         8,
         scroll_plan,
         |idx| tiles.get(idx).map(|t| t.item_key).unwrap_or(0),
-        |_| metrics.card_height,
+        |idx| {
+            tiles
+                .get(idx)
+                .map(|t| compute_catalog_tile_height(t, metrics, layout_mode))
+                .unwrap_or(metrics.card_height)
+        },
         |ui, idx| {
             if let Some(tile) = tiles.get(idx) {
-                let resp = ui_catalog_tile(ui, tile, metrics, tab_id, palette);
+                let resp = ui_catalog_tile(ui, tile, metrics, layout_mode, tab_id, palette);
                 if resp.middle_clicked || resp.ctrl_clicked {
                     events.push(CatalogGridEvent {
                         index: idx,
@@ -357,9 +368,12 @@ mod tests {
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                let resp = ui_catalog_tile(ui, &tile, metrics, 1, &pal);
+                let resp = ui_catalog_tile(ui, &tile, metrics, GalleryLayoutMode::Fixed, 1, &pal);
                 assert!((resp.rect.width() - metrics.outer_width).abs() < 1.0);
                 assert!((resp.rect.height() - metrics.card_height).abs() < 1.0);
+                let tight_resp =
+                    ui_catalog_tile(ui, &tile, metrics, GalleryLayoutMode::Tight, 1, &pal);
+                assert!(tight_resp.rect.height() < metrics.card_height);
             });
         });
         out.textures_delta.clear();

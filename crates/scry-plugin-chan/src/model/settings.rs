@@ -31,16 +31,8 @@ pub use scry_core::{
 /// Ergonomic alias re-exporting [`scry_core::CardWidthMode`] (`Tight`, `Fixed`, `Expand`).
 pub type PostCardWidthMode = scry_core::CardWidthMode;
 
-/// Controls how Gallery and Catalog mode cards size their media and text slots (`Tight` vs `Fixed`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GalleryLayoutMode {
-    /// Hug each card's aspect-fitted thumbnail height and teaser text without vertical letterboxing.
-    #[default]
-    Tight,
-    /// Allocate uniform media (`150x150`) and text slots so every gallery or catalog card has the exact same size.
-    Fixed,
-}
+/// Re-export shared [`scry_core::GalleryLayoutMode`] (`Tight` vs `Fixed`).
+pub use scry_core::GalleryLayoutMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +51,7 @@ pub struct AppSettings {
     pub storage_directory_override: Option<PathBuf>,
     pub rolling_cache_dir: Option<PathBuf>,
     pub archive_override: scry_core::PluginArchiveOverride,
+    pub card_layout_override: scry_core::PluginCardLayoutOverride,
     pub archive_naming_config: ArchiveNamingConfig,
     pub site_registry: SiteRegistry,
     pub auto_update_threads: bool,
@@ -99,6 +92,8 @@ struct AppSettingsWire {
     rolling_cache_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive_override: Option<scry_core::PluginArchiveOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_layout_override: Option<scry_core::PluginCardLayoutOverride>,
     #[serde(default)]
     archive_naming_config: ArchiveNamingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +182,7 @@ impl From<AppSettings> for AppSettingsWire {
             storage_directory,
             rolling_cache_dir,
             archive_override: Some(s.archive_override),
+            card_layout_override: Some(s.card_layout_override),
             archive_naming_config: s.archive_naming_config,
             site_registry: Some(s.site_registry),
             site: None,
@@ -318,11 +314,31 @@ impl From<AppSettingsWire> for AppSettings {
             (None, None) => scry_core::PluginArchiveOverride::inherited(),
         };
 
+        let card_layout_override = match w.card_layout_override {
+            Some(ov) => ov,
+            None => {
+                let width_u32 = w.post_card_max_width.max(0.0).round() as u32;
+                let legacy_custom = w.post_card_width_mode != PostCardWidthMode::Tight
+                    || width_u32 != 0
+                    || w.gallery_layout_mode != GalleryLayoutMode::Tight;
+                if legacy_custom {
+                    scry_core::PluginCardLayoutOverride::custom(scry_core::CardLayoutSettings {
+                        card_width_mode: w.post_card_width_mode,
+                        max_card_width: width_u32,
+                        gallery_layout_mode: w.gallery_layout_mode,
+                    })
+                } else {
+                    scry_core::PluginCardLayoutOverride::inherited()
+                }
+            }
+        };
+
         Self {
             storage_directory,
             storage_directory_override,
             rolling_cache_dir,
             archive_override,
+            card_layout_override,
             archive_naming_config: w.archive_naming_config,
             site_registry,
             auto_update_threads: w.auto_update_threads,
@@ -476,6 +492,7 @@ impl Default for AppSettings {
             storage_directory_override: None,
             rolling_cache_dir: None,
             archive_override: scry_core::PluginArchiveOverride::inherited(),
+            card_layout_override: scry_core::PluginCardLayoutOverride::inherited(),
             archive_naming_config: ArchiveNamingConfig::default(),
             site_registry: SiteRegistry::default(),
             auto_update_threads: true,
@@ -719,6 +736,22 @@ impl AppSettings {
         client.apply_rate_limits(self.rate_limit_config());
         client.set_external_archives(self.external_archives.clone());
         client.set_archive_settings(self.effective_archive_settings(global_archive));
+    }
+
+    pub fn effective_card_layout(
+        &self,
+        global: scry_core::CardLayoutSettings,
+    ) -> scry_core::CardLayoutSettings {
+        self.card_layout_override.resolve(global)
+    }
+
+    /// Synchronizes the resolved `post_card_width_mode`, `post_card_max_width`, and
+    /// `gallery_layout_mode` fields from `card_layout_override.resolve(global)`.
+    pub fn sync_effective_card_layout(&mut self, global: scry_core::CardLayoutSettings) {
+        let eff = self.effective_card_layout(global);
+        self.post_card_width_mode = eff.card_width_mode;
+        self.post_card_max_width = eff.max_card_width as f32;
+        self.gallery_layout_mode = eff.gallery_layout_mode;
     }
 
     fn bind_dir_field(
@@ -1309,6 +1342,7 @@ pub struct ChanSettingsState {
     pub storage_input: String,
     pub rolling_cache_input: String,
     pub archive_drafts: scry_runtime::ArchiveSettingsDrafts,
+    pub card_layout_max_width_draft: String,
     pub selected_site_id: SiteId,
     pub site_name_input: String,
     pub site_dialect_input: ChanDialect,
@@ -1386,6 +1420,8 @@ impl ChanSettingsState {
             archive_drafts: scry_runtime::ArchiveSettingsDrafts::from_settings(
                 settings.archive_override.settings,
             ),
+            card_layout_max_width_draft: (settings.post_card_max_width.max(0.0).round() as u32)
+                .to_string(),
             selected_site_id: selected_site.id.clone(),
             site_name_input: selected_site.name.clone(),
             site_dialect_input: selected_site.dialect,
@@ -1488,6 +1524,8 @@ impl ChanSettingsState {
             .to_string();
         self.archive_drafts
             .sync_from(settings.archive_override.settings);
+        self.card_layout_max_width_draft =
+            (settings.post_card_max_width.max(0.0).round() as u32).to_string();
         self.sync_site_inputs(settings);
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
@@ -1897,6 +1935,28 @@ impl ChanSettingsState {
         global_archive: scry_core::ArchiveSettings,
         msg: SettingsMessage,
     ) -> SettingsApplyOutcome {
+        self.apply_message_with_globals(
+            settings,
+            cookie_store,
+            default_storage,
+            default_rolling,
+            global_archive,
+            scry_core::CardLayoutSettings::default(),
+            msg,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_message_with_globals(
+        &mut self,
+        settings: &mut AppSettings,
+        cookie_store: &mut ChanCookieStore,
+        default_storage: &Path,
+        default_rolling: &Path,
+        global_archive: scry_core::ArchiveSettings,
+        global_card_layout: scry_core::CardLayoutSettings,
+        msg: SettingsMessage,
+    ) -> SettingsApplyOutcome {
         match msg {
             SettingsMessage::StorageInputChanged(val) => {
                 self.storage_input = val;
@@ -1938,6 +1998,26 @@ impl ChanSettingsState {
                     "Reset storage directory to default: {}",
                     default_dir.display()
                 ))
+            }
+            SettingsMessage::CardLayout(action) => {
+                let is_reset = matches!(
+                    action,
+                    scry_runtime::CardLayoutSettingsAction::ResetToDefaults
+                );
+                let _changed = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut settings.card_layout_override,
+                    global_card_layout,
+                    &mut self.card_layout_max_width_draft,
+                    action,
+                );
+                settings.sync_effective_card_layout(global_card_layout);
+                if is_reset {
+                    SettingsApplyOutcome::force_save_ok(
+                        "Reset Chan card & catalog layout to inherit global defaults.",
+                    )
+                } else {
+                    SettingsApplyOutcome::none()
+                }
             }
             SettingsMessage::ArchiveSettings(action) => {
                 let is_reset = matches!(action, scry_runtime::ArchiveSettingsAction::ResetDefaults);
@@ -2038,26 +2118,73 @@ impl ChanSettingsState {
             }
             SettingsMessage::NumericInputChanged { field, value } => {
                 let _ = self.apply_numeric_input(settings, field, value);
+                if field == SettingsNumericField::PostCardMaxWidthPx {
+                    let w = settings.post_card_max_width.max(0.0).round() as u32;
+                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                        &mut settings.card_layout_override,
+                        global_card_layout,
+                        &mut self.card_layout_max_width_draft,
+                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(w),
+                    );
+                }
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::StepNumeric { field, steps } => {
                 self.step_numeric(settings, field, steps);
+                if field == SettingsNumericField::PostCardMaxWidthPx {
+                    let w = settings.post_card_max_width.max(0.0).round() as u32;
+                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                        &mut settings.card_layout_override,
+                        global_card_layout,
+                        &mut self.card_layout_max_width_draft,
+                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(w),
+                    );
+                }
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::SetNumericZero(field) => {
                 self.set_numeric_zero(settings, field);
+                if field == SettingsNumericField::PostCardMaxWidthPx {
+                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                        &mut settings.card_layout_override,
+                        global_card_layout,
+                        &mut self.card_layout_max_width_draft,
+                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(0),
+                    );
+                }
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::ResetNumeric(field) => {
                 let status_msg = self.reset_numeric(settings, field);
+                if field == SettingsNumericField::PostCardMaxWidthPx {
+                    let w = settings.post_card_max_width.max(0.0).round() as u32;
+                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                        &mut settings.card_layout_override,
+                        global_card_layout,
+                        &mut self.card_layout_max_width_draft,
+                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(w),
+                    );
+                }
                 SettingsApplyOutcome::force_save_ok(status_msg)
             }
             SettingsMessage::PostCardWidthModeSelected(mode) => {
-                settings.post_card_width_mode = mode;
+                let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut settings.card_layout_override,
+                    global_card_layout,
+                    &mut self.card_layout_max_width_draft,
+                    scry_runtime::CardLayoutSettingsAction::SetCardWidthMode(mode),
+                );
+                settings.sync_effective_card_layout(global_card_layout);
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::GalleryLayoutModeSelected(mode) => {
-                settings.gallery_layout_mode = mode;
+                let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut settings.card_layout_override,
+                    global_card_layout,
+                    &mut self.card_layout_max_width_draft,
+                    scry_runtime::CardLayoutSettingsAction::SetGalleryLayoutMode(mode),
+                );
+                settings.sync_effective_card_layout(global_card_layout);
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::CatalogNavigationModeSelected(mode) => {
@@ -2770,6 +2897,7 @@ pub enum SettingsMessage {
     ResetStorageDirectoryToDefault,
     OpenStorageDirectoryInFileManager,
     ArchiveSettings(scry_runtime::ArchiveSettingsAction),
+    CardLayout(scry_runtime::CardLayoutSettingsAction),
     RollingCacheInputChanged(String),
     SaveRollingCacheDirectory,
     BrowseRollingCacheDirectory,
@@ -3017,6 +3145,27 @@ pub fn chan_settings_section_spec_with_global_archive(
     default_rolling_cache_dir: &Path,
     global_archive: scry_core::ArchiveSettings,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
+    chan_settings_section_spec_with_globals(
+        section_id,
+        state,
+        settings,
+        default_storage_dir,
+        default_rolling_cache_dir,
+        global_archive,
+        scry_core::CardLayoutSettings::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn chan_settings_section_spec_with_globals(
+    section_id: &str,
+    state: &ChanSettingsState,
+    settings: &AppSettings,
+    default_storage_dir: &Path,
+    default_rolling_cache_dir: &Path,
+    global_archive: scry_core::ArchiveSettings,
+    global_card_layout: scry_core::CardLayoutSettings,
+) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     match section_id {
         "auth" => build_auth_section_spec(state, settings),
         "storage" => build_storage_section_spec(
@@ -3028,7 +3177,7 @@ pub fn chan_settings_section_spec_with_global_archive(
         ),
         "external_archives" => build_external_archives_section_spec(state, settings),
         "filters" => build_filters_section_spec(state, settings),
-        _ => build_general_section_spec(state, settings),
+        _ => build_general_section_spec(state, settings, global_card_layout),
     }
 }
 
@@ -3718,20 +3867,11 @@ fn site_text_input(
 fn build_general_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
+    global_card_layout: scry_core::CardLayoutSettings,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     use scry_runtime::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
         SettingsControlSpec, SettingsSectionSpec, SettingsTone,
-    };
-
-    let width_mode = settings.post_card_width_mode;
-    let effective_card_w = settings.effective_post_card_max_width();
-    let card_w_status = match (width_mode, effective_card_w > 0.0) {
-        (PostCardWidthMode::Expand, _) => "Full Stream Width".to_string(),
-        (PostCardWidthMode::Tight, true) => format!("Max {:.0}px", effective_card_w),
-        (PostCardWidthMode::Tight, false) => "0px (Unlimited)".to_string(),
-        (PostCardWidthMode::Fixed, true) => format!("Fixed {:.0}px", effective_card_w),
-        (PostCardWidthMode::Fixed, false) => "0px (Expand)".to_string(),
     };
 
     let effective_op_max_h = settings.effective_op_comment_max_height();
@@ -3741,87 +3881,24 @@ fn build_general_section_spec(
         "Unlimited".to_string()
     };
 
-    let appearance_card = SettingsCardSpec::new(
-        "Browsing & Appearance",
-        vec![
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Post Card Width Mode".to_string()),
-                description: Some(
-                    "Tight shrinks post cards horizontally to fit content up to max width; Fixed forces exact width; Expand stretches to full stream width.".to_string(),
-                ),
-                options: vec![
-                    SettingsChoiceOption::new(
-                        "tight",
-                        "Tight (Hug Content)",
-                        width_mode == PostCardWidthMode::Tight,
-                        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
-                    ),
-                    SettingsChoiceOption::new(
-                        "fixed",
-                        "Fixed Width",
-                        width_mode == PostCardWidthMode::Fixed,
-                        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
-                    ),
-                    SettingsChoiceOption::new(
-                        "expand",
-                        "Expand (Full Width)",
-                        width_mode == PostCardWidthMode::Expand,
-                        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
-                    ),
-                ],
-                trailing_badges: Vec::new(),
-                reset: None,
-            },
-            numeric_stepper_control(
-                state,
-                NumericStepperUiSpec {
-                    field: SettingsNumericField::PostCardMaxWidthPx,
-                    label: "Post Card Max / Fixed Width",
-                    description: "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit).",
-                    value_display: card_w_status,
-                    placeholder: "0",
-                    input_width_px: 68.0,
-                    decrement_label: "−40px",
-                    can_decrement: true,
-                    increment_label: "+40px",
-                    can_increment: true,
-                    extra_chips: vec![SettingsButtonSpec::chip(
-                        "0 (No Cap)",
-                        SettingsMessage::SetNumericZero(SettingsNumericField::PostCardMaxWidthPx),
-                    )],
-                    show_reset: (settings.effective_post_card_max_width()
-                        - DEFAULT_POST_CARD_MAX_WIDTH)
-                        .abs()
-                        > f32::EPSILON,
-                },
-            ),
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Gallery & Catalog Card Layout".to_string()),
-                description: Some(
-                    "Tight hugs each card's thumbnail aspect ratio and teaser text; Fixed Size gives every gallery and catalog card a uniform height and 150×150 media slot.".to_string(),
-                ),
-                options: vec![
-                    SettingsChoiceOption::new(
-                        "gallery_tight",
-                        "Tight",
-                        settings.gallery_layout_mode == GalleryLayoutMode::Tight,
-                        SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
-                    ),
-                    SettingsChoiceOption::new(
-                        "gallery_fixed",
-                        "Fixed Size",
-                        settings.gallery_layout_mode == GalleryLayoutMode::Fixed,
-                        SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Fixed),
-                    ),
-                ],
-                trailing_badges: Vec::new(),
-                reset: Some(SettingsButtonSpec::reset_chip_if(
-                    settings.gallery_layout_mode != GalleryLayoutMode::Tight,
-                    SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
-                )),
-            },
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Catalog Grid Navigation".to_string()),
+    let mut appearance_controls = scry_runtime::build_card_layout_controls(
+        &scry_runtime::CardLayoutSettingsCardConfig {
+            id_prefix: "chan".to_string(),
+            title: "Browsing & Appearance".to_string(),
+            subtitle: String::new(),
+            inherit_toggle: Some((
+                settings.card_layout_override.inherit_global,
+                global_card_layout,
+            )),
+            active_settings: settings.effective_card_layout(global_card_layout),
+            max_width_draft: state.card_layout_max_width_draft.clone(),
+            show_gallery_layout: true,
+            on_action: std::sync::Arc::new(SettingsMessage::CardLayout),
+        },
+    );
+    appearance_controls.extend(vec![
+        SettingsControlSpec::SegmentedChoices {
+            label: Some("Catalog Grid Navigation".to_string()),
                 description: Some(
                     "Linear steps sequentially through catalog threads; Vim Grid navigates in 2D across rows and columns.".to_string(),
                 ),
@@ -3868,10 +3945,12 @@ fn build_general_section_spec(
                         .abs()
                         > f32::EPSILON,
                 },
-            ),
-        ],
-    )
-    .with_subtitle("Typography scale, post card horizontal width layout, and OP post preview height.");
+        ),
+    ]);
+    let appearance_card = SettingsCardSpec::new("Browsing & Appearance", appearance_controls)
+        .with_subtitle(
+            "Typography scale, post card horizontal width layout, and OP post preview height.",
+        );
 
     let stale_board_mins = settings.effective_auto_refresh_stale_boards_mins();
     let stale_board_value_display = if stale_board_mins == 0 {
@@ -5637,7 +5716,7 @@ mod tests {
     fn test_reading_settings_section_omits_duplicate_post_font_size_control() {
         let s = AppSettings::default();
         let state = ChanSettingsState::new(&s);
-        let spec = build_general_section_spec(&state, &s);
+        let spec = build_general_section_spec(&state, &s, scry_core::CardLayoutSettings::default());
         let has_post_font_size = spec.cards.iter().any(|card| {
             card.controls.iter().any(|ctrl| match ctrl {
                 scry_runtime::SettingsControlSpec::Stepper { label, .. } => {

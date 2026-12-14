@@ -6,7 +6,8 @@ use iced::widget::text::{Ellipsis, Wrapping};
 use iced::widget::{column, container, image, mouse_area, row, stack, text};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 use scry_core::{
-    CatalogCardMetrics, CatalogTileSpec, GRID_VIEWPORT_PADDING, UniformGridLayout, VirtualStream,
+    CatalogCardMetrics, CatalogTileSpec, GRID_VIEWPORT_PADDING, GalleryLayoutMode,
+    UniformGridLayout, VirtualStream, compute_catalog_tile_height,
 };
 
 use crate::media::MediaCache;
@@ -32,11 +33,13 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     spec: &CatalogTileSpec,
     metrics: CatalogCardMetrics,
+    layout_mode: GalleryLayoutMode,
     media: &'a MediaCache,
     palette: &AppPalette,
     on_click: Message,
     on_middle_click: Option<Message>,
 ) -> Element<'a, Message> {
+    let card_h = compute_catalog_tile_height(spec, metrics, layout_mode);
     let p = *palette;
     let border_color = if spec.is_focused {
         p.accent
@@ -239,7 +242,7 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
 
     let card_btn = iced::widget::button(body_col)
         .width(Length::Fixed(metrics.outer_width))
-        .height(Length::Fixed(metrics.card_height))
+        .height(Length::Fixed(card_h))
         .padding(8)
         .clip(true)
         .style(move |_, status| {
@@ -274,6 +277,7 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
 pub struct CatalogGridViewSpec<'s, 'a, Message, SubKey = ()> {
     pub layout: &'s UniformGridLayout,
     pub metrics: CatalogCardMetrics,
+    pub layout_mode: GalleryLayoutMode,
     pub stream: &'s VirtualStream<SubKey>,
     pub cache: &'s Arc<RwLock<MeasuredLayoutCache>>,
     pub geometry_key: u64,
@@ -302,6 +306,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
     on_scroll: impl Fn(iced::widget::scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
     let metrics = spec.metrics;
+    let layout_mode = spec.layout_mode;
     let p = *palette;
     view_virtual_grid(
         VirtualGridSpec {
@@ -335,6 +340,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                 let card = view_catalog_tile(
                     tile,
                     metrics,
+                    layout_mode,
                     media,
                     &p,
                     on_click(idx, tile.item_key),
@@ -374,6 +380,14 @@ mod tests {
             is_selected: false,
             is_sticky: true,
         };
-        let _el = view_catalog_tile(&text_tile, metrics, &media, &pal, 1u64, Some(2u64));
+        let _el = view_catalog_tile(
+            &text_tile,
+            metrics,
+            GalleryLayoutMode::Tight,
+            &media,
+            &pal,
+            1u64,
+            Some(2u64),
+        );
     }
 }

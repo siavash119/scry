@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use scry_core::{CardWidthMode, ListingViewMode};
+use scry_core::ListingViewMode;
 use scry_runtime::{
     ArchiveSettingsCardConfig, FileDialogRequest, PluginSettingsSection, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
@@ -434,9 +434,7 @@ impl XCore {
                 SettingsSectionSpec::new(vec![card])
             }
             _ => {
-                let card = SettingsCardSpec::new(
-                    "Conversation & Card Display",
-                    vec![
+                let mut reading_controls = vec![
                         SettingsControlSpec::SegmentedChoices {
                             label: Some("Default Conversation Layout".to_string()),
                             description: Some(
@@ -500,74 +498,25 @@ impl XCore {
                             self.settings.hide_posts_before_op,
                             XMessage::ToggleHidePostsBeforeOp,
                         ),
-                        SettingsControlSpec::SegmentedChoices {
-                            label: Some("Card Width Mode".to_string()),
-                            description: Some(
-                                "Tight shrinks cards horizontally to fit content up to max width; Fixed forces exact width; Expand stretches to full stream width."
-                                    .to_string(),
-                            ),
-                            options: vec![
-                                SettingsChoiceOption::new(
-                                    "tight",
-                                    "Tight (Hug Content)",
-                                    self.settings.card_width_mode == CardWidthMode::Tight,
-                                    XMessage::SetCardWidthMode(CardWidthMode::Tight),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "fixed",
-                                    "Fixed Width",
-                                    self.settings.card_width_mode == CardWidthMode::Fixed,
-                                    XMessage::SetCardWidthMode(CardWidthMode::Fixed),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "expand",
-                                    "Expand (Full Width)",
-                                    self.settings.card_width_mode == CardWidthMode::Expand,
-                                    XMessage::SetCardWidthMode(CardWidthMode::Expand),
-                                ),
-                            ],
-                            trailing_badges: Vec::new(),
-                            reset: None,
-                        },
-                        SettingsControlSpec::Stepper {
-                            label: "Card Max / Fixed Width".to_string(),
-                            description: Some(
-                                "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit)."
-                                    .to_string(),
-                            ),
-                            value_display: if self.settings.max_card_width == 0 {
-                                "Unlimited".to_string()
-                            } else {
-                                format!("{} px", self.settings.max_card_width)
-                            },
-                            inline_input: Some(
-                                SettingsInlineInput::new(
-                                    self.max_card_width_draft.clone(),
-                                    scry_core::DEFAULT_CARD_MAX_WIDTH.to_string(),
-                                    68.0,
-                                    XMessage::SetMaxCardWidthInput,
-                                )
-                                .with_submit(XMessage::CommitMaxCardWidthInput),
-                            ),
-                            decrement_label: "−40px".to_string(),
-                            on_decrement: Some(XMessage::StepMaxCardWidth(-40)),
-                            increment_label: "+40px".to_string(),
-                            on_increment: Some(XMessage::StepMaxCardWidth(40)),
-                            extra_chips: vec![SettingsButtonSpec::chip(
-                                "0 (No Cap)",
-                                XMessage::SetMaxCardWidth(0),
-                            )],
-                            reset: (self.settings.max_card_width
-                                != scry_core::DEFAULT_CARD_MAX_WIDTH)
-                                .then(|| {
-                                    SettingsButtonSpec::chip(
-                                        "Reset",
-                                        XMessage::SetMaxCardWidth(
-                                            scry_core::DEFAULT_CARD_MAX_WIDTH,
-                                        ),
-                                    )
-                                }),
-                        },
+                ];
+                reading_controls.extend(scry_runtime::build_card_layout_controls(
+                    &scry_runtime::CardLayoutSettingsCardConfig {
+                        id_prefix: "x".to_string(),
+                        title: "Conversation & Card Display".to_string(),
+                        subtitle: String::new(),
+                        inherit_toggle: Some((
+                            self.settings.card_layout_override.inherit_global,
+                            self.global_card_layout,
+                        )),
+                        active_settings: self
+                            .settings
+                            .effective_card_layout(self.global_card_layout),
+                        max_width_draft: self.max_card_width_draft.clone(),
+                        show_gallery_layout: true,
+                        on_action: Arc::new(XMessage::CardLayoutSettings),
+                    },
+                ));
+                reading_controls.extend(vec![
                         SettingsControlSpec::toggle(
                             "Blur Sensitive Media Thumbnails",
                             Some(
@@ -664,8 +613,8 @@ impl XCore {
                                 XMessage::ResetAutoRefreshStalePagesMins,
                             )),
                         },
-                    ],
-                );
+                ]);
+                let card = SettingsCardSpec::new("Conversation & Card Display", reading_controls);
                 let mut player_controls = vec![
                     SettingsControlSpec::SegmentedChoices {
                         label: Some("External Video & Media Action".to_string()),

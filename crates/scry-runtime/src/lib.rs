@@ -3,6 +3,7 @@
 pub mod agent_bridge;
 mod agent_queries;
 pub mod archive_settings_ui;
+pub mod card_layout_settings_ui;
 pub mod chrome_models;
 pub mod cli_screenshot;
 pub mod cookies;
@@ -34,6 +35,11 @@ pub use archive_settings_ui::{
     apply_plugin_archive_override_action, build_archive_settings_card, clamp_rolling_age_days,
     clamp_rolling_size_mib, format_archive_settings_summary, step_rolling_age_days,
     step_rolling_size_mib,
+};
+pub use card_layout_settings_ui::{
+    CardLayoutSettingsAction, CardLayoutSettingsCardConfig, apply_global_card_layout_action,
+    apply_plugin_card_layout_override_action, build_card_layout_controls,
+    build_card_layout_settings_card, format_max_card_width_display,
 };
 pub use chrome_models::{
     BlankTabViewModel, ClosedTabHistoryRowModel, ClosedWindowHistoryRowModel,

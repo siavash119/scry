@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use scry_core::{CardWidthMode, ListingViewMode};
+use scry_core::ListingViewMode;
 use scry_runtime::{
     ArchiveSettingsCardConfig, PluginSettingsSection, SettingsBadgeSpec, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsPathRowData,
@@ -15,8 +15,8 @@ use scry_runtime::{
 
 use crate::model::route::{RedditCommentSort, RedditListingSort};
 use crate::model::settings::{
-    DEFAULT_MAX_COMMENT_INDENT_DEPTH, DEFAULT_REDDIT_MAX_CARD_WIDTH_PX,
-    DEFAULT_REDDIT_USER_AGENT, RedditThreadViewMode, format_reddit_filter_rules_text,
+    DEFAULT_MAX_COMMENT_INDENT_DEPTH, DEFAULT_REDDIT_USER_AGENT, RedditThreadViewMode,
+    format_reddit_filter_rules_text,
 };
 
 use super::{RedditCore, RedditMessage};
@@ -81,22 +81,6 @@ impl RedditCore {
                 )
             })
             .collect();
-
-        let width_opts: Vec<SettingsChoiceOption<RedditMessage>> = [
-            (CardWidthMode::Tight, "Tight (Hug Content)"),
-            (CardWidthMode::Fixed, "Fixed Width"),
-            (CardWidthMode::Expand, "Expand (Full Width)"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| {
-            SettingsChoiceOption::new(
-                format!("reddit_card_width_{label}"),
-                label,
-                s.card_width_mode == mode,
-                RedditMessage::SetCardWidthMode(mode),
-            )
-        })
-        .collect();
 
         let stale_label = if s.auto_refresh_stale_pages_mins == 0 {
             "Off (Manual)".to_string()
@@ -222,77 +206,44 @@ impl RedditCore {
             ],
         );
 
-        let display_card = SettingsCardSpec::new(
-            "Media & Card Layout",
-            vec![
-                SettingsControlSpec::Toggle {
-                    id: Some("reddit_blur_nsfw".to_string()),
-                    label: "Blur NSFW Media".to_string(),
-                    description: Some(
-                        "Blur over-18 submission images and video posters until clicked."
-                            .to_string(),
-                    ),
-                    value: s.blur_nsfw_media,
-                    enabled: true,
-                    on_toggle: Arc::new(RedditMessage::ToggleBlurNsfw),
-                },
-                SettingsControlSpec::Toggle {
-                    id: Some("reddit_blur_spoiler".to_string()),
-                    label: "Blur Spoiler Media".to_string(),
-                    description: Some(
-                        "Blur spoiler-tagged submission media until clicked.".to_string(),
-                    ),
-                    value: s.blur_spoiler_media,
-                    enabled: true,
-                    on_toggle: Arc::new(RedditMessage::ToggleBlurSpoiler),
-                },
-                SettingsControlSpec::SegmentedChoices {
-                    label: Some("Card Width Mode".to_string()),
-                    description: Some(
-                        "Tight shrinks cards horizontally to fit content up to max width; Fixed forces exact width; Expand stretches to full stream width."
-                            .to_string(),
-                    ),
-                    options: width_opts,
-                    trailing_badges: Vec::new(),
-                    reset: None,
-                },
-                SettingsControlSpec::Stepper {
-                    label: "Card Max / Fixed Width".to_string(),
-                    description: Some(
-                        "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit)."
-                            .to_string(),
-                    ),
-                    value_display: if s.max_card_width_px == 0 {
-                        "Unlimited".to_string()
-                    } else {
-                        format!("{} px", s.max_card_width_px)
-                    },
-                    inline_input: Some(
-                        scry_runtime::SettingsInlineInput::new(
-                            self.max_card_width_draft.clone(),
-                            DEFAULT_REDDIT_MAX_CARD_WIDTH_PX.to_string(),
-                            68.0,
-                            RedditMessage::SetMaxCardWidthInput,
-                        )
-                        .with_submit(RedditMessage::CommitMaxCardWidthInput),
-                    ),
-                    decrement_label: "−40px".to_string(),
-                    on_decrement: Some(RedditMessage::StepMaxCardWidthPx(-40)),
-                    increment_label: "+40px".to_string(),
-                    on_increment: Some(RedditMessage::StepMaxCardWidthPx(40)),
-                    extra_chips: vec![SettingsButtonSpec::chip(
-                        "0 (No Cap)",
-                        RedditMessage::SetMaxCardWidthPx(0),
-                    )],
-                    reset: (s.max_card_width_px != DEFAULT_REDDIT_MAX_CARD_WIDTH_PX).then(|| {
-                        SettingsButtonSpec::chip(
-                            "Reset",
-                            RedditMessage::SetMaxCardWidthPx(DEFAULT_REDDIT_MAX_CARD_WIDTH_PX),
-                        )
-                    }),
-                },
-            ],
-        );
+        let mut display_controls = vec![
+            SettingsControlSpec::Toggle {
+                id: Some("reddit_blur_nsfw".to_string()),
+                label: "Blur NSFW Media".to_string(),
+                description: Some(
+                    "Blur over-18 submission images and video posters until clicked.".to_string(),
+                ),
+                value: s.blur_nsfw_media,
+                enabled: true,
+                on_toggle: Arc::new(RedditMessage::ToggleBlurNsfw),
+            },
+            SettingsControlSpec::Toggle {
+                id: Some("reddit_blur_spoiler".to_string()),
+                label: "Blur Spoiler Media".to_string(),
+                description: Some(
+                    "Blur spoiler-tagged submission media until clicked.".to_string(),
+                ),
+                value: s.blur_spoiler_media,
+                enabled: true,
+                on_toggle: Arc::new(RedditMessage::ToggleBlurSpoiler),
+            },
+        ];
+        display_controls.extend(scry_runtime::build_card_layout_controls(
+            &scry_runtime::CardLayoutSettingsCardConfig {
+                id_prefix: "reddit".to_string(),
+                title: "Media & Card Layout".to_string(),
+                subtitle: String::new(),
+                inherit_toggle: Some((
+                    s.card_layout_override.inherit_global,
+                    self.global_card_layout,
+                )),
+                active_settings: s.effective_card_layout(self.global_card_layout),
+                max_width_draft: self.max_card_width_draft.clone(),
+                show_gallery_layout: true,
+                on_action: Arc::new(RedditMessage::CardLayoutSettings),
+            },
+        ));
+        let display_card = SettingsCardSpec::new("Media & Card Layout", display_controls);
 
         SettingsSectionSpec::new(vec![reading_card, display_card])
     }

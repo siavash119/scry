@@ -890,21 +890,25 @@ async fn x_inline_rich_text_links_quoted_links_galley_cache_and_search_highlight
             scry_iced::SidebarMessage::TabSelected(home_tid),
         ));
         let mut found_quoted_tag_pt = None;
-        let q_body_y = quoted_rect_700.y + quoted_rect_700.height - 12.0;
-        let mut qx = quoted_rect_700.x + 8.0;
-        while qx < quoted_rect_700.x + quoted_rect_700.width - 8.0 {
-            let pt = iced::Point::new(qx, q_body_y);
-            let msgs = probe_click_messages(&shell, &renderer, pt);
-            let dbg = format!("{msgs:?}");
-            if dbg.contains("ActivateHashtag") {
-                assert!(
-                    !dbg.contains("OpenQuotedConversation"),
-                    "clicking inline #webgpu inside Quoted Post 700 must NOT also trigger outer OpenQuotedConversation: {dbg}"
-                );
-                found_quoted_tag_pt = Some(pt);
-                break;
+        let mut qy = quoted_rect_700.y + 20.0;
+        while qy < quoted_rect_700.y + quoted_rect_700.height - 4.0 && found_quoted_tag_pt.is_none()
+        {
+            let mut qx = quoted_rect_700.x + 8.0;
+            while qx < quoted_rect_700.x + quoted_rect_700.width - 8.0 {
+                let pt = iced::Point::new(qx, qy);
+                let msgs = probe_click_messages(&shell, &renderer, pt);
+                let dbg = format!("{msgs:?}");
+                if dbg.contains("ActivateHashtag") {
+                    assert!(
+                        !dbg.contains("OpenQuotedConversation"),
+                        "clicking inline #webgpu inside Quoted Post 700 must NOT also trigger outer OpenQuotedConversation: {dbg}"
+                    );
+                    found_quoted_tag_pt = Some(pt);
+                    break;
+                }
+                qx += 12.0;
             }
-            qx += 12.0;
+            qy += 8.0;
         }
         let q_tag_pt =
             found_quoted_tag_pt.expect("inline #webgpu link point inside XIcedView quoted post");

@@ -195,8 +195,11 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 ## 9. Shared `CatalogGrid` & `CatalogTileSpec`
 
 - **Toolkit-Agnostic Model:**
-  - `ListingViewMode` (`Stream` default | `Catalog`), `CatalogTileSpec`, `CatalogCardMetrics` (`CATALOG_CARD_OUTER_WIDTH = 186.0`, `CATALOG_CARD_INNER_WIDTH = 170.0`, `CATALOG_CARD_THUMB_BOX = 150.0`, `GRID_CARD_GAP = 12.0`, `GRID_VIEWPORT_PADDING = 16.0`), `compute_catalog_card_metrics(font_scale)`, and `step_catalog_grid(current, total, cols, dir, grid_nav_2d, count)` for 2D `h`/`j`/`k`/`l` keyboard navigation.
-  - Text-only tiles (`thumbnail: None`) cleanly omit the thumbnail slot so title and teaser fill the uniform card height.
+  - `ListingViewMode` (`Stream` default | `Catalog`), `GalleryLayoutMode` (`Tight` default | `Fixed`), `CatalogTileSpec`, `CatalogCardMetrics` (`CATALOG_CARD_OUTER_WIDTH = 186.0`, `CATALOG_CARD_INNER_WIDTH = 170.0`, `CATALOG_CARD_THUMB_BOX = 150.0`, `GRID_CARD_GAP = 12.0`, `GRID_VIEWPORT_PADDING = 16.0`), `compute_catalog_card_metrics(font_scale)`, `compute_catalog_tile_height(spec, metrics, layout_mode)`, and `step_catalog_grid(current, total, cols, dir, grid_nav_2d, count)` for 2D `h`/`j`/`k`/`l` keyboard navigation.
+  - Text-only tiles (`thumbnail: None`) cleanly omit the thumbnail slot so title and teaser fill the card; in `GalleryLayoutMode::Tight` each tile hugs its content height cleanly, while `GalleryLayoutMode::Fixed` enforces uniform card height across all tiles.
+- **Global Default & Per-Plugin Override (`CardLayoutSettings` / `PluginCardLayoutOverride`):**
+  - Main **Appearance** settings own the global default `CardLayoutSettings` (`card_width_mode`, `max_card_width`, `gallery_layout_mode`).
+  - Plugins (`Chan`, `X`, `Reddit`, `RSS`) inherit the global defaults via `PluginCardLayoutOverride` (`inherit_global: true` by default) unless overridden per-plugin.
 - **Shared Frontend Renderers:**
   - All native frontends render `CatalogGrid` via their virtualized uniform-grid layout primitive (`UniformGridLayout`) with optional header and `Load More` pagination footer, full parity for sensitive-media blur, media-type badges (`GIF`, `Video`, `1/N`), sticky indicators, and click / middle-click / Ctrl-click opening.
 - **Shared Keybind:** `SharedStreamAction::ToggleCatalog` (`toggle_catalog`, default `V` / `Shift+v`) toggles `Stream` ↔ `Catalog` across `Chan`, `X`, and `Reddit` listing routes.

@@ -396,6 +396,7 @@ pub enum RssMessage {
     StepAutoRefreshMinutes(i32),
     SetAutoRefreshMinutes(u32),
     ArchiveSettings(ArchiveSettingsAction),
+    CardLayoutSettings(scry_runtime::CardLayoutSettingsAction),
     RequestImportOpmlDialog,
     RequestExportOpmlDialog,
     ImportOpmlFromPath(Option<PathBuf>),
@@ -410,6 +411,7 @@ pub struct RssCore {
     pub store: RssStore,
     pub client: RssClient,
     pub global_archive: ArchiveSettings,
+    pub global_card_layout: scry_core::CardLayoutSettings,
     pub archive_drafts: ArchiveSettingsDrafts,
     pub max_card_width_draft: String,
     pub cached_store_stats: RssStoreStats,
@@ -441,6 +443,7 @@ impl RssCore {
             store: RssStore::new(default_dir.clone()),
             client,
             global_archive,
+            global_card_layout: scry_core::CardLayoutSettings::default(),
             archive_drafts,
             max_card_width_draft,
             cached_store_stats: RssStoreStats::default(),
@@ -844,6 +847,12 @@ impl PluginCore for RssCore {
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive = settings.archive;
+        self.global_card_layout = settings.card_layout;
+        self.settings
+            .sync_effective_card_layout(self.global_card_layout);
+        if self.settings.card_layout_override.inherit_global {
+            self.max_card_width_draft = self.global_card_layout.max_card_width.to_string();
+        }
         self.saved_media_dir = settings
             .saved_media_dir_override
             .clone()
@@ -1554,6 +1563,19 @@ impl PluginCore for RssCore {
                     action,
                 ) {
                     self.sync_flat_archive_fields();
+                    out.save_settings = true;
+                }
+            }
+            RssMessage::CardLayoutSettings(action) => {
+                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut self.settings.card_layout_override,
+                    self.global_card_layout,
+                    &mut self.max_card_width_draft,
+                    action,
+                );
+                self.settings
+                    .sync_effective_card_layout(self.global_card_layout);
+                if changed {
                     out.save_settings = true;
                 }
             }
