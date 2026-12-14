@@ -210,24 +210,29 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     if let Some(ref title) = spec.title
         && !title.trim().is_empty()
     {
-        text_col = text_col.push(
-            text(truncate_chars(title, title_max_chars))
-                .size(metrics.title_font_pt)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(p.text_primary)
-                .wrapping(Wrapping::WordOrGlyph)
-                .width(Length::Fill)
-                .boxed(),
-        );
+        let mut title_widget = text(truncate_chars(title, title_max_chars))
+            .size(metrics.title_font_pt)
+            .color(p.text_primary)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill);
+        if !spec.title_normal_weight {
+            title_widget = title_widget.font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            });
+        }
+        text_col = text_col.push(title_widget.boxed());
     }
     if !spec.teaser.trim().is_empty() {
+        let teaser_color = if spec.teaser_is_link {
+            p.accent
+        } else {
+            p.text_secondary
+        };
         text_col = text_col.push(
             text(truncate_chars(&spec.teaser, teaser_max_chars))
                 .size(metrics.teaser_font_pt)
-                .color(p.text_secondary)
+                .color(teaser_color)
                 .wrapping(Wrapping::WordOrGlyph)
                 .width(Length::Fill)
                 .boxed(),
@@ -468,8 +473,10 @@ mod tests {
             sensitive_blurred: false,
             header_eyebrow: Some("r/rust · 1h".to_string()),
             title: Some("Text-only post".to_string()),
+            title_normal_weight: true,
             flair: Some("Discussion".to_string()),
             teaser: "Long body snippet without a thumbnail.".to_string(),
+            teaser_is_link: false,
             stats_line: "▲ 120 · 14 comments".to_string(),
             is_focused: true,
             is_matched: false,
