@@ -522,6 +522,7 @@ pub fn project_container_mode_bar(
 pub struct FolderOverviewChildModel {
     pub tab_id: TabId,
     pub depth: usize,
+    pub is_container: bool,
     pub icon: String,
     pub title: String,
     pub canonical_uri: Option<String>,
@@ -562,6 +563,7 @@ pub fn project_folder_overview_rows<R: RouteMeta>(
         rows.push(FolderOverviewChildModel {
             tab_id: child_id,
             depth,
+            is_container: matches!(node.kind, ShellTabKind::Container),
             icon,
             title: node.title.clone(),
             canonical_uri: node.kind.canonical_uri(),

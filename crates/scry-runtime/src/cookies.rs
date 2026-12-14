@@ -137,8 +137,8 @@ impl SharedCookieStore {
         }
     }
 
-    /// Loads [`CookieStore`] from `path` (migrating legacy flat `cookies.json` into
-    /// `legacy_fallback_domain` when encountered), or initializes an empty store bound to `path`.
+    /// Loads [`CookieStore`] from `path` (using `legacy_fallback_domain` as default domain for
+    /// bare cookie imports), or initializes an empty store bound to `path`.
     pub fn load_from_path(
         path: impl AsRef<Path>,
         legacy_fallback_domain: &str,

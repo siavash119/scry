@@ -1463,8 +1463,15 @@ pub fn view_container_overview_from_rows<'a>(
                 );
             }
 
-            let child_icon_el: Element<'a, DefaultViewMessage> =
-                crate::icons::icon(scry_core::IconId::FileLines, 13.0, p.text_primary);
+            let child_icon_el: Element<'a, DefaultViewMessage> = crate::icons::icon(
+                if child.is_container {
+                    scry_core::IconId::Folder
+                } else {
+                    scry_core::IconId::FileLines
+                },
+                13.0,
+                p.text_primary,
+            );
             let focus_btn = button(
                 row![
                     child_icon_el,

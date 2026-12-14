@@ -1120,10 +1120,6 @@ impl SettingsController {
 
     /// Re-runs two-stage bootstrap loading and applies registered plugins' legacy shared keybind
     /// migrations onto the reloaded [`SettingsController`].
-    pub fn reload_from_io_with_host(&self, _host: &mut impl SettingsPluginHost) -> Self {
-        self.reload_from_io()
-    }
-
     fn load_with_io(mut profile: ShellProfile, io: Box<dyn SettingsIo>) -> Self {
         let settings = Self::load_effective_shell_settings(&profile, io.as_ref());
         profile.apply_shell_path_overrides(&settings);

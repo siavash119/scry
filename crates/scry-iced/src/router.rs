@@ -1456,12 +1456,10 @@ impl<'a> ViewRouterRef<'a> {
             }));
         }
         buttons.push(SidebarHeaderButton::HistoryToggle);
-        buttons.push(SidebarHeaderButton::Host(SidebarActionSpec {
-            icon: "⚙".to_string(),
-            label: "Settings".to_string(),
+        buttons.push(SidebarHeaderButton::OpenSettings {
             is_active: is_settings_active,
             action: RouterHeaderAction::OpenSettings,
-        }));
+        });
         buttons
     }
 

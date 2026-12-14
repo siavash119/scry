@@ -1192,7 +1192,7 @@ where
     /// Reloads `shell.json` from the active profile I/O store and applies all registered plugins'
     /// legacy shared keybind migrations onto the refreshed settings.
     pub fn reload_settings_from_io(&mut self) {
-        self.settings = self.settings.reload_from_io_with_host(&mut self.router);
+        self.settings = self.settings.reload_from_io();
         self.router.as_mut().recompile_plugin_keybinds(&self.settings);
         self.router.as_mut().sync_shell_settings(&self.settings);
         self.settings
