@@ -42,6 +42,7 @@ mod archive_explorer;
 mod commands;
 mod dockable_panels;
 mod keybind_help;
+mod hint_mode;
 mod media_lightbox;
 mod open_tabs_search;
 mod outcomes;
@@ -382,6 +383,7 @@ pub enum ActiveModal {
     OpenTabsSearch(RuntimeWindowId),
     MediaLightbox(RuntimeWindowId),
     KeybindHelp(RuntimeWindowId),
+    HintMode(RuntimeWindowId),
 }
 
 impl ActiveModal {
@@ -391,7 +393,8 @@ impl ActiveModal {
             Self::QuickSwitcher(wid)
             | Self::OpenTabsSearch(wid)
             | Self::MediaLightbox(wid)
-            | Self::KeybindHelp(wid) => Some(wid),
+            | Self::KeybindHelp(wid)
+            | Self::HintMode(wid) => Some(wid),
         }
     }
 
@@ -841,6 +844,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     visit_history: scry_core::VisitHistoryStore,
     quick_switcher: QuickSwitcherState,
     open_tabs_search: OpenTabsSearchState,
+    hint_mode: scry_core::HintModeState,
     keybind_help: KeybindCheatSheetState,
     media_lightbox: MediaLightboxState,
     active_modal: ActiveModal,
@@ -978,6 +982,7 @@ where
             visit_history,
             quick_switcher: QuickSwitcherState::default(),
             open_tabs_search: OpenTabsSearchState::default(),
+            hint_mode: scry_core::HintModeState::default(),
             keybind_help: KeybindCheatSheetState::default(),
             media_lightbox: MediaLightboxState::default(),
             active_modal: ActiveModal::None,
@@ -1115,6 +1120,7 @@ where
             ActiveModal::OpenTabsSearch(_) => self.close_open_tabs_search_internal(),
             ActiveModal::MediaLightbox(_) => self.close_media_lightbox_internal(),
             ActiveModal::KeybindHelp(_) => self.close_keybind_help_internal(),
+            ActiveModal::HintMode(_) => self.close_hint_mode_internal(),
         }
     }
 
@@ -2145,6 +2151,7 @@ where
                 action_id,
             } => self.handle_unified_feed_stream_action_internal(container_id, &action_id),
             ShellAction::SetContainerViewMode { container_id, mode } => {
+                self.cancel_hint_mode();
                 if let Some(wid) = self.workspace.window_containing_tab(container_id) {
                     let ws_fx = self.workspace.modify_tab(
                         wid,

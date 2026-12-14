@@ -206,3 +206,13 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 - **Shared Keybinds:**
   - `SharedStreamAction::ToggleCatalog` (`toggle_catalog`, default `V` / `Shift+v`) toggles `Stream` ↔ `Catalog` across `Chan`, `X`, and `Reddit` listing routes.
   - `SharedStreamAction::ToggleCatalogNavigationMode` (`toggle_catalog_navigation_mode`, default `Alt+Shift+g`) toggles per-tab catalog keyboard navigation between `Linear` and `VimGrid` (2D `h`/`j`/`k`/`l`) across `Chan`, `X`, and `Reddit`.
+
+---
+
+## 10. `HintMode` Visual Overlay Contract
+
+- When `HintMode` (`enter_hint_mode`, `Ctrl+Shift+u` / `;`) is active in a window:
+  - **Rich-text links & quotes:** High-contrast inline `[label]` badge spans are prepended before each tagged link/quote span (deduplicating contiguous spans sharing the same link target so search highlighting never desynchronizes badge IDs), with non-matching labels dimmed as the user types a prefix.
+  - **Catalog tiles & `Load More`:** Top-left corner `HintLabel` badge pills overlay each visible catalog tile and inline `Load More` tile.
+  - **Backlink pills, quoted posts, `UnifiedFeed`, RSS & Notes action links:** Inline `HintLabel` badge pills render beside each visible actionable target.
+  - **Status pill:** A compact floating bottom-left `HINT` / `HINT: <prefix>` pill displays the typed prefix and remaining target count (omitted in offscreen screenshots).

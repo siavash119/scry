@@ -788,6 +788,7 @@ fn test_headless_rss_iced_view_smoke() {
         let vctx = PluginViewContext {
             is_private: *is_private,
             search: None,
+            hint_mode: None,
             palette: AppPalette::default(),
             window_size: iced::Size::new(1280.0, 800.0),
             sidebar_width: 240.0,
@@ -891,6 +892,7 @@ fn test_headless_rss_egui_view_smoke() {
                 let vctx = EguiViewContext {
                     is_private: *is_private,
                     search: None,
+                    hint_mode: None,
                     palette: AppPalette::default(),
                     window_size: egui::Vec2::new(1280.0, 800.0),
                     sidebar_width: 240.0,

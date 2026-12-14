@@ -380,6 +380,34 @@ pub fn compute_catalog_tile_height(
     h.ceil().clamp(min_h, metrics.card_height)
 }
 
+/// Computes the approximate visible item index range `[start..end)` for a multi-column
+/// [`CatalogGrid`] viewport given `scroll_y` and viewport dimensions.
+pub fn visible_catalog_grid_range(
+    total_items: usize,
+    viewport_width: f32,
+    viewport_height: f32,
+    scroll_y: f32,
+    font_scale: f32,
+) -> std::ops::Range<usize> {
+    if total_items == 0 {
+        return 0..0;
+    }
+    let metrics = compute_catalog_card_metrics(font_scale);
+    let avail_w = (viewport_width - GRID_VIEWPORT_PADDING * 2.0).max(200.0);
+    let cols = (((avail_w + GRID_CARD_GAP) / (metrics.outer_width + GRID_CARD_GAP)).floor()
+        as usize)
+        .max(1);
+    let row_h = (metrics.card_height + GRID_CARD_GAP).max(1.0);
+    let start_row = (scroll_y.max(0.0) / row_h).floor().max(0.0) as usize;
+    let vis_rows = ((viewport_height.max(120.0) / row_h).ceil() as usize).saturating_add(2);
+    let start = start_row.saturating_mul(cols).min(total_items);
+    let end = start_row
+        .saturating_add(vis_rows)
+        .saturating_mul(cols)
+        .min(total_items);
+    start..end
+}
+
 /// Toolkit-agnostic data model for a single tile inside a shared [`CatalogGrid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogTileSpec {
@@ -419,6 +447,8 @@ pub struct CatalogTileSpec {
     pub is_selected: bool,
     /// Pinned / sticky indicator.
     pub is_sticky: bool,
+    /// Optional deterministic `HintMode` target identifier for rendering a corner `HintLabel` badge.
+    pub hint_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -475,6 +505,7 @@ mod tests {
             is_matched: false,
             is_selected: false,
             is_sticky: false,
+            hint_id: None,
         };
         let fixed_h = compute_catalog_tile_height(&short_tile, metrics, GalleryLayoutMode::Fixed);
         let tight_h = compute_catalog_tile_height(&short_tile, metrics, GalleryLayoutMode::Tight);

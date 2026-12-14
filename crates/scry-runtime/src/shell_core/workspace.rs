@@ -1301,6 +1301,13 @@ where
             }
             fx.opened_windows.push((*wid, *geom));
         }
+        if ws_fx.focused_window.is_some()
+            || !ws_fx.activated_tabs.is_empty()
+            || !ws_fx.stashed_tabs.is_empty()
+            || !ws_fx.closed_windows.is_empty()
+        {
+            self.cancel_hint_mode();
+        }
         if ws_fx.focused_window.is_some() {
             fx.focused_window = ws_fx.focused_window;
         }

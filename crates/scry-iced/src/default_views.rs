@@ -515,6 +515,7 @@ pub struct UnifiedFeedViewContext<'a, 'b> {
     pub child_tab_count: usize,
     pub refresh_wave: scry_core::RefreshWave,
     pub modifiers: iced::keyboard::Modifiers,
+    pub hint_mode: Option<&'b scry_core::HintModeState>,
     pub palette: AppPalette,
 }
 
@@ -531,6 +532,7 @@ struct UnifiedFeedCardBuildContext<'a, 'b> {
     smooth_wheel: bool,
     modifiers: iced::keyboard::Modifiers,
     highlight_matcher: Option<&'b scry_runtime::CompiledTextMatcher>,
+    hint_mode: Option<&'b scry_core::HintModeState>,
     max_exp_h: f32,
     for_screenshot: bool,
 }
@@ -742,6 +744,12 @@ fn build_unified_feed_card<'a>(
     }
 
     if !for_screenshot {
+        if let Some(badge) = ctx
+            .hint_mode
+            .and_then(|hm| hm.badge_for(&format!("uf:target:{item_key}")))
+        {
+            card = card.push_right_header_item(crate::hint_mode::view_hint_badge(badge, &p));
+        }
         let open_btn = container(universal_card_action_button(
             "Open →",
             Some(DefaultViewMessage::OpenFeedItem {
@@ -1201,9 +1209,13 @@ pub fn view_container_unified_feed<'a>(
             .focused(Some(focused_idx));
         cfg.width_mode = card_width_mode;
         cfg.max_card_width = max_card_width;
+        let hint_hash = ctx
+            .hint_mode
+            .map_or(0u64, scry_core::HintModeState::state_hash);
         let extra_stub_hash = if collapsed_stub_reasons.is_empty()
             && filter_query.is_empty()
             && ctx.post_font_size == scry_core::DEFAULT_POST_FONT_SIZE_PT
+            && hint_hash == 0
         {
             0
         } else {
@@ -1211,6 +1223,7 @@ pub fn view_container_unified_feed<'a>(
             collapsed_stub_reasons.len().hash(&mut stub_hasher);
             filter_query.hash(&mut stub_hasher);
             ctx.post_font_size.hash(&mut stub_hasher);
+            hint_hash.hash(&mut stub_hasher);
             stub_hasher.finish()
         };
         cfg.state_hash = unified_feed_state_hash(
@@ -1221,7 +1234,7 @@ pub fn view_container_unified_feed<'a>(
             stream_ctrl.stream.expansion_state_hash() ^ extra_stub_hash,
             stream_ctrl.stream.sub_focus,
         );
-        cfg.cache_item_layouts = true;
+        cfg.cache_item_layouts = hint_hash == 0;
 
         let card_build_ctx = UnifiedFeedCardBuildContext {
             container_id,
@@ -1236,6 +1249,7 @@ pub fn view_container_unified_feed<'a>(
             smooth_wheel,
             modifiers,
             highlight_matcher: Some(&highlight_matcher),
+            hint_mode: ctx.hint_mode,
             max_exp_h,
             for_screenshot: false,
         };
@@ -1336,6 +1350,7 @@ pub fn build_unified_feed_screenshot_cards<'a>(
         smooth_wheel: false,
         modifiers: iced::keyboard::Modifiers::default(),
         highlight_matcher: None,
+        hint_mode: None,
         max_exp_h,
         for_screenshot: true,
     };

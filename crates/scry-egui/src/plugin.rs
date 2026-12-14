@@ -19,6 +19,7 @@ use crate::theme::AppPalette;
 pub struct EguiViewContext<'a> {
     pub is_private: bool,
     pub search: Option<&'a TabSearchState>,
+    pub hint_mode: Option<&'a scry_core::HintModeState>,
     pub palette: AppPalette,
     pub window_size: Vec2,
     pub sidebar_width: f32,

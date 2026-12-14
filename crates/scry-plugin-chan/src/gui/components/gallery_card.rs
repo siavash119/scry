@@ -580,6 +580,7 @@ mod tests {
                 smooth_wheel_scrolling: false,
                 scale_factor: 1.0,
                 modifiers: iced::keyboard::Modifiers::empty(),
+                hint_mode: None,
             };
             let mut el: Element<'_, ()> = GalleryCard::new(
                 post,

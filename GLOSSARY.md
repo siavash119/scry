@@ -108,6 +108,18 @@ _Avoid_: TabContentSearch, GlobalTabFind, OpenTabFinder
 A live, read-only, searchable multi-column keyboard shortcut reference overlay (`F1` / `?`) reflecting effective user-customized bindings for the active window/plugin context (with an all-plugins toggle, Settings jump, and offscreen PNG export).
 _Avoid_: ShortcutPopup, HelpDialog, KeyMapModal
 
+**HintMode**:
+An ephemeral keyboard-driven jump overlay that tags every visible `HintTarget` in the active viewport with a short, prefix-free `HintLabel` key sequence for immediate activation without a pointer.
+_Avoid_: UrlMode, LinkHints, JumpOverlay
+
+**HintTarget**:
+An actionable element currently visible in the active viewport — such as a rich-text URL or link, a post quote or cross-thread reference, or a catalog tile — that can be activated directly through `HintMode`.
+_Avoid_: JumpableItem, HintNode, LinkEntry
+
+**HintLabel**:
+A short, prefix-free key sequence generated from a configurable home-row-first alphabet and rendered beside a `HintTarget` while `HintMode` is active, firing immediately upon exact match.
+_Avoid_: JumpTag, HintCode, KeyBadge
+
 ### Routing & Plugins
 
 **ViewRouter**:

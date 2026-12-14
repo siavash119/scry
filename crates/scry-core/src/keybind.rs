@@ -1721,6 +1721,7 @@ pub enum ShellCommand {
     OpenArchive,
     OpenQuickSwitcher,
     SearchOpenTabs,
+    EnterHintMode,
     ToggleKeybindHelp,
     ToggleBookmark,
     NextUnreadTab,
@@ -1772,6 +1773,7 @@ impl ShellCommand {
         Self::OpenArchive,
         Self::OpenQuickSwitcher,
         Self::SearchOpenTabs,
+        Self::EnterHintMode,
         Self::ToggleKeybindHelp,
         Self::ToggleBookmark,
         Self::NextUnreadTab,
@@ -1823,6 +1825,7 @@ impl ShellCommand {
             Self::OpenArchive => "open_archive",
             Self::OpenQuickSwitcher => "open_quick_switcher",
             Self::SearchOpenTabs => "search_open_tabs",
+            Self::EnterHintMode => "enter_hint_mode",
             Self::ToggleKeybindHelp => "toggle_keybind_help",
             Self::ToggleBookmark => "toggle_bookmark",
             Self::NextUnreadTab => "next_unread_tab",
@@ -1875,6 +1878,7 @@ impl ShellCommand {
             Self::OpenArchive => "Open Archive Explorer",
             Self::OpenQuickSwitcher => "Open Quick Switcher",
             Self::SearchOpenTabs => "Search Across Open Tabs",
+            Self::EnterHintMode => "Enter Hint Mode",
             Self::ToggleKeybindHelp => "Toggle Keybind Cheat Sheet",
             Self::ToggleBookmark => "Bookmark / Unbookmark Active Tab",
             Self::NextUnreadTab => "Jump to Next Unread / Highlighted Tab",
@@ -1929,6 +1933,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::OpenArchive
         | ShellCommand::OpenQuickSwitcher
         | ShellCommand::SearchOpenTabs
+        | ShellCommand::EnterHintMode
         | ShellCommand::ToggleKeybindHelp
         | ShellCommand::ToggleBookmark
         | ShellCommand::NextUnreadTab
@@ -2094,6 +2099,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "search_open_tabs".to_string(),
         vec!["Ctrl+Alt+f".to_string()],
+    );
+    m.insert(
+        "enter_hint_mode".to_string(),
+        vec!["Ctrl+Shift+u".to_string(), ";".to_string()],
     );
     m.insert(
         "toggle_keybind_help".to_string(),
@@ -2983,6 +2992,7 @@ impl KeybindAction for ShellCommand {
             "open_archive" => Some(Self::OpenArchive),
             "open_quick_switcher" => Some(Self::OpenQuickSwitcher),
             "search_open_tabs" => Some(Self::SearchOpenTabs),
+            "enter_hint_mode" => Some(Self::EnterHintMode),
             "toggle_keybind_help" => Some(Self::ToggleKeybindHelp),
             "toggle_bookmark" => Some(Self::ToggleBookmark),
             "next_unread_tab" => Some(Self::NextUnreadTab),
@@ -3019,6 +3029,7 @@ impl KeybindAction for ShellCommand {
                 | Self::DecreaseIndent
                 | Self::CollapseActiveTab
                 | Self::ExpandActiveTab
+                | Self::EnterHintMode
         )
     }
 }

@@ -48,6 +48,7 @@ pub struct ViewContext<'a, 'h> {
     pub smooth_wheel_scrolling: bool,
     pub scale_factor: f32,
     pub modifiers: iced::keyboard::Modifiers,
+    pub hint_mode: Option<&'h scry_core::HintModeState>,
 }
 
 impl<'a, 'h> ViewContext<'a, 'h> {

@@ -533,6 +533,7 @@ fn render_egui_reddit_card(
     store: &MediaStore,
     font_scale: f32,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
     p: &AppPalette,
     emit: &mut dyn FnMut(RedditMessage),
 ) -> CardSlotRects {
@@ -569,13 +570,22 @@ fn render_egui_reddit_card(
     }
 
     if !spec.body_spans.is_empty() {
-        let body_spans = &spec.body_spans;
+        let mut link_idx = 0usize;
+        let hinted_spans = scry_core::inject_hint_badges_in_spans(
+            spec.body_spans.clone(),
+            (!for_screenshot).then_some(hint_mode).flatten(),
+            |_| {
+                let id = format!("reddit:span:{item_key}:{link_idx}");
+                link_idx += 1;
+                Some(id)
+            },
+        );
         card = card.body(move |ui| {
             render_egui_reddit_body_spans(
                 ui,
                 tab_id,
                 item_key,
-                body_spans,
+                &hinted_spans,
                 body_pt,
                 for_screenshot,
                 p,
@@ -1284,6 +1294,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                             snap.media,
                             font_scale,
                             false,
+                            ctx.hint_mode,
                             &p,
                             emit,
                         );
@@ -1412,6 +1423,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                                     layout_mode,
                                     tab_id,
                                     &p,
+                                    ctx.hint_mode,
                                     scroll_plan,
                                     &tiles,
                                     load_more_tile.as_ref(),
@@ -1502,6 +1514,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                                 snap.media,
                                 font_scale,
                                 false,
+                                ctx.hint_mode,
                                 &p,
                                 emit,
                             );

@@ -390,8 +390,18 @@ fn build_reddit_universal_card<'a>(
     }
 
     if !spec.body_spans.is_empty() {
+        let mut link_idx = 0usize;
+        let hinted_spans = scry_core::inject_hint_badges_in_spans(
+            spec.body_spans.clone(),
+            (!for_screenshot).then_some(ctx.hint_mode).flatten(),
+            |_| {
+                let id = format!("reddit:span:{item_key}:{link_idx}");
+                link_idx += 1;
+                Some(id)
+            },
+        );
         let rich = render_rich_text_spans(
-            &spec.body_spans,
+            &hinted_spans,
             body_pt,
             pal.text_primary,
             &pal,
@@ -1161,6 +1171,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                         header: header_el,
                         footer: None,
                         load_more: load_more_tile,
+                        hint_mode: ctx.hint_mode,
                     },
                     &tiles,
                     media_cache,
@@ -1385,6 +1396,7 @@ pub fn render_reddit_screenshot_job(
     let ctx = PluginViewContext {
         is_private: job.is_private,
         search: None,
+        hint_mode: None,
         palette,
         window_size: iced::Size::new(vp_w, vp_h),
         sidebar_width: 0.0,

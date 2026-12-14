@@ -153,6 +153,10 @@ fn default_yt_dlp_command() -> String {
     DEFAULT_YT_DLP_COMMAND.to_string()
 }
 
+fn default_hint_label_alphabet() -> String {
+    crate::hint_mode::DEFAULT_HINT_LABEL_ALPHABET.to_string()
+}
+
 fn default_dockable_panel_width() -> f32 {
     420.0
 }
@@ -1010,6 +1014,10 @@ pub struct ShellSettings {
     /// Opt-in OS desktop notification mode for non-private background tab activity.
     #[serde(default)]
     pub desktop_notifications: DesktopNotificationMode,
+    /// Configurable home-row-first alphabet used to generate prefix-free `HintLabel`s in
+    /// `HintMode` (defaults to `foot` terminal's `"sadfjklewcmpgh"`).
+    #[serde(default = "default_hint_label_alphabet")]
+    pub hint_label_alphabet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1072,6 +1080,7 @@ impl Default for ShellSettings {
             rolling_cache_dir_override: None,
             saved_media_dir_override: None,
             desktop_notifications: DesktopNotificationMode::Off,
+            hint_label_alphabet: default_hint_label_alphabet(),
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,

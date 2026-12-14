@@ -377,6 +377,7 @@ struct UnifiedFeedCardRenderContext<'a> {
     timestamp_display_mode: scry_core::TimestampDisplayMode,
     image_scaling_mode: scry_core::ImageScalingMode,
     highlight_matcher: Option<&'a scry_runtime::CompiledTextMatcher>,
+    hint_mode: Option<&'a scry_core::HintModeState>,
     for_screenshot: bool,
 }
 
@@ -585,7 +586,22 @@ fn render_unified_feed_card(
     });
 
     if !for_screenshot {
+        let hint_badge = ctx
+            .hint_mode
+            .and_then(|hm| hm.badge_for(&format!("uf:target:{item_key}")))
+            .map(|b| (b.label.to_string(), b.matched_len, b.is_dimmed));
         card = card.header_right(move |ui| {
+            if let Some((ref label, matched_len, is_dimmed)) = hint_badge {
+                crate::hint_mode::ui_inline_hint_badge(
+                    ui,
+                    scry_core::HintBadgeView {
+                        label: label.as_str(),
+                        matched_len,
+                        is_dimmed,
+                    },
+                    &p,
+                );
+            }
             let open_resp = universal_card_action_button(ui, "Open →", true, &p);
             if open_resp.clicked() {
                 open_url_ref.set(Some((
@@ -1225,6 +1241,7 @@ fn render_unified_feed(
         timestamp_display_mode,
         image_scaling_mode: view_ctx.image_scaling_mode,
         highlight_matcher: Some(&highlight_matcher),
+        hint_mode: view_ctx.hint_mode,
         for_screenshot: false,
     };
 
@@ -1441,6 +1458,7 @@ pub fn render_unified_feed_screenshot_cards(
         timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
         highlight_matcher: None,
+        hint_mode: None,
         for_screenshot: true,
     };
 

@@ -153,6 +153,8 @@ pub enum ShellSettingsMessage {
     ToggleSmoothWheelScrolling(bool),
     ToggleSmoothKeyboardScrolling(bool),
     SetFocusScrollAlignment(scry_core::FocusScrollAlignment),
+    SetHintLabelAlphabet(String),
+    ResetHintLabelAlphabet,
     ResetSmoothScrolling,
     SetPluginThemeOverride {
         plugin_id: String,
@@ -1948,6 +1950,8 @@ impl SettingsController {
             | ShellSettingsMessage::ToggleSmoothWheelScrolling(_)
             | ShellSettingsMessage::ToggleSmoothKeyboardScrolling(_)
             | ShellSettingsMessage::SetFocusScrollAlignment(_)
+            | ShellSettingsMessage::SetHintLabelAlphabet(_)
+            | ShellSettingsMessage::ResetHintLabelAlphabet
             | ShellSettingsMessage::ResetSmoothScrolling
             | ShellSettingsMessage::SetPluginThemeOverride { .. }
             | ShellSettingsMessage::LoadPresetIntoPluginCustom { .. }

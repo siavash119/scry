@@ -89,6 +89,7 @@ pub enum ShellMessage {
     ArchiveExplorerStream(crate::virtual_stream::VirtualStreamMessage<()>),
     QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
     OpenTabsSearch(Option<iced::window::Id>, OpenTabsSearchAction),
+    CancelHintMode,
     KeybindHelp(Option<iced::window::Id>, scry_runtime::KeybindCheatSheetAction),
     MediaLightbox(MediaLightboxAction),
     ShellAction(DeferredShellAction),
@@ -2442,6 +2443,10 @@ impl BrowserShell {
                     action,
                 })
             }
+            ShellMessage::CancelHintMode => {
+                self.core.cancel_hint_mode();
+                Task::none()
+            }
             ShellMessage::OpenTabsSearch(wid, action) => {
                 self.dispatch_core(ShellAction::OpenTabsSearch {
                     window_id: self.to_runtime_wid_opt(wid),
@@ -3268,6 +3273,19 @@ impl BrowserShell {
         });
 
         let mut subs = vec![events];
+
+        if self.core.hint_mode().active {
+            subs.push(iced::event::listen_with(|event, _status, _window_id| {
+                if matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::WheelScrolled { .. })
+                ) {
+                    Some(ShellMessage::CancelHintMode)
+                } else {
+                    None
+                }
+            }));
+        }
 
         if self.dragged_tab.is_some() || self.pending_drag_tab.is_some() {
             subs.push(iced::event::listen_with(|event, _status, window_id| {

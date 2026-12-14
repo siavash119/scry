@@ -272,9 +272,11 @@ impl BrowserShell {
                     .map(|wid| self.window_scale_factor(wid))
                     .unwrap_or(1.0)
                     * self.ui_scale();
+                let hint_mode = runtime_wid.and_then(|wid| self.core.hint_mode_for_window(wid));
                 let view_ctx = PluginViewContext {
                     is_private: is_priv,
                     search: search_state,
+                    hint_mode,
                     palette: p,
                     window_size,
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
@@ -646,6 +648,15 @@ impl BrowserShell {
             ));
         }
 
+        if let Some(wid) = runtime_wid
+            && let Some(hm) = self.core.hint_mode_for_window(wid)
+        {
+            layers.push(crate::hint_mode::view_hint_mode_status_pill(
+                hm,
+                &content_palette,
+            ));
+        }
+
         if let Some(count) = self.core.pending_count_prefix() {
             let hud_bg = content_palette.bg_card;
             let hud_border = content_palette.border_color;
@@ -805,6 +816,7 @@ impl BrowserShell {
                         child_tab_count: surface.child_tab_count,
                         refresh_wave: self.core.unified_feed_refresh_wave(container_id),
                         modifiers: view_ctx.modifiers,
+                        hint_mode: view_ctx.hint_mode,
                         palette: p,
                     },
                 )

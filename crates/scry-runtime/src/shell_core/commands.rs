@@ -37,6 +37,9 @@ where
             ShellCommand::SearchOpenTabs => {
                 return self.open_tabs_search_internal(current_window);
             }
+            ShellCommand::EnterHintMode => {
+                return self.enter_hint_mode(current_window);
+            }
             ShellCommand::ToggleKeybindHelp => {
                 return self.toggle_keybind_help_internal(current_window);
             }
@@ -1037,6 +1040,9 @@ where
                 // Always return Some(fx) for the modal's owning window so typed filter text
                 // reaches the focused search input without leaking to plugins.
                 Some(fx)
+            }
+            ActiveModal::HintMode(hwid) if eff_wid == Some(hwid) => {
+                Some(self.handle_hint_mode_key_pressed(eff_wid, input))
             }
             // Key pressed in a different window: do not hijack non-modal windows.
             _ => None,

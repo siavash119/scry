@@ -476,6 +476,10 @@ impl BrowserShell {
                 });
             }
         }
+        if let Some(hm) = self.core.hint_mode_for_window(wid) {
+            crate::hint_mode::show_hint_mode_status_pill(&ctx, hm, &content_p);
+        }
+
         if self.core.open_tabs_search().is_open
             && self.core.open_tabs_search().window_id == Some(wid)
         {
@@ -587,9 +591,11 @@ impl BrowserShell {
                 Vec2::new(win_rect.width().max(480.0), win_rect.height().max(360.0))
             });
         let search_clone = self.core.search_state(active_id).cloned();
+        let hint_mode_clone = self.core.hint_mode_for_window(wid).cloned();
         let view_ctx = EguiViewContext {
             is_private,
             search: search_clone.as_ref(),
+            hint_mode: hint_mode_clone.as_ref(),
             palette: *palette,
             window_size,
             sidebar_width,

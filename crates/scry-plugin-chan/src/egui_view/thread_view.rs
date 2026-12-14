@@ -735,6 +735,7 @@ pub fn ui_post_stream(
         image_scaling_mode: ctx.image_scaling_mode,
         timestamp_display_mode: ctx.timestamp_display_mode,
         show_flag_names: core.settings.show_flag_names,
+        hint_mode: ctx.hint_mode,
         for_screenshot: false,
     };
 
@@ -1596,6 +1597,7 @@ pub(crate) fn render_posts_unvirtualized(
         image_scaling_mode: ImageScalingMode::default(),
         timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         show_flag_names: job.show_flag_names,
+        hint_mode: None,
         for_screenshot: true,
     };
 

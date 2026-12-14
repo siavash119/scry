@@ -390,6 +390,13 @@ impl BrowserShell {
             )
         });
         self.intercept_events(ctx, vp_id, mods, &mut vp_events);
+        if self.core.hint_mode().active
+            && vp_events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::MouseWheel { .. }))
+        {
+            self.core.cancel_hint_mode();
+        }
         let smooth_wheel = self.core.settings().smooth_wheel_scrolling;
         let instant_delta =
             (!smooth_wheel).then(|| compute_instant_wheel_delta(&vp_events, &input_opts, vp_h));

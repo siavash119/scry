@@ -1841,6 +1841,403 @@ impl PluginCore for ChanCore {
         self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
     }
+
+    fn collect_visible_hint_targets(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        _is_private: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let scroll_y = sess.stream().scroll_y.max(0.0);
+        let vp_h = if sess.stream().viewport_height > 120.0 {
+            sess.stream().viewport_height
+        } else {
+            viewport_height.max(240.0)
+        };
+        let mut out = Vec::new();
+
+        match route {
+            ChanRoute::Catalog { board_code, site } => {
+                let site_cfg = self.repo.site_registry().get(site).cloned().unwrap_or_else(crate::model::api::endpoint::ChanSite::four_chan);
+                let threads = sess.visible_catalog_threads(board_code, &self.compiled_filters);
+                if threads.is_empty() {
+                    return out;
+                }
+                let range = scry_core::visible_catalog_grid_range(
+                    threads.len(),
+                    viewport_width,
+                    vp_h,
+                    scroll_y,
+                    1.0,
+                );
+                for th in &threads[range] {
+                    let copy_url = Some(site_cfg.thread_url(board_code, th.no));
+                    out.push(scry_core::HintCandidate::plugin_action(
+                        format!("cat:{}", th.no),
+                        self.id(),
+                        tab_id,
+                        format!("cat:{}", th.no),
+                        copy_url,
+                    ));
+                }
+            }
+            ChanRoute::Thread {
+                board_code,
+                thread_no,
+                site,
+                ..
+            } => {
+                let Some(thread) = sess.thread_data() else {
+                    return out;
+                };
+                let site_cfg = self.repo.site_registry().get(site).cloned().unwrap_or_else(crate::model::api::endpoint::ChanSite::four_chan);
+                let posts = &thread.posts;
+                if posts.is_empty() {
+                    return out;
+                }
+                let est_h = 140.0f32;
+                let start = ((scroll_y / est_h).floor() as usize).min(posts.len());
+                let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
+                let end = start.saturating_add(vis_count).min(posts.len());
+
+                for post in &posts[start..end] {
+                    let path = vec![post.no];
+                    collect_chan_post_hint_targets(
+                        self.id(),
+                        tab_id,
+                        &site_cfg,
+                        board_code,
+                        *thread_no,
+                        post,
+                        &path,
+                        &thread.posts,
+                        sess,
+                        &mut out,
+                        0,
+                    );
+                }
+            }
+            ChanRoute::Board {
+                board_code, site, ..
+            } => {
+                let Some(board_page) = sess.board_data() else {
+                    return out;
+                };
+                let site_cfg = self.repo.site_registry().get(site).cloned().unwrap_or_else(crate::model::api::endpoint::ChanSite::four_chan);
+                let mut flat_posts = Vec::new();
+                for th in &board_page.threads {
+                    let op_no = th.posts.first().map(|p| p.no).unwrap_or(0);
+                    for post in &th.posts {
+                        flat_posts.push((th, op_no, post));
+                    }
+                }
+                if flat_posts.is_empty() {
+                    return out;
+                }
+                let est_h = 140.0f32;
+                let start = ((scroll_y / est_h).floor() as usize).min(flat_posts.len());
+                let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
+                let end = start.saturating_add(vis_count).min(flat_posts.len());
+                for &(th, op_no, post) in &flat_posts[start..end] {
+                    let path = vec![post.no];
+                    collect_chan_post_hint_targets(
+                        self.id(),
+                        tab_id,
+                        &site_cfg,
+                        board_code,
+                        op_no,
+                        post,
+                        &path,
+                        &th.posts,
+                        sess,
+                        &mut out,
+                        0,
+                    );
+                }
+            }
+            ChanRoute::Custom { .. } => {}
+        }
+        out
+    }
+
+    fn activate_hint_target(
+        &mut self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        if let Some(tno_str) = target_id.strip_prefix("cat:")
+            && let Ok(thread_no) = tno_str.parse::<u64>()
+        {
+            let (board_code, site) = match route {
+                ChanRoute::Catalog { board_code, site } | ChanRoute::Board { board_code, site, .. } => {
+                    (board_code.clone(), site.clone())
+                }
+                _ => return PluginOutcome::none(),
+            };
+            let title = format!("/{board_code}/ #{thread_no}");
+            let target_route = ChanRoute::Thread {
+                board_code,
+                thread_no,
+                title: title.clone(),
+                site,
+            };
+            let bg = matches!(
+                kind,
+                scry_core::HintActivationKind::Secondary | scry_core::HintActivationKind::Background
+            );
+            let nav = if bg {
+                scry_core::NavAction::OpenBackground {
+                    route: target_route,
+                    title,
+                }
+            } else {
+                scry_core::NavAction::FocusOrOpen {
+                    route: target_route,
+                    title,
+                    focus: true,
+                }
+            };
+            return PluginOutcome::none().with_nav(Some(tab_id), nav);
+        }
+
+        if let Some(rest) = target_id.strip_prefix("quote:") {
+            let mut parts = rest.splitn(3, ':');
+            let Some(path_str) = parts.next() else {
+                return PluginOutcome::none();
+            };
+            let Some(q_kind) = parts.next() else {
+                return PluginOutcome::none();
+            };
+            let Some(q_arg) = parts.next() else {
+                return PluginOutcome::none();
+            };
+            let path: Vec<u64> = path_str
+                .split('/')
+                .filter_map(|s| s.parse::<u64>().ok())
+                .collect();
+            if path.is_empty() {
+                return PluginOutcome::none();
+            }
+            let target = match q_kind {
+                "local" => {
+                    let Ok(no) = q_arg.parse::<u64>() else {
+                        return PluginOutcome::none();
+                    };
+                    crate::model::api::post::QuoteTarget::Local(no)
+                }
+                "xb" => crate::model::api::post::QuoteTarget::CrossBoard(q_arg.to_string()),
+                "xt" => {
+                    let mut xparts = q_arg.splitn(3, ':');
+                    let Some(b) = xparts.next() else {
+                        return PluginOutcome::none();
+                    };
+                    let Ok(tno) = xparts.next().unwrap_or_default().parse::<u64>() else {
+                        return PluginOutcome::none();
+                    };
+                    let pno = xparts.next().and_then(|s| s.parse::<u64>().ok());
+                    crate::model::api::post::QuoteTarget::CrossThread {
+                        board_code: b.to_string(),
+                        thread_no: tno,
+                        post_no: pno,
+                    }
+                }
+                _ => return PluginOutcome::none(),
+            };
+            if kind == scry_core::HintActivationKind::Background {
+                let site = match route {
+                    ChanRoute::Catalog { site, .. }
+                    | ChanRoute::Board { site, .. }
+                    | ChanRoute::Thread { site, .. } => site.clone(),
+                    ChanRoute::Custom { .. } => "4chan".to_string(),
+                };
+                match &target {
+                    crate::model::api::post::QuoteTarget::CrossBoard(b) => {
+                        let target_route = ChanRoute::Catalog {
+                            board_code: b.clone(),
+                            site,
+                        };
+                        return PluginOutcome::none().with_nav(
+                            Some(tab_id),
+                            scry_core::NavAction::OpenBackground {
+                                route: target_route,
+                                title: format!("/{b}/"),
+                            },
+                        );
+                    }
+                    crate::model::api::post::QuoteTarget::CrossThread {
+                        board_code: b,
+                        thread_no: tno,
+                        ..
+                    } => {
+                        let title = format!("/{b}/ #{tno}");
+                        let target_route = ChanRoute::Thread {
+                            board_code: b.clone(),
+                            thread_no: *tno,
+                            title: title.clone(),
+                            site,
+                        };
+                        return PluginOutcome::none().with_nav(
+                            Some(tab_id),
+                            scry_core::NavAction::OpenBackground {
+                                route: target_route,
+                                title,
+                            },
+                        );
+                    }
+                    crate::model::api::post::QuoteTarget::Local(_)
+                    | crate::model::api::post::QuoteTarget::Url(_) => {}
+                }
+            }
+            let ps_msg = match kind {
+                scry_core::HintActivationKind::Secondary => {
+                    crate::core::message::PostStreamMessage::QuoteRightClickedAt { path, target }
+                }
+                _ => crate::core::message::PostStreamMessage::QuoteLeftClicked { path, target },
+            };
+            let msg = crate::core::message::Message::PostStream(ps_msg);
+            let ctx = scry_runtime::PluginUpdateContext {
+                active_tab: Some(tab_id),
+                is_private,
+                current_window: None,
+                window_size: scry_core::Size2D::new(1200.0, 800.0),
+                modifiers: scry_core::KeyModifiers::default(),
+            };
+            return self.update(ctx, state, msg);
+        }
+        PluginOutcome::none()
+    }
+}
+
+pub(crate) fn chan_hint_path_key(path: &[u64]) -> String {
+    path.iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_chan_post_hint_targets(
+    plugin_id: &str,
+    tab_id: TabId,
+    site: &crate::model::api::endpoint::ChanSite,
+    board_code: &str,
+    thread_no: u64,
+    post: &crate::model::api::post::Post,
+    path: &[u64],
+    posts: &[crate::model::api::post::Post],
+    sess: &crate::core::TabSession,
+    out: &mut Vec<scry_core::HintCandidate>,
+    depth: usize,
+) {
+    use crate::model::api::post::{CommentToken, QuoteTarget, clean_html_comment, tokenize_comment_spans};
+
+    let path_key = chan_hint_path_key(path);
+    if let Some(ref raw_com) = post.com {
+        let cleaned = clean_html_comment(raw_com);
+        let mut span_idx = 0usize;
+        for line in cleaned.lines() {
+            for sp in tokenize_comment_spans(line) {
+                match sp.token {
+                    CommentToken::Url { url, .. } => {
+                        out.push(scry_core::HintCandidate::open_url(
+                            format!("chan:span:{path_key}:{span_idx}"),
+                            url,
+                        ));
+                        span_idx += 1;
+                    }
+                    CommentToken::Quote { target, .. } => {
+                        let id = format!("chan:span:{path_key}:{span_idx}");
+                        span_idx += 1;
+                        let (tid, copy_url) = match target {
+                            QuoteTarget::Local(qno) => (
+                                format!("quote:{path_key}:local:{qno}"),
+                                Some(format!("{}#p{qno}", site.thread_url(board_code, thread_no))),
+                            ),
+                            QuoteTarget::CrossThread {
+                                board_code: b,
+                                thread_no: tno,
+                                post_no,
+                            } => {
+                                let p_suffix = post_no
+                                    .map(|p| format!("#p{p}"))
+                                    .unwrap_or_default();
+                                let p_arg = post_no
+                                    .map(|p| p.to_string())
+                                    .unwrap_or_default();
+                                (
+                                    format!("quote:{path_key}:xt:{b}:{tno}:{p_arg}"),
+                                    Some(format!("{}{p_suffix}", site.thread_url(&b, tno))),
+                                )
+                            }
+                            QuoteTarget::CrossBoard(b) => (
+                                format!("quote:{path_key}:xb:{b}"),
+                                Some(site.catalog_url(&b)),
+                            ),
+                            QuoteTarget::Url(u) => {
+                                out.push(scry_core::HintCandidate::open_url(id, u));
+                                continue;
+                            }
+                        };
+                        out.push(scry_core::HintCandidate::plugin_action(
+                            id, plugin_id, tab_id, tid, copy_url,
+                        ));
+                    }
+                    CommentToken::Text(_) => {}
+                }
+            }
+        }
+    }
+
+    // Backlink reply pills on this post
+    let stream_idx = sess.stream_index();
+    if let Some(backlinks) = stream_idx.replies_map.get(&post.no) {
+        for &reply_no in backlinks {
+            let copy_url = Some(format!(
+                "{}#p{reply_no}",
+                site.thread_url(board_code, thread_no)
+            ));
+            out.push(scry_core::HintCandidate::plugin_action(
+                format!("chan:backlink:{path_key}:{reply_no}"),
+                plugin_id,
+                tab_id,
+                format!("quote:{path_key}:local:{reply_no}"),
+                copy_url,
+            ));
+        }
+    }
+
+    // Recursively tag links/quotes inside expanded nested reply cards (capped at depth 6)
+    if depth < 6 {
+        for child_no in sess.stream().reply_tree.children_at(path) {
+            if let Some(child_post) = posts.iter().find(|p| p.no == child_no) {
+                let mut child_path = path.to_vec();
+                child_path.push(child_no);
+                collect_chan_post_hint_targets(
+                    plugin_id,
+                    tab_id,
+                    site,
+                    board_code,
+                    thread_no,
+                    child_post,
+                    &child_path,
+                    posts,
+                    sess,
+                    out,
+                    depth + 1,
+                );
+            }
+        }
+    }
 }
 
 fn match_chan_post_for_open_tab(

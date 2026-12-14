@@ -83,6 +83,7 @@ pub fn clipboard_payload_to_iced(payload: ClipboardPayload) -> Option<iced::clip
 pub struct PluginViewContext<'a> {
     pub is_private: bool,
     pub search: Option<&'a TabSearchState>,
+    pub hint_mode: Option<&'a scry_core::HintModeState>,
     pub palette: AppPalette,
     pub window_size: iced::Size,
     pub sidebar_width: f32,

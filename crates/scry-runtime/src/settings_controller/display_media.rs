@@ -794,6 +794,18 @@ impl SettingsController {
                 self.set_focus_scroll_alignment(alignment);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetHintLabelAlphabet(raw) => {
+                self.settings.hint_label_alphabet =
+                    scry_core::clean_hint_label_alphabet_draft(&raw);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetHintLabelAlphabet => {
+                self.settings.hint_label_alphabet =
+                    scry_core::DEFAULT_HINT_LABEL_ALPHABET.to_string();
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ResetSmoothScrolling => {
                 self.settings.smooth_wheel_scrolling = false;
                 self.settings.smooth_keyboard_scrolling = false;
@@ -1716,10 +1728,30 @@ impl SettingsController {
                     self.settings.smooth_keyboard_scrolling,
                     ShellSettingsMessage::ToggleSmoothKeyboardScrolling,
                 ),
+                SettingsControlSpec::TextInput {
+                    label: "Hint Mode label alphabet".to_string(),
+                    description: Some(
+                        "Lowercase characters used to generate prefix-free Hint Mode jump labels (minimum 2 unique characters)."
+                            .to_string(),
+                    ),
+                    placeholder: scry_core::DEFAULT_HINT_LABEL_ALPHABET.to_string(),
+                    value: self.settings.hint_label_alphabet.clone(),
+                    is_password: false,
+                    input_width: Some(260.0),
+                    on_input: std::sync::Arc::new(ShellSettingsMessage::SetHintLabelAlphabet),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: (self.settings.hint_label_alphabet
+                        != scry_core::DEFAULT_HINT_LABEL_ALPHABET)
+                        .then_some(SettingsButtonSpec::secondary(
+                            "Reset",
+                            ShellSettingsMessage::ResetHintLabelAlphabet,
+                        )),
+                },
             ],
         )
         .with_subtitle(
-            "Control keyboard focus alignment and whether scroll movements interpolate across frames.",
+            "Control keyboard focus alignment, Hint Mode jump labels, and whether scroll movements interpolate across frames.",
         );
         if self.settings.smooth_wheel_scrolling
             || self.settings.smooth_keyboard_scrolling

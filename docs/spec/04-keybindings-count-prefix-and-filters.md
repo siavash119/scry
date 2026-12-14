@@ -89,10 +89,20 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 | 41 | `open_archive` | Open Archive Explorer | Search & Appearance | `Ctrl+Shift+a` |
 | 42 | `open_quick_switcher` | Open Quick Switcher | Search & Appearance | `Ctrl+Shift+k` |
 | 43 | `search_open_tabs` | Search Across Open Tabs | Search & Appearance | `Ctrl+Alt+f` |
-| 44 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
-| 45 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
-| 46 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
-| 47 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
+| 44 | `enter_hint_mode` | Enter Hint Mode | Search & Appearance | `Ctrl+Shift+u`, `;` |
+| 45 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
+| 46 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
+| 47 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
+| 48 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
+
+### `HintMode` (`enter_hint_mode`, Pre-Stage-1 Modal Interception)
+
+- Entering `HintMode` (`Ctrl+Shift+u` or `;`, blocked whenever a text input or another modal has focus) collects visible-viewport `HintTarget`s (rich-text URLs & links across all 5 plugins and `UnifiedFeed`, quotes/backlinks/nested-reply quotes, and catalog tiles including inline `Load More`) and assigns strictly prefix-free `HintLabel`s generated from `ShellSettings.hint_label_alphabet` (default `"sadfjklewcmpgh"`, minimum 2 unique lowercase ASCII characters).
+- When zero visible targets exist, the shell emits a `"No visible hints"` toast instead of entering an empty mode.
+- While active, `HintMode` intercepts single-character keystrokes pre-Stage-1 so single-letter global shortcuts (`x`, `n`, `/`, etc.) are never stolen:
+  - Exact prefix-free match fires immediately without `Enter`; `Backspace` edits the typed prefix; `Escape`, any non-matching character, scroll, tab switch, or window switch cancels immediately.
+  - Final-key modifiers select activation semantics: **plain** = primary (internal Scry URL routing with external fallback / Chan inline quote nest / foreground catalog open), **`Shift`** = secondary (force external browser for URLs / Chan right-click jump-to-post / background catalog open), **`Ctrl`** = background child tab, **`Alt`** = copy canonical URL to clipboard (`"Copied URL"` toast).
+  - Works in `PrivateTab` and `PrivateWindow` while preserving private contagion and keeping all hint state ephemeral.
 
 ---
 

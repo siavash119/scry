@@ -128,7 +128,7 @@ fn dispatch_x_link_interaction(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_egui_rich_body(
+fn render_egui_rich_body_hinted(
     ui: &mut egui::Ui,
     widget_id: Id,
     inspection_id: Option<Id>,
@@ -139,6 +139,8 @@ fn render_egui_rich_body(
     font_size: f32,
     p: &AppPalette,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
+    hint_status_id: Option<u64>,
     on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
 ) {
     let mut sig_h = std::collections::hash_map::DefaultHasher::new();
@@ -148,6 +150,14 @@ fn render_egui_rich_body(
         q.hash(&mut sig_h);
     } else {
         0u8.hash(&mut sig_h);
+    }
+    if let Some(hm) = (!for_screenshot)
+        .then_some(hint_mode)
+        .flatten()
+        .filter(|h| h.active)
+    {
+        1u8.hash(&mut sig_h);
+        hm.state_hash().hash(&mut sig_h);
     }
     let content_sig = sig_h.finish();
     let interactive_links = on_emit.is_some() && !for_screenshot;
@@ -168,7 +178,21 @@ fn render_egui_rich_body(
             let match_ranges = search_hl
                 .map(|(_, m)| m.find_ranges(raw_text))
                 .unwrap_or_default();
-            let spans = build_x_rich_spans(raw_text, &match_ranges);
+            let base_spans = build_x_rich_spans(raw_text, &match_ranges);
+            let spans = if let Some(sid) = hint_status_id {
+                let mut link_idx = 0usize;
+                scry_core::inject_hint_badges_in_spans(
+                    base_spans,
+                    (!for_screenshot).then_some(hint_mode).flatten(),
+                    |_| {
+                        let id = format!("x:span:{sid}:{link_idx}");
+                        link_idx += 1;
+                        Some(id)
+                    },
+                )
+            } else {
+                base_spans
+            };
             build_rich_text_layout_job(&spans, wrap_w, eff_fs, p.text_primary, p)
         },
     );
@@ -176,6 +200,37 @@ fn render_egui_rich_body(
     if let (Some(interaction), Some((tab_id, emit_fn))) = (act, on_emit) {
         dispatch_x_link_interaction(tab_id, interaction, emit_fn);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_egui_rich_body(
+    ui: &mut egui::Ui,
+    widget_id: Id,
+    inspection_id: Option<Id>,
+    cache: Option<&RichTextCache<u64, XRichLink>>,
+    cache_item_key: u64,
+    raw_text: &str,
+    search_hl: Option<&(String, CompiledTextMatcher)>,
+    font_size: f32,
+    p: &AppPalette,
+    for_screenshot: bool,
+    on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
+) {
+    render_egui_rich_body_hinted(
+        ui,
+        widget_id,
+        inspection_id,
+        cache,
+        cache_item_key,
+        raw_text,
+        search_hl,
+        font_size,
+        p,
+        for_screenshot,
+        None,
+        None,
+        on_emit,
+    );
 }
 
 fn render_egui_static_reply_to(ui: &mut egui::Ui, handle: &str, font_size: f32, p: &AppPalette) {
@@ -510,6 +565,7 @@ impl XEguiView {
                                 layout_mode,
                                 tab_id,
                                 &p,
+                                ctx.hint_mode,
                                 scroll_plan,
                                 &tiles,
                                 load_more_tile.as_ref(),
@@ -751,6 +807,7 @@ impl XEguiView {
                             own_author_ids: &own_author_ids,
                             rich_cache: Some(rich_cache.as_ref()),
                             search_hl: search_hl.as_ref(),
+                            hint_mode: ctx.hint_mode,
                             for_screenshot: false,
                         };
                         let slots = render_egui_trend_card(
@@ -824,6 +881,7 @@ impl XEguiView {
                             own_author_ids: &own_author_ids,
                             rich_cache: Some(rich_cache.as_ref()),
                             search_hl: search_hl.as_ref(),
+                            hint_mode: ctx.hint_mode,
                             for_screenshot: false,
                         };
                         let slots = render_egui_post_card(
@@ -1132,6 +1190,7 @@ struct EguiXCardRenderCtx<'a> {
     own_author_ids: &'a HashSet<String>,
     rich_cache: Option<&'a RichTextCache<u64, XRichLink>>,
     search_hl: Option<&'a (String, CompiledTextMatcher)>,
+    hint_mode: Option<&'a scry_core::HintModeState>,
     for_screenshot: bool,
 }
 
@@ -1466,7 +1525,7 @@ fn render_egui_post_card(
             } else {
                 let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
                 let body_id = egui_x_post_body_id(tab_id, post_sid);
-                render_egui_rich_body(
+                render_egui_rich_body_hinted(
                     ui,
                     body_id,
                     Some(body_id),
@@ -1477,6 +1536,8 @@ fn render_egui_post_card(
                     (13.5 * scale).round(),
                     p,
                     false,
+                    rcx.hint_mode,
+                    Some(post_sid),
                     Some((tab_id, &mut push_msg)),
                 );
             }
@@ -1588,6 +1649,7 @@ fn render_egui_post_card(
                         p,
                         true,
                         None,
+                        None,
                     );
                 } else {
                     let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
@@ -1601,6 +1663,7 @@ fn render_egui_post_card(
                         rcx.timestamp_display_mode,
                         p,
                         false,
+                        rcx.hint_mode,
                         Some((tab_id, &mut push_msg)),
                     ) {
                         row_emits_ref
@@ -2144,6 +2207,7 @@ fn render_egui_nested_nodes_with_widths(
                                         p,
                                         true,
                                         None,
+                                        None,
                                     );
                                 } else {
                                     let mut push_msg = |m| inner_ref.borrow_mut().push(m);
@@ -2157,6 +2221,7 @@ fn render_egui_nested_nodes_with_widths(
                                         rcx.timestamp_display_mode,
                                         p,
                                         false,
+                                        rcx.hint_mode,
                                         Some((tab_id, &mut push_msg)),
                                     ) {
                                         inner_ref.borrow_mut().push(XMessage::ActivateQuotedPost {
@@ -2353,6 +2418,7 @@ fn render_egui_quoted_post(
     timestamp_display_mode: TimestampDisplayMode,
     p: &AppPalette,
     for_screenshot: bool,
+    hint_mode: Option<&scry_core::HintModeState>,
     on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
 ) -> bool {
     let tab_id_opt = on_emit.as_ref().map(|(tid, _)| *tid);
@@ -2369,6 +2435,12 @@ fn render_egui_quoted_post(
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    if !for_screenshot
+                        && let Some(badge) =
+                            hint_mode.and_then(|hm| hm.badge_for(&format!("x:quote:{origin_status_id}")))
+                    {
+                        scry_egui::hint_mode::ui_inline_hint_badge(ui, badge, p);
+                    }
                     ui.label(
                         RichText::new(&qp.author.name)
                             .size((12.0 * scale).round())
@@ -3262,6 +3334,7 @@ pub fn render_x_screenshot_job(
         own_author_ids: &job.own_author_ids,
         rich_cache: None,
         search_hl: None,
+        hint_mode: None,
         for_screenshot: true,
     };
 

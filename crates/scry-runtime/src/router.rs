@@ -798,6 +798,30 @@ trait ErasedPluginCore: Send + 'static {
         media: &mut MediaStore,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
+    #[allow(clippy::too_many_arguments)]
+    fn collect_visible_hint_targets_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+        media: &MediaStore,
+    ) -> Vec<scry_core::HintCandidate>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_hint_target_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage>;
+
     fn tab_refresh_wave_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1510,6 +1534,62 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.map_outcome(outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn collect_visible_hint_targets_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+        media: &MediaStore,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(typed) = route.typed::<C::Route>() else {
+            return Vec::new();
+        };
+        self.core.collect_visible_hint_targets(
+            tab_id,
+            typed,
+            is_private,
+            viewport_width,
+            viewport_height,
+            self.snapshot(workspace, Some(tab_id), media),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_hint_target_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let Some(typed) = route.typed::<C::Route>() else {
+            return PluginOutcome::none();
+        };
+        let topology = PluginTopology::new(
+            workspace,
+            self.core.id(),
+            Some(tab_id),
+            &self.open_panels_cache,
+        );
+        let outcome = {
+            let state = PluginStateRef {
+                tabs: &mut self.tabs,
+                topology,
+                media,
+            };
+            self.core
+                .activate_hint_target(tab_id, typed, is_private, target_id, kind, state)
+        };
+        self.map_outcome(outcome)
+    }
+
     fn tab_refresh_wave_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1966,6 +2046,66 @@ impl RuntimeRouter {
         entry
             .plugin
             .focus_item_in_tab_erased(workspace, tab_id, item_key, media)
+    }
+
+    /// Collects visible-viewport `HintCandidate`s for `tab_id` from its owning plugin.
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_visible_hint_targets(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+        media: &MediaStore,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|e| e.plugin.id() == route.plugin_id)
+        else {
+            return Vec::new();
+        };
+        entry.plugin.collect_visible_hint_targets_erased(
+            workspace,
+            tab_id,
+            route,
+            is_private,
+            viewport_width,
+            viewport_height,
+            media,
+        )
+    }
+
+    /// Activates a plugin-owned `HintTarget` inside `tab_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn activate_hint_target(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == route.plugin_id)
+        else {
+            return PluginOutcome::none();
+        };
+        entry.plugin.activate_hint_target_erased(
+            workspace,
+            tab_id,
+            route,
+            is_private,
+            target_id,
+            kind,
+            media,
+        )
     }
 
     pub fn plugin_cookie_store(
