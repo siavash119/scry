@@ -868,15 +868,14 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         );
     }
 
-    // Verify all 51 plugin-specific keybind action IDs are documented in docs/spec/04-*.md.
+    // Verify all 50 plugin-specific keybind action IDs are documented in docs/spec/04-*.md.
     let plugin_specific_action_ids = [
-        // Chan (24)
+        // Chan (23)
         "jump_to_new_posts",
         "next_page",
         "prev_page",
         "navigate_next_you_reply",
         "navigate_prev_you_reply",
-        "toggle_catalog",
         "cycle_catalog_sort",
         "toggle_gallery",
         "toggle_video_playback",

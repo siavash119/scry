@@ -145,11 +145,99 @@ impl XCore {
         count: Option<u32>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let settings_snap = self.settings.clone();
+        let route_opt = state.route(tab_id).cloned();
         let mut activate_quoted: Option<(u64, u64, String)> = None;
         let mut open_thread_fallback: Option<(u64, Option<String>)> = None;
         let outcome = if let Some(tab) = state.tab_mut(tab_id) {
             let proj = tab.projection(&settings_snap);
             let items = &proj.items;
+            // In Catalog grid mode on listing routes, map h/j/k/l and g/G onto Post tile indices.
+            if let Some(ref route) = route_opt
+                && tab.effective_listing_view_mode(route, &settings_snap)
+                    == scry_core::ListingViewMode::Catalog
+            {
+                let post_indices: Vec<usize> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, it)| matches!(it, XStreamItem::Post { .. }).then_some(i))
+                    .collect();
+                let target_tile_and_dir: Option<(usize, bool)> = match nested_cmd {
+                    NestedStreamCommand::Stream(StreamCommand::Top) => {
+                        (!post_indices.is_empty()).then_some((0, false))
+                    }
+                    NestedStreamCommand::Stream(StreamCommand::Bottom) => {
+                        (!post_indices.is_empty()).then_some((post_indices.len() - 1, true))
+                    }
+                    _ => {
+                        let grid_dir = match nested_cmd {
+                            NestedStreamCommand::Stream(StreamCommand::Next) => {
+                                Some(scry_core::CatalogGridDir::Down)
+                            }
+                            NestedStreamCommand::Stream(StreamCommand::Prev) => {
+                                Some(scry_core::CatalogGridDir::Up)
+                            }
+                            NestedStreamCommand::NestParent => {
+                                Some(scry_core::CatalogGridDir::Left)
+                            }
+                            NestedStreamCommand::NestChild => {
+                                Some(scry_core::CatalogGridDir::Right)
+                            }
+                            _ => None,
+                        };
+                        grid_dir.and_then(|dir| {
+                            if post_indices.is_empty() {
+                                return None;
+                            }
+                            let vp_w = (tab.stream.viewport_width
+                                - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                                .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
+                            let cols = scry_core::compute_uniform_grid_columns(
+                                vp_w,
+                                scry_core::CATALOG_CARD_OUTER_WIDTH,
+                                scry_core::GRID_CARD_GAP,
+                            );
+                            let cur_tile = post_indices
+                                .iter()
+                                .position(|&i| i == tab.stream.focused_idx)
+                                .unwrap_or_else(|| {
+                                    post_indices
+                                        .partition_point(|&i| i < tab.stream.focused_idx)
+                                        .min(post_indices.len() - 1)
+                                });
+                            let next_tile = scry_core::step_catalog_grid(
+                                cur_tile,
+                                post_indices.len(),
+                                cols,
+                                dir,
+                                true,
+                                count.unwrap_or(1).max(1) as usize,
+                            );
+                            let is_down = matches!(
+                                dir,
+                                scry_core::CatalogGridDir::Down | scry_core::CatalogGridDir::Right
+                            );
+                            Some((next_tile, is_down))
+                        })
+                    }
+                };
+                if let Some((next_tile, is_down)) = target_tile_and_dir {
+                    let next_item_idx = post_indices[next_tile];
+                    let _ = tab.stream.set_focus(next_item_idx, None);
+                    if let Some(pk) = items.get(next_item_idx).map(XStreamItem::stream_key) {
+                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: clamp_stream_item_key(pk),
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::FocusStep { is_down },
+                            },
+                        });
+                    }
+                    return PluginOutcome::none();
+                }
+            }
             if nested_cmd == NestedStreamCommand::Stream(StreamCommand::ToggleSelection) {
                 if items.is_empty() {
                     return PluginOutcome::none();
@@ -926,6 +1014,9 @@ impl XCore {
                     );
                 }
                 PluginOutcome::none()
+            }
+            SharedStreamAction::ToggleCatalog => {
+                self.update(ctx, state, XMessage::ToggleListingViewMode(tab_id))
             }
             _ => PluginOutcome::none(),
         }

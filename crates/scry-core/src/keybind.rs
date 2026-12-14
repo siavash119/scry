@@ -2144,6 +2144,7 @@ pub const STREAM_ACTION_OPEN_IN_BROWSER: &str = "open_in_browser";
 pub const STREAM_ACTION_REFRESH: &str = "refresh_stream";
 pub const STREAM_ACTION_TOGGLE_AUTO_REFRESH: &str = "toggle_auto_refresh";
 pub const STREAM_ACTION_TOGGLE_MEDIA_ONLY: &str = "toggle_media_only";
+pub const STREAM_ACTION_TOGGLE_CATALOG: &str = "toggle_catalog";
 pub const STREAM_ACTION_COPY_TEXT: &str = "copy_post_text";
 pub const STREAM_ACTION_COPY_MEDIA: &str = "copy_post_media";
 pub const STREAM_ACTION_COPY_URL: &str = "copy_post_url";
@@ -2218,6 +2219,7 @@ pub enum SharedStreamAction {
     Refresh,
     ToggleAutoRefresh,
     ToggleMediaOnly,
+    ToggleCatalog,
     CopyText,
     CopyMedia,
     CopyUrl,
@@ -2248,8 +2250,8 @@ pub enum SharedStreamAction {
 }
 
 impl SharedStreamAction {
-    /// All 59 canonical `SharedKeybind` stream actions in registry order.
-    pub const ALL: [Self; 59] = [
+    /// All 60 canonical `SharedKeybind` stream actions in registry order.
+    pub const ALL: [Self; 60] = [
         Self::Next,
         Self::Prev,
         Self::Top,
@@ -2288,6 +2290,7 @@ impl SharedStreamAction {
         Self::Refresh,
         Self::ToggleAutoRefresh,
         Self::ToggleMediaOnly,
+        Self::ToggleCatalog,
         Self::CopyText,
         Self::CopyMedia,
         Self::CopyUrl,
@@ -2352,6 +2355,7 @@ impl SharedStreamAction {
             STREAM_ACTION_REFRESH => Some(Self::Refresh),
             STREAM_ACTION_TOGGLE_AUTO_REFRESH => Some(Self::ToggleAutoRefresh),
             STREAM_ACTION_TOGGLE_MEDIA_ONLY => Some(Self::ToggleMediaOnly),
+            STREAM_ACTION_TOGGLE_CATALOG => Some(Self::ToggleCatalog),
             STREAM_ACTION_COPY_TEXT => Some(Self::CopyText),
             STREAM_ACTION_COPY_MEDIA => Some(Self::CopyMedia),
             STREAM_ACTION_COPY_URL => Some(Self::CopyUrl),
@@ -2418,6 +2422,7 @@ impl SharedStreamAction {
             Self::Refresh => STREAM_ACTION_REFRESH,
             Self::ToggleAutoRefresh => STREAM_ACTION_TOGGLE_AUTO_REFRESH,
             Self::ToggleMediaOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+            Self::ToggleCatalog => STREAM_ACTION_TOGGLE_CATALOG,
             Self::CopyText => STREAM_ACTION_COPY_TEXT,
             Self::CopyMedia => STREAM_ACTION_COPY_MEDIA,
             Self::CopyUrl => STREAM_ACTION_COPY_URL,
@@ -2690,6 +2695,12 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             STREAM_ACTION_TOGGLE_MEDIA_ONLY,
             "Toggle Media-Only Filter",
             ["i"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_CATALOG,
+            "Toggle Catalog View",
+            ["V"],
             MEDIA,
         ),
         PluginKeybindSpec::tab(

@@ -199,6 +199,7 @@ impl XIcedView {
         core: &'a XCore,
         tab_id: TabId,
         tab_opt: Option<&'a XTabSession>,
+        is_catalog: bool,
         snap: PluginSnapshot<'a, XRoute, XTabSession>,
         ctx: PluginViewContext<'a>,
         toolbar: Toolbar<'a, ViewEvent<XMessage, XIcedViewMsg>>,
@@ -305,6 +306,159 @@ impl XIcedView {
         );
         let vp_w = tab.stream.viewport_width.max(320.0);
         let vp_h = tab.stream.viewport_height.max(240.0);
+        let media_cache = snap.media;
+        let is_priv = ctx.is_private;
+        let measured_cache = self.layout_cache_for_tab(tab_id, is_priv);
+
+        if is_catalog {
+            let mut tiles: Vec<scry_core::CatalogTileSpec> = Vec::new();
+            let mut tile_meta: Vec<(u64, String)> = Vec::new();
+            let mut focused_tile_idx: Option<usize> = None;
+            let mut load_more_state: Option<bool> = None;
+            for (idx, it) in items.iter().enumerate() {
+                match it {
+                    XStreamItem::Post { post, .. } => {
+                        let is_focused = idx == focused_idx;
+                        if is_focused {
+                            focused_tile_idx = Some(tiles.len());
+                        }
+                        let is_matched = match_set.contains(&idx);
+                        let is_selected = tab
+                            .stream
+                            .is_card_selected(scry_core::clamp_stream_item_key(post.status_id));
+                        tiles.push(crate::core::card_spec::build_x_catalog_tile_spec(
+                            post,
+                            tab,
+                            &core.settings,
+                            timestamp_display_mode,
+                            is_focused,
+                            is_matched,
+                            is_selected,
+                        ));
+                        tile_meta.push((post.status_id, post.author.handle.clone()));
+                    }
+                    XStreamItem::LoadMoreTimeline { .. } => {
+                        load_more_state = Some(tab.loading_more);
+                    }
+                    _ => {}
+                }
+            }
+            let metrics = scry_core::compute_catalog_card_metrics(scale);
+            let avail_inner_w = (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                .max(metrics.outer_width);
+            let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                tiles.len(),
+                avail_inner_w,
+                metrics.outer_width,
+                scry_core::GRID_CARD_GAP,
+                scry_core::GRID_CARD_GAP,
+                |_| metrics.card_height,
+            );
+            let cat_geom_key = compute_stream_geometry_key(
+                vp_w,
+                vp_h,
+                scale,
+                width_mode,
+                max_card_width,
+                state_hash ^ 0xCA7A_1060,
+                false,
+            );
+            let footer_el: Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
+                load_more_state.map(|loading| {
+                    let lbl = if loading {
+                        "Loading more posts…"
+                    } else {
+                        "Load More Posts"
+                    };
+                    let msg = if loading {
+                        XMessage::Noop
+                    } else {
+                        XMessage::LoadNextTimelinePage(tab_id)
+                    };
+                    container(scry_iced::icons::toolbar_icon_label_button(
+                        if loading {
+                            scry_core::IconId::Spinner
+                        } else {
+                            scry_core::IconId::Download
+                        },
+                        12.0,
+                        lbl,
+                        13.0,
+                        &p,
+                        loading.then_some(p.accent),
+                        ViewEvent::Core(msg),
+                    ))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .padding([8, 0])
+                    .boxed()
+                });
+            let tile_meta_rc = Arc::new(tile_meta);
+            let tile_meta_mid = Arc::clone(&tile_meta_rc);
+            let cmd_held = ctx.modifiers.command();
+            let stream_el = scry_iced::catalog::view_catalog_grid(
+                scry_iced::catalog::CatalogGridViewSpec {
+                    layout: &grid_layout,
+                    metrics,
+                    stream: &tab.stream,
+                    cache: &measured_cache,
+                    geometry_key: cat_geom_key,
+                    scroller_id: x_scroller_id(tab_id),
+                    viewport_height: vp_h,
+                    focused_item_idx: focused_tile_idx,
+                    smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,
+                    header: None,
+                    footer: footer_el,
+                },
+                &tiles,
+                media_cache,
+                &p,
+                move |_, item_key| x_card_id(tab_id, item_key),
+                move |idx, _| {
+                    let (status_id, handle) = tile_meta_rc
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_default();
+                    ViewEvent::Core(XMessage::OpenConversationThread {
+                        tab_id,
+                        status_id,
+                        author_hint: Some(handle),
+                        background: cmd_held,
+                    })
+                },
+                move |idx, _| {
+                    let (status_id, handle) = tile_meta_mid.get(idx)?.clone();
+                    Some(ViewEvent::Core(XMessage::OpenConversationThread {
+                        tab_id,
+                        status_id,
+                        author_hint: Some(handle),
+                        background: true,
+                    }))
+                },
+                move |vp| {
+                    ViewEvent::View(XIcedViewMsg::SyncViewport {
+                        tab_id,
+                        scroll_y: vp.absolute_offset().y,
+                        viewport_width: vp.bounds.width,
+                        viewport_height: vp.bounds.height,
+                        content_height: vp.content.height,
+                    })
+                },
+            );
+            if !outer_col.is_empty() {
+                outer_col.push(Space::new().height(Length::Fixed(2.0)).boxed());
+            }
+            let banner_slot = column(outer_col).width(Length::Fill).boxed();
+            return PageLayout::view(
+                toolbar.view(),
+                column![banner_slot, stream_el]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .boxed(),
+                &p,
+            );
+        }
+
         let stream_padding: Padding = 16.0.into();
         let h_stream_pad = (stream_padding.left + stream_padding.right).max(0.0);
         let geometry_key = compute_stream_geometry_key(
@@ -316,9 +470,6 @@ impl XIcedView {
             state_hash,
             false,
         );
-        let media_cache = snap.media;
-        let is_priv = ctx.is_private;
-        let measured_cache = self.layout_cache_for_tab(tab_id, is_priv);
         let mut own_ids = HashSet::new();
         if let Some(twid) = core.cookie_store.logged_in_twid(is_priv) {
             own_ids.insert(twid);
@@ -2354,6 +2505,21 @@ impl PluginView<XCore> for XIcedView {
             }
             XRoute::Bookmarks | XRoute::List { .. } => {}
         }
+        if route.supports_catalog_view() {
+            let is_cat = tab_opt.is_some_and(|t| {
+                t.effective_listing_view_mode(route, &core.settings)
+                    == scry_core::ListingViewMode::Catalog
+            });
+            toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_toggle_button(
+                scry_core::IconId::WindowRestore,
+                11.5,
+                "Catalog",
+                12.0,
+                is_cat,
+                &p,
+                ViewEvent::Core(XMessage::ToggleListingViewMode(tab_id)),
+            ));
+        }
         if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
             let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
             let mo = tab_opt.is_some_and(XTabSession::media_only);
@@ -2466,7 +2632,20 @@ impl PluginView<XCore> for XIcedView {
             outer_col.push(render_trend_location_picker(tab_id, *woeid, tab, scale, &p));
         }
 
-        self.render_stream_surface(core, tab_id, tab_opt, snap, ctx, toolbar, outer_col)
+        let is_catalog = tab_opt.is_some_and(|t| {
+            t.effective_listing_view_mode(route, &core.settings)
+                == scry_core::ListingViewMode::Catalog
+        });
+        self.render_stream_surface(
+            core,
+            tab_id,
+            tab_opt,
+            is_catalog,
+            snap,
+            ctx,
+            toolbar,
+            outer_col,
+        )
     }
 
     fn supports_custom_container_view(&self, _core: &XCore) -> bool {
@@ -2570,6 +2749,7 @@ impl PluginView<XCore> for XIcedView {
             core,
             container_id,
             tab_opt,
+            false,
             snap,
             ctx,
             toolbar,

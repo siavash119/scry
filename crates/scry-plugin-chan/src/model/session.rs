@@ -6603,46 +6603,28 @@ impl TabSession {
         let cols = self.catalog_grid_columns();
         let len = vis_indices.len();
         let row = vis_pos / cols;
-        let col = vis_pos % cols;
         let last_row = len.saturating_sub(1) / cols;
 
-        let target_vis_pos = match direction {
-            CatalogGridDirection::Left => {
-                if col == 0 {
-                    return SessionTransition::default();
-                }
-                vis_pos.saturating_sub(1)
-            }
-            CatalogGridDirection::Right => {
-                let row_end = row
-                    .saturating_mul(cols)
-                    .saturating_add(cols)
-                    .saturating_sub(1)
-                    .min(len.saturating_sub(1));
-                if vis_pos >= row_end {
-                    return SessionTransition::default();
-                }
-                vis_pos.saturating_add(1)
-            }
-            CatalogGridDirection::Down => {
-                if row >= last_row {
-                    return self.apply_scroll_target_transition(
-                        tab_kind,
-                        scry_core::StreamScrollTarget::SnapEnd,
-                    );
-                }
-                vis_pos.saturating_add(cols).min(len.saturating_sub(1))
-            }
-            CatalogGridDirection::Up => {
-                if row == 0 {
-                    return self.apply_scroll_target_transition(
-                        tab_kind,
-                        scry_core::StreamScrollTarget::SnapStart,
-                    );
-                }
-                vis_pos.saturating_sub(cols)
-            }
+        let dir = match direction {
+            CatalogGridDirection::Left => scry_core::CatalogGridDir::Left,
+            CatalogGridDirection::Right => scry_core::CatalogGridDir::Right,
+            CatalogGridDirection::Down => scry_core::CatalogGridDir::Down,
+            CatalogGridDirection::Up => scry_core::CatalogGridDir::Up,
         };
+        let target_vis_pos = scry_core::step_catalog_grid(vis_pos, len, cols, dir, true, 1);
+        if target_vis_pos == vis_pos {
+            return match direction {
+                CatalogGridDirection::Down if row >= last_row => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapEnd,
+                ),
+                CatalogGridDirection::Up if row == 0 => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapStart,
+                ),
+                _ => SessionTransition::default(),
+            };
+        }
 
         let next_idx = vis_indices[target_vis_pos];
         let target_item_key = vis_keys

@@ -219,6 +219,12 @@ impl RedditCore {
         };
 
         match action {
+            SharedStreamAction::ToggleCatalog => {
+                return self.update(ctx, state, RedditMessage::ToggleListingViewMode(tab_id));
+            }
+            SharedStreamAction::ToggleMediaOnly => {
+                return self.update(ctx, state, RedditMessage::ToggleMediaOnly(tab_id));
+            }
             SharedStreamAction::ToggleArchiveThread => {
                 return self.update(ctx, state, RedditMessage::ToggleArchiveThread(tab_id));
             }
@@ -1130,6 +1136,71 @@ impl RedditCore {
 
                     let mut deferred_link_target: Option<RedditLinkTarget> = None;
                     if let Some(sess) = state.tab_mut(tab_id) {
+                        // In Catalog grid mode on listing routes, map h/j/k/l to 2D grid stepping.
+                        if sess.effective_listing_view_mode(&self.settings)
+                            == scry_core::ListingViewMode::Catalog
+                        {
+                            let grid_dir = match nested_cmd {
+                                NestedStreamCommand::Stream(StreamCommand::Next) => {
+                                    Some(scry_core::CatalogGridDir::Down)
+                                }
+                                NestedStreamCommand::Stream(StreamCommand::Prev) => {
+                                    Some(scry_core::CatalogGridDir::Up)
+                                }
+                                NestedStreamCommand::NestParent => {
+                                    Some(scry_core::CatalogGridDir::Left)
+                                }
+                                NestedStreamCommand::NestChild => {
+                                    Some(scry_core::CatalogGridDir::Right)
+                                }
+                                _ => None,
+                            };
+                            if let Some(dir) = grid_dir {
+                                let cards = sess.project_cards(
+                                    &self.settings,
+                                    TimestampDisplayMode::SystemTime,
+                                );
+                                if cards.is_empty() {
+                                    return out;
+                                }
+                                let vp_w = (sess.stream.viewport_width
+                                    - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                                    .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
+                                let cols = scry_core::compute_uniform_grid_columns(
+                                    vp_w,
+                                    scry_core::CATALOG_CARD_OUTER_WIDTH,
+                                    scry_core::GRID_CARD_GAP,
+                                );
+                                let cur = sess.stream.focused_idx.min(cards.len() - 1);
+                                let next = scry_core::step_catalog_grid(
+                                    cur,
+                                    cards.len(),
+                                    cols,
+                                    dir,
+                                    true,
+                                    count.unwrap_or(1).max(1) as usize,
+                                );
+                                let _ = sess.stream.set_focus(next, None);
+                                let is_down = matches!(
+                                    dir,
+                                    scry_core::CatalogGridDir::Down
+                                        | scry_core::CatalogGridDir::Right
+                                );
+                                if let Some((k, _)) = cards.get(next) {
+                                    out.scroll_intents.push(ScrollIntent {
+                                        tab_id,
+                                        scroller: StreamScrollerKind::Primary,
+                                        op: ScrollOp::AlignItem {
+                                            item_key: reddit_card_stream_key(k),
+                                            sub_path: None,
+                                            slot: ScrollSlot::Card,
+                                            mode: ScrollAlignMode::FocusStep { is_down },
+                                        },
+                                    });
+                                }
+                                return out;
+                            }
+                        }
                         let is_threaded = sess.thread.is_some()
                             && !sess.stream.is_selected_only()
                             && sess.effective_thread_view_mode(&self.settings)
@@ -1301,11 +1372,19 @@ impl RedditCore {
                                 Some(RedditLinkTarget::JumpToComment(parent_cid));
                         }
 
+                        let is_catalog = sess.effective_listing_view_mode(&self.settings)
+                            == scry_core::ListingViewMode::Catalog;
                         if let Some(intent) = nested_stream_outcome_to_scroll_intent(
                             tab_id,
                             StreamScrollerKind::Primary,
                             &res,
-                            |idx| Some(idx as u64),
+                            |idx| {
+                                if is_catalog {
+                                    keys.get(idx).copied()
+                                } else {
+                                    Some(idx as u64)
+                                }
+                            },
                             |_| None,
                         ) {
                             out.scroll_intents.push(intent);

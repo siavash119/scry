@@ -1603,22 +1603,11 @@ pub fn clamp_focus_to_viewport_headless(
 pub const GALLERY_CARD_OUTER_WIDTH: f32 = 190.0;
 /// Canonical thumbnail bounding box (`150.0`px) inside a `Gallery` grid card.
 pub const GALLERY_CARD_THUMB_BOX: f32 = 150.0;
-/// Canonical outer pixel width (`186.0`px) for a `Catalog` grid card across Iced and `egui`.
-pub const CATALOG_CARD_OUTER_WIDTH: f32 = 186.0;
-/// Canonical inner content width (`170.0`px) inside a `Catalog` grid card (`186 - 2 * 8`).
-pub const CATALOG_CARD_INNER_WIDTH: f32 = 170.0;
-/// Canonical thumbnail bounding box (`150.0`px) inside a `Catalog` grid card.
-pub const CATALOG_CARD_THUMB_BOX: f32 = 150.0;
-/// Placeholder thumbnail height (`64.0`px) for text-only threads in `GalleryLayoutMode::Tight`.
-pub const CATALOG_NO_FILE_TIGHT_SLOT_H: f32 = 64.0;
-/// Maximum wrapped visual lines (`3`) reserved for a catalog subject header.
-pub const CATALOG_MAX_SUBJECT_ROWS: usize = 3;
-/// Maximum combined wrapped visual lines (`6`) shared by catalog subject + teaser comment.
-pub const CATALOG_MAX_TEASER_ROWS: usize = 6;
-/// Standard horizontal & vertical gap (`12.0`px) between `Gallery` and `Catalog` grid cards.
-pub const GRID_CARD_GAP: f32 = 12.0;
-/// Standard outer viewport padding (`16.0`px) around `Gallery` and `Catalog` grids.
-pub const GRID_VIEWPORT_PADDING: f32 = 16.0;
+pub use scry_core::{
+    CATALOG_CARD_INNER_WIDTH, CATALOG_CARD_OUTER_WIDTH, CATALOG_CARD_THUMB_BOX,
+    CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS, CATALOG_NO_FILE_TIGHT_SLOT_H,
+    GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
+};
 
 /// Media type badge overlaid on the bottom-left corner of a `Gallery` card thumbnail slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

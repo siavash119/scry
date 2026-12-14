@@ -760,6 +760,7 @@ pub struct VirtualGridSpec<'s, 'a, Message, SubKey = ()> {
     pub center_rows: bool,
     pub smooth_wheel_scrolling: bool,
     pub header: Option<Element<'a, Message>>,
+    pub footer: Option<Element<'a, Message>>,
 }
 
 /// Computes a row-level [`VirtualStreamPlan`] directly from [`scry_core::UniformGridLayout`],
@@ -887,10 +888,10 @@ pub fn view_virtual_grid<'s, 'a, Message: 'a, SubKey>(
         spec.unvirtualized_row_threshold,
     );
 
-    let has_header = spec.header.is_some();
+    let has_wrapper = spec.header.is_some() || spec.footer.is_some();
     let mut col = KeyedVirtualColumn::new(Arc::clone(spec.cache), spec.geometry_key)
         .spacing(layout.v_gap)
-        .padding(if has_header { 0.0 } else { spec.padding })
+        .padding(if has_wrapper { 0.0 } else { spec.padding })
         .cache_item_layouts(spec.cache_row_layouts);
 
     let cols = layout.cols.max(1);
@@ -933,15 +934,19 @@ pub fn view_virtual_grid<'s, 'a, Message: 'a, SubKey>(
         (row_key, row_el)
     });
 
-    let scroll_content: Element<'a, Message> = if let Some(header) = spec.header {
-        iced::widget::container(
-            iced::widget::column![header, col.into_element()]
-                .spacing(12)
-                .width(Length::Fill),
-        )
-        .padding(spec.padding)
-        .width(Length::Fill)
-        .boxed()
+    let scroll_content: Element<'a, Message> = if has_wrapper {
+        let mut stack_col = iced::widget::column![].spacing(12).width(Length::Fill);
+        if let Some(header) = spec.header {
+            stack_col = stack_col.push(header);
+        }
+        stack_col = stack_col.push(col.into_element());
+        if let Some(footer) = spec.footer {
+            stack_col = stack_col.push(footer);
+        }
+        iced::widget::container(stack_col)
+            .padding(spec.padding)
+            .width(Length::Fill)
+            .boxed()
     } else {
         col.into_element()
     };
@@ -3061,6 +3066,7 @@ mod tests {
                 center_rows: true,
                 smooth_wheel_scrolling: true,
                 header: Some(iced::widget::text("Grid Header Banner").boxed()),
+                footer: None,
             },
             |i| 1000 + i as u64,
             |i| u64::from(i == 295),
@@ -3115,6 +3121,7 @@ mod tests {
                 center_rows: true,
                 smooth_wheel_scrolling: true,
                 header: Some(iced::widget::text("Grid Header Banner").boxed()),
+                footer: None,
             },
             |i| 1000 + i as u64,
             |i| u64::from(i == 2),

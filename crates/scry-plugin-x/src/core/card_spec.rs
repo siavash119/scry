@@ -32,6 +32,84 @@ pub fn format_compact_count(count: u64) -> String {
     }
 }
 
+/// Projects an [`XPost`] into a toolkit-agnostic [`scry_core::CatalogTileSpec`] for the shared
+/// `CatalogGrid` renderer.
+#[allow(clippy::too_many_arguments)]
+pub fn build_x_catalog_tile_spec(
+    post: &XPost,
+    tab: &XTabSession,
+    settings: &XSettings,
+    timestamp_display_mode: TimestampDisplayMode,
+    is_focused: bool,
+    is_matched: bool,
+    is_selected: bool,
+) -> scry_core::CatalogTileSpec {
+    let ts = format_x_post_timestamp(post, timestamp_display_mode);
+    let eyebrow = if ts.is_empty() {
+        format!("@{}", post.author.handle)
+    } else {
+        format!("@{} · {}", post.author.handle, ts)
+    };
+    let title = if post.author.name.trim().is_empty() {
+        Some(format!("@{}", post.author.handle))
+    } else {
+        Some(post.author.name.clone())
+    };
+    let flair = if post.deleted {
+        Some("Deleted".to_string())
+    } else if post.is_note_tweet {
+        Some("Long-Form".to_string())
+    } else if post.reposted_by.is_some() {
+        Some("Repost".to_string())
+    } else {
+        None
+    };
+
+    let (thumbnail, media_badge, sensitive_blurred) = if let Some(first_att) = post.media.first() {
+        let key = tab.media_thumbs.get(&first_att.media_id).cloned();
+        let kind = attachment_tile_kind(first_att);
+        let badge = if post.media.len() > 1 {
+            Some(format!("1/{}", post.media.len()))
+        } else {
+            match kind {
+                CardMediaTileKind::Gif => Some("GIF".to_string()),
+                CardMediaTileKind::Video => Some("Video".to_string()),
+                CardMediaTileKind::Image => None,
+            }
+        };
+        let revealed = tab
+            .stream
+            .is_sensitive_revealed(post.status_id, Some(&XSubKey::MediaTile(0)));
+        let blurred = settings.blur_sensitive_media && post.possibly_sensitive && !revealed;
+        (key, badge, blurred)
+    } else {
+        (None, None, false)
+    };
+
+    let stats_line = format!(
+        "R:{} · RP:{} · ♥:{}",
+        format_compact_count(post.reply_count),
+        format_compact_count(post.repost_count),
+        format_compact_count(post.like_count),
+    );
+
+    scry_core::CatalogTileSpec {
+        item_key: scry_core::clamp_stream_item_key(post.status_id),
+        thumbnail,
+        media_badge,
+        sensitive_blurred,
+        header_eyebrow: Some(eyebrow),
+        title,
+        flair,
+        teaser: post.text.clone(),
+        stats_line,
+        is_focused,
+        is_matched,
+        is_selected,
+        is_sticky: false,
+    }
+}
+
 pub fn format_poll_option_line(label: &str, votes: u64, total_votes: u64) -> String {
     let pct = if total_votes > 0 {
         ((votes as f64) * 100.0 / (total_votes as f64)).round() as u64
@@ -904,6 +982,69 @@ mod tests {
         assert!(
             outer_w <= 760.5,
             "25 reply pills must wrap inside max_card_width (760px) instead of stretching to 1800px, got {outer_w}"
+        );
+    }
+
+    #[test]
+    fn x_catalog_tile_spec_projects_text_only_and_sensitive_media_and_route_gating() {
+        use crate::model::route::{HomeTimelineMode, XRoute};
+        let mut post = make_short_post(42, "ferris", "Systems programming in Rust");
+        post.is_note_tweet = true;
+        post.reply_count = 12;
+        post.repost_count = 1500;
+        post.like_count = 3400;
+        let tab = XTabSession::default();
+        let settings = XSettings::default();
+
+        // Text-only tile omits thumbnail and exposes Long-Form flair + stats.
+        let tile = build_x_catalog_tile_spec(
+            &post,
+            &tab,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            true,
+            false,
+            false,
+        );
+        assert!(tile.thumbnail.is_none());
+        assert_eq!(tile.flair.as_deref(), Some("Long-Form"));
+        assert!(tile.is_focused);
+        assert!(tile.stats_line.contains("RP:1.5K"));
+
+        // Route gating: listing routes support catalog, ConversationThread / Trends stay Stream.
+        let home = XRoute::HomeTimeline {
+            mode: HomeTimelineMode::Following,
+        };
+        let thread = XRoute::ConversationThread {
+            status_id: 42,
+            author_hint: None,
+        };
+        let trends = XRoute::Trends {
+            woeid: 1,
+            explore_tab: None,
+        };
+        assert!(home.supports_catalog_view());
+        assert!(!thread.supports_catalog_view());
+        assert!(!trends.supports_catalog_view());
+
+        // Settings default persistence round-trip.
+        let cat_settings = XSettings {
+            default_listing_view_mode: scry_core::ListingViewMode::Catalog,
+            ..Default::default()
+        };
+        assert_eq!(
+            tab.effective_listing_view_mode(&home, &cat_settings),
+            scry_core::ListingViewMode::Catalog
+        );
+        assert_eq!(
+            tab.effective_listing_view_mode(&thread, &cat_settings),
+            scry_core::ListingViewMode::Stream
+        );
+        let json = serde_json::to_string(&cat_settings).expect("serialize XSettings");
+        let parsed: XSettings = serde_json::from_str(&json).expect("deserialize XSettings");
+        assert_eq!(
+            parsed.default_listing_view_mode,
+            scry_core::ListingViewMode::Catalog
         );
     }
 }

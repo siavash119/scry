@@ -104,3 +104,7 @@ CREATE INDEX IF NOT EXISTS idx_reddit_media_submission
 - `scry reddit import-cookies [--from-browser [<BROWSER[:PROFILE]|DIR>] | --file <PATH> | --raw <INPUT> | <INPUT>] [--domain <DOMAIN>]` — Import optional Reddit session cookies into the plugin's `0600` cookie store.
 - `scry reddit download <URL>` — Archive a Reddit thread (metadata + media).
 - `scry reddit screenshot <URL> [--width N]` — Render offscreen PNG of a Reddit submission/thread.
+- **Listing `CatalogGrid` View (`ListingViewMode`):**
+  - Listing routes (`Subreddit`, `User`, `Search`) support toggling between `Stream` (default) and `Catalog` via `V` (`SharedStreamAction::ToggleCatalog`) or the toolbar `Catalog` toggle button; `RedditRoute::Thread` always stays in `Stream` mode (where `v` toggles `Flat` ↔ `Threaded`).
+  - Configurable default in `RedditSettings::default_listing_view_mode` (`Stream` | `Catalog`) under **Reading → Default Listing Layout**.
+  - Renders `RedditSubmission` items via the shared `CatalogGrid` renderer across all native frontends with 2D `h`/`j`/`k`/`l` grid stepping (`step_catalog_grid`), click/`Enter` thread open, middle-click/Ctrl-click background thread open, NSFW/spoiler blur, sticky indicators, and `Load more` pagination footer.

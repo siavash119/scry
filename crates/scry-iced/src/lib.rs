@@ -1,6 +1,7 @@
 pub mod archive_explorer;
 pub mod archive_toolbar;
 pub mod auth_recovery;
+pub mod catalog;
 pub mod collapsible;
 pub mod default_views;
 pub mod dockable_panel;

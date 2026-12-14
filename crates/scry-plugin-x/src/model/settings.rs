@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use scry_core::{
-    ArchiveSettings, CardWidthMode, DEFAULT_CARD_MAX_WIDTH, PluginArchiveOverride,
-    format_utc_strftime, sanitize_filename_slug,
+    ArchiveSettings, CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ListingViewMode,
+    PluginArchiveOverride, format_utc_strftime, sanitize_filename_slug,
 };
 use serde::{Deserialize, Serialize};
 
@@ -304,6 +304,8 @@ fn default_trend_location_label() -> String {
 struct XSettingsWire {
     #[serde(default)]
     default_conversation_mode: ConversationDisplayMode,
+    #[serde(default)]
+    default_listing_view_mode: ListingViewMode,
     #[serde(default = "default_card_width_mode")]
     card_width_mode: CardWidthMode,
     #[serde(default = "default_max_card_width")]
@@ -350,6 +352,8 @@ struct XSettingsWire {
 #[serde(from = "XSettingsWire")]
 pub struct XSettings {
     pub default_conversation_mode: ConversationDisplayMode,
+    #[serde(default)]
+    pub default_listing_view_mode: ListingViewMode,
     pub card_width_mode: CardWidthMode,
     pub max_card_width: u32,
     pub blur_sensitive_media: bool,
@@ -419,6 +423,7 @@ impl From<XSettingsWire> for XSettings {
         };
         Self {
             default_conversation_mode: wire.default_conversation_mode,
+            default_listing_view_mode: wire.default_listing_view_mode,
             card_width_mode: wire.card_width_mode,
             max_card_width: wire.max_card_width,
             blur_sensitive_media: wire.blur_sensitive_media,
@@ -467,6 +472,7 @@ impl Default for XSettings {
     fn default() -> Self {
         Self {
             default_conversation_mode: ConversationDisplayMode::FlatChronological,
+            default_listing_view_mode: ListingViewMode::Stream,
             card_width_mode: CardWidthMode::Fixed,
             max_card_width: DEFAULT_CARD_MAX_WIDTH,
             blur_sensitive_media: true,

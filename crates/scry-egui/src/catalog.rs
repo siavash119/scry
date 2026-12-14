@@ -1,0 +1,367 @@
+//! Shared virtualized 2D [`CatalogGrid`] / [`CatalogTileSpec`] renderer for `scry-egui`.
+
+use egui::{Align, CornerRadius, CursorIcon, Frame, Image, Layout, Margin, PointerButton, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
+use scry_core::{CatalogCardMetrics, CatalogTileSpec, TabId, UniformGridLayout};
+
+use crate::media::{media_key_to_uri, record_tab_private_media, trilinear_mipmap_texture_options};
+use crate::scroll_ops::{NonVirtualScrollPlan, show_virtual_uniform_grid_rows};
+use crate::theme::{AppPalette, contrast_text_on_color};
+
+/// Click intent emitted by [`ui_catalog_grid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogTileClickKind {
+    /// Primary click (open in foreground / focus).
+    Primary,
+    /// Middle-click or Ctrl/Cmd-click (open in background child tab).
+    Background,
+}
+
+/// Interaction event emitted by [`ui_catalog_grid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogGridEvent {
+    pub index: usize,
+    pub item_key: u64,
+    pub kind: CatalogTileClickKind,
+}
+
+/// Pointer interaction response returned by [`ui_catalog_tile`].
+#[derive(Debug, Clone, Copy)]
+pub struct CatalogTileResponse {
+    pub rect: Rect,
+    pub clicked: bool,
+    pub middle_clicked: bool,
+    pub ctrl_clicked: bool,
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Renders a single uniform [`CatalogTileSpec`] card for `scry-egui`.
+///
+/// Mirrors the shared [`CatalogTileSpec`] layout contract with full parity: uniform dimensions, focus /
+/// selection / search-match border priority, optional thumbnail with media badge and sensitive blur,
+/// clean text-only tile fallback, and click / middle-click / Ctrl-click reporting.
+pub fn ui_catalog_tile(
+    ui: &mut Ui,
+    spec: &CatalogTileSpec,
+    metrics: CatalogCardMetrics,
+    tab_id: TabId,
+    palette: &AppPalette,
+) -> CatalogTileResponse {
+    let p = palette;
+    let (border_color, border_width) = if spec.is_focused {
+        (p.accent, 2.0)
+    } else if spec.is_selected {
+        (p.accent_green, 2.0)
+    } else if spec.is_matched {
+        (p.match_highlight, 2.0)
+    } else {
+        (p.border_color, 1.0)
+    };
+
+    let (card_rect, resp) = ui.allocate_exact_size(
+        Vec2::new(metrics.outer_width, metrics.card_height),
+        Sense::click(),
+    );
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let bg = if hovered { p.bg_card_hover } else { p.bg_card };
+    let mut child_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(card_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child_ui.set_clip_rect(card_rect.intersect(ui.clip_rect()));
+
+    Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(border_width, border_color))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(8))
+        .show(&mut child_ui, |ui| {
+            ui.set_width(metrics.inner_width);
+            ui.set_height((metrics.card_height - 16.0).max(40.0));
+            ui.spacing_mut().item_spacing.y = 4.0;
+
+            // 1. Optional eyebrow + sticky/flair
+            if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
+                ui.horizontal(|ui| {
+                    if spec.is_sticky {
+                        crate::icons::egui_icon(
+                            ui,
+                            scry_core::IconId::Thumbtack,
+                            (metrics.eyebrow_font_pt - 0.5).max(8.5),
+                            p.accent_green,
+                        );
+                    }
+                    if let Some(ref eyebrow) = spec.header_eyebrow {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(eyebrow)
+                                    .size(metrics.eyebrow_font_pt)
+                                    .color(p.text_muted),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    if let Some(ref flair) = spec.flair {
+                        let flair_fg = contrast_text_on_color(p, p.bg_input);
+                        Frame::new()
+                            .fill(p.bg_input)
+                            .stroke(Stroke::new(1.0, p.border_subtle))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(Margin::symmetric(4, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(truncate_chars(flair, 16))
+                                        .size((metrics.eyebrow_font_pt - 1.0).max(8.5))
+                                        .color(flair_fg),
+                                );
+                            });
+                    }
+                });
+            }
+
+            // 2. Optional thumbnail (omitted cleanly for text-only posts)
+            let has_thumb = spec.thumbnail.is_some();
+            if let Some(ref thumb_key) = spec.thumbnail {
+                let thumb_box = metrics.thumb_box;
+                let (slot_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(metrics.inner_width, thumb_box),
+                    Sense::hover(),
+                );
+                let img_rect = Rect::from_center_size(
+                    slot_rect.center(),
+                    Vec2::new(thumb_box, thumb_box),
+                );
+                if spec.sensitive_blurred {
+                    let blur_fg = contrast_text_on_color(p, p.bg_input);
+                    ui.painter().rect(
+                        img_rect,
+                        CornerRadius::same(4),
+                        p.bg_input,
+                        Stroke::new(1.0, p.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        img_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Sensitive",
+                        egui::FontId::proportional(metrics.stats_font_pt),
+                        blur_fg,
+                    );
+                } else {
+                    record_tab_private_media(ui.ctx(), tab_id, thumb_key);
+                    let uri = media_key_to_uri(thumb_key);
+                    ui.put(
+                        img_rect,
+                        Image::from_uri(uri)
+                            .texture_options(trilinear_mipmap_texture_options())
+                            .max_size(img_rect.size())
+                            .maintain_aspect_ratio(true),
+                    );
+                    if let Some(ref badge) = spec.media_badge {
+                        let [r, g, b, _] = p.bg_base.to_srgba_unmultiplied();
+                        let badge_bg = egui::Color32::from_rgba_unmultiplied(r, g, b, 217);
+                        let badge_fg = contrast_text_on_color(p, p.bg_base);
+                        let badge_galley = ui.painter().layout_no_wrap(
+                            badge.clone(),
+                            egui::FontId::proportional(9.5),
+                            badge_fg,
+                        );
+                        let badge_size = badge_galley.size() + Vec2::new(8.0, 4.0);
+                        let badge_rect = Rect::from_min_size(
+                            egui::pos2(
+                                img_rect.min.x + 3.0,
+                                img_rect.max.y - badge_size.y - 3.0,
+                            ),
+                            badge_size,
+                        );
+                        ui.painter().rect(
+                            badge_rect,
+                            CornerRadius::same(3),
+                            badge_bg,
+                            Stroke::new(1.0, p.border_color),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().galley(
+                            badge_rect.min + Vec2::new(4.0, 2.0),
+                            badge_galley,
+                            badge_fg,
+                        );
+                    }
+                }
+            }
+
+            // 3. Reserve explicit bottom stats height so wrapped teaser never overlaps stats
+            let stats_reserve_h = if spec.stats_line.trim().is_empty() {
+                0.0
+            } else {
+                (metrics.stats_font_pt * 1.5).ceil() + 4.0
+            };
+            let text_max_h = (ui.available_height() - stats_reserve_h).max(16.0);
+            let text_rect = Rect::from_min_size(
+                ui.cursor().min,
+                Vec2::new(metrics.inner_width, text_max_h),
+            );
+            let mut text_ui = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(text_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+
+            let title_max_chars = if has_thumb { 64 } else { 96 };
+            let teaser_max_chars = if has_thumb { 110 } else { 280 };
+            if let Some(ref title) = spec.title
+                && !title.trim().is_empty()
+            {
+                text_ui.add(
+                    egui::Label::new(
+                        RichText::new(truncate_chars(title, title_max_chars))
+                            .size(metrics.title_font_pt)
+                            .strong()
+                            .color(p.text_primary),
+                    )
+                    .wrap(),
+                );
+            }
+            if !spec.teaser.trim().is_empty() {
+                text_ui.add(
+                    egui::Label::new(
+                        RichText::new(truncate_chars(&spec.teaser, teaser_max_chars))
+                            .size(metrics.teaser_font_pt)
+                            .color(p.text_secondary),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.allocate_space(Vec2::new(metrics.inner_width, text_max_h));
+
+            // 4. Bottom-aligned stats line
+            if !spec.stats_line.trim().is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&spec.stats_line)
+                            .size(metrics.stats_font_pt)
+                            .color(p.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
+        });
+
+    let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+    let clicked = resp.clicked();
+    let middle_clicked = resp.clicked_by(PointerButton::Middle);
+    CatalogTileResponse {
+        rect: card_rect,
+        clicked: clicked && !ctrl,
+        middle_clicked,
+        ctrl_clicked: clicked && ctrl,
+    }
+}
+
+/// Renders a virtualized multi-column [`CatalogGrid`] of uniform [`CatalogTileSpec`] cards inside
+/// an `egui::ScrollArea::show_viewport` closure using [`show_virtual_uniform_grid_rows`] and
+/// [`ui_catalog_tile`], followed by an optional footer (such as `Load More`).
+#[allow(clippy::too_many_arguments)]
+pub fn ui_catalog_grid(
+    ui: &mut Ui,
+    rel_viewport: Rect,
+    v_padding: f32,
+    fallback_vp_h: f32,
+    avail_w: f32,
+    layout: &UniformGridLayout,
+    metrics: CatalogCardMetrics,
+    tab_id: TabId,
+    palette: &AppPalette,
+    scroll_plan: &mut NonVirtualScrollPlan,
+    tiles: &[CatalogTileSpec],
+    footer: impl FnOnce(&mut Ui),
+) -> Vec<CatalogGridEvent> {
+    let mut events = Vec::new();
+    let _rendered = show_virtual_uniform_grid_rows(
+        ui,
+        rel_viewport,
+        v_padding,
+        fallback_vp_h,
+        avail_w,
+        layout,
+        8,
+        scroll_plan,
+        |idx| tiles.get(idx).map(|t| t.item_key).unwrap_or(0),
+        |_| metrics.card_height,
+        |ui, idx| {
+            if let Some(tile) = tiles.get(idx) {
+                let resp = ui_catalog_tile(ui, tile, metrics, tab_id, palette);
+                if resp.middle_clicked || resp.ctrl_clicked {
+                    events.push(CatalogGridEvent {
+                        index: idx,
+                        item_key: tile.item_key,
+                        kind: CatalogTileClickKind::Background,
+                    });
+                } else if resp.clicked {
+                    events.push(CatalogGridEvent {
+                        index: idx,
+                        item_key: tile.item_key,
+                        kind: CatalogTileClickKind::Primary,
+                    });
+                }
+                resp.rect
+            } else {
+                Rect::NOTHING
+            }
+        },
+    );
+    ui.add_space(12.0);
+    footer(ui);
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::compute_catalog_card_metrics;
+
+    #[test]
+    fn ui_catalog_tile_renders_headlessly_for_text_only_and_blurred_specs() {
+        let ctx = egui::Context::default();
+        let pal = crate::theme::DARK_PALETTE;
+        let metrics = compute_catalog_card_metrics(1.0);
+        let tile = CatalogTileSpec {
+            item_key: 1,
+            thumbnail: None,
+            media_badge: None,
+            sensitive_blurred: false,
+            header_eyebrow: Some("@rustlang · 1h".to_string()),
+            title: Some("Rust Systems".to_string()),
+            flair: Some("Long-Form".to_string()),
+            teaser: "Text-only catalog tile test".to_string(),
+            stats_line: "42 replies · 318 RP · 2.5K likes".to_string(),
+            is_focused: true,
+            is_matched: false,
+            is_selected: false,
+            is_sticky: true,
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let resp = ui_catalog_tile(ui, &tile, metrics, 1, &pal);
+                assert!((resp.rect.width() - metrics.outer_width).abs() < 1.0);
+                assert!((resp.rect.height() - metrics.card_height).abs() < 1.0);
+            });
+        });
+        out.textures_delta.clear();
+    }
+}

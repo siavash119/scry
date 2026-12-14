@@ -211,6 +211,7 @@ struct CachedEguiProjection {
 
 struct XEguiTabCache {
     stream: EguiVirtualStreamState<XSubKey>,
+    catalog_scroll: scry_egui::EguiScrollSurface,
     rich_text: Arc<RichTextCache<u64, XRichLink>>,
     projection: Option<CachedEguiProjection>,
 }
@@ -219,6 +220,7 @@ impl Default for XEguiTabCache {
     fn default() -> Self {
         Self {
             stream: EguiVirtualStreamState::default(),
+            catalog_scroll: scry_egui::EguiScrollSurface::default(),
             rich_text: Arc::new(RichTextCache::new()),
             projection: None,
         }
@@ -310,6 +312,7 @@ impl XEguiView {
         core: &XCore,
         tab_id: TabId,
         tab_opt: Option<&XTabSession>,
+        is_catalog: bool,
         snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(XMessage),
@@ -409,6 +412,135 @@ impl XEguiView {
         } else {
             HashSet::new()
         };
+
+        if is_catalog {
+            let focused_idx = tab.stream.focused_idx.min(items.len().saturating_sub(1));
+            let mut tiles: Vec<scry_core::CatalogTileSpec> = Vec::new();
+            let mut tile_meta: Vec<(u64, String)> = Vec::new();
+            let mut load_more_state: Option<bool> = None;
+            for (idx, it) in items.iter().enumerate() {
+                match it {
+                    XStreamItem::Post { post, .. } => {
+                        let is_focused = idx == focused_idx;
+                        let is_matched = match_set.contains(&idx);
+                        let is_selected = tab
+                            .stream
+                            .is_card_selected(scry_core::clamp_stream_item_key(post.status_id));
+                        tiles.push(crate::core::card_spec::build_x_catalog_tile_spec(
+                            post,
+                            tab,
+                            &core.settings,
+                            timestamp_display_mode,
+                            is_focused,
+                            is_matched,
+                            is_selected,
+                        ));
+                        tile_meta.push((post.status_id, post.author.handle.clone()));
+                    }
+                    XStreamItem::LoadMoreTimeline { .. } => {
+                        load_more_state = Some(tab.loading_more);
+                    }
+                    _ => {}
+                }
+            }
+            let metrics = scry_core::compute_catalog_card_metrics(scale);
+            let pad_i8 = scry_core::GRID_VIEWPORT_PADDING.round() as i8;
+            let mut events = Vec::new();
+            let mut load_more_clicked = false;
+            let entry = self.tabs.get_or_default(tab_id, ctx.is_private);
+            entry.stream.clear_pending_ops();
+            let surf = entry.catalog_scroll.show_viewport(
+                ui,
+                ("x_egui_catalog_scroll", tab_id),
+                ctx.scroll.smooth_keyboard,
+                ctx.scroll.focus_alignment,
+                &p,
+                |ui, rel_viewport, scroll_plan| {
+                    Frame::NONE
+                        .inner_margin(Margin::same(pad_i8))
+                        .show(ui, |ui| {
+                            let avail_w = ui.available_width().max(metrics.outer_width);
+                            let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                                tiles.len(),
+                                avail_w,
+                                metrics.outer_width,
+                                scry_core::GRID_CARD_GAP,
+                                scry_core::GRID_CARD_GAP,
+                                |_| metrics.card_height,
+                            );
+                            events = scry_egui::catalog::ui_catalog_grid(
+                                ui,
+                                rel_viewport,
+                                scry_core::GRID_VIEWPORT_PADDING,
+                                vp_h,
+                                avail_w,
+                                &grid_layout,
+                                metrics,
+                                tab_id,
+                                &p,
+                                scroll_plan,
+                                &tiles,
+                                |ui| {
+                                    if let Some(loading) = load_more_state {
+                                        ui.vertical_centered(|ui| {
+                                            let lbl = if loading {
+                                                "Loading more posts…"
+                                            } else {
+                                                "Load More Posts"
+                                            };
+                                            let icon = if loading {
+                                                scry_core::IconId::Spinner
+                                            } else {
+                                                scry_core::IconId::Download
+                                            };
+                                            if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                                                ui, icon, lbl, loading, &p,
+                                            )
+                                            .clicked()
+                                                && !loading
+                                            {
+                                                load_more_clicked = true;
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                        });
+                },
+            );
+            for ev in events {
+                if let Some((status_id, handle)) = tile_meta.get(ev.index).cloned() {
+                    emit(XMessage::OpenConversationThread {
+                        tab_id,
+                        status_id,
+                        author_hint: Some(handle),
+                        background: ev.kind == scry_egui::catalog::CatalogTileClickKind::Background,
+                    });
+                }
+            }
+            if load_more_clicked {
+                emit(XMessage::LoadNextTimelinePage(tab_id));
+            }
+            if (surf.scroll_y - tab.stream.scroll_y).abs() >= 1.0
+                || (surf.viewport_rect.width() - tab.stream.viewport_width).abs() >= 1.0
+                || (surf.viewport_rect.height() - tab.stream.viewport_height).abs() >= 1.0
+            {
+                emit(XMessage::SyncViewport {
+                    tab_id,
+                    scroll_y: surf.scroll_y,
+                    viewport_width: surf.viewport_rect.width(),
+                    viewport_height: surf.viewport_rect.height(),
+                    content_height: surf.content_height,
+                });
+            }
+            return;
+        }
+
+        self.tabs
+            .get_or_default(tab_id, ctx.is_private)
+            .catalog_scroll
+            .clear_pending_ops();
+
         let mut own_author_ids = HashSet::new();
         if let Some(twid) = core.cookie_store.logged_in_twid(ctx.is_private) {
             own_author_ids.insert(twid);
@@ -2726,6 +2858,24 @@ impl PluginView<XCore> for XEguiView {
                     XRoute::Bookmarks | XRoute::List { .. } => {}
                 }
 
+                if route.supports_catalog_view() {
+                    let is_cat = tab_opt.is_some_and(|t| {
+                        t.effective_listing_view_mode(route, &core.settings)
+                            == scry_core::ListingViewMode::Catalog
+                    });
+                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
+                        ui,
+                        scry_core::IconId::WindowRestore,
+                        "Catalog",
+                        is_cat,
+                        &p,
+                    )
+                    .clicked()
+                    {
+                        emit(XMessage::ToggleListingViewMode(tab_id));
+                    }
+                }
+
                 if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
                     let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
                     if scry_egui::icons::egui_toolbar_icon_toggle_button(
@@ -2860,7 +3010,11 @@ impl PluginView<XCore> for XEguiView {
             render_egui_trend_location_picker(ui, tab_id, *woeid, tab, scale, &p, emit);
         }
 
-        self.render_egui_stream_surface(ui, core, tab_id, tab_opt, snap, ctx, emit);
+        let is_catalog = tab_opt.is_some_and(|t| {
+            t.effective_listing_view_mode(route, &core.settings)
+                == scry_core::ListingViewMode::Catalog
+        });
+        self.render_egui_stream_surface(ui, core, tab_id, tab_opt, is_catalog, snap, ctx, emit);
     }
 
     fn supports_custom_container_view(&self, _core: &XCore) -> bool {
@@ -2981,7 +3135,16 @@ impl PluginView<XCore> for XEguiView {
             emit(XMessage::RefreshTab(container_id));
         }
 
-        self.render_egui_stream_surface(ui, core, container_id, tab_opt, snap, ctx, emit);
+        self.render_egui_stream_surface(
+            ui,
+            core,
+            container_id,
+            tab_opt,
+            false,
+            snap,
+            ctx,
+            emit,
+        );
         true
     }
 
@@ -3024,11 +3187,12 @@ impl PluginView<XCore> for XEguiView {
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         let is_priv = self.tabs.is_private(intent.tab_id);
-        let vstate = self.ensure_stream_mut(intent.tab_id, is_priv);
+        let entry = self.tabs.get_or_default(intent.tab_id, is_priv);
         if !matches!(intent.op, scry_runtime::ScrollOp::ScrollBy(_)) {
-            vstate.suppress_core_focus_clamp();
+            entry.stream.suppress_core_focus_clamp();
         }
-        vstate.queue_scroll_intent(intent);
+        entry.stream.queue_scroll_intent(intent);
+        entry.catalog_scroll.push_op(intent.op.clone());
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {

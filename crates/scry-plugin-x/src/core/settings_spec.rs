@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use scry_core::CardWidthMode;
+use scry_core::{CardWidthMode, ListingViewMode};
 use scry_runtime::{
     ArchiveSettingsCardConfig, FileDialogRequest, PluginSettingsSection, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
@@ -461,6 +461,31 @@ impl XCore {
                                     XMessage::SetDefaultConversationMode(
                                         ConversationDisplayMode::FlatChronological,
                                     ),
+                                ),
+                            ],
+                            trailing_badges: Vec::new(),
+                            reset: None,
+                        },
+                        SettingsControlSpec::SegmentedChoices {
+                            label: Some("Default Listing Layout".to_string()),
+                            description: Some(
+                                "Choose vertical Stream or multi-column Catalog Grid for timelines, profiles, search, bookmarks, and lists (can also be toggled per tab from the toolbar)."
+                                    .to_string(),
+                            ),
+                            options: vec![
+                                SettingsChoiceOption::new(
+                                    "stream",
+                                    "Stream",
+                                    self.settings.default_listing_view_mode
+                                        == ListingViewMode::Stream,
+                                    XMessage::SetDefaultListingViewMode(ListingViewMode::Stream),
+                                ),
+                                SettingsChoiceOption::new(
+                                    "catalog",
+                                    "Catalog Grid",
+                                    self.settings.default_listing_view_mode
+                                        == ListingViewMode::Catalog,
+                                    XMessage::SetDefaultListingViewMode(ListingViewMode::Catalog),
                                 ),
                             ],
                             trailing_badges: Vec::new(),

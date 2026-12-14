@@ -5,6 +5,7 @@
 
 pub mod archive_state;
 pub mod auth_recovery;
+pub mod catalog;
 pub mod cookie;
 pub mod feed;
 pub mod icons;
@@ -29,6 +30,13 @@ pub use archive_state::{
     ArchiveToggleEffect, FullMediaButtonState, RefreshArchiveEffect, ThreadArchiveState,
 };
 pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState};
+pub use catalog::{
+    CATALOG_CARD_INNER_WIDTH, CATALOG_CARD_OUTER_WIDTH, CATALOG_CARD_THUMB_BOX,
+    CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS, CATALOG_NO_FILE_TIGHT_SLOT_H,
+    CATALOG_TEXT_ONLY_MAX_TEASER_ROWS, CatalogCardMetrics, CatalogGridDir, CatalogTileSpec,
+    GRID_CARD_GAP, GRID_VIEWPORT_PADDING, ListingViewMode, compute_catalog_card_metrics,
+    step_catalog_grid,
+};
 pub use icons::IconId;
 pub use toast::{TabToast, TabToastTone};
 pub use toolbar::{ToolbarBadgeTone, ToolbarFilterSpec, ToolbarItem, ToolbarSpec};
@@ -125,7 +133,8 @@ pub use keybind::{
     STREAM_ACTION_SCREENSHOT_SELECTED, STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN,
     STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
     STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+    STREAM_ACTION_TOGGLE_CATALOG, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+    STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
     STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
@@ -2371,7 +2380,7 @@ mod tests {
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
         // 1. All 59 canonical SharedKeybind actions with Design B2 defaults and zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 59);
+        assert_eq!(specs.len(), 60);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2418,6 +2427,7 @@ mod tests {
             (STREAM_ACTION_REFRESH, "refresh_stream", KeybindScope::Tab, &["r"][..], false),
             (STREAM_ACTION_TOGGLE_AUTO_REFRESH, "toggle_auto_refresh", KeybindScope::Tab, &["u"][..], false),
             (STREAM_ACTION_TOGGLE_MEDIA_ONLY, "toggle_media_only", KeybindScope::Tab, &["i"][..], false),
+            (STREAM_ACTION_TOGGLE_CATALOG, "toggle_catalog", KeybindScope::Tab, &["V"][..], false),
             (STREAM_ACTION_COPY_TEXT, "copy_post_text", KeybindScope::Tab, &["y"][..], false),
             (STREAM_ACTION_COPY_MEDIA, "copy_post_media", KeybindScope::Tab, &["Y"][..], false),
             (STREAM_ACTION_COPY_URL, "copy_post_url", KeybindScope::Tab, &["Alt+y"][..], false),

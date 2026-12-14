@@ -14,6 +14,82 @@ use crate::model::route::RedditRoute;
 use crate::model::settings::RedditSettings;
 use crate::model::submission::{RedditMediaKind, RedditSubmission, is_gif_url};
 
+/// Projects a [`RedditSubmission`] into a toolkit-agnostic [`scry_core::CatalogTileSpec`] for the
+/// shared `CatalogGrid` renderer.
+#[allow(clippy::too_many_arguments)]
+pub fn build_reddit_catalog_tile_spec(
+    sub: &RedditSubmission,
+    item_key: u64,
+    media_key: Option<scry_core::MediaKey>,
+    settings: &RedditSettings,
+    timestamp_mode: TimestampDisplayMode,
+    revealed_sensitive: &HashSet<String>,
+    is_focused: bool,
+    is_matched: bool,
+    is_selected: bool,
+) -> scry_core::CatalogTileSpec {
+    let ts = format_post_timestamp(sub.created_utc, timestamp_mode, None);
+    let eyebrow = if ts.is_empty() {
+        format!("r/{}", sub.subreddit)
+    } else {
+        format!("r/{} · {}", sub.subreddit, ts)
+    };
+    let media_badge = match &sub.media {
+        RedditMediaKind::SelfText => None,
+        RedditMediaKind::Image { url, .. } => is_gif_url(url).then(|| "GIF".to_string()),
+        RedditMediaKind::Gallery { items } => {
+            (items.len() > 1).then(|| format!("1/{}", items.len()))
+        }
+        RedditMediaKind::Video { .. } => Some("Video".to_string()),
+        RedditMediaKind::ExternalLink { domain, .. } => {
+            (!domain.trim().is_empty()).then(|| domain.clone())
+        }
+    };
+    let is_sensitive =
+        (sub.over_18 && settings.blur_nsfw_media) || (sub.spoiler && settings.blur_spoiler_media);
+    let sensitive_blurred = is_sensitive && !revealed_sensitive.contains(&sub.id);
+
+    let teaser = if !sub.selftext.trim().is_empty() {
+        sub.selftext.clone()
+    } else if !sub.domain.trim().is_empty() && !sub.domain.starts_with("self.") {
+        sub.domain.clone()
+    } else {
+        format!("u/{}", sub.author)
+    };
+    let stats_line = format!("▲ {} · {} comments", sub.score, sub.num_comments);
+
+    scry_core::CatalogTileSpec {
+        item_key,
+        thumbnail: media_key,
+        media_badge,
+        sensitive_blurred,
+        header_eyebrow: Some(eyebrow),
+        title: Some(sub.title.clone()),
+        flair: sub.flair_text.clone(),
+        teaser,
+        stats_line,
+        is_focused,
+        is_matched,
+        is_selected,
+        is_sticky: sub.stickied,
+    }
+}
+
+/// Returns the preferred thumbnail URL (if any) for a [`RedditSubmission`].
+pub fn submission_catalog_thumb_url(sub: &RedditSubmission) -> Option<&str> {
+    match &sub.media {
+        RedditMediaKind::SelfText => None,
+        RedditMediaKind::Image { thumb_url, url, .. } => {
+            thumb_url.as_deref().or(Some(url.as_str()))
+        }
+        RedditMediaKind::Gallery { items } => items
+            .first()
+            .and_then(|it| it.thumb_url.as_deref().or(Some(it.url.as_str()))),
+        RedditMediaKind::Video { poster_url, .. } => poster_url.as_deref(),
+        RedditMediaKind::ExternalLink { thumb_url, .. } => thumb_url.as_deref(),
+    }
+}
+
 /// Interactive link target emitted from Reddit rich-text spans and card actions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RedditLinkTarget {
@@ -911,5 +987,97 @@ pub fn project_more_stub_card(
         is_stub: true,
         width_mode: settings.card_width_mode,
         max_width_px: settings.max_card_width_px as f32,
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use crate::model::route::RedditListingSort;
+
+    #[test]
+    fn reddit_catalog_tile_spec_projects_text_only_sensitive_and_sticky_and_route_gating() {
+        let sub = RedditSubmission {
+            id: "abc123".to_string(),
+            fullname: "t3_abc123".to_string(),
+            subreddit: "rust".to_string(),
+            author: "ferris".to_string(),
+            title: "Rust 2026 Roadmap".to_string(),
+            selftext: "Let us discuss upcoming features.".to_string(),
+            permalink: "/r/rust/comments/abc123/rust_2026_roadmap/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/abc123/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 1420,
+            num_comments: 94,
+            created_utc: 1_700_000_000,
+            flair_text: Some("Announcement".to_string()),
+            over_18: true,
+            spoiler: false,
+            stickied: true,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        };
+        let settings = RedditSettings::default();
+        let mut revealed = HashSet::new();
+        let tile = build_reddit_catalog_tile_spec(
+            &sub,
+            99,
+            None,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            &revealed,
+            true,
+            false,
+            false,
+        );
+        assert!(tile.thumbnail.is_none());
+        assert!(tile.sensitive_blurred);
+        assert!(tile.is_sticky);
+        assert_eq!(tile.flair.as_deref(), Some("Announcement"));
+        assert!(tile.stats_line.contains("1420"));
+
+        // Revealing by raw `sub.id` (as `e` / `RevealSensitive` stores it) unblurs the tile.
+        revealed.insert(sub.id.clone());
+        let unblurred = build_reddit_catalog_tile_spec(
+            &sub,
+            99,
+            None,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            &revealed,
+            true,
+            false,
+            false,
+        );
+        assert!(!unblurred.sensitive_blurred);
+
+        let sub_route = RedditRoute::Subreddit {
+            subreddit: "rust".to_string(),
+            sort: RedditListingSort::Hot,
+            time: None,
+        };
+        let thread_route = RedditRoute::Thread {
+            subreddit: "rust".to_string(),
+            submission_id: "abc123".to_string(),
+            slug: None,
+            comment_id: None,
+            sort: None,
+        };
+        assert!(sub_route.supports_catalog_view());
+        assert!(!thread_route.supports_catalog_view());
+
+        let cat_settings = RedditSettings {
+            default_listing_view_mode: scry_core::ListingViewMode::Catalog,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cat_settings).expect("serialize RedditSettings");
+        let parsed: RedditSettings =
+            serde_json::from_str(&json).expect("deserialize RedditSettings");
+        assert_eq!(
+            parsed.default_listing_view_mode,
+            scry_core::ListingViewMode::Catalog
+        );
     }
 }

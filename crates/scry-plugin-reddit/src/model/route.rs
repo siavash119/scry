@@ -291,6 +291,17 @@ pub enum RedditRoute {
     },
 }
 
+impl RedditRoute {
+    /// Returns `true` for listing routes that support toggling between
+    /// [`scry_core::ListingViewMode::Stream`] and [`scry_core::ListingViewMode::Catalog`].
+    pub const fn supports_catalog_view(&self) -> bool {
+        matches!(
+            self,
+            Self::Subreddit { .. } | Self::User { .. } | Self::Search { .. }
+        )
+    }
+}
+
 fn is_valid_reddit_ident(s: &str, allow_plus: bool) -> bool {
     !s.is_empty()
         && s.len() <= 128

@@ -23,7 +23,8 @@ use scry_core::{
     STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
     STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
     STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+    STREAM_ACTION_TOGGLE_CATALOG, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+    STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
     STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
@@ -150,7 +151,6 @@ impl ChanCommand {
         KeybindSection {
             title: "View Modes, Media & Appearance",
             commands: &[
-                ChanCommand::ToggleCatalog,
                 ChanCommand::CycleCatalogSort,
                 ChanCommand::ToggleCatalogNavigationMode,
                 ChanCommand::ToggleGallery,
@@ -319,6 +319,7 @@ impl ChanCommand {
                 | ChanCommand::RefreshView
                 | ChanCommand::ToggleAutoUpdate
                 | ChanCommand::ToggleImagesOnly
+                | ChanCommand::ToggleCatalog
                 | ChanCommand::CopyPostText
                 | ChanCommand::CopyPostMedia
                 | ChanCommand::CopyPostUrl
@@ -399,7 +400,7 @@ impl ChanCommand {
             ChanCommand::ToggleImagesOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
             ChanCommand::ToggleGallery => "toggle_gallery",
             ChanCommand::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
-            ChanCommand::ToggleCatalog => "toggle_catalog",
+            ChanCommand::ToggleCatalog => STREAM_ACTION_TOGGLE_CATALOG,
             ChanCommand::RefreshView => STREAM_ACTION_REFRESH,
             ChanCommand::RefreshAllThreads => "refresh_all_threads",
             ChanCommand::ToggleInlineExpand => STREAM_ACTION_TOGGLE_INLINE_EXPAND,
@@ -597,7 +598,7 @@ impl ChanCommand {
             }
             "toggle_gallery" => Some(ChanCommand::ToggleGallery),
             STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(ChanCommand::ToggleSelectedOnly),
-            "toggle_catalog" => Some(ChanCommand::ToggleCatalog),
+            STREAM_ACTION_TOGGLE_CATALOG => Some(ChanCommand::ToggleCatalog),
             STREAM_ACTION_REFRESH | "refresh_view" => Some(ChanCommand::RefreshView),
             "refresh_all_threads" => Some(ChanCommand::RefreshAllThreads),
             STREAM_ACTION_TOGGLE_INLINE_EXPAND | "expand_image" => {
@@ -745,7 +746,6 @@ impl CommandEvent {
 pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
-    m.insert("toggle_catalog".to_string(), vec!["V".to_string()]);
     m.insert("refresh_all_threads".to_string(), vec!["R".to_string()]);
     m.insert(
         "toggle_video_playback".to_string(),
@@ -980,9 +980,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_59_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_60_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 59);
+        assert_eq!(shared.len(), 60);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

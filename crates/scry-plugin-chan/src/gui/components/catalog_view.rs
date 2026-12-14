@@ -758,6 +758,7 @@ impl CatalogView {
                     center_rows: true,
                     smooth_wheel_scrolling: ctx.smooth_wheel_scrolling,
                     header: banner_opt,
+                    footer: None,
                 },
                 |idx| threads[idx].stream_item_key(board_code),
                 |idx| {

@@ -189,3 +189,14 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
   - Repeated / self-explanatory inline actions on cards, file-info rows, and `DockablePanel` headers (`Save Media`, `Soundpost`, `Play External`, `Archive/Pin`, `Open External`, `Delete`, `Pin`, `Collapse`, `Detach`, `Dock`, `Close`) **SHOULD** render as **frameless ghost icon-only buttons** (`text_muted` idle, `text_primary` or semantic accent on hover/active, `bg_card_hover` hover fill) with a concise hover tooltip (omitting keybind hints because keybindings are user-configurable).
   - Top toolbar and `MediaLightbox` controls **SHOULD** use **bordered button chrome** (`bg_input` / `bg_card` + `1px` border), keeping concise text alongside icons only where state, counts, or disambiguation matter (`Archive` / `Archived`, `Archive Full` / `Archiving…` / `Full Media`, engagement counts, compose triggers, view-mode switchers, and Settings section labels).
 - **Inline Prose Exemption:** Typographic arrows in prose (`→`, `↳`), dice rolls (`🎲`), and user-authored post text remain plain text.
+
+---
+
+## 9. Shared `CatalogGrid` & `CatalogTileSpec`
+
+- **Toolkit-Agnostic Model:**
+  - `ListingViewMode` (`Stream` default | `Catalog`), `CatalogTileSpec`, `CatalogCardMetrics` (`CATALOG_CARD_OUTER_WIDTH = 186.0`, `CATALOG_CARD_INNER_WIDTH = 170.0`, `CATALOG_CARD_THUMB_BOX = 150.0`, `GRID_CARD_GAP = 12.0`, `GRID_VIEWPORT_PADDING = 16.0`), `compute_catalog_card_metrics(font_scale)`, and `step_catalog_grid(current, total, cols, dir, grid_nav_2d, count)` for 2D `h`/`j`/`k`/`l` keyboard navigation.
+  - Text-only tiles (`thumbnail: None`) cleanly omit the thumbnail slot so title and teaser fill the uniform card height.
+- **Shared Frontend Renderers:**
+  - All native frontends render `CatalogGrid` via their virtualized uniform-grid layout primitive (`UniformGridLayout`) with optional header and `Load More` pagination footer, full parity for sensitive-media blur, media-type badges (`GIF`, `Video`, `1/N`), sticky indicators, and click / middle-click / Ctrl-click opening.
+- **Shared Keybind:** `SharedStreamAction::ToggleCatalog` (`toggle_catalog`, default `V` / `Shift+v`) toggles `Stream` ↔ `Catalog` across `Chan`, `X`, and `Reddit` listing routes.

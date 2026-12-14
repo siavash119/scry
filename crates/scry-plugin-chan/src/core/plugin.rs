@@ -834,6 +834,10 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY,
             ),
             (
+                scry_core::STREAM_ACTION_TOGGLE_CATALOG,
+                scry_core::STREAM_ACTION_TOGGLE_CATALOG,
+            ),
+            (
                 scry_core::STREAM_ACTION_COPY_TEXT,
                 scry_core::STREAM_ACTION_COPY_TEXT,
             ),

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use scry_core::CardWidthMode;
+use scry_core::{CardWidthMode, ListingViewMode};
 use scry_runtime::{
     ArchiveSettingsCardConfig, PluginSettingsSection, SettingsBadgeSpec, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsPathRowData,
@@ -116,6 +116,21 @@ impl RedditCore {
             })
             .collect();
 
+        let listing_mode_opts = vec![
+            SettingsChoiceOption::new(
+                "reddit_listing_mode_stream",
+                "Stream",
+                s.default_listing_view_mode == ListingViewMode::Stream,
+                RedditMessage::SetDefaultListingViewMode(ListingViewMode::Stream),
+            ),
+            SettingsChoiceOption::new(
+                "reddit_listing_mode_catalog",
+                "Catalog Grid",
+                s.default_listing_view_mode == ListingViewMode::Catalog,
+                RedditMessage::SetDefaultListingViewMode(ListingViewMode::Catalog),
+            ),
+        ];
+
         let reading_card = SettingsCardSpec::new(
             "Reading & Comment Trees",
             vec![
@@ -126,6 +141,16 @@ impl RedditCore {
                             .to_string(),
                     ),
                     options: thread_mode_opts,
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Default Listing Layout".to_string()),
+                    description: Some(
+                        "Display subreddits, user profiles, and search results as a vertical Stream or multi-column Catalog Grid (can also be toggled per tab from the toolbar)."
+                            .to_string(),
+                    ),
+                    options: listing_mode_opts,
                     trailing_badges: Vec::new(),
                     reset: None,
                 },

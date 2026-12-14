@@ -823,6 +823,10 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.queue_scroll_op(intent.op.clone());
     }
 
+    pub fn clear_pending_ops(&mut self) {
+        self.pending_ops.clear();
+    }
+
     /// Converts a [`StreamScrollTarget`] into an immediate-mode [`ScrollOp`] and queues it.
     pub fn queue_stream_scroll_target(
         &mut self,
