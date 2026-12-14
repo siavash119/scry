@@ -510,6 +510,26 @@ pub fn build_nested_node_card_spec(
     timestamp_display_mode: TimestampDisplayMode,
     is_full_available: &dyn Fn(&str) -> bool,
 ) -> UniversalCardSpec<'static> {
+    build_nested_node_card_spec_at_width(
+        node,
+        tab,
+        settings,
+        font_scale,
+        timestamp_display_mode,
+        is_full_available,
+        tab.stream.viewport_width.max(320.0),
+    )
+}
+
+fn build_nested_node_card_spec_at_width(
+    node: &ProjectedXNestedNode,
+    tab: &XTabSession,
+    settings: &XSettings,
+    font_scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
+    is_full_available: &dyn Fn(&str) -> bool,
+    avail_vp_w: f32,
+) -> UniversalCardSpec<'static> {
     let scale = font_scale.clamp(0.5, 3.0);
     let Some(ref post) = node.post else {
         let msg = if node.is_loading {
@@ -549,13 +569,14 @@ pub fn build_nested_node_card_spec(
     let footer_w = compute_post_footer_natural_width(post, false, false, is_pinned, scale);
     let media_spec =
         build_post_media_grid_spec_for_path(post, Some(node.path), tab, settings, is_full_available);
-    let (children_h, children_max_w) = estimate_nested_nodes_metrics(
+    let (children_h, children_max_w) = estimate_nested_nodes_metrics_at_width(
         &node.children,
         tab,
         settings,
         scale,
         timestamp_display_mode,
         is_full_available,
+        avail_vp_w,
     );
     let extra_h = estimate_extra_children_height(post, tab, scale) + children_h;
     let embedded_w = estimate_embedded_content_min_inner_width(post, scale);
@@ -579,6 +600,11 @@ pub fn build_nested_node_card_spec(
 }
 
 fn estimate_embedded_content_min_inner_width(post: &XPost, scale: f32) -> f32 {
+    let s = if scale.is_finite() {
+        scale.clamp(0.5, 1.8)
+    } else {
+        1.0
+    };
     let mut min_w = 0.0_f32;
     if let Some(q) = post.quoted_post.as_deref() {
         let longest_line_chars = q
@@ -587,12 +613,18 @@ fn estimate_embedded_content_min_inner_width(post: &XPost, scale: f32) -> f32 {
             .map(|l| l.chars().count())
             .max()
             .unwrap_or(0) as f32;
-        let text_w = (longest_line_chars * 7.2 * scale + 24.0).clamp(320.0 * scale, 520.0 * scale);
-        let media_w = if q.media.is_empty() { 0.0 } else { 440.0 * scale };
-        min_w = min_w.max(text_w).max(media_w);
+        if longest_line_chars > 0.0 {
+            let text_w = (longest_line_chars * 7.2 * s + 24.0)
+                .max(320.0 * s)
+                .min(520.0 * s);
+            min_w = min_w.max(text_w);
+        }
+        if !q.media.is_empty() {
+            min_w = min_w.max(440.0 * s);
+        }
     }
     if post.poll.is_some() {
-        min_w = min_w.max(380.0 * scale);
+        min_w = min_w.max(380.0 * s);
     }
     min_w
 }
@@ -636,13 +668,14 @@ fn estimate_nested_nodes_metrics_at_width(
         if idx > 0 {
             total_h += 6.0;
         }
-        let child_spec = build_nested_node_card_spec(
+        let child_spec = build_nested_node_card_spec_at_width(
             node,
             tab,
             settings,
             scale,
             timestamp_display_mode,
             is_full_available,
+            child_vp_w,
         );
         let (_, child_outer_w, child_outer_h) = scry_core::compute_universal_card_geometry(
             &child_spec,

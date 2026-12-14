@@ -429,7 +429,8 @@ impl RedditNestedCardNode {
         max_visual_depth: u16,
         font_scale: f32,
     ) -> f32 {
-        const RAIL_OVERHEAD_PX: f32 = 40.0;
+        const ROOT_RAIL_OVERHEAD_PX: f32 = 44.0;
+        const NESTED_RAIL_OVERHEAD_PX: f32 = 40.0;
         let min_readable_w = min_readable_nested_comment_width_px(font_scale);
         fn recurse(
             node: &RedditNestedCardNode,
@@ -440,11 +441,16 @@ impl RedditNestedCardNode {
             font_scale: f32,
         ) -> f32 {
             let mut h = node.spec.estimate_height_px_at_avail(avail_w, font_scale);
+            let rail_overhead = if visual_depth == 0 {
+                ROOT_RAIL_OVERHEAD_PX
+            } else {
+                NESTED_RAIL_OVERHEAD_PX
+            };
             let can_indent =
-                visual_depth < max_visual_depth && (avail_w - RAIL_OVERHEAD_PX) >= min_readable_w;
+                visual_depth < max_visual_depth && (avail_w - rail_overhead) >= min_readable_w;
             let (child_avail, next_depth) = if can_indent {
                 (
-                    (avail_w - RAIL_OVERHEAD_PX).max(260.0),
+                    (avail_w - rail_overhead).max(260.0),
                     visual_depth.saturating_add(1),
                 )
             } else {
@@ -481,15 +487,21 @@ pub fn resolve_reddit_nested_tree_widths(
     root: &RedditNestedCardNode,
     stream_avail_w: f32,
     max_visual_depth: u16,
-    rail_overhead: f32,
+    root_rail_overhead: f32,
+    nested_rail_overhead: f32,
     font_scale: f32,
 ) -> scry_core::NestedCardWidthTree {
-    let effective_max_w =
-        effective_reddit_nested_root_max_width(root, max_visual_depth, rail_overhead, stream_avail_w);
+    let effective_max_w = effective_reddit_nested_root_max_width(
+        root,
+        max_visual_depth,
+        nested_rail_overhead,
+        stream_avail_w,
+    );
     let min_readable_w = min_readable_nested_comment_width_px(font_scale);
     struct ResolveCtx {
         width_mode: CardWidthMode,
-        rail_overhead: f32,
+        root_rail_overhead: f32,
+        nested_rail_overhead: f32,
         max_visual_depth: u16,
         min_readable_w: f32,
         font_scale: f32,
@@ -501,14 +513,19 @@ pub fn resolve_reddit_nested_tree_widths(
         visual_depth: u16,
         ctx: &ResolveCtx,
     ) -> scry_core::NestedCardWidthTree {
+        let rail_overhead = if visual_depth == 0 {
+            ctx.root_rail_overhead
+        } else {
+            ctx.nested_rail_overhead
+        };
         let can_indent = visual_depth < ctx.max_visual_depth
-            && (avail_w - ctx.rail_overhead) >= ctx.min_readable_w;
+            && (avail_w - rail_overhead) >= ctx.min_readable_w;
         let mut child_trees = Vec::new();
         let mut max_child_outer = 0.0_f32;
         if can_indent && !node.children.is_empty() {
-            let child_avail = scry_core::child_nested_avail_width(avail_w, ctx.rail_overhead);
+            let child_avail = scry_core::child_nested_avail_width(avail_w, rail_overhead);
             let child_max = if max_w > 0.0 {
-                (max_w - ctx.rail_overhead).max(scry_core::MIN_NESTED_CARD_WIDTH_PX)
+                (max_w - rail_overhead).max(scry_core::MIN_NESTED_CARD_WIDTH_PX)
             } else {
                 0.0
             };
@@ -537,7 +554,7 @@ pub fn resolve_reddit_nested_tree_widths(
             own_tight_w,
             max_child_outer,
             if max_child_outer > 0.0 {
-                ctx.rail_overhead
+                rail_overhead
             } else {
                 0.0
             },
@@ -549,7 +566,8 @@ pub fn resolve_reddit_nested_tree_widths(
     }
     let ctx = ResolveCtx {
         width_mode: root.spec.width_mode,
-        rail_overhead,
+        root_rail_overhead,
+        nested_rail_overhead,
         max_visual_depth,
         min_readable_w,
         font_scale,
@@ -574,6 +592,19 @@ pub fn build_nested_nodes_from_captured_cards(
             spec: spec.clone(),
             children: Vec::new(),
         };
+        // Submission OP cards (`sub:*`) are always standalone root cards — never parent comments
+        // underneath an OP card even if the next captured comment has `nesting_depth >= 1`.
+        if card_key.starts_with("sub:") {
+            while let Some((_, finished)) = stack.pop() {
+                if let Some((_, parent)) = stack.last_mut() {
+                    parent.children.push(finished);
+                } else {
+                    roots.push(finished);
+                }
+            }
+            roots.push(node);
+            continue;
+        }
         while let Some(&(top_depth, _)) = stack.last() {
             if top_depth >= depth {
                 if let Some((_, finished)) = stack.pop() {
