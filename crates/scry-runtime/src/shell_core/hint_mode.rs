@@ -134,23 +134,14 @@ where
         if items.is_empty() {
             return Vec::new();
         }
-        let (start_idx, end_idx) = if let Some(uf) = self.unified_feeds.get(container_id) {
-            let vp_h = if uf.viewport_height > 120.0 {
-                uf.viewport_height
-            } else {
-                760.0
-            };
-            let scroll_y = uf.scroll_y.max(0.0);
-            let est_h = 148.0f32;
-            let start = ((scroll_y / est_h).floor() as usize).min(items.len());
-            let visible_count = ((vp_h / est_h).ceil() as usize).saturating_add(2);
-            (start, start.saturating_add(visible_count).min(items.len()))
+        let range = if let Some(uf) = self.unified_feeds.get(container_id) {
+            scry_core::visible_stream_hint_range(uf, items.len(), 760.0, 148.0)
         } else {
-            (0, items.len().min(20))
+            0..items.len().min(20)
         };
 
         let mut out = Vec::new();
-        for item in &items[start_idx..end_idx.min(items.len())] {
+        for item in &items[range] {
             let key = item.stable_u64_key();
             if !item.target_url.trim().is_empty() {
                 out.push(HintCandidate::open_url(

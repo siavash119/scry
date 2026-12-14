@@ -3245,3 +3245,133 @@ fn test_tab_jump_list_ctrl_shift_o_i_count_prefix_and_ctrl_6_ping_pong_in_shell_
     });
     assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t2));
 }
+
+#[tokio::test]
+async fn test_chan_hint_mode_second_activation_after_quote_jump() {
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("chan_hint_second_activation", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("window");
+
+    let chan_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/thread/72001");
+    let chan_tid = add_plugin_tab(&mut core, wid, None, "/g/ - #72001", chan_route, true);
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+
+    let chan_thread = Thread::new(vec![
+        Post {
+            no: 72001,
+            resto: 0,
+            sub: Some("Hint Repro Thread".to_string()),
+            com: Some("OP body https://example.com/op".to_string()),
+            time: 1_750_020_100,
+            ..Default::default()
+        },
+        Post {
+            no: 72002,
+            resto: 72001,
+            com: Some("<a href=\"#p72001\" class=\"quotelink\">&gt;&gt;72001</a><br>First reply".to_string()),
+            time: 1_750_020_200,
+            ..Default::default()
+        },
+        Post {
+            no: 72003,
+            resto: 72001,
+            com: Some("<a href=\"#p72002\" class=\"quotelink\">&gt;&gt;72002</a><br>Second reply".to_string()),
+            time: 1_750_020_300,
+            ..Default::default()
+        },
+    ]);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_thread(&repo, false, chan_tid, "g", 72001, false, Ok(chan_thread)),
+    )));
+
+    // 1st activation via ';'
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    assert!(core.hint_mode().active, "1st HintMode activation should succeed");
+    let quote_target = core
+        .hint_mode()
+        .targets
+        .iter()
+        .find(|t| t.id.starts_with("chan:span:72002:"))
+        .expect("quote target on #72002")
+        .clone();
+
+    // Jump to quote (plain activation -> inline nest)
+    for ch in quote_target.label.chars() {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char(ch.to_string(), DomainKeyCode::Other),
+            is_input_focused: false,
+        });
+    }
+    assert!(!core.hint_mode().active, "HintMode should close after activation");
+
+    // 2nd activation via ';'
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    assert!(
+        core.hint_mode().active,
+        "2nd HintMode activation after quote nest should succeed (active_modal={:?})",
+        core.active_modal()
+    );
+    assert!(
+        !core.hint_mode().targets.is_empty(),
+        "2nd HintMode activation should have visible targets"
+    );
+
+    // Jump to quote with Shift (secondary -> jump to post)
+    let quote_target_2 = core
+        .hint_mode()
+        .targets
+        .iter()
+        .find(|t| t.id.starts_with("chan:span:72003:"))
+        .expect("quote target on #72003")
+        .clone();
+    let chars: Vec<char> = quote_target_2.label.chars().collect();
+    for (i, ch) in chars.iter().enumerate() {
+        let mut inp = KeyPressInput::char(ch.to_string(), DomainKeyCode::Other);
+        if i + 1 == chars.len() {
+            inp = inp.with_shift();
+        }
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: inp,
+            is_input_focused: false,
+        });
+    }
+    assert!(!core.hint_mode().active, "HintMode should close after Shift jump");
+
+    // Simulate viewport scrolling down after Shift quote jump to a lower post (tall posts ~350px each)
+    if let Some(s) = core
+        .router_mut()
+        .plugin_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get_mut(chan_tid))
+    {
+        s.set_scroll_y(900.0);
+    }
+
+    // 3rd activation via ';'
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char(";", DomainKeyCode::Other),
+        is_input_focused: false,
+    });
+    assert!(
+        core.hint_mode().active,
+        "3rd HintMode activation after Shift quote jump should succeed (active_modal={:?})",
+        core.active_modal()
+    );
+}

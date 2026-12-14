@@ -7799,12 +7799,9 @@ impl PluginCore for XCore {
         if posts.is_empty() {
             return Vec::new();
         }
-        let est_h = 150.0f32;
-        let start = ((scroll_y / est_h).floor() as usize).min(posts.len());
-        let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
-        let end = start.saturating_add(vis_count).min(posts.len());
+        let range = scry_core::visible_stream_hint_range(&tab.stream, posts.len(), vp_h, 150.0);
 
-        for post in &posts[start..end] {
+        for post in &posts[range] {
             let sid = post.status_id;
             let mut link_idx = 0usize;
             for span in crate::build_x_rich_spans(&post.text, &[]) {

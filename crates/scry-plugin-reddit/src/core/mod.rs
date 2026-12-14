@@ -4348,12 +4348,9 @@ impl PluginCore for RedditCore {
         if cards.is_empty() {
             return Vec::new();
         }
-        let est_h = 140.0f32;
-        let start = ((scroll_y / est_h).floor() as usize).min(cards.len());
-        let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
-        let end = start.saturating_add(vis_count).min(cards.len());
+        let range = scry_core::visible_stream_hint_range(&sess.stream, cards.len(), vp_h, 140.0);
 
-        for (item_key, spec) in &cards[start..end] {
+        for (item_key, spec) in &cards[range] {
             let mut link_idx = 0usize;
             for span in &spec.body_spans {
                 if let Some(ref link) = span.link {
