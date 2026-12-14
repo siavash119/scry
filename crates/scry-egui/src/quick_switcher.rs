@@ -97,12 +97,41 @@ pub fn show_quick_switcher(
                     return;
                 }
 
+                let last_sel_id = Id::unique("scry_quick_switcher_last_sel");
+                let last_sel: Option<(usize, u64)> =
+                    ui.ctx().data_mut(|d| d.get_temp(last_sel_id));
+                let cur_sel = (state.selected_idx, state.selection_rev);
+                let selection_changed = last_sel != Some(cur_sel);
+                if selection_changed {
+                    ui.ctx().data_mut(|d| d.insert_temp(last_sel_id, cur_sel));
+                }
+
+                let scroll_y_mem_id = Id::unique("scry_quick_switcher_scroll_y");
+                let prev_scroll_y: f32 = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<f32>(scroll_y_mem_id))
+                    .unwrap_or(0.0);
+                let mut forced_scroll_y: Option<f32> = None;
+                if selection_changed && !state.items.is_empty() {
+                    let idx = state.selected_idx.min(state.items.len() - 1);
+                    let row_top = (idx as f32) * ROW_HEIGHT;
+                    let row_bottom = row_top + ROW_HEIGHT;
+                    if row_top < prev_scroll_y {
+                        forced_scroll_y = Some(row_top);
+                    } else if row_bottom > prev_scroll_y + LIST_MAX_HEIGHT {
+                        forced_scroll_y = Some((row_bottom - LIST_MAX_HEIGHT).max(0.0));
+                    }
+                }
+
                 crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
-                    ScrollArea::vertical()
+                    let mut sa = ScrollArea::vertical()
                         .id_salt("scry_quick_switcher_results")
                         .max_height(LIST_MAX_HEIGHT)
-                        .auto_shrink([false, true])
-                        .show_rows(ui, ROW_HEIGHT, state.items.len(), |ui, row_range| {
+                        .auto_shrink([false, true]);
+                    if let Some(y) = forced_scroll_y {
+                        sa = sa.vertical_scroll_offset(y);
+                    }
+                    let scroll_out = sa.show_rows(ui, ROW_HEIGHT, state.items.len(), |ui, row_range| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for idx in row_range {
                             let Some(item) = state.items.get(idx) else {
@@ -187,6 +216,9 @@ pub fn show_quick_switcher(
                                 action = Some(QuickSwitcherAction::Activate(Some(idx)));
                             }
                         }
+                    });
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(scroll_y_mem_id, scroll_out.state.clamped_offset().y);
                     });
                 });
             });
@@ -274,5 +306,68 @@ mod tests {
         out_pop.textures_delta.clear();
         assert!(pop_action.is_none());
         assert!(!out_pop.shapes.is_empty());
+    }
+
+    #[test]
+    fn test_quick_switcher_scrolls_selected_row_into_viewport_on_selection_change() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
+        let items: Vec<QuickSwitcherItem> = (0..30)
+            .map(|i| QuickSwitcherItem {
+                kind: QuickSwitcherKind::OpenTab {
+                    window_id: 1,
+                    tab_id: i + 1,
+                },
+                title: format!("Tab #{i}"),
+                subtitle: format!("https://example.com/tab/{i}"),
+                url: Some(format!("https://example.com/tab/{i}")),
+                score: 100 - i as i32,
+            })
+            .collect();
+
+        let mut state = QuickSwitcherState {
+            is_open: true,
+            selected_idx: 0,
+            items,
+            ..QuickSwitcherState::default()
+        };
+
+        // Frame 1: render at top (selected_idx = 0).
+        let mut out1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_quick_switcher(ui.ctx(), &state, &DARK_PALETTE, false);
+            },
+        );
+        out1.textures_delta.clear();
+
+        // Frame 2: jump selection to row 20 (well below 380px viewport) and render.
+        state.selected_idx = 20;
+        let mut scroll_y_after = 0.0_f32;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = show_quick_switcher(ui.ctx(), &state, &DARK_PALETTE, false);
+                    let scroll_y_mem_id = Id::unique("scry_quick_switcher_scroll_y");
+                    if let Some(y) = ui.ctx().data_mut(|d| d.get_temp::<f32>(scroll_y_mem_id)) {
+                        scroll_y_after = y;
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        // Row 20 is at y = 20 * 42 = 840px; viewport is 380px tall -> scroll_y must be >= 460px.
+        assert!(
+            scroll_y_after >= 400.0,
+            "QuickSwitcher must scroll down so selected row 20 is visible in viewport, got scroll_y={scroll_y_after}"
+        );
     }
 }

@@ -219,3 +219,63 @@ async fn test_bookmarks_visit_history_private_exclusion_and_quick_switcher_workf
             .any(|e| e.url.contains("private-tab-only"))
     );
 }
+
+#[tokio::test]
+async fn test_quick_switcher_page_down_and_page_up_navigation() {
+    let sandbox = TestSandbox::new("quick_switcher_page_nav");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    // Open 24 tabs so QuickSwitcher has > 2 pages of results.
+    for i in 0..24 {
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(win1),
+            url: Some(format!("note:item-{i:02}")),
+        });
+        if i < 23 {
+            let _ = core.workspace_mut().modify_tab(
+                win1,
+                TabModifyOp::AddBlankTab {
+                    parent_id: None,
+                    force_private: false,
+                    select: true,
+                },
+            );
+        }
+    }
+
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("K", DomainKeyCode::KeyK)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert!(core.quick_switcher().is_open);
+    assert!(core.quick_switcher().items.len() >= 20);
+    assert_eq!(core.quick_switcher().selected_idx, 0);
+
+    // PageDown must advance selection by a page (>= 6 rows).
+    let fx_down = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::PageDown, DomainKeyCode::PageDown),
+        is_input_focused: true,
+    });
+    assert!(fx_down.key_consumed, "PageDown must be consumed by QuickSwitcher");
+    let after_pgdn = core.quick_switcher().selected_idx;
+    assert!(
+        after_pgdn >= 6,
+        "PageDown must jump down by a page (>= 6 rows), got selected_idx={after_pgdn}"
+    );
+
+    // PageUp must jump back up to 0.
+    let fx_up = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::PageUp, DomainKeyCode::PageUp),
+        is_input_focused: true,
+    });
+    assert!(fx_up.key_consumed, "PageUp must be consumed by QuickSwitcher");
+    assert_eq!(core.quick_switcher().selected_idx, 0);
+}

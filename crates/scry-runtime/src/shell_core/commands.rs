@@ -902,6 +902,20 @@ where
                         ));
                         true
                     }
+                    DomainKey::Named(DomainNamedKey::PageDown) => {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            QuickSwitcherAction::PageDown,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::PageUp) => {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            QuickSwitcherAction::PageUp,
+                        ));
+                        true
+                    }
                     DomainKey::Named(DomainNamedKey::Enter) => {
                         fx.merge(self.handle_quick_switcher_action(
                             eff_wid,

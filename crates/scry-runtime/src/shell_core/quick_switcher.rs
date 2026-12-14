@@ -18,6 +18,7 @@ use crate::shell_core::{HostEffects, ShellCore, ShellFocusRequest};
 use crate::workspace::RuntimeWindowId;
 
 const MAX_QUICK_SWITCHER_RESULTS: usize = 60;
+const QUICK_SWITCHER_PAGE_STEP: usize = 8;
 
 /// Interactive actions emitted by both `scry-iced` and `scry-egui` `QuickSwitcher` overlays.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub enum QuickSwitcherAction {
     SetQuery(String),
     StepNext,
     StepPrev,
+    PageDown,
+    PageUp,
     Activate(Option<usize>),
     ToggleBookmarkActiveTab,
 }
@@ -38,6 +41,9 @@ pub struct QuickSwitcherState {
     pub window_id: Option<RuntimeWindowId>,
     pub query: String,
     pub selected_idx: usize,
+    /// Monotonically bumped whenever keyboard/query actions change `selected_idx`, so frontends
+    /// scroll the selected row into view without fighting manual mouse-wheel scrolling.
+    pub selection_rev: u64,
     pub items: Vec<QuickSwitcherItem>,
     pub cached_archives: Vec<AgentArchiveEntry>,
     pub archive_gen: u64,
@@ -381,6 +387,8 @@ where
             QuickSwitcherAction::SetQuery(q) => {
                 self.quick_switcher.query = q;
                 self.quick_switcher.selected_idx = 0;
+                self.quick_switcher.selection_rev =
+                    self.quick_switcher.selection_rev.wrapping_add(1);
                 self.rebuild_quick_switcher_items();
                 HostEffects::none()
             }
@@ -389,6 +397,8 @@ where
                 if len > 0 {
                     self.quick_switcher.selected_idx =
                         (self.quick_switcher.selected_idx + 1) % len;
+                    self.quick_switcher.selection_rev =
+                        self.quick_switcher.selection_rev.wrapping_add(1);
                 }
                 HostEffects::none()
             }
@@ -400,6 +410,33 @@ where
                     } else {
                         self.quick_switcher.selected_idx - 1
                     };
+                    self.quick_switcher.selection_rev =
+                        self.quick_switcher.selection_rev.wrapping_add(1);
+                }
+                HostEffects::none()
+            }
+            QuickSwitcherAction::PageDown => {
+                let len = self.quick_switcher.items.len();
+                if len > 0 {
+                    self.quick_switcher.selected_idx = self
+                        .quick_switcher
+                        .selected_idx
+                        .saturating_add(QUICK_SWITCHER_PAGE_STEP)
+                        .min(len - 1);
+                    self.quick_switcher.selection_rev =
+                        self.quick_switcher.selection_rev.wrapping_add(1);
+                }
+                HostEffects::none()
+            }
+            QuickSwitcherAction::PageUp => {
+                let len = self.quick_switcher.items.len();
+                if len > 0 {
+                    self.quick_switcher.selected_idx = self
+                        .quick_switcher
+                        .selected_idx
+                        .saturating_sub(QUICK_SWITCHER_PAGE_STEP);
+                    self.quick_switcher.selection_rev =
+                        self.quick_switcher.selection_rev.wrapping_add(1);
                 }
                 HostEffects::none()
             }
