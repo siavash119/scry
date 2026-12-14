@@ -111,7 +111,7 @@ pub use virtual_stream::{
     VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
     VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_uniform_grid_columns,
     compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
-    is_within_geometry_lookahead, stream_page_scroll_delta,
+    is_within_geometry_lookahead, stream_page_scroll_delta, visible_stream_hint_range,
 };
 pub use bookmarks::{
     BookmarkEntry, BookmarkStore, MAX_VISIT_HISTORY_ENTRIES, OpenTabSearchHit, QuickSwitcherItem,

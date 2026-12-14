@@ -1901,12 +1901,14 @@ impl PluginCore for ChanCore {
                 if posts.is_empty() {
                     return out;
                 }
-                let est_h = 140.0f32;
-                let start = ((scroll_y / est_h).floor() as usize).min(posts.len());
-                let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
-                let end = start.saturating_add(vis_count).min(posts.len());
+                let range = scry_core::visible_stream_hint_range(
+                    sess.stream(),
+                    posts.len(),
+                    vp_h,
+                    140.0,
+                );
 
-                for post in &posts[start..end] {
+                for post in &posts[range] {
                     let path = vec![post.no];
                     collect_chan_post_hint_targets(
                         self.id(),
@@ -1940,11 +1942,13 @@ impl PluginCore for ChanCore {
                 if flat_posts.is_empty() {
                     return out;
                 }
-                let est_h = 140.0f32;
-                let start = ((scroll_y / est_h).floor() as usize).min(flat_posts.len());
-                let vis_count = ((vp_h / est_h).ceil() as usize).saturating_add(3);
-                let end = start.saturating_add(vis_count).min(flat_posts.len());
-                for &(th, op_no, post) in &flat_posts[start..end] {
+                let range = scry_core::visible_stream_hint_range(
+                    sess.stream(),
+                    flat_posts.len(),
+                    vp_h,
+                    140.0,
+                );
+                for &(th, op_no, post) in &flat_posts[range] {
                     let path = vec![post.no];
                     collect_chan_post_hint_targets(
                         self.id(),

@@ -423,6 +423,62 @@ pub fn is_within_geometry_lookahead(
     index.abs_diff(s_chunk) <= 64
 }
 
+/// Computes a safe, viewport-centered index range `[start..end)` for `HintMode` target collection
+/// on a [`VirtualStream`]-backed list of `item_count` items.
+///
+/// Uses measured `stream.content_height` (when available) instead of a fixed per-item pixel guess
+/// so tall cards with thumbnails, expanded media, or nested replies never overshoot `item_count`,
+/// and anchors the window around `stream.focused_idx` (which `VirtualStream` clamps into the
+/// visible viewport on every scroll and updates immediately on every quote/item jump).
+pub fn visible_stream_hint_range<SubKey>(
+    stream: &VirtualStream<SubKey>,
+    item_count: usize,
+    fallback_vp_h: f32,
+    fallback_est_h: f32,
+) -> Range<usize> {
+    if item_count == 0 {
+        return 0..0;
+    }
+    let vp_h = if stream.viewport_height > 120.0 {
+        stream.viewport_height
+    } else {
+        fallback_vp_h.max(240.0)
+    };
+    let has_measured_content =
+        stream.content_height.is_finite() && stream.content_height >= (item_count as f32) * 32.0;
+    let avg_h = if has_measured_content {
+        (stream.content_height / (item_count as f32)).max(40.0)
+    } else {
+        fallback_est_h.max(40.0)
+    };
+    let vis_count = ((vp_h / avg_h).ceil() as usize)
+        .clamp(4, 32)
+        .saturating_add(4);
+    let focused = stream.focused_idx.min(item_count.saturating_sub(1));
+    let scroll_y = if stream.scroll_y.is_finite() {
+        stream.scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let scroll_start = if has_measured_content {
+        ((scroll_y / avg_h).floor() as usize).min(item_count.saturating_sub(1))
+    } else {
+        focused.saturating_sub(2)
+    };
+    let mut start = scroll_start;
+    let mut end = start.saturating_add(vis_count).min(item_count);
+    if focused < start || focused >= end {
+        start = focused.saturating_sub(2);
+        end = start.saturating_add(vis_count).min(item_count);
+    } else if focused.saturating_sub(start) < 2 {
+        start = focused.saturating_sub(2);
+    }
+    if end == item_count && end.saturating_sub(start) < vis_count {
+        start = item_count.saturating_sub(vis_count);
+    }
+    start..end
+}
+
 /// Canonical domain-neutral navigation, scroll, jump-list, and selection commands shared across
 /// every [`VirtualStream`]-backed view (`UnifiedFeed`, `XCore`, `ChanCore`/`TabSession`, etc.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -4957,5 +5013,36 @@ mod tests {
             plan_stale.middle_spacer_px == 0.0 && plan_stale.second_range.is_none(),
             "Stale loading content_height must NOT jump plan to tail leaving a blank middle spacer! got: {plan_stale:?}"
         );
+    }
+
+    #[test]
+    fn visible_stream_hint_range_covers_focused_and_tall_scrolled_posts() {
+        // Case 1: Tall 30-post thread (400px/post = 12,000px total), scrolled to post #20 (scroll_y = 8000).
+        // A naive scroll_y / 140.0 estimate would overshoot 30 and return an empty range.
+        let mut vs: VirtualStream<()> = VirtualStream::new();
+        vs.viewport_height = 800.0;
+        vs.content_height = 12_000.0;
+        vs.scroll_y = 8_000.0;
+        vs.focused_idx = 20;
+        let r = visible_stream_hint_range(&vs, 30, 800.0, 140.0);
+        assert!(r.contains(&20), "focused post #20 must be covered: {r:?}");
+        assert!(r.start <= 18 && r.end > 20, "surrounding context expected: {r:?}");
+
+        // Case 2: Unmeasured content_height (0.0) with large scroll_y after jump.
+        let mut vs_unmeasured: VirtualStream<()> = VirtualStream::new();
+        vs_unmeasured.scroll_y = 2_400.0;
+        vs_unmeasured.focused_idx = 2;
+        let r2 = visible_stream_hint_range(&vs_unmeasured, 5, 800.0, 140.0);
+        assert!(r2.contains(&2), "unmeasured stream must cover focused post: {r2:?}");
+        assert!(!r2.is_empty());
+
+        // Case 3: Stale scroll_y == 0 immediately after jumping to post #25.
+        let mut vs_jump: VirtualStream<()> = VirtualStream::new();
+        vs_jump.viewport_height = 800.0;
+        vs_jump.content_height = 15_000.0;
+        vs_jump.scroll_y = 0.0;
+        vs_jump.focused_idx = 25;
+        let r3 = visible_stream_hint_range(&vs_jump, 50, 800.0, 140.0);
+        assert!(r3.contains(&25), "jump target #25 must be covered even if scroll_y lags: {r3:?}");
     }
 }
