@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Local-first RSS 2.0, Atom 1.0, and JSON Feed 1.1 reader, OPML manager, and two-tier SQLite archiver plugin for scry"
 
 [features]
