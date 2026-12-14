@@ -309,8 +309,10 @@ pub fn render_post_flag_badge(
     media_store: &MediaStore,
     post: &Post,
     font_scale: f32,
+    show_flag_names: bool,
     palette: &AppPalette,
 ) {
+    let scale = font_scale.clamp(0.5, 3.0);
     let Some(f_ref) = post.flag_ref() else {
         if let Some(ref code) = post.country {
             render_country_flag_badge(
@@ -324,11 +326,30 @@ pub fn render_post_flag_badge(
                 font_scale,
                 palette,
             );
-            render_extra_flag_badges(ui, repo, is_private, post, font_scale);
+            if show_flag_names {
+                let name_label = post
+                    .country_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(code.as_str());
+                ui.label(
+                    RichText::new(name_label)
+                        .size((11.0 * scale).round())
+                        .color(palette.text_muted),
+                );
+            }
+            render_extra_flag_badges(
+                ui,
+                repo,
+                is_private,
+                post,
+                font_scale,
+                show_flag_names,
+                palette,
+            );
         }
         return;
     };
-    let scale = font_scale.clamp(0.5, 3.0);
     let flag_key = repo.peek_media(is_private, &f_ref);
     let resp = if let Some(ref key) = flag_key
         && media_store.is_media_available(key.clone())
@@ -361,7 +382,28 @@ pub fn render_post_flag_badge(
             resp.on_hover_text(cname);
         }
     }
-    render_extra_flag_badges(ui, repo, is_private, post, font_scale);
+    if show_flag_names
+        && let Some(name_label) = post
+            .country_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(post.country.as_deref())
+    {
+        ui.label(
+            RichText::new(name_label)
+                .size((11.0 * scale).round())
+                .color(palette.text_muted),
+        );
+    }
+    render_extra_flag_badges(
+        ui,
+        repo,
+        is_private,
+        post,
+        font_scale,
+        show_flag_names,
+        palette,
+    );
 }
 
 /// Renders cached `16×11` Extra Flag PNG icons immediately after the native country flag.
@@ -372,6 +414,8 @@ pub fn render_extra_flag_badges(
     is_private: bool,
     post: &Post,
     font_scale: f32,
+    show_flag_names: bool,
+    palette: &AppPalette,
 ) {
     if is_private || post.extra_flag_regions.is_empty() {
         return;
@@ -382,7 +426,7 @@ pub fn render_extra_flag_badges(
     let scale = font_scale.clamp(0.5, 3.0);
     let cache_dir = repo.extra_flags_cache_dir();
     for (lvl, seg_name) in post.extra_flag_regions.iter().enumerate() {
-        if let Some(local_p) = crate::model::extra_flags::local_flag_png_path(
+        let rendered_img = if let Some(local_p) = crate::model::extra_flags::local_flag_png_path(
             &cache_dir,
             cname,
             &post.extra_flag_regions,
@@ -399,6 +443,16 @@ pub fn render_extra_flag_badges(
                     .sense(Sense::hover()),
             )
             .on_hover_text(seg_name.as_str());
+            true
+        } else {
+            false
+        };
+        if show_flag_names && (rendered_img || !seg_name.trim().is_empty()) {
+            ui.label(
+                RichText::new(seg_name.as_str())
+                    .size((11.0 * scale).round())
+                    .color(palette.text_muted),
+            );
         }
     }
 }

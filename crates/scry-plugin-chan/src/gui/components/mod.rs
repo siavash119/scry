@@ -39,6 +39,7 @@ pub struct ViewContext<'a, 'h> {
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
     pub gallery_layout_mode: GalleryLayoutMode,
+    pub show_flag_names: bool,
     pub palette: &'h AppPalette,
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,
@@ -92,12 +93,14 @@ impl<'a, 'h> ViewContext<'a, 'h> {
             .map(|p| self.media.resolve_handle_nonblocking(&p))
     }
 
-    /// Resolves cached `16×11` Extra Flag PNG handles `(handle, region_label)` for `post`.
+    /// Resolves cached `16×11` Extra Flag PNG handles `(Option<handle>, region_label)` for `post`.
     /// Always empty in `PrivateTab`s or for posts without a native geo `country_name`.
+    /// When `show_flag_names` is enabled, regions without a cached PNG still appear with `None`
+    /// so their text label renders inline.
     pub fn resolve_extra_flag_handles(
         &self,
         post: &crate::model::api::post::Post,
-    ) -> Vec<(iced::widget::image::Handle, String)> {
+    ) -> Vec<(Option<iced::widget::image::Handle>, String)> {
         if self.is_private || post.extra_flag_regions.is_empty() {
             return Vec::new();
         }
@@ -107,18 +110,19 @@ impl<'a, 'h> ViewContext<'a, 'h> {
         let cache_dir = self.repo.extra_flags_cache_dir();
         let mut out = Vec::new();
         for (lvl, seg_name) in post.extra_flag_regions.iter().enumerate() {
-            if let Some(local_p) = crate::model::extra_flags::local_flag_png_path(
+            let handle = crate::model::extra_flags::local_flag_png_path(
                 &cache_dir,
                 cname,
                 &post.extra_flag_regions,
                 lvl,
-            ) && local_p.is_file()
-            {
+            )
+            .filter(|p| p.is_file())
+            .map(|local_p| {
                 let key = scry_core::MediaKey::Disk(local_p);
-                out.push((
-                    self.media.resolve_handle_nonblocking(&key),
-                    seg_name.clone(),
-                ));
+                self.media.resolve_handle_nonblocking(&key)
+            });
+            if handle.is_some() || self.show_flag_names {
+                out.push((handle, seg_name.clone()));
             }
         }
         out

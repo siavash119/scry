@@ -441,3 +441,111 @@ fn extra_flags_settings_shows_all_saved_region_levels_before_loading_countries()
         ]
     );
 }
+
+#[test]
+fn test_show_flag_names_setting_roundtrip_and_toggle() {
+    use scry_core::TestSandbox;
+    use scry_plugin_chan::model::cookie_store::ChanCookieStore;
+    use scry_plugin_chan::model::settings::{
+        AppSettings, ChanSettingsState, SettingsMessage,
+    };
+
+    let sb = TestSandbox::new("chan_show_flag_names_settings");
+    let mut settings = AppSettings::default();
+    assert!(!settings.show_flag_names);
+
+    let mut state = ChanSettingsState::new(&settings);
+    let mut cookies = ChanCookieStore::default();
+    let _ = state.apply_message(
+        &mut settings,
+        &mut cookies,
+        sb.path(),
+        SettingsMessage::ToggleShowFlagNames,
+    );
+    assert!(settings.show_flag_names);
+
+    let json = serde_json::to_string(&settings).expect("serialize settings");
+    let loaded: AppSettings = serde_json::from_str(&json).expect("deserialize settings");
+    assert!(loaded.show_flag_names);
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_show_flag_names_renders_country_and_extra_flag_regions_inline() {
+    use scry_core::TestSandbox;
+    use scry_egui::AppPalette;
+    use scry_plugin_chan::egui_view::media::render_post_flag_badge;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::settings::AppSettings;
+    use scry_plugin_chan::ChanCore;
+    use scry_runtime::MediaStore;
+
+    let sb = TestSandbox::new("chan_show_flag_names_egui");
+    let settings = AppSettings {
+        storage_directory: sb.join("archive"),
+        ..Default::default()
+    };
+    let core = ChanCore::with_settings(settings);
+    let repo = &core.repo;
+    let media = MediaStore::new();
+    let palette = AppPalette::default();
+    let post = Post {
+        no: 12345,
+        country: Some("US".to_string()),
+        country_name: Some("United States".to_string()),
+        extra_flag_regions: vec!["California".to_string(), "Los Angeles".to_string()],
+        ..Default::default()
+    };
+
+    let collect_texts = |show_flag_names: bool| -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    render_post_flag_badge(
+                        ui,
+                        None,
+                        repo,
+                        false,
+                        &media,
+                        &post,
+                        1.0,
+                        show_flag_names,
+                        &palette,
+                    );
+                });
+            });
+        });
+        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut texts);
+        }
+        out.textures_delta.clear();
+        texts
+    };
+
+    let hidden = collect_texts(false);
+    assert!(
+        !hidden.iter().any(|t| t.contains("United States") || t.contains("California")),
+        "Flag names must stay hidden when show_flag_names is false: {hidden:?}"
+    );
+
+    let shown = collect_texts(true);
+    assert!(
+        shown.iter().any(|t| t.contains("United States"))
+            && shown.iter().any(|t| t.contains("California"))
+            && shown.iter().any(|t| t.contains("Los Angeles")),
+        "Flag country and Extra Flag region names must render inline when show_flag_names is true: {shown:?}"
+    );
+}
