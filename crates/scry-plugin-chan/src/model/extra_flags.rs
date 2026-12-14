@@ -59,18 +59,14 @@ pub fn is_extra_flags_supported_board(site_id: &str, board_code: &str) -> bool {
 /// path traversal (`.`, `..`, `/`, `\`), control/NUL chars, and oversized strings.
 pub fn is_valid_flag_segment(seg: &str) -> bool {
     let trimmed = seg.trim();
-    if trimmed.is_empty()
+    !(trimmed.is_empty()
         || trimmed.len() > EXTRA_FLAGS_MAX_SEGMENT_LEN
         || trimmed == "."
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
-        || trimmed.chars().any(char::is_control)
-    {
-        return false;
-    }
-    true
+        || trimmed.chars().any(char::is_control))
 }
 
 /// Splits and sanitizes a `||`-delimited region string returned by `get_flags_api2.php`.
