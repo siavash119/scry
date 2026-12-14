@@ -1129,7 +1129,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_system_archive_url_handles_full_http_legacy_site_and_shorthands() {
+    fn parse_system_archive_url_handles_full_http_and_shorthands() {
         let r = RuntimeRouter::parse_system_archive_url("scry://archive/chan?site=4chan&container=g")
             .expect("filtered scry://archive URL");
         assert!(r.is_archive());

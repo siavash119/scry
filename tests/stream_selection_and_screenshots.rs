@@ -512,7 +512,7 @@ fn test_stream_selection_and_shared_keybind_rebind_across_x_chan_and_unified_fee
 }
 
 #[test]
-fn test_legacy_chan_migration_archive_relative_routing_and_private_tab_screenshot_safety() {
+fn test_archive_relative_screenshot_routing_and_private_tab_safety() {
     let sandbox = TestSandbox::new("legacy_migration_and_private_safety");
 
     // 1. Configure screenshot settings in `shell.json`

@@ -572,7 +572,7 @@ esac
 
 #[cfg(all(unix, feature = "chan", feature = "x"))]
 #[tokio::test]
-async fn test_global_player_and_ytdlp_migration_from_x_json_and_custom_player_invocation_across_chan_x_and_unified_feed()
+async fn test_global_player_and_ytdlp_custom_invocation_across_chan_x_and_unified_feed()
  {
     use scry_core::{ContainerViewMode, DomainKeyCode, KeyPressInput, TabModifyOp};
     use scry_plugin_chan::ChanPlugin;

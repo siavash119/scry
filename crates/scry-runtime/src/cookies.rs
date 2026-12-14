@@ -3063,7 +3063,7 @@ mod tests {
     }
 
     #[test]
-    fn test_slice4_shared_cookie_store_0600_persistence_cf_tracking_and_gecko_chromium_sqlite_snapshots()
+    fn test_shared_cookie_store_0600_persistence_cf_tracking_and_gecko_chromium_sqlite_snapshots()
      {
         let sandbox = TestSandbox::new("scry_runtime_cookies_sqlite");
         let specs = vec![
@@ -3342,7 +3342,7 @@ mod tests {
     }
 
     #[test]
-    fn test_slice5_plugin_core_cookie_hooks_per_plugin_file_isolation_and_all_private_closed_purge()
+    fn test_plugin_core_cookie_hooks_per_plugin_file_isolation_and_all_private_closed_purge()
     {
         use crate::{
             MediaStore, PluginContext, PluginCore, PluginOutcome, PluginRouteMeta, PluginStateRef,

@@ -1474,6 +1474,9 @@ fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 
 fn strip_cfg_test_module(source: &str) -> String {
     let before_test = source
+        .split("#![cfg(test)]")
+        .next()
+        .unwrap_or(source)
         .split("#[cfg(test)]")
         .next()
         .unwrap_or(source)

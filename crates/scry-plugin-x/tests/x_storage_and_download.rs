@@ -1891,7 +1891,7 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
 }
 
 #[tokio::test]
-async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics() {
+async fn unified_archive_inheritance_shared_keybinds_and_unarchive_semantics() {
     use scry_core::{
         ArchiveSettings, FullMediaButtonState, PluginTabStore,
         STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,

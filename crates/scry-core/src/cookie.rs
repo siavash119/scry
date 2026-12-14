@@ -2955,7 +2955,7 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn test_slice1_classification_rfc6265_alias_isolation_private_filtering_and_shell_settings() {
+    fn test_cookie_classification_rfc6265_alias_isolation_private_filtering_and_shell_settings() {
         // 1. ShellSettings clean default UA (no custom app suffix) & SettingsBundle roundtrip
         let mut shell = ShellSettings::default();
         assert_eq!(shell.default_user_agent, DEFAULT_SHELL_USER_AGENT);
@@ -3255,7 +3255,7 @@ mod tests {
     }
 
     #[test]
-    fn test_slice2_set_cookie_ingestion_2xx_clearance_guard_private_overlay_and_legacy_migration() {
+    fn test_set_cookie_ingestion_2xx_clearance_guard_and_private_overlay() {
         let specs = vec![
             CookieDomainSpec::new("primary-board.example")
                 .with_aliases(["alt-board.example"])
@@ -3432,7 +3432,7 @@ mod tests {
     }
 
     #[test]
-    fn test_slice3_parse_all_five_import_formats_ua_verification_and_domain_spec_filtering() {
+    fn test_parse_all_five_import_formats_ua_verification_and_domain_spec_filtering() {
         let specs = vec![
             CookieDomainSpec::new("primary-board.example").with_aliases(["alt-board.example"]),
             CookieDomainSpec::new("desuarchive.org"),

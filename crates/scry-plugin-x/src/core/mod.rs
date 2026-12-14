@@ -8067,13 +8067,8 @@ mod tests {
     fn test_cached_sqlite_hydration_skips_remote_unless_stale_or_manual_refresh() {
         use crate::model::post::XAuthor;
 
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "scry_x_stale_refresh_test_{}_{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        let store = XStore::new(&tmp_dir);
+        let sandbox = scry_core::TestSandbox::new("x_stale_refresh_test");
+        let store = XStore::new(sandbox.path());
 
         let now = chrono::Utc::now().timestamp();
         let cached_ts = now - 30 * 60; // 30 minutes ago
@@ -8210,8 +8205,6 @@ mod tests {
             "explicit RefreshTab must always spawn a remote refresh"
         );
         assert!(tabs.get(tab_id).is_some_and(|t| t.loading));
-
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

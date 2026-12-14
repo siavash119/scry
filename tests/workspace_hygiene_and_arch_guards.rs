@@ -17,6 +17,9 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn strip_cfg_test_module(source: &str) -> String {
     let before_test = source
+        .split("#![cfg(test)]")
+        .next()
+        .unwrap_or(source)
         .split("#[cfg(test)]")
         .next()
         .unwrap_or(source)
@@ -205,7 +208,7 @@ fn workspace_zero_legacy_names_across_all_paths_and_files() {
 }
 
 #[test]
-fn ten_package_workspace_architecture_and_zero_panic_invariants() {
+fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
     let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
     // 1. Verify all 10 workspace packages are present and non-empty with zero production `.unwrap(` / `.expect(`
