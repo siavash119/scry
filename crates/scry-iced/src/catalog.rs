@@ -133,15 +133,21 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
             })
             .boxed()
         } else {
-            let img_el = image(media.resolve_handle_nonblocking(thumb_key))
-                .width(Length::Fixed(thumb_box))
-                .height(Length::Fixed(thumb_box))
+            let handle = media.resolve_handle_nonblocking(thumb_key);
+            let dims = spec
+                .thumbnail_dims
+                .or_else(|| crate::media::handle_pixel_dimensions(&handle));
+            let (slot_w, slot_h) =
+                scry_core::compute_catalog_thumb_slot_size(thumb_box, dims, layout_mode);
+            let img_el = image(handle)
+                .width(Length::Fixed(slot_w))
+                .height(Length::Fixed(slot_h))
                 .content_fit(ContentFit::Contain);
             let base = container(img_el)
-                .width(Length::Fixed(thumb_box))
-                .height(Length::Fixed(thumb_box))
-                .center_x(Length::Fixed(thumb_box))
-                .center_y(Length::Fixed(thumb_box))
+                .width(Length::Fixed(slot_w))
+                .height(Length::Fixed(slot_h))
+                .center_x(Length::Fixed(slot_w))
+                .center_y(Length::Fixed(slot_h))
                 .boxed();
             if let Some(ref badge) = spec.media_badge {
                 let badge_bg = iced::Color {
@@ -167,15 +173,15 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
                         ..Default::default()
                     }),
                 )
-                .width(Length::Fixed(thumb_box))
-                .height(Length::Fixed(thumb_box))
+                .width(Length::Fixed(slot_w))
+                .height(Length::Fixed(slot_h))
                 .align_x(iced::alignment::Horizontal::Left)
                 .align_y(iced::alignment::Vertical::Bottom)
                 .padding(3)
                 .boxed();
                 stack![base, badge_el]
-                    .width(Length::Fixed(thumb_box))
-                    .height(Length::Fixed(thumb_box))
+                    .width(Length::Fixed(slot_w))
+                    .height(Length::Fixed(slot_h))
                     .boxed()
             } else {
                 base
@@ -190,8 +196,16 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     }
 
     // 3. Title + teaser inside a clipped fill container so wrapped text never overlaps stats
-    let title_max_chars = if has_thumb { 64 } else { 96 };
-    let teaser_max_chars = if has_thumb { 110 } else { 280 };
+    let title_max_chars = if has_thumb {
+        scry_core::CATALOG_TITLE_MAX_CHARS_WITH_THUMB
+    } else {
+        scry_core::CATALOG_TITLE_MAX_CHARS_TEXT_ONLY
+    };
+    let teaser_max_chars = if has_thumb {
+        scry_core::CATALOG_TEASER_MAX_CHARS_WITH_THUMB
+    } else {
+        scry_core::CATALOG_TEASER_MAX_CHARS_TEXT_ONLY
+    };
     let mut text_col = column![].spacing(3).width(Length::Fill);
     if let Some(ref title) = spec.title
         && !title.trim().is_empty()
@@ -345,10 +359,14 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
         },
         |idx| {
             if let Some(t) = tiles.get(idx) {
+                let dims_bits = t
+                    .thumbnail_dims
+                    .map_or(0u64, |(w, h)| (u64::from(w) << 32) ^ u64::from(h));
                 u64::from(t.is_focused)
                     | (u64::from(t.is_matched) << 1)
                     | (u64::from(t.is_selected) << 2)
                     | (u64::from(t.sensitive_blurred) << 3)
+                    | (dims_bits.rotate_left(8) & !0x3F)
             } else if idx == tiles.len() {
                 load_more.as_ref().map_or(0, |lm| {
                     (u64::from(lm.loading) << 4) | (u64::from(lm.is_focused) << 5)
@@ -445,6 +463,7 @@ mod tests {
         let text_tile = CatalogTileSpec {
             item_key: 1,
             thumbnail: None,
+            thumbnail_dims: None,
             media_badge: None,
             sensitive_blurred: false,
             header_eyebrow: Some("r/rust · 1h".to_string()),

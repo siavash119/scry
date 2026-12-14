@@ -33,9 +33,12 @@ pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState}
 pub use catalog::{
     CATALOG_CARD_INNER_WIDTH, CATALOG_CARD_OUTER_WIDTH, CATALOG_CARD_THUMB_BOX,
     CATALOG_LOAD_MORE_ITEM_KEY, CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS,
-    CATALOG_NO_FILE_TIGHT_SLOT_H, CATALOG_TEXT_ONLY_MAX_TEASER_ROWS, CatalogCardMetrics,
-    CatalogGridDir, CatalogNavigationMode, CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
-    GalleryLayoutMode, ListingViewMode, compute_catalog_card_metrics, compute_catalog_tile_height,
+    CATALOG_NO_FILE_TIGHT_SLOT_H, CATALOG_TEASER_MAX_CHARS_TEXT_ONLY,
+    CATALOG_TEASER_MAX_CHARS_WITH_THUMB, CATALOG_TEXT_ONLY_MAX_SUBJECT_ROWS,
+    CATALOG_TEXT_ONLY_MAX_TEASER_ROWS, CATALOG_TITLE_MAX_CHARS_TEXT_ONLY,
+    CATALOG_TITLE_MAX_CHARS_WITH_THUMB, CatalogCardMetrics, CatalogGridDir, CatalogNavigationMode,
+    CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryLayoutMode, ListingViewMode,
+    compute_catalog_card_metrics, compute_catalog_thumb_slot_size, compute_catalog_tile_height,
     step_catalog_grid,
 };
 pub use icons::IconId;

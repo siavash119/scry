@@ -65,26 +65,31 @@ pub fn build_x_catalog_tile_spec(
         None
     };
 
-    let (thumbnail, media_badge, sensitive_blurred) = if let Some(first_att) = post.media.first() {
-        let key = tab.media_thumbs.get(&first_att.media_id).cloned();
-        let kind = attachment_tile_kind(first_att);
-        let badge = if post.media.len() > 1 {
-            Some(format!("1/{}", post.media.len()))
+    let (thumbnail, thumbnail_dims, media_badge, sensitive_blurred) =
+        if let Some(first_att) = post.media.first() {
+            let key = tab.media_thumbs.get(&first_att.media_id).cloned();
+            let dims = match (first_att.width, first_att.height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+                _ => None,
+            };
+            let kind = attachment_tile_kind(first_att);
+            let badge = if post.media.len() > 1 {
+                Some(format!("1/{}", post.media.len()))
+            } else {
+                match kind {
+                    CardMediaTileKind::Gif => Some("GIF".to_string()),
+                    CardMediaTileKind::Video => Some("Video".to_string()),
+                    CardMediaTileKind::Image => None,
+                }
+            };
+            let revealed = tab
+                .stream
+                .is_sensitive_revealed(post.status_id, Some(&XSubKey::MediaTile(0)));
+            let blurred = settings.blur_sensitive_media && post.possibly_sensitive && !revealed;
+            (key, dims, badge, blurred)
         } else {
-            match kind {
-                CardMediaTileKind::Gif => Some("GIF".to_string()),
-                CardMediaTileKind::Video => Some("Video".to_string()),
-                CardMediaTileKind::Image => None,
-            }
+            (None, None, None, false)
         };
-        let revealed = tab
-            .stream
-            .is_sensitive_revealed(post.status_id, Some(&XSubKey::MediaTile(0)));
-        let blurred = settings.blur_sensitive_media && post.possibly_sensitive && !revealed;
-        (key, badge, blurred)
-    } else {
-        (None, None, false)
-    };
 
     let stats_line = format!(
         "R:{} · RP:{} · ♥:{}",
@@ -96,6 +101,7 @@ pub fn build_x_catalog_tile_spec(
     scry_core::CatalogTileSpec {
         item_key: scry_core::clamp_stream_item_key(post.status_id),
         thumbnail,
+        thumbnail_dims,
         media_badge,
         sensitive_blurred,
         header_eyebrow: Some(eyebrow),

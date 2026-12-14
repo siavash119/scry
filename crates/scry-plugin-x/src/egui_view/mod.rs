@@ -426,7 +426,7 @@ impl XEguiView {
                         let is_selected = tab
                             .stream
                             .is_card_selected(scry_core::clamp_stream_item_key(post.status_id));
-                        tiles.push(crate::core::card_spec::build_x_catalog_tile_spec(
+                        let mut tile = crate::core::card_spec::build_x_catalog_tile_spec(
                             post,
                             tab,
                             &core.settings,
@@ -434,7 +434,13 @@ impl XEguiView {
                             is_focused,
                             is_matched,
                             is_selected,
-                        ));
+                        );
+                        if tile.thumbnail_dims.is_none()
+                            && let Some(ref k) = tile.thumbnail
+                        {
+                            tile.thumbnail_dims = snap.media.resolve_full_dimensions(k.clone());
+                        }
+                        tiles.push(tile);
                         tile_meta.push((post.status_id, post.author.handle.clone()));
                     }
                     XStreamItem::LoadMoreTimeline { .. } => {
