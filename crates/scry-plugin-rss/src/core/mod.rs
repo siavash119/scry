@@ -422,6 +422,7 @@ pub struct RssCore {
     default_saved_media_dir: PathBuf,
     shell_user_agent: Option<String>,
     pub is_sandboxed: bool,
+    pub pending_open_tab_focus: std::collections::HashMap<TabId, u64>,
 }
 
 impl Default for RssCore {
@@ -454,6 +455,7 @@ impl RssCore {
             default_saved_media_dir: default_dir.join("saved_media"),
             shell_user_agent: None,
             is_sandboxed: false,
+            pending_open_tab_focus: std::collections::HashMap::new(),
         }
     }
 
@@ -1701,6 +1703,23 @@ impl PluginCore for RssCore {
                 out.settings_status = Some(SettingsStatus::Error(e));
             }
         }
+        if !self.pending_open_tab_focus.is_empty() {
+            self.pending_open_tab_focus
+                .retain(|&tid, _| state.route(tid).is_some());
+            let pending: Vec<(TabId, u64)> = self
+                .pending_open_tab_focus
+                .iter()
+                .map(|(&tid, &key)| (tid, key))
+                .collect();
+            for (tid, item_key) in pending {
+                if let Some(sess) = state.tab_mut(tid)
+                    && let Some(intent) = try_focus_rss_session_item(tid, sess, item_key)
+                {
+                    self.pending_open_tab_focus.remove(&tid);
+                    out.scroll_intents.push(intent);
+                }
+            }
+        }
 
         out
     }
@@ -2179,39 +2198,47 @@ impl PluginCore for RssCore {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (idx, entry) in sess.entries.iter().enumerate() {
-            let author = entry.author.clone().unwrap_or_default();
-            if let Some(m) = matcher.first_match_range(&entry.title) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: idx as u64,
-                    author,
-                    snippet: scry_core::build_search_snippet(&entry.title, Some(m.0), 140),
-                    score: 110,
-                });
-            } else if let Some(m) = matcher.first_match_range(&entry.summary) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: idx as u64,
-                    author,
-                    snippet: scry_core::build_search_snippet(&entry.summary, Some(m.0), 140),
-                    score: 95,
-                });
-            } else if let Some(m) = matcher.first_match_range(&entry.content_text) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: idx as u64,
-                    author,
-                    snippet: scry_core::build_search_snippet(&entry.content_text, Some(m.0), 140),
-                    score: 90,
-                });
-            } else if !author.is_empty() && matcher.first_match_range(&author).is_some() {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: idx as u64,
-                    author,
-                    snippet: scry_core::build_search_snippet(&entry.title, None, 140),
-                    score: 85,
-                });
-            }
-        }
+        match_rss_entries_for_open_tab(&sess.entries, 0, matcher, &mut out);
         out
+    }
+
+    fn spawn_cold_open_tab_search_task(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        query: String,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+        >,
+    > {
+        if is_private {
+            return None;
+        }
+        if snap.tab(tab_id).is_some_and(|s| !s.entries.is_empty()) {
+            return None;
+        }
+        let feed_url = match route {
+            RssRoute::Feed { url } => url.clone(),
+            RssRoute::Article { feed_url, .. } => feed_url.clone(),
+            RssRoute::Subscriptions => return None,
+        };
+        let store = self.store.clone();
+        Some(Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let Ok(Some((_feed, entries))) = store.load_feed_and_entries(&feed_url) else {
+                    return Vec::new();
+                };
+                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let mut out = Vec::new();
+                match_rss_entries_for_open_tab(&entries, -5, &matcher, &mut out);
+                out
+            })
+            .await
+            .unwrap_or_default()
+        }))
     }
 
     fn focus_item_in_tab(
@@ -2220,23 +2247,75 @@ impl PluginCore for RssCore {
         item_key: u64,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        let idx = item_key as usize;
         if let Some(sess) = state.tab_mut(tab_id)
-            && !sess.entries.is_empty()
+            && let Some(intent) = try_focus_rss_session_item(tab_id, sess, item_key)
         {
-            let clamped = idx.min(sess.entries.len() - 1);
-            let _ = sess.stream.set_focus(clamped, None);
-            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                tab_id,
-                scroller: StreamScrollerKind::Primary,
-                op: ScrollOp::AlignItem {
-                    item_key: clamped as u64,
-                    sub_path: None,
-                    slot: ScrollSlot::Card,
-                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                },
-            });
+            self.pending_open_tab_focus.remove(&tab_id);
+            return PluginOutcome::none().with_scroll_intent(intent);
         }
+        self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
     }
+}
+
+fn match_rss_entries_for_open_tab(
+    entries: &[crate::model::RssEntry],
+    score_delta: i32,
+    matcher: &scry_runtime::CompiledTextMatcher,
+    out: &mut Vec<scry_runtime::OpenTabMatch>,
+) {
+    for entry in entries {
+        let author = entry.author.clone().unwrap_or_default();
+        if let Some(m) = matcher.first_match_range(&entry.title) {
+            out.push(scry_runtime::OpenTabMatch {
+                item_key: entry.key,
+                author,
+                snippet: scry_core::build_search_snippet(&entry.title, Some(m.0), 140),
+                score: 110 + score_delta,
+            });
+        } else if let Some(m) = matcher.first_match_range(&entry.summary) {
+            out.push(scry_runtime::OpenTabMatch {
+                item_key: entry.key,
+                author,
+                snippet: scry_core::build_search_snippet(&entry.summary, Some(m.0), 140),
+                score: 95 + score_delta,
+            });
+        } else if let Some(m) = matcher.first_match_range(&entry.content_text) {
+            out.push(scry_runtime::OpenTabMatch {
+                item_key: entry.key,
+                author,
+                snippet: scry_core::build_search_snippet(&entry.content_text, Some(m.0), 140),
+                score: 90 + score_delta,
+            });
+        } else if !author.is_empty() && matcher.first_match_range(&author).is_some() {
+            out.push(scry_runtime::OpenTabMatch {
+                item_key: entry.key,
+                author,
+                snippet: scry_core::build_search_snippet(&entry.title, None, 140),
+                score: 85 + score_delta,
+            });
+        }
+    }
+}
+
+fn try_focus_rss_session_item(
+    tab_id: TabId,
+    sess: &mut RssTabSession,
+    item_key: u64,
+) -> Option<ScrollIntent> {
+    let visible = sess.visible_entry_indices();
+    let vis_pos = visible
+        .iter()
+        .position(|&entry_idx| sess.entries.get(entry_idx).is_some_and(|e| e.key == item_key))?;
+    let _ = sess.stream.set_focus(vis_pos, None);
+    Some(ScrollIntent {
+        tab_id,
+        scroller: StreamScrollerKind::Primary,
+        op: ScrollOp::AlignItem {
+            item_key,
+            sub_path: None,
+            slot: ScrollSlot::Card,
+            mode: ScrollAlignMode::AlignEdge { align_top: true },
+        },
+    })
 }

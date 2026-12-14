@@ -6866,6 +6866,8 @@ impl PluginCore for XCore {
                 .unwrap_or_else(PluginOutcome::none),
         };
         if !self.pending_open_tab_focus.is_empty() {
+            self.pending_open_tab_focus
+                .retain(|&tid, _| state.route(tid).is_some());
             let settings_snap = self.settings.clone();
             let pending: Vec<(TabId, u64)> = self
                 .pending_open_tab_focus
