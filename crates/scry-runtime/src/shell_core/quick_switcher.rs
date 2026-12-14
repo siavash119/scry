@@ -395,50 +395,42 @@ where
             }
             QuickSwitcherAction::StepNext => {
                 let len = self.quick_switcher.items.len();
-                if len > 0 {
-                    self.quick_switcher.selected_idx =
-                        (self.quick_switcher.selected_idx + 1) % len;
-                    self.quick_switcher.selection_rev =
-                        self.quick_switcher.selection_rev.wrapping_add(1);
-                }
+                super::open_tabs_search::step_modal_list_selection(
+                    &mut self.quick_switcher.selected_idx,
+                    &mut self.quick_switcher.selection_rev,
+                    len,
+                    super::open_tabs_search::ModalListStep::Next,
+                );
                 HostEffects::none()
             }
             QuickSwitcherAction::StepPrev => {
                 let len = self.quick_switcher.items.len();
-                if len > 0 {
-                    self.quick_switcher.selected_idx = if self.quick_switcher.selected_idx == 0 {
-                        len - 1
-                    } else {
-                        self.quick_switcher.selected_idx - 1
-                    };
-                    self.quick_switcher.selection_rev =
-                        self.quick_switcher.selection_rev.wrapping_add(1);
-                }
+                super::open_tabs_search::step_modal_list_selection(
+                    &mut self.quick_switcher.selected_idx,
+                    &mut self.quick_switcher.selection_rev,
+                    len,
+                    super::open_tabs_search::ModalListStep::Prev,
+                );
                 HostEffects::none()
             }
             QuickSwitcherAction::PageDown => {
                 let len = self.quick_switcher.items.len();
-                if len > 0 {
-                    self.quick_switcher.selected_idx = self
-                        .quick_switcher
-                        .selected_idx
-                        .saturating_add(QUICK_SWITCHER_PAGE_STEP)
-                        .min(len - 1);
-                    self.quick_switcher.selection_rev =
-                        self.quick_switcher.selection_rev.wrapping_add(1);
-                }
+                super::open_tabs_search::step_modal_list_selection(
+                    &mut self.quick_switcher.selected_idx,
+                    &mut self.quick_switcher.selection_rev,
+                    len,
+                    super::open_tabs_search::ModalListStep::PageDown(QUICK_SWITCHER_PAGE_STEP),
+                );
                 HostEffects::none()
             }
             QuickSwitcherAction::PageUp => {
                 let len = self.quick_switcher.items.len();
-                if len > 0 {
-                    self.quick_switcher.selected_idx = self
-                        .quick_switcher
-                        .selected_idx
-                        .saturating_sub(QUICK_SWITCHER_PAGE_STEP);
-                    self.quick_switcher.selection_rev =
-                        self.quick_switcher.selection_rev.wrapping_add(1);
-                }
+                super::open_tabs_search::step_modal_list_selection(
+                    &mut self.quick_switcher.selected_idx,
+                    &mut self.quick_switcher.selection_rev,
+                    len,
+                    super::open_tabs_search::ModalListStep::PageUp(QUICK_SWITCHER_PAGE_STEP),
+                );
                 HostEffects::none()
             }
             QuickSwitcherAction::ToggleBookmarkActiveTab => {

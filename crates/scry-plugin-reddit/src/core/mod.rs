@@ -1578,6 +1578,7 @@ pub struct RedditCore {
     pub allow_account_cookies_in_private: bool,
     pub is_sandboxed: bool,
     pub default_session: RedditTabSession,
+    pub pending_open_tab_focus: HashMap<TabId, u64>,
 }
 
 impl Default for RedditCore {
@@ -1625,6 +1626,7 @@ impl RedditCore {
             allow_account_cookies_in_private: false,
             is_sandboxed: false,
             default_session: RedditTabSession::default(),
+            pending_open_tab_focus: HashMap::new(),
         }
     }
 
@@ -3652,6 +3654,22 @@ impl PluginCore for RedditCore {
                     });
             }
         }
+        if !self.pending_open_tab_focus.is_empty() {
+            let pending: Vec<(TabId, u64)> = self
+                .pending_open_tab_focus
+                .iter()
+                .map(|(&tid, &key)| (tid, key))
+                .collect();
+            for (tid, item_key) in pending {
+                if let Some(sess) = state.tab_mut(tid)
+                    && let Some(intent) =
+                        try_focus_reddit_session_item(tid, sess, item_key, &self.settings)
+                {
+                    self.pending_open_tab_focus.remove(&tid);
+                    out.scroll_intents.push(intent);
+                }
+            }
+        }
         out
     }
 
@@ -4118,102 +4136,90 @@ impl PluginCore for RedditCore {
     fn search_open_tab(
         &self,
         tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
+        _route: &Self::Route,
+        _is_private: bool,
         matcher: &scry_runtime::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<scry_runtime::OpenTabMatch> {
         let mut out = Vec::new();
         if let Some(sess) = snap.tab(tab_id) {
             if let Some(ref tree) = sess.thread {
-                let sub = &tree.submission;
-                if let Some(m) = matcher.first_match_range(&sub.title) {
-                    out.push(scry_runtime::OpenTabMatch {
-                        item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
-                        author: format!("u/{}", sub.author),
-                        snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
-                        score: 120,
-                    });
-                } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
-                    out.push(scry_runtime::OpenTabMatch {
-                        item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
-                        author: format!("u/{}", sub.author),
-                        snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
-                        score: 105,
-                    });
-                }
-                for entry in tree.flatten_visible(&HashSet::new()) {
-                    if let crate::model::comment::FlatCommentEntry::Comment { comment: c, .. } =
-                        entry
-                        && let Some(m) = matcher.first_match_range(&c.body)
-                    {
-                        out.push(scry_runtime::OpenTabMatch {
-                            item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
-                            author: format!("u/{}", c.author),
-                            snippet: scry_core::build_search_snippet(&c.body, Some(m.0), 140),
-                            score: 95,
-                        });
-                    }
-                }
+                match_reddit_thread_for_open_tab(tree, 0, matcher, &mut out);
                 return out;
             }
             if let Some(ref page) = sess.listing {
                 for sub in &page.submissions {
                     let key = reddit_card_stream_key(&format!("sub:{}", sub.id));
+                    let author = format!("u/{}", sub.author);
                     if let Some(m) = matcher.first_match_range(&sub.title) {
                         out.push(scry_runtime::OpenTabMatch {
                             item_key: key,
-                            author: format!("u/{}", sub.author),
+                            author,
                             snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
                             score: 110,
                         });
                     } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
                         out.push(scry_runtime::OpenTabMatch {
                             item_key: key,
-                            author: format!("u/{}", sub.author),
+                            author,
                             snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
                             score: 95,
+                        });
+                    } else if matcher.first_match_range(&sub.author).is_some()
+                        || matcher.first_match_range(&author).is_some()
+                    {
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: key,
+                            author,
+                            snippet: scry_core::build_search_snippet(&sub.title, None, 140),
+                            score: 85,
                         });
                     }
                 }
                 return out;
             }
         }
-        // Cold/unhydrated non-private thread tab fallback via local SQLite store (zero network).
-        if !is_private
-            && let RedditRoute::Thread { submission_id, .. } = route
-            && let Ok(Some(rec)) = self.store.load_thread(submission_id)
-        {
-            let sub = &rec.tree.submission;
-            if let Some(m) = matcher.first_match_range(&sub.title) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
-                    author: format!("u/{}", sub.author),
-                    snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
-                    score: 115,
-                });
-            } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
-                out.push(scry_runtime::OpenTabMatch {
-                    item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
-                    author: format!("u/{}", sub.author),
-                    snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
-                    score: 100,
-                });
-            }
-            for entry in rec.tree.flatten_visible(&HashSet::new()) {
-                if let crate::model::comment::FlatCommentEntry::Comment { comment: c, .. } = entry
-                    && let Some(m) = matcher.first_match_range(&c.body)
-                {
-                    out.push(scry_runtime::OpenTabMatch {
-                        item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
-                        author: format!("u/{}", c.author),
-                        snippet: scry_core::build_search_snippet(&c.body, Some(m.0), 140),
-                        score: 90,
-                    });
-                }
-            }
-        }
         out
+    }
+
+    fn spawn_cold_open_tab_search_task(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        query: String,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+        >,
+    > {
+        if is_private {
+            return None;
+        }
+        if let Some(sess) = snap.tab(tab_id)
+            && (sess.thread.is_some() || sess.listing.is_some())
+        {
+            return None;
+        }
+        let RedditRoute::Thread { submission_id, .. } = route else {
+            return None;
+        };
+        let store = self.store.clone();
+        let submission_id = submission_id.clone();
+        Some(Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let Ok(Some(rec)) = store.load_thread(&submission_id) else {
+                    return Vec::new();
+                };
+                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let mut out = Vec::new();
+                match_reddit_thread_for_open_tab(&rec.tree, -5, &matcher, &mut out);
+                out
+            })
+            .await
+            .unwrap_or_default()
+        }))
     }
 
     fn focus_item_in_tab(
@@ -4222,28 +4228,97 @@ impl PluginCore for RedditCore {
         item_key: u64,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        if let Some(sess) = state.tab_mut(tab_id) {
-            let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-            if let Some(pos) = cards
-                .iter()
-                .position(|(k, _)| reddit_card_stream_key(k) == item_key)
+        if let Some(sess) = state.tab_mut(tab_id)
+            && let Some(intent) =
+                try_focus_reddit_session_item(tab_id, sess, item_key, &self.settings)
+        {
+            self.pending_open_tab_focus.remove(&tab_id);
+            return PluginOutcome::none().with_scroll_intent(intent);
+        }
+        self.pending_open_tab_focus.insert(tab_id, item_key);
+        PluginOutcome::none()
+    }
+}
+
+fn match_reddit_thread_for_open_tab(
+    tree: &crate::model::comment::RedditCommentTree,
+    score_delta: i32,
+    matcher: &scry_runtime::CompiledTextMatcher,
+    out: &mut Vec<scry_runtime::OpenTabMatch>,
+) {
+    let sub = &tree.submission;
+    let sub_key = reddit_card_stream_key(&format!("sub:{}", sub.id));
+    let sub_author = format!("u/{}", sub.author);
+    if let Some(m) = matcher.first_match_range(&sub.title) {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: sub_key,
+            author: sub_author,
+            snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
+            score: 120 + score_delta,
+        });
+    } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: sub_key,
+            author: sub_author,
+            snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
+            score: 105 + score_delta,
+        });
+    } else if matcher.first_match_range(&sub.author).is_some()
+        || matcher.first_match_range(&sub_author).is_some()
+    {
+        out.push(scry_runtime::OpenTabMatch {
+            item_key: sub_key,
+            author: sub_author,
+            snippet: scry_core::build_search_snippet(&sub.title, None, 140),
+            score: 90 + score_delta,
+        });
+    }
+    for entry in tree.flatten_visible(&HashSet::new()) {
+        if let crate::model::comment::FlatCommentEntry::Comment { comment: c, .. } = entry {
+            let c_author = format!("u/{}", c.author);
+            if let Some(m) = matcher.first_match_range(&c.body) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
+                    author: c_author,
+                    snippet: scry_core::build_search_snippet(&c.body, Some(m.0), 140),
+                    score: 95 + score_delta,
+                });
+            } else if matcher.first_match_range(&c.author).is_some()
+                || matcher.first_match_range(&c_author).is_some()
             {
-                let _ = sess.stream.set_focus(pos, None);
-                let is_catalog = sess.effective_listing_view_mode(&self.settings)
-                    == scry_core::ListingViewMode::Catalog;
-                let align_key = if is_catalog { item_key } else { pos as u64 };
-                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                    tab_id,
-                    scroller: StreamScrollerKind::Primary,
-                    op: ScrollOp::AlignItem {
-                        item_key: align_key,
-                        sub_path: None,
-                        slot: ScrollSlot::Card,
-                        mode: ScrollAlignMode::AlignEdge { align_top: true },
-                    },
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
+                    author: c_author,
+                    snippet: scry_core::build_search_snippet(&c.body, None, 140),
+                    score: 80 + score_delta,
                 });
             }
         }
-        PluginOutcome::none()
     }
+}
+
+fn try_focus_reddit_session_item(
+    tab_id: TabId,
+    sess: &mut RedditTabSession,
+    item_key: u64,
+    settings: &RedditSettings,
+) -> Option<ScrollIntent> {
+    let cards = sess.project_cards(settings, TimestampDisplayMode::SystemTime);
+    let pos = cards
+        .iter()
+        .position(|(k, _)| reddit_card_stream_key(k) == item_key)?;
+    let _ = sess.stream.set_focus(pos, None);
+    let is_catalog =
+        sess.effective_listing_view_mode(settings) == scry_core::ListingViewMode::Catalog;
+    let align_key = if is_catalog { item_key } else { pos as u64 };
+    Some(ScrollIntent {
+        tab_id,
+        scroller: StreamScrollerKind::Primary,
+        op: ScrollOp::AlignItem {
+            item_key: align_key,
+            sub_path: None,
+            slot: ScrollSlot::Card,
+            mode: ScrollAlignMode::AlignEdge { align_top: true },
+        },
+    })
 }

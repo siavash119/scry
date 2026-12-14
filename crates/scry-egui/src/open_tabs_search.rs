@@ -110,31 +110,17 @@ pub fn show_open_tabs_search(
                     return;
                 }
 
-                let last_sel_id = Id::unique("scry_open_tabs_search_last_sel");
-                let last_sel: Option<(usize, u64)> =
-                    ui.ctx().data_mut(|d| d.get_temp(last_sel_id));
-                let cur_sel = (state.selected_idx, state.selection_rev);
-                let selection_changed = last_sel != Some(cur_sel);
-                if selection_changed {
-                    ui.ctx().data_mut(|d| d.insert_temp(last_sel_id, cur_sel));
-                }
-
-                let scroll_y_mem_id = Id::unique("scry_open_tabs_search_scroll_y");
-                let prev_scroll_y: f32 = ui
-                    .ctx()
-                    .data_mut(|d| d.get_temp::<f32>(scroll_y_mem_id))
-                    .unwrap_or(0.0);
-                let mut forced_scroll_y: Option<f32> = None;
-                if selection_changed && !state.hits.is_empty() {
-                    let idx = state.selected_idx.min(state.hits.len() - 1);
-                    let row_top = (idx as f32) * ROW_HEIGHT;
-                    let row_bottom = row_top + ROW_HEIGHT;
-                    if row_top < prev_scroll_y {
-                        forced_scroll_y = Some(row_top);
-                    } else if row_bottom > prev_scroll_y + LIST_MAX_HEIGHT {
-                        forced_scroll_y = Some((row_bottom - LIST_MAX_HEIGHT).max(0.0));
-                    }
-                }
+                let (scroll_y_mem_id, forced_scroll_y) =
+                    crate::scroll_ops::compute_modal_list_scroll_offset(
+                        ui.ctx(),
+                        "scry_open_tabs_search_last_sel",
+                        "scry_open_tabs_search_scroll_y",
+                        state.selected_idx,
+                        state.selection_rev,
+                        state.hits.len(),
+                        ROW_HEIGHT,
+                        LIST_MAX_HEIGHT,
+                    );
 
                 crate::scroll_ops::with_solid_vertical_scrollbar(ui, |ui| {
                     let mut sa = ScrollArea::vertical()

@@ -218,7 +218,7 @@ struct RedditSettingsSerde {
     blur_nsfw_media: bool,
     blur_spoiler_media: bool,
     auto_refresh_stale_pages_mins: u32,
-    card_width_mode: CardWidthMode,
+    card_width_mode: Option<CardWidthMode>,
     max_card_width_px: u32,
     gallery_layout_mode: GalleryLayoutMode,
     card_layout_override: Option<PluginCardLayoutOverride>,
@@ -247,7 +247,7 @@ impl Default for RedditSettingsSerde {
             blur_nsfw_media: d.blur_nsfw_media,
             blur_spoiler_media: d.blur_spoiler_media,
             auto_refresh_stale_pages_mins: d.auto_refresh_stale_pages_mins,
-            card_width_mode: d.card_width_mode,
+            card_width_mode: None,
             max_card_width_px: d.max_card_width_px,
             gallery_layout_mode: d.gallery_layout_mode,
             card_layout_override: None,
@@ -285,15 +285,20 @@ impl From<RedditSettingsSerde> for RedditSettings {
                 PluginArchiveOverride::inherited()
             }
         };
+        let resolved_card_width_mode = raw.card_width_mode.unwrap_or(CardWidthMode::Tight);
         let card_layout_override = match raw.card_layout_override {
             Some(ov) => ov,
             None => {
-                let legacy_custom = raw.card_width_mode != CardWidthMode::Tight
-                    || raw.max_card_width_px != DEFAULT_REDDIT_MAX_CARD_WIDTH_PX
-                    || raw.gallery_layout_mode != GalleryLayoutMode::Tight;
+                // Legacy `reddit.json` defaulted `card_width_mode` to `Fixed` before global
+                // Appearance card layout inheritance was introduced; treat absent or untouched
+                // legacy `Fixed` defaults as inherited.
+                let legacy_custom =
+                    !matches!(raw.card_width_mode, None | Some(CardWidthMode::Fixed))
+                        || raw.max_card_width_px != DEFAULT_REDDIT_MAX_CARD_WIDTH_PX
+                        || raw.gallery_layout_mode != GalleryLayoutMode::Tight;
                 if legacy_custom {
                     PluginCardLayoutOverride::custom(CardLayoutSettings {
-                        card_width_mode: raw.card_width_mode,
+                        card_width_mode: resolved_card_width_mode,
                         max_card_width: raw.max_card_width_px,
                         gallery_layout_mode: raw.gallery_layout_mode,
                     })
@@ -311,7 +316,7 @@ impl From<RedditSettingsSerde> for RedditSettings {
             blur_nsfw_media: raw.blur_nsfw_media,
             blur_spoiler_media: raw.blur_spoiler_media,
             auto_refresh_stale_pages_mins: raw.auto_refresh_stale_pages_mins,
-            card_width_mode: raw.card_width_mode,
+            card_width_mode: resolved_card_width_mode,
             max_card_width_px: raw.max_card_width_px,
             gallery_layout_mode: raw.gallery_layout_mode,
             card_layout_override,
@@ -379,5 +384,36 @@ impl RedditSettings {
         } else {
             DEFAULT_REDDIT_USER_AGENT.to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_legacy_reddit_json_default_fixed_inherits_global_card_layout() {
+        let legacy_json = r#"{
+            "card_width_mode": "fixed",
+            "max_card_width_px": 820
+        }"#;
+        let parsed: RedditSettings =
+            serde_json::from_str(legacy_json).expect("deserialize legacy reddit.json");
+        assert!(
+            parsed.card_layout_override.inherit_global,
+            "untouched legacy Fixed default must inherit global Appearance card layout"
+        );
+
+        let custom_json = r#"{
+            "card_width_mode": "tight",
+            "max_card_width_px": 700
+        }"#;
+        let custom: RedditSettings =
+            serde_json::from_str(custom_json).expect("deserialize customized legacy reddit.json");
+        assert!(
+            !custom.card_layout_override.inherit_global,
+            "explicitly customized legacy layout must preserve custom override"
+        );
+        assert_eq!(custom.card_layout_override.settings.max_card_width, 700);
     }
 }
