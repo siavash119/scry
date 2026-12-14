@@ -2254,7 +2254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_slice1_privacy_policy_multi_plugin_cookie_isolation_async_io_and_inspector_vm() {
+    async fn test_privacy_policy_multi_plugin_cookie_isolation_async_io_and_inspector_vm() {
         let sandbox = TestSandbox::new("settings_ctrl_privacy_cookies_slice1");
         let mut ctrl = SettingsController::sandboxed(sandbox.path());
         let mut router = RuntimeRouter::new()

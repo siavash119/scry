@@ -2916,7 +2916,7 @@ fn test_reddit_op_image_expand_and_zoom_keybinds() {
 
 
 #[test]
-fn test_t5_settings_global_archive_inheritance_override() {
+fn test_settings_global_archive_inheritance_override() {
     use scry_core::PluginTabStore;
     use scry_runtime::plugin::{PluginStateRef, PluginTopology, PluginUpdateContext};
     use scry_runtime::{MediaStore, ShellWorkspace};
@@ -3028,7 +3028,7 @@ fn test_t5_settings_global_archive_inheritance_override() {
 }
 
 #[test]
-fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
+fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
     use scry_core::{PluginTabStore, TabId};
     use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
     use scry_runtime::{MediaStore, ShellWorkspace};
@@ -3244,7 +3244,7 @@ fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies()
 }
 
 #[test]
-fn test_t5_archive_full_media_downloads_submission_and_comment_media_and_live_refresh() {
+fn test_archive_full_media_downloads_submission_and_comment_media_and_live_refresh() {
     use scry_core::{PluginTabStore, TabId};
     use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
     use scry_runtime::{MediaStore, ShellWorkspace};
@@ -3475,7 +3475,7 @@ fn test_t5_archive_full_media_downloads_submission_and_comment_media_and_live_re
 }
 
 #[test]
-fn test_t5_private_tab_zero_disk_write_and_archive_controls_noop() {
+fn test_private_tab_zero_disk_write_and_archive_controls_noop() {
     use scry_core::{PluginTabStore, TabId};
     use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
     use scry_runtime::{MediaStore, ShellWorkspace};

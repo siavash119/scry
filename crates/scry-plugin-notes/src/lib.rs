@@ -1315,7 +1315,13 @@ mod core_tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("lib.rs"),
         )
         .expect("read lib.rs");
-        let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
+        let prod = src
+            .split("#![cfg(test)]")
+            .next()
+            .unwrap_or(&src)
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(&src);
         for banned in ["iced::", "use iced", "scry_iced", "wgpu", "tiny_skia", "rfd::"] {
             assert!(
                 !prod.contains(banned),
@@ -1663,6 +1669,9 @@ mod core_tests {
         let lib_src =
             std::fs::read_to_string(manifest_dir.join("src/lib.rs")).expect("read src/lib.rs");
         let prod = lib_src
+            .split("#![cfg(test)]")
+            .next()
+            .unwrap_or(&lib_src)
             .split("#[cfg(test)]")
             .next()
             .unwrap_or(&lib_src)

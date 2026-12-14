@@ -2119,7 +2119,7 @@ mod tests {
     }
 
     #[test]
-    fn test_post_font_size_normalization_stepping_and_legacy_chan_migration() {
+    fn test_post_font_size_normalization_and_stepping() {
         assert_eq!(DEFAULT_POST_FONT_SIZE_PT, 13);
         assert_eq!(MIN_POST_FONT_SIZE_PT, 9);
         assert_eq!(MAX_POST_FONT_SIZE_PT, 28);
