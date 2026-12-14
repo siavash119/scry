@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Read-only desktop Reddit (reddit.com / redd.it) browsing, comment-tree reader, and two-tier cache/archiver plugin for scry"
 
 [features]

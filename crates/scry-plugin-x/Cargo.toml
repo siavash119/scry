@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Personal-session X (x.com) browsing, location trends, publishing, and two-tier archiver plugin for scry"
 
 [features]
