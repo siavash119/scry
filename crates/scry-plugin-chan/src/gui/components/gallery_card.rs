@@ -571,6 +571,7 @@ mod tests {
                 post_card_width_mode: crate::model::settings::PostCardWidthMode::Tight,
                 post_card_max_width: 0.0,
                 gallery_layout_mode: mode,
+                show_flag_names: false,
                 palette: &DARK_PALETTE,
                 filters: &[],
                 is_refreshing: false,

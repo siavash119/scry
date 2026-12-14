@@ -675,6 +675,7 @@ pub fn ui_board_view(
                                 snap.media,
                                 op,
                                 scale,
+                                core.settings.show_flag_names,
                                 &p,
                             );
                         }
@@ -1226,6 +1227,7 @@ fn render_board_preview_reply(
                         media_store,
                         reply,
                         scale,
+                        core.settings.show_flag_names,
                         &p,
                     );
                 }

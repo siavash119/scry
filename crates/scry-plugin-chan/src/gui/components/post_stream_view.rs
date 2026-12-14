@@ -518,6 +518,7 @@ impl PostStreamView {
         let post_card_width_mode = ctx.post_card_width_mode;
         let post_card_max_width = ctx.post_card_max_width;
         let gallery_layout_mode = ctx.gallery_layout_mode;
+        let show_flag_names = ctx.show_flag_names;
         let filters = ctx.filters;
         let is_refreshing = ctx.is_refreshing;
         let image_scaling_mode = ctx.image_scaling_mode;
@@ -544,6 +545,7 @@ impl PostStreamView {
                     post_card_width_mode,
                     post_card_max_width,
                     gallery_layout_mode,
+                    show_flag_names,
                     palette: &owned_palette,
                     filters,
                     is_refreshing,

@@ -66,6 +66,7 @@ pub struct AppSettings {
     pub external_archives: Vec<ExternalArchiveProvider>,
     pub show_archive_subposts: bool,
     pub soundpost_trusted_hosts: Vec<String>,
+    pub show_flag_names: bool,
     pub extra_flags_enabled: bool,
     pub extra_flags_submit_enabled: bool,
     pub extra_flags_region: Vec<String>,
@@ -132,6 +133,8 @@ struct AppSettingsWire {
     show_archive_subposts: bool,
     #[serde(default = "crate::model::soundpost::default_soundpost_trusted_hosts")]
     soundpost_trusted_hosts: Vec<String>,
+    #[serde(default)]
+    show_flag_names: bool,
     #[serde(default)]
     extra_flags_enabled: bool,
     #[serde(default)]
@@ -206,6 +209,7 @@ impl From<AppSettings> for AppSettingsWire {
                 .collect(),
             show_archive_subposts: s.show_archive_subposts,
             soundpost_trusted_hosts: s.soundpost_trusted_hosts,
+            show_flag_names: s.show_flag_names,
             extra_flags_enabled: s.extra_flags_enabled,
             extra_flags_submit_enabled: s.extra_flags_submit_enabled,
             extra_flags_region: s.extra_flags_region,
@@ -302,6 +306,7 @@ impl From<AppSettingsWire> for AppSettings {
                 .collect(),
             show_archive_subposts: w.show_archive_subposts,
             soundpost_trusted_hosts: w.soundpost_trusted_hosts,
+            show_flag_names: w.show_flag_names,
             extra_flags_enabled: w.extra_flags_enabled,
             extra_flags_submit_enabled: w.extra_flags_submit_enabled,
             extra_flags_region: w.extra_flags_region,
@@ -439,6 +444,7 @@ impl Default for AppSettings {
             external_archives: default_external_archive_providers(),
             show_archive_subposts: true,
             soundpost_trusted_hosts: crate::model::soundpost::default_soundpost_trusted_hosts(),
+            show_flag_names: false,
             extra_flags_enabled: false,
             extra_flags_submit_enabled: false,
             extra_flags_region: Vec::new(),
@@ -2514,6 +2520,10 @@ impl ChanSettingsState {
                     );
                 SettingsApplyOutcome::force_save_ok("Reset trusted Soundpost hosts to defaults.")
             }
+            SettingsMessage::ToggleShowFlagNames => {
+                settings.show_flag_names = !settings.show_flag_names;
+                SettingsApplyOutcome::none()
+            }
             SettingsMessage::ToggleExtraFlagsEnabled => {
                 settings.extra_flags_enabled = !settings.extra_flags_enabled;
                 SettingsApplyOutcome::none()
@@ -2910,6 +2920,7 @@ pub enum SettingsMessage {
     ToggleShowArchiveSubposts,
     SoundpostTrustedHostsChanged(String),
     ResetSoundpostTrustedHosts,
+    ToggleShowFlagNames,
     ToggleExtraFlagsEnabled,
     ToggleExtraFlagsSubmitEnabled,
     ExtraFlagsApiBaseChanged(String),
@@ -3827,7 +3838,16 @@ fn build_general_section_spec(
         },
     );
     appearance_controls.extend(vec![
-            numeric_stepper_control(
+        SettingsControlSpec::toggle(
+            "Show Flag Names",
+            Some(
+                "Display country, board flag, and Extra Flag region names as inline text next to flag icons in post headers."
+                    .to_string(),
+            ),
+            settings.show_flag_names,
+            |_| SettingsMessage::ToggleShowFlagNames,
+        ),
+        numeric_stepper_control(
                 state,
                 NumericStepperUiSpec {
                     field: SettingsNumericField::OpCommentMaxHeightPx,

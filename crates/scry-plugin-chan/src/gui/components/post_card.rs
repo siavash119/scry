@@ -608,7 +608,8 @@ pub fn build_post_all_media_items<'a, Message: 'a + Clone>(
 pub struct PostCard<'p, 'a, Message> {
     post: &'p Post,
     flag_handle: Option<iced::widget::image::Handle>,
-    extra_flag_handles: Vec<(iced::widget::image::Handle, String)>,
+    extra_flag_handles: Vec<(Option<iced::widget::image::Handle>, String)>,
+    show_flag_names: bool,
     idx: usize,
     palette: AppPalette,
     card_id: Option<iced::widget::Id>,
@@ -665,6 +666,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             post,
             flag_handle: None,
             extra_flag_handles: Vec::new(),
+            show_flag_names: false,
             idx,
             palette: *palette,
             card_id: None,
@@ -719,6 +721,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
     pub fn flag_from_ctx(mut self, ctx: ViewContext<'_, '_>) -> Self {
         self.flag_handle = ctx.resolve_post_flag_handle(self.post);
         self.extra_flag_handles = ctx.resolve_extra_flag_handles(self.post);
+        self.show_flag_names = ctx.show_flag_names;
         self.timestamp_display_mode = ctx.timestamp_display_mode;
         self
     }
@@ -1124,15 +1127,41 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                 &self.palette,
             );
             card = card.push_header_item(flag);
+            if self.show_flag_names {
+                let name_label = self
+                    .post
+                    .country_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(code.as_str());
+                card = card.push_header_item(
+                    text(name_label.to_string())
+                        .size(s_meta)
+                        .wrapping(Wrapping::None)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            }
         }
 
         for (ef_handle, ef_label) in self.extra_flag_handles {
-            let ef_badge = crate::gui::components::render_extra_flag_badge(
-                ef_handle,
-                ef_label,
-                &self.palette,
-            );
-            card = card.push_header_item(ef_badge);
+            if let Some(handle) = ef_handle {
+                let ef_badge = crate::gui::components::render_extra_flag_badge(
+                    handle,
+                    ef_label.clone(),
+                    &self.palette,
+                );
+                card = card.push_header_item(ef_badge);
+            }
+            if self.show_flag_names {
+                card = card.push_header_item(
+                    text(ef_label)
+                        .size(s_meta)
+                        .wrapping(Wrapping::None)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            }
         }
 
         card = card.push_header_item(

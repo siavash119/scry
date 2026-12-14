@@ -180,6 +180,7 @@ pub struct StreamCardEnv<'a> {
     pub viewport_height: f32,
     pub image_scaling_mode: ImageScalingMode,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,
+    pub show_flag_names: bool,
     pub for_screenshot: bool,
 }
 
@@ -1652,6 +1653,7 @@ fn render_post_header_left(
             env.media_store,
             post,
             env.font_scale,
+            env.show_flag_names,
             &p,
         );
     }
