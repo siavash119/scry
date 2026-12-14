@@ -320,20 +320,22 @@ impl RedditCardSpec {
     /// Pure domain height estimate in logical pixels for virtual stream planning before exact
     /// widget layout has measured this card.
     pub fn estimate_height_px(&self, avail_w: f32, font_scale: f32) -> f32 {
+        let indent_px = (f32::from(self.nesting_depth) * 16.0).min(120.0);
+        self.estimate_height_px_at_avail((avail_w - indent_px).max(260.0), font_scale)
+    }
+
+    fn estimate_height_px_at_avail(&self, effective_avail_w: f32, font_scale: f32) -> f32 {
         let scale = font_scale.max(0.5);
-        let indent_px = f32::from(self.nesting_depth) * 16.0;
         let card_w = match self.width_mode {
-            CardWidthMode::Expand => (avail_w - indent_px).max(260.0),
+            CardWidthMode::Expand => effective_avail_w.max(260.0),
             CardWidthMode::Fixed => {
                 if self.max_width_px > 0.0 {
-                    (self.max_width_px - indent_px)
-                        .max(260.0)
-                        .min(avail_w.max(260.0))
+                    self.max_width_px.max(260.0).min(effective_avail_w.max(260.0))
                 } else {
-                    (avail_w - indent_px).max(260.0)
+                    effective_avail_w.max(260.0)
                 }
             }
-            CardWidthMode::Tight => self.tight_width_px((avail_w - indent_px).max(260.0), scale),
+            CardWidthMode::Tight => self.tight_width_px(effective_avail_w.max(260.0), scale),
         };
         let inner_w = (card_w - 24.0).max(200.0);
 
@@ -419,38 +421,182 @@ impl RedditNestedCardNode {
     }
 
     /// Pure domain height estimate in logical pixels for a root comment card and its nested
-    /// descendants.
+    /// descendants, mirroring the live `can_indent_children` flattening rule without double-subtracting
+    /// `nesting_depth * 16.0`.
     pub fn estimate_subtree_height_px(
         &self,
         avail_w: f32,
         max_visual_depth: u16,
         font_scale: f32,
     ) -> f32 {
+        const RAIL_OVERHEAD_PX: f32 = 40.0;
+        let min_readable_w = min_readable_nested_comment_width_px(font_scale);
         fn recurse(
             node: &RedditNestedCardNode,
             visual_depth: u16,
             max_visual_depth: u16,
             avail_w: f32,
+            min_readable_w: f32,
             font_scale: f32,
         ) -> f32 {
-            let mut h = node.spec.estimate_height_px(avail_w, font_scale);
-            let child_avail = if visual_depth < max_visual_depth {
-                (avail_w - 14.0).max(260.0)
+            let mut h = node.spec.estimate_height_px_at_avail(avail_w, font_scale);
+            let can_indent =
+                visual_depth < max_visual_depth && (avail_w - RAIL_OVERHEAD_PX) >= min_readable_w;
+            let (child_avail, next_depth) = if can_indent {
+                (
+                    (avail_w - RAIL_OVERHEAD_PX).max(260.0),
+                    visual_depth.saturating_add(1),
+                )
             } else {
-                avail_w
-            };
-            let next_depth = if visual_depth < max_visual_depth {
-                visual_depth.saturating_add(1)
-            } else {
-                visual_depth
+                (avail_w, visual_depth)
             };
             for child in &node.children {
-                h += 6.0 + recurse(child, next_depth, max_visual_depth, child_avail, font_scale);
+                h += 6.0
+                    + recurse(
+                        child,
+                        next_depth,
+                        max_visual_depth,
+                        child_avail,
+                        min_readable_w,
+                        font_scale,
+                    );
             }
             h.max(44.0)
         }
-        recurse(self, 0, max_visual_depth, avail_w.max(260.0), font_scale)
+        recurse(
+            self,
+            0,
+            max_visual_depth,
+            avail_w.max(260.0),
+            min_readable_w,
+            font_scale,
+        )
     }
+}
+
+/// Resolves outer card widths for a [`RedditNestedCardNode`] tree without inflating ancestors for
+/// descendants that will flatten outside their parent (`visual_depth >= max_visual_depth` or
+/// `avail_w - rail_overhead < min_readable_nested_comment_width_px(font_scale)`).
+pub fn resolve_reddit_nested_tree_widths(
+    root: &RedditNestedCardNode,
+    stream_avail_w: f32,
+    max_visual_depth: u16,
+    rail_overhead: f32,
+    font_scale: f32,
+) -> scry_core::NestedCardWidthTree {
+    let effective_max_w =
+        effective_reddit_nested_root_max_width(root, max_visual_depth, rail_overhead, stream_avail_w);
+    let min_readable_w = min_readable_nested_comment_width_px(font_scale);
+    struct ResolveCtx {
+        width_mode: CardWidthMode,
+        rail_overhead: f32,
+        max_visual_depth: u16,
+        min_readable_w: f32,
+        font_scale: f32,
+    }
+    fn resolve_node(
+        node: &RedditNestedCardNode,
+        max_w: f32,
+        avail_w: f32,
+        visual_depth: u16,
+        ctx: &ResolveCtx,
+    ) -> scry_core::NestedCardWidthTree {
+        let can_indent = visual_depth < ctx.max_visual_depth
+            && (avail_w - ctx.rail_overhead) >= ctx.min_readable_w;
+        let mut child_trees = Vec::new();
+        let mut max_child_outer = 0.0_f32;
+        if can_indent && !node.children.is_empty() {
+            let child_avail = scry_core::child_nested_avail_width(avail_w, ctx.rail_overhead);
+            let child_max = if max_w > 0.0 {
+                (max_w - ctx.rail_overhead).max(scry_core::MIN_NESTED_CARD_WIDTH_PX)
+            } else {
+                0.0
+            };
+            child_trees.reserve(node.children.len());
+            for child in &node.children {
+                let ct = resolve_node(
+                    child,
+                    child_max,
+                    child_avail,
+                    visual_depth.saturating_add(1),
+                    ctx,
+                );
+                max_child_outer = max_child_outer.max(ct.outer_width);
+                child_trees.push(ct);
+            }
+        }
+        let own_tight_w = if ctx.width_mode == CardWidthMode::Tight {
+            node.spec.tight_width_px(avail_w, ctx.font_scale)
+        } else {
+            0.0
+        };
+        let outer_width = scry_core::compute_nested_card_outer_width(
+            ctx.width_mode,
+            max_w,
+            avail_w,
+            own_tight_w,
+            max_child_outer,
+            if max_child_outer > 0.0 {
+                ctx.rail_overhead
+            } else {
+                0.0
+            },
+        );
+        scry_core::NestedCardWidthTree {
+            outer_width,
+            children: child_trees,
+        }
+    }
+    let ctx = ResolveCtx {
+        width_mode: root.spec.width_mode,
+        rail_overhead,
+        max_visual_depth,
+        min_readable_w,
+        font_scale,
+    };
+    resolve_node(root, effective_max_w, stream_avail_w, 0, &ctx)
+}
+
+/// Reconstructs a [`RedditNestedCardNode`] forest from a flat `(card_key, RedditCardSpec)` list
+/// (such as `RedditScreenshotJob::captured_cards`) using each card's `nesting_depth` so offscreen
+/// screenshots render the same nested reply rails and `Tight` parent widening as live views.
+pub fn build_nested_nodes_from_captured_cards(
+    captured: &[(String, RedditCardSpec)],
+) -> Vec<RedditNestedCardNode> {
+    let mut roots: Vec<RedditNestedCardNode> = Vec::new();
+    let mut stack: Vec<(u16, RedditNestedCardNode)> = Vec::new();
+    for (idx, (card_key, spec)) in captured.iter().enumerate() {
+        let depth = spec.nesting_depth;
+        let node = RedditNestedCardNode {
+            item_key: idx as u64,
+            card_key: card_key.clone(),
+            raw_depth: depth,
+            spec: spec.clone(),
+            children: Vec::new(),
+        };
+        while let Some(&(top_depth, _)) = stack.last() {
+            if top_depth >= depth {
+                if let Some((_, finished)) = stack.pop() {
+                    if let Some((_, parent)) = stack.last_mut() {
+                        parent.children.push(finished);
+                    } else {
+                        roots.push(finished);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        stack.push((depth, node));
+    }
+    while let Some((_, finished)) = stack.pop() {
+        if let Some((_, parent)) = stack.last_mut() {
+            parent.children.push(finished);
+        } else {
+            roots.push(finished);
+        }
+    }
+    roots
 }
 
 /// Resolves Markdown link targets (`[text](url)`, bare URLs, `r/sub`, `u/user`) into

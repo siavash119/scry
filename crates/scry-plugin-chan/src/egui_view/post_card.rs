@@ -827,7 +827,7 @@ fn compute_projected_nested_min_inner_width(
                     ctx,
                     env,
                     &info.children,
-                    (nested_avail_w - 28.0).max(140.0),
+                    (nested_avail_w - 38.0).max(140.0),
                 );
                 let spec = build_projected_nested_post_spec(
                     info,

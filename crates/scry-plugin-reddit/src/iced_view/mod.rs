@@ -10,7 +10,7 @@ use iced::{Alignment, Element, Length, Task, Widget};
 use scry_core::{
     CardMediaTileKind, CardPadding, CardWidthMode, NESTED_CARD_RAIL_INDENT_PX,
     NestedCardWidthTree, TabId, TimestampDisplayMode, child_nested_avail_width,
-    compute_nested_card_outer_width, nested_card_rail_overhead, resolve_nested_tree_outer_widths,
+    compute_nested_card_outer_width, nested_card_rail_overhead,
 };
 use scry_iced::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CoreUpdateContext,
@@ -27,7 +27,7 @@ use scry_runtime::ScrollIntent;
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
-    effective_reddit_nested_root_max_width, min_readable_nested_comment_width_px,
+    min_readable_nested_comment_width_px,
 };
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::route::{
@@ -120,7 +120,7 @@ const NESTED_CARD_PADDING: CardPadding = CardPadding {
 };
 
 fn reddit_card_outer_width(spec: &RedditCardSpec, stream_avail_w: f32, font_scale: f32) -> f32 {
-    let indent_px = f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX;
+    let indent_px = (f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX).min(120.0);
     let avail_w = child_nested_avail_width(stream_avail_w, indent_px);
     let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
         spec.tight_width_px(avail_w, font_scale)
@@ -144,16 +144,12 @@ fn resolve_reddit_nested_widths(
     font_scale: f32,
 ) -> NestedCardWidthTree {
     let rail_overhead = nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
-    let effective_max_w =
-        effective_reddit_nested_root_max_width(root, max_visual_depth, rail_overhead, stream_avail_w);
-    resolve_nested_tree_outer_widths(
+    crate::core::card_spec::resolve_reddit_nested_tree_widths(
         root,
-        root.spec.width_mode,
-        effective_max_w,
         stream_avail_w,
+        max_visual_depth,
         rail_overhead,
-        &|n: &RedditNestedCardNode| n.children.as_slice(),
-        &|n: &RedditNestedCardNode, avail_w: f32| n.spec.tight_width_px(avail_w, font_scale),
+        font_scale,
     )
 }
 
@@ -1393,19 +1389,25 @@ pub fn render_reddit_screenshot_job(
         modifiers: iced::keyboard::Modifiers::empty(),
     };
 
-    let mut cards: Vec<Element<'_, ()>> = Vec::with_capacity(job.captured_cards.len());
+    let nested_roots =
+        crate::core::card_spec::build_nested_nodes_from_captured_cards(&job.captured_cards);
+    let mut cards: Vec<Element<'_, ()>> = Vec::with_capacity(nested_roots.len());
     let mut max_outer_w = 0.0_f32;
+    let max_visual_depth = 5u16;
 
-    for (idx, (_, spec)) in job.captured_cards.iter().enumerate() {
-        let indent_px = f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX;
-        let outer_w = reddit_card_outer_width(spec, stream_avail_w, scale);
-        max_outer_w = max_outer_w.max((outer_w + indent_px).min(stream_avail_w));
-        let card_el = render_reddit_card(
+    for node in nested_roots {
+        let wt = resolve_reddit_nested_widths(&node, stream_avail_w, max_visual_depth, scale);
+        max_outer_w = max_outer_w.max(wt.outer_width.min(stream_avail_w));
+        let row_idx = node.item_key as usize;
+        let card_el = render_reddit_nested_node(
             job.tab_id,
-            idx as u64,
-            spec.clone(),
+            row_idx,
+            node,
+            Some(&wt),
             &job.tab_state,
             &media_cache,
+            0,
+            max_visual_depth,
             stream_avail_w,
             true,
             &ctx,
