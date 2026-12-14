@@ -434,19 +434,6 @@ impl PluginCore for NotesCore {
         true
     }
 
-    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
-        &[
-            ("scroll_top", STREAM_ACTION_TOP),
-            (STREAM_ACTION_TOP, STREAM_ACTION_TOP),
-            ("scroll_bottom", STREAM_ACTION_BOTTOM),
-            (STREAM_ACTION_BOTTOM, STREAM_ACTION_BOTTOM),
-            ("new_note", STREAM_ACTION_OPEN_COMPOSER),
-            (STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_COMPOSER),
-            (STREAM_ACTION_REPLY_POST, STREAM_ACTION_REPLY_POST),
-            (STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_SUBMIT_COMPOSER),
-        ]
-    }
-
     fn update(
         &mut self,
         ctx: PluginUpdateContext,

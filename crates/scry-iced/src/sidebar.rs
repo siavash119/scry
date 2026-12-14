@@ -624,29 +624,12 @@ impl Sidebar {
             match slot {
                 SidebarHeaderButton::Host(btn_spec) => {
                     let is_active = btn_spec.is_active;
-                    let fg = if is_active {
-                        contrast_text_on_color(&p, p.accent)
-                    } else {
-                        p.text_secondary
-                    };
                     let btn_content: Element<'_, SidebarMessage<A>> = if btn_spec.icon.is_empty() {
                         row![
                             text(btn_spec.label.clone())
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
                         ]
-                        .align_y(Alignment::Center)
-                        .boxed()
-                    } else if let Some(icon_id) =
-                        scry_core::IconId::from_legacy_glyph(&btn_spec.icon)
-                    {
-                        row![
-                            crate::icons::icon(icon_id, ui_small_pt, fg),
-                            text(btn_spec.label.clone())
-                                .size(ui_small_pt)
-                                .wrapping(iced::widget::text::Wrapping::None),
-                        ]
-                        .spacing(4)
                         .align_y(Alignment::Center)
                         .boxed()
                     } else {

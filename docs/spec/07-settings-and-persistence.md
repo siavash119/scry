@@ -46,10 +46,10 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `unified_feed_max_card_width` | `integer` | `860` | Clamped `320..=2400` |
 | `unified_feed_media_only` | `boolean` | `false` | Filter `UnifiedFeed` to cards with media |
 | `unified_feed_filter_rules` | `FeedFilterRule[]` | `[]` | `{ pattern, action: "hide"\|"collapse_stub", enabled }` |
-| `screenshot_save_to_disk` | `boolean` | `true` | Alias accepted on read: `screenshot_save_to_archive` |
+| `screenshot_save_to_disk` | `boolean` | `true` | Save rendered PNGs to disk |
 | `screenshot_copy_to_clipboard` | `boolean` | `true` | Copy rendered PNG to OS clipboard |
-| `screenshots_directory_override` | `string \| null` | `null` | Alias accepted on read: `screenshots_directory` |
-| `screenshot_storage_mode` | `"hard_path" \| "relative_to_archive"` | `"hard_path"` | Alias accepted: `"relative_to_data"` |
+| `screenshots_directory_override` | `string \| null` | `null` | Custom directory for `hard_path` screenshots |
+| `screenshot_storage_mode` | `"hard_path" \| "relative_to_archive"` | `"hard_path"` | Destination directory mode |
 | `screenshot_render_width` | `integer \| null` | `null` (`960`) | Clamped `240..=4096` |
 | `screenshot_filename_config` | `ScreenshotFilenameConfig` | Default templates | `{ thread_template, container_template, target_single_post, target_selected_posts, target_full_stream }` |
 | `short_protocols` | `ShortProtocolMapping[]` | 4 defaults | `[{ prefix, target }]` |
@@ -70,7 +70,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
   "archive_full_media_by_default": false
 }
 ```
-(`retention_policy` accepts PascalCase `"RollingWithArchived" | "ArchiveEverything" | "ArchivedOnly"` as well as snake_case and legacy `*Pinned*` aliases.)
+(`retention_policy` accepts PascalCase `"RollingWithArchived" | "ArchiveEverything" | "ArchivedOnly"`.)
 
 ### Default `CardLayoutSettings`
 ```json

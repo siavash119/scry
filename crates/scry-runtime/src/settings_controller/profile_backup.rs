@@ -151,9 +151,6 @@ impl SettingsController {
         let prev_data = self.settings.custom_data_dir.clone();
         let prev_sess = self.settings.custom_session_file.clone();
         self.settings = bundle.shell.normalized();
-        for (pid, mappings) in host.legacy_shared_keybind_migrations() {
-            self.settings.migrate_plugin_shared_keybinds(pid, mappings);
-        }
         if self.settings.custom_config_dir.is_none() {
             self.settings.custom_config_dir = prev_cfg;
         }

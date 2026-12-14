@@ -811,11 +811,6 @@ impl XStore {
             "#,
         )
         .map_err(|e| format!("Failed to initialize x_store.db schema: {e}"))?;
-        let _ = conn.execute("ALTER TABLE threads ADD COLUMN archive_rel_dir TEXT", []);
-        let _ = conn.execute(
-            "ALTER TABLE threads ADD COLUMN full_media_archived INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
         Ok(())
     }
 

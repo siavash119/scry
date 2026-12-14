@@ -2598,80 +2598,6 @@ mod tests {
             ),
             SequenceMatchOutcome::Matched("qr_toggle_sage".to_string())
         );
-
-        // 4. Generic migrate_plugin_shared_keybinds + legacy "g g" normalization on load
-        let sandbox = TestSandbox::new("scry_core_legacy_keybind_migration");
-        let shell_json_path = sandbox.path().join("shell.json");
-        let legacy_json = serde_json::json!({
-            "stream_keybinds": {
-                "scroll_top": ["g g", "Home"],
-                "stream_bottom": ["Ctrl+End"]
-            },
-            "plugin_keybinds": {
-                "alpha": {
-                    "legacy_next": ["n"],
-                    "legacy_bottom": ["Alt+End"],
-                    "legacy_top_factory": ["g g"],
-                    "custom_alpha_only": ["f9"]
-                },
-                "beta": {
-                    "legacy_top_custom": ["Ctrl+Home"],
-                    "legacy_compose": ["Ctrl+Alt+n"]
-                }
-            }
-        });
-        std::fs::write(&shell_json_path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
-        let mut loaded = ShellSettings::load_from(&shell_json_path).expect("load migrated shell.json");
-        assert!(
-            !loaded.stream_keybinds.contains_key("scroll_top")
-                && !loaded.stream_keybinds.contains_key(STREAM_ACTION_TOP),
-            "Uncustomized legacy factory 'g g' on scroll_top must normalize away so ['g', 'Home'] default applies"
-        );
-        loaded.migrate_plugin_shared_keybinds(
-            "alpha",
-            &[
-                ("legacy_next", STREAM_ACTION_NEXT),
-                ("legacy_bottom", STREAM_ACTION_BOTTOM),
-                ("legacy_top_factory", STREAM_ACTION_TOP),
-            ],
-        );
-        assert!(
-            !loaded.stream_keybinds.contains_key(STREAM_ACTION_TOP),
-            "Plugin legacy factory ['g g'] must be dropped rather than overriding ['g', 'Home']"
-        );
-        loaded.migrate_plugin_shared_keybinds(
-            "beta",
-            &[
-                ("legacy_top_custom", STREAM_ACTION_TOP),
-                ("legacy_compose", STREAM_ACTION_OPEN_COMPOSER),
-            ],
-        );
-        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_NEXT), Some(&vec!["n".to_string()]));
-        assert_eq!(
-            loaded.stream_keybinds.get(STREAM_ACTION_BOTTOM),
-            Some(&vec!["Ctrl+End".to_string()]),
-            "Existing stream_keybinds customization must take precedence over legacy plugin_keybinds"
-        );
-        assert_eq!(
-            loaded.stream_keybinds.get(STREAM_ACTION_TOP),
-            Some(&vec!["Ctrl+Home".to_string()]),
-            "Custom non-'g g' top override must be preserved"
-        );
-        assert_eq!(
-            loaded.stream_keybinds.get(STREAM_ACTION_OPEN_COMPOSER),
-            Some(&vec!["Ctrl+Alt+n".to_string()])
-        );
-        assert_eq!(
-            loaded.plugin_keybinds.get("alpha").and_then(|m| m.get("custom_alpha_only")),
-            Some(&vec!["F9".to_string()])
-        );
-        assert!(!loaded.plugin_keybinds["alpha"].contains_key("legacy_next"));
-        assert!(!loaded.plugin_keybinds["alpha"].contains_key("legacy_bottom"));
-        assert!(!loaded.plugin_keybinds["alpha"].contains_key("legacy_top_factory"));
-        assert!(
-            !loaded.plugin_keybinds.contains_key("beta"),
-            "Plugin map with only migrated keys must be pruned cleanly"
-        );
     }
 
     #[test]
@@ -2777,42 +2703,6 @@ mod tests {
         assert_eq!(
             custom_cfg.format_filename_utc(&uf_ctx, fixed_unix),
             "20231114221320-scry-all-streams-full-feed.png"
-        );
-
-        // 3. Legacy `chan.json` screenshot settings migrate into `ShellSettings` & `SettingsBundle`
-        let legacy_bundle_json = r#"{
-            "version": 1,
-            "shell": { "theme": "nord" },
-            "plugins": {
-                "chan": {
-                    "screenshot_save_to_archive": false,
-                    "screenshot_copy_to_clipboard": true,
-                    "screenshots_directory": "/tmp/custom-chan-shots",
-                    "screenshot_storage_mode": "relative_to_data",
-                    "screenshot_filename_config": {
-                        "thread_template": "{board}_{thread}_{target}",
-                        "container_template": "mix_{title}_{target}",
-                        "target_single_post": "no{post}",
-                        "target_selected_posts": "s_{first}_{last}",
-                        "target_full_stream": "m_{mode}"
-                    }
-                }
-            }
-        }"#;
-        let bundle = SettingsBundle::from_json_str(legacy_bundle_json).expect("valid bundle");
-        assert!(!bundle.shell.screenshot_save_to_disk);
-        assert!(bundle.shell.screenshot_copy_to_clipboard);
-        assert_eq!(
-            bundle.shell.screenshots_directory_override,
-            Some(std::path::PathBuf::from("/tmp/custom-chan-shots"))
-        );
-        assert_eq!(
-            bundle.shell.screenshot_storage_mode,
-            ScreenshotStorageMode::RelativeToArchive
-        );
-        assert_eq!(
-            bundle.shell.screenshot_filename_config.thread_template,
-            "{board}_{thread}_{target}"
         );
     }
 

@@ -701,7 +701,6 @@ trait ErasedPluginCore: Send + 'static {
     fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>);
     fn open_panels(&self) -> &[OpenPanelInfo];
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec>;
-    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)];
     fn supports_shared_stream_keybinds(&self) -> bool;
     fn has_focused_custom_control_erased(
         &self,
@@ -1175,10 +1174,6 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         self.core.keybind_specs()
-    }
-
-    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
-        self.core.legacy_shared_keybind_migrations()
     }
 
     fn supports_shared_stream_keybinds(&self) -> bool {
@@ -2916,16 +2911,6 @@ impl RuntimeRouter {
             .is_some_and(|e| e.plugin.supports_shared_stream_keybinds())
     }
 
-    pub fn legacy_shared_keybind_migrations(
-        &self,
-    ) -> Vec<(&'static str, &'static [(&'static str, &'static str)])> {
-        self.entries
-            .iter()
-            .map(|e| (e.plugin.id(), e.plugin.legacy_shared_keybind_migrations()))
-            .filter(|(_, m)| !m.is_empty())
-            .collect()
-    }
-
     pub fn has_focused_custom_control(
         &self,
         workspace: &ShellWorkspace,
@@ -3245,42 +3230,6 @@ impl RuntimeRouter {
                     ));
                 }
                 if let Some((board, tail)) = p.split_once('/')
-                    && is_archive_tail(tail)
-                    && is_valid_board(board)
-                {
-                    return Some(PluginRoute::archive_filtered(
-                        Some("chan"),
-                        Some(canonical_site),
-                        Some(board),
-                    ));
-                }
-            }
-        }
-
-        // Legacy site-prefixed canonical archive URIs (`4chan:/g/archive`, `8chan.moe:/v/archive`,
-        // `8chan.moe:archive`).
-        if let Some((prefix, rest)) = path_part.split_once(':') {
-            let mapped_site = if prefix.eq_ignore_ascii_case("4chan") {
-                Some("4chan")
-            } else if prefix.eq_ignore_ascii_case("8chan.moe")
-                || prefix.eq_ignore_ascii_case("8chan.se")
-                || prefix.eq_ignore_ascii_case("8chan.cc")
-                || prefix.eq_ignore_ascii_case("8chan")
-            {
-                Some("8chan.moe")
-            } else {
-                None
-            };
-            if let Some(canonical_site) = mapped_site {
-                let r = rest.trim_matches('/');
-                if is_archive_tail(r) {
-                    return Some(PluginRoute::archive_filtered(
-                        Some("chan"),
-                        Some(canonical_site),
-                        container.as_deref(),
-                    ));
-                }
-                if let Some((board, tail)) = r.split_once('/')
                     && is_archive_tail(tail)
                     && is_valid_board(board)
                 {
@@ -4418,15 +4367,6 @@ impl<T: AsRef<RuntimeRouter> + AsMut<RuntimeRouter>> SettingsPluginHost for T {
 
     fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
         self.as_ref().plugin_keybind_specs(plugin_id)
-    }
-
-    fn legacy_shared_keybind_migrations(
-        &self,
-    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
-        RuntimeRouter::legacy_shared_keybind_migrations(self.as_ref())
-            .into_iter()
-            .map(|(pid, m)| (pid as &str, m))
-            .collect()
     }
 
     fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {

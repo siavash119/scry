@@ -161,11 +161,6 @@ fn default_dockable_panel_height() -> f32 {
     380.0
 }
 
-fn is_legacy_factory_stream_top(seqs: &[String]) -> bool {
-    seqs.len() == 1 && seqs[0] == "g g"
-        || (seqs.len() == 2 && seqs[0] == "g g" && seqs[1] == "Home")
-}
-
 /// Persisted geometry and windowing preferences for a dockable/detachable auxiliary panel.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct DockablePanelPrefs {
@@ -653,17 +648,10 @@ pub enum RetentionPolicy {
     /// Save visited streams to bounded `RollingCache` and keep explicitly archived threads
     /// permanently in `ThreadArchive`.
     #[default]
-    #[serde(
-        alias = "RollingWithPinned",
-        alias = "rolling_with_archived",
-        alias = "rolling_with_pinned"
-    )]
     RollingWithArchived,
     /// Permanently archive every visited thread and stream into `ThreadArchive`.
-    #[serde(alias = "archive_everything")]
     ArchiveEverything,
     /// Do not retain normal browsing in `RollingCache`; persist only explicitly archived threads.
-    #[serde(alias = "PinnedOnly", alias = "archived_only", alias = "pinned_only")]
     ArchivedOnly,
 }
 
@@ -984,17 +972,13 @@ pub struct ShellSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unified_feed_filter_rules: Vec<crate::feed::FeedFilterRule>,
     /// Whether offscreen screenshots save PNG files to disk (automatically suppressed on `PrivateTab`s).
-    #[serde(default = "default_true", alias = "screenshot_save_to_archive")]
+    #[serde(default = "default_true")]
     pub screenshot_save_to_disk: bool,
     /// Whether offscreen screenshots copy RGBA pixels to the clipboard.
     #[serde(default = "default_true")]
     pub screenshot_copy_to_clipboard: bool,
     /// Custom global directory override for `HardPath` screenshot storage (and fallback for unarchived streams).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "screenshots_directory"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshots_directory_override: Option<PathBuf>,
     /// Destination directory rule (`HardPath` vs. `RelativeToArchive`).
     #[serde(default)]
@@ -1148,131 +1132,14 @@ impl ShellSettings {
         for prefs in self.dockable_panels.values_mut() {
             *prefs = std::mem::take(prefs).normalized();
         }
-        self.migrate_legacy_keybinds();
+        self.normalize_keybinds();
         self
     }
 
-    /// Returns `true` when a serialized `ShellSettings` JSON object already contains an explicit
-    /// global `post_font_size` field (preventing repeated legacy `chan.json` migration).
-    pub fn json_has_explicit_post_font_size(shell_obj: &serde_json::Value) -> bool {
-        shell_obj
-            .as_object()
-            .is_some_and(|map| map.contains_key("post_font_size"))
-    }
-
-    /// Migrates a non-default legacy `post_font_size` (or `post_font_scale`) from a serialized
-    /// `ChanPlugin` JSON value (`chan.json` or `SettingsBundle::plugins["chan"]`) into `self`,
-    /// returning `true` if `self.post_font_size` changed.
-    pub fn migrate_legacy_chan_post_font_size(&mut self, chan_val: &serde_json::Value) -> bool {
-        let Some(map) = chan_val.as_object() else {
-            return false;
-        };
-        let migrated_pt = if let Some(raw_pt) = map
-            .get("post_font_size")
-            .and_then(serde_json::Value::as_u64)
-        {
-            let clamped_u16 = raw_pt.min(u64::from(u16::MAX)) as u16;
-            Some(normalize_post_font_size(clamped_u16))
-        } else if let Some(raw_scale) = map
-            .get("post_font_scale")
-            .and_then(serde_json::Value::as_f64)
-            .filter(|s| s.is_finite() && *s > 0.0)
-        {
-            let scaled = (raw_scale * f64::from(DEFAULT_POST_FONT_SIZE_PT))
-                .round()
-                .clamp(0.0, f64::from(u16::MAX)) as u16;
-            Some(normalize_post_font_size(scaled))
-        } else {
-            None
-        };
-        if let Some(pt) = migrated_pt
-            && pt != DEFAULT_POST_FONT_SIZE_PT
-            && self.post_font_size != pt
-        {
-            self.post_font_size = pt;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Returns `true` when a serialized `ShellSettings` JSON object already contains explicit
-    /// global screenshot fields (preventing repeated legacy `chan.json` migration).
-    pub fn json_has_explicit_screenshot_settings(shell_obj: &serde_json::Value) -> bool {
-        let Some(map) = shell_obj.as_object() else {
-            return false;
-        };
-        [
-            "screenshot_save_to_disk",
-            "screenshot_save_to_archive",
-            "screenshot_copy_to_clipboard",
-            "screenshots_directory_override",
-            "screenshots_directory",
-            "screenshot_storage_mode",
-            "screenshot_render_width",
-            "screenshot_filename_config",
-        ]
-        .iter()
-        .any(|k| map.contains_key(*k))
-    }
-
-    /// Migrates legacy screenshot fields from a serialized `ChanPlugin` JSON value (`chan.json`
-    /// or `SettingsBundle::plugins["chan"]`) into `self`, returning `true` if any field migrated.
-    pub fn migrate_legacy_chan_plugin_json(&mut self, chan_val: &serde_json::Value) -> bool {
-        let Some(map) = chan_val.as_object() else {
-            return false;
-        };
-        let mut migrated = false;
-        if let Some(save) = map
-            .get("screenshot_save_to_archive")
-            .or_else(|| map.get("screenshot_save_to_disk"))
-            .and_then(serde_json::Value::as_bool)
-        {
-            self.screenshot_save_to_disk = save;
-            migrated = true;
-        }
-        if let Some(copy) = map
-            .get("screenshot_copy_to_clipboard")
-            .and_then(serde_json::Value::as_bool)
-        {
-            self.screenshot_copy_to_clipboard = copy;
-            migrated = true;
-        }
-        if let Some(dir_str) = map
-            .get("screenshots_directory")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.screenshots_directory_override = Some(PathBuf::from(dir_str));
-            migrated = true;
-        }
-        if let Some(mode_val) = map.get("screenshot_storage_mode")
-            && let Ok(mode) =
-                serde_json::from_value::<crate::screenshot::ScreenshotStorageMode>(mode_val.clone())
-        {
-            self.screenshot_storage_mode = mode;
-            migrated = true;
-        }
-        if let Some(cfg_val) = map.get("screenshot_filename_config")
-            && let Ok(mut cfg) = serde_json::from_value::<crate::screenshot::ScreenshotFilenameConfig>(
-                cfg_val.clone(),
-            )
-        {
-            cfg.normalize();
-            self.screenshot_filename_config = cfg;
-            migrated = true;
-        }
-        migrated
-    }
-
     /// Canonicalizes and deduplicates `shell_keybinds`, `stream_keybinds`, and `plugin_keybinds`
-    /// sequences, and normalizes legacy factory `"g g"` on `stream_top` (`"scroll_top"` / `"stream_top"`)
-    /// so uncustomized `"g g"` upgrades to `["g", "Home"]` while preserving custom overrides.
-    pub fn migrate_legacy_keybinds(&mut self) {
-        use crate::keybind::{
-            STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, deduplicate_keybind_sequences,
-        };
+    /// sequences.
+    pub fn normalize_keybinds(&mut self) {
+        use crate::keybind::deduplicate_keybind_sequences;
 
         for seqs in self.shell_keybinds.values_mut() {
             *seqs = deduplicate_keybind_sequences(seqs);
@@ -1286,71 +1153,6 @@ impl ShellSettings {
             }
         }
         self.plugin_keybinds.retain(|_, m| !m.is_empty());
-
-        if let Some(legacy_root_nest) = self.stream_keybinds.remove("toggle_sub_nesting")
-            && !self
-                .stream_keybinds
-                .contains_key(STREAM_ACTION_TOGGLE_ROOT_NESTING)
-        {
-            self.stream_keybinds.insert(
-                STREAM_ACTION_TOGGLE_ROOT_NESTING.to_string(),
-                deduplicate_keybind_sequences(&legacy_root_nest),
-            );
-        }
-        if let Some(legacy_top) = self.stream_keybinds.remove("scroll_top")
-            && !self.stream_keybinds.contains_key(STREAM_ACTION_TOP)
-        {
-            self.stream_keybinds.insert(
-                STREAM_ACTION_TOP.to_string(),
-                deduplicate_keybind_sequences(&legacy_top),
-            );
-        }
-        if self
-            .stream_keybinds
-            .get(STREAM_ACTION_TOP)
-            .is_some_and(|seqs| is_legacy_factory_stream_top(seqs))
-        {
-            self.stream_keybinds.remove(STREAM_ACTION_TOP);
-        }
-    }
-
-    /// Migrates legacy per-plugin keybind overrides in `self.plugin_keybinds[plugin_id]` declared
-    /// in `legacy_to_shared` `(legacy_action_id, shared_stream_action_id)` into `self.stream_keybinds`
-    /// when `self.stream_keybinds` does not already define that target action (stripping uncustomized
-    /// legacy factory `"g g"` / `["g g", "Home"]` on `stream_top`), and removes the obsolete plugin keys.
-    pub fn migrate_plugin_shared_keybinds(
-        &mut self,
-        plugin_id: &str,
-        legacy_to_shared: &[(&str, &str)],
-    ) {
-        use crate::keybind::{STREAM_ACTION_TOP, deduplicate_keybind_sequences};
-
-        let Some(mut plug_map) = self.plugin_keybinds.remove(plugin_id) else {
-            return;
-        };
-        let mut keys: Vec<String> = plug_map.keys().cloned().collect();
-        keys.sort();
-        for legacy_key in keys {
-            if let Some(&(_, target_stream_key)) = legacy_to_shared
-                .iter()
-                .find(|&&(legacy_id, _)| legacy_id == legacy_key)
-                && let Some(raw_seqs) = plug_map.remove(&legacy_key)
-            {
-                let seqs = deduplicate_keybind_sequences(&raw_seqs);
-                let skip_legacy_top =
-                    target_stream_key == STREAM_ACTION_TOP && is_legacy_factory_stream_top(&seqs);
-                if !skip_legacy_top && !self.stream_keybinds.contains_key(target_stream_key) {
-                    self.stream_keybinds
-                        .insert(target_stream_key.to_string(), seqs);
-                }
-            }
-        }
-        for seqs in plug_map.values_mut() {
-            *seqs = deduplicate_keybind_sequences(seqs);
-        }
-        if !plug_map.is_empty() {
-            self.plugin_keybinds.insert(plugin_id.to_string(), plug_map);
-        }
     }
 
     /// Resets `default_user_agent` to [`DEFAULT_SHELL_USER_AGENT`].
@@ -1362,56 +1164,6 @@ impl ShellSettings {
     pub fn reset_external_playback_commands(&mut self) {
         self.external_player_command = default_external_player_command();
         self.yt_dlp_command = default_yt_dlp_command();
-    }
-
-    /// Migrates legacy `external_player_command` and `yt_dlp_command` properties out of an `x`
-    /// plugin JSON object into [`Self`] when [`Self`] still holds default values, removing the
-    /// obsolete keys from `x_json` and returning `(shell_changed, x_json_cleaned)`.
-    pub fn migrate_legacy_x_player_settings(
-        &mut self,
-        x_json: &mut serde_json::Value,
-    ) -> (bool, bool) {
-        let Some(obj) = x_json.as_object_mut() else {
-            return (false, false);
-        };
-        let mut shell_changed = false;
-        let mut x_cleaned = false;
-
-        if let Some(ext_val) = obj.remove("external_player_command") {
-            x_cleaned = true;
-            if self.external_player_command.trim().is_empty()
-                && let Some(raw_str) = ext_val.as_str()
-            {
-                let sanitized: String = raw_str
-                    .chars()
-                    .filter(|&c| c != '\r' && c != '\n')
-                    .collect();
-                let trimmed = sanitized.trim();
-                if !trimmed.is_empty() {
-                    self.external_player_command = trimmed.to_string();
-                    shell_changed = true;
-                }
-            }
-        }
-
-        if let Some(ytdlp_val) = obj.remove("yt_dlp_command") {
-            x_cleaned = true;
-            let shell_is_default = self.yt_dlp_command.trim().is_empty()
-                || self.yt_dlp_command.trim() == DEFAULT_YT_DLP_COMMAND;
-            if shell_is_default && let Some(raw_str) = ytdlp_val.as_str() {
-                let sanitized: String = raw_str
-                    .chars()
-                    .filter(|&c| c != '\r' && c != '\n')
-                    .collect();
-                let trimmed = sanitized.trim();
-                if !trimmed.is_empty() && trimmed != DEFAULT_YT_DLP_COMMAND {
-                    self.yt_dlp_command = trimmed.to_string();
-                    shell_changed = true;
-                }
-            }
-        }
-
-        (shell_changed, x_cleaned)
     }
 
     /// Steps `ui_scale` by `delta` (e.g. `+0.1` or `-0.1`), clamping to `[MIN_UI_SCALE, MAX_UI_SCALE]`
@@ -1663,14 +1415,10 @@ pub struct SettingsBundle {
 }
 
 impl SettingsBundle {
-    pub fn new(mut shell: ShellSettings, mut plugins: HashMap<String, serde_json::Value>) -> Self {
-        shell = shell.normalized();
-        if let Some(x_val) = plugins.get_mut("x") {
-            let _ = shell.migrate_legacy_x_player_settings(x_val);
-        }
+    pub fn new(shell: ShellSettings, plugins: HashMap<String, serde_json::Value>) -> Self {
         Self {
             version: SETTINGS_BUNDLE_VERSION,
-            shell,
+            shell: shell.normalized(),
             plugins,
         }
     }
@@ -1685,26 +1433,9 @@ impl SettingsBundle {
         if !val.is_object() {
             return Err("Invalid settings bundle: top-level JSON value must be an object".to_string());
         }
-        let has_explicit_shots = val
-            .get("shell")
-            .is_some_and(ShellSettings::json_has_explicit_screenshot_settings);
-        let has_explicit_post_font_size = val
-            .get("shell")
-            .is_some_and(ShellSettings::json_has_explicit_post_font_size);
         let mut parsed: Self =
             serde_json::from_value(val).map_err(|e| format!("Invalid settings bundle schema: {e}"))?;
-        if let Some(chan_val) = parsed.plugins.get("chan") {
-            if !has_explicit_shots {
-                parsed.shell.migrate_legacy_chan_plugin_json(chan_val);
-            }
-            if !has_explicit_post_font_size {
-                parsed.shell.migrate_legacy_chan_post_font_size(chan_val);
-            }
-        }
         parsed.shell = parsed.shell.normalized();
-        if let Some(x_val) = parsed.plugins.get_mut("x") {
-            let _ = parsed.shell.migrate_legacy_x_player_settings(x_val);
-        }
         Ok(parsed)
     }
 
@@ -2414,37 +2145,7 @@ mod tests {
         settings.reset_display_and_typography();
         assert_eq!(settings.post_font_size, 13);
 
-        // Legacy chan.json `post_font_size` migration
-        let mut s_from_pt = ShellSettings::default();
-        assert!(s_from_pt.migrate_legacy_chan_post_font_size(&serde_json::json!({
-            "post_font_size": 19
-        })));
-        assert_eq!(s_from_pt.post_font_size, 19);
-
-        // Legacy chan.json `post_font_scale` fallback migration
-        let mut s_from_scale = ShellSettings::default();
-        assert!(s_from_scale.migrate_legacy_chan_post_font_size(&serde_json::json!({
-            "post_font_scale": 1.3
-        })));
-        assert_eq!(s_from_scale.post_font_size, 17);
-
-        // Default 13pt does not report migration
-        let mut s_default = ShellSettings::default();
-        assert!(!s_default.migrate_legacy_chan_post_font_size(&serde_json::json!({
-            "post_font_size": 13
-        })));
-
-        // Legacy SettingsBundle without `shell.post_font_size` migrates from `plugins.chan`
-        let legacy_bundle_json = r#"{
-            "version": 1,
-            "shell": { "theme": "dark" },
-            "plugins": { "chan": { "post_font_size": 18 } }
-        }"#;
-        let imported =
-            SettingsBundle::from_json_str(legacy_bundle_json).expect("import legacy bundle");
-        assert_eq!(imported.shell.post_font_size, 18);
-
-        // Explicit `shell.post_font_size` takes precedence over `plugins.chan`
+        // Explicit `shell.post_font_size` in SettingsBundle round-trips cleanly
         let explicit_bundle_json = r#"{
             "version": 1,
             "shell": { "theme": "dark", "post_font_size": 14 },

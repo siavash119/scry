@@ -166,26 +166,6 @@ impl RedditStore {
         )
         .map_err(|e| format!("Failed to initialize RedditStore schema: {e}"))?;
 
-        // Idempotent migration for pre-existing databases lacking `full_media_archived`.
-        let mut has_full_media_col = false;
-        if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(reddit_threads)")
-            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1))
-        {
-            for col in rows.flatten() {
-                if col == "full_media_archived" {
-                    has_full_media_col = true;
-                    break;
-                }
-            }
-        }
-        if !has_full_media_col {
-            conn.execute(
-                "ALTER TABLE reddit_threads ADD COLUMN full_media_archived INTEGER NOT NULL DEFAULT 0",
-                [],
-            )
-            .map_err(|e| format!("Failed to migrate reddit_threads.full_media_archived: {e}"))?;
-        }
-
         Ok(conn)
     }
 

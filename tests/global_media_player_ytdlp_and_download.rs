@@ -588,12 +588,20 @@ async fn test_global_player_and_ytdlp_migration_from_x_json_and_custom_player_in
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    let sandbox = TestSandbox::new("global_player_migration_and_invocation");
+    let sandbox = TestSandbox::new("global_player_and_invocation");
 
-    // 1. Pre-populate legacy `config/plugins/x.json` with custom `external_player_command`, `yt_dlp_command`,
-    //    and `external_playback_mode: "open_link_in_player"`, while `shell.json` does not yet exist.
-    let x_cfg_dir = sandbox.join("config/plugins");
+    // 1. Configure `shell.json` and `config/plugins/x.json` with custom external player / yt-dlp
+    let cfg_dir = sandbox.join("config");
+    let x_cfg_dir = cfg_dir.join("plugins");
     std::fs::create_dir_all(&x_cfg_dir).expect("mkdir config/plugins");
+    std::fs::write(
+        cfg_dir.join("shell.json"),
+        r#"{
+  "external_player_command": "mpv --keep-open=yes",
+  "yt_dlp_command": "/opt/custom/yt-dlp-legacy"
+}"#,
+    )
+    .expect("write shell.json");
     let x_cfg_path = x_cfg_dir.join("x.json");
     std::fs::write(
         &x_cfg_path,
@@ -603,39 +611,20 @@ async fn test_global_player_and_ytdlp_migration_from_x_json_and_custom_player_in
   "max_card_width": 680,
   "blur_sensitive_media": true,
   "enforce_rate_limits": false,
-  "external_playback_mode": "open_link_in_player",
-  "yt_dlp_command": "/opt/custom/yt-dlp-legacy",
-  "external_player_command": "mpv --keep-open=yes"
+  "external_playback_mode": "open_link_in_player"
 }"#,
     )
-    .expect("write legacy x.json");
+    .expect("write x.json");
 
     let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let ctrl = SettingsController::load(profile.clone());
     assert_eq!(
         ctrl.shell_settings().external_player_command,
         "mpv --keep-open=yes",
-        "Non-default external_player_command in x.json must auto-migrate into ShellSettings"
     );
     assert_eq!(
         ctrl.shell_settings().yt_dlp_command,
-        "/opt/custom/yt-dlp-custom"
-            .replace("custom/yt-dlp-custom", "custom/yt-dlp-legacy"),
-        "Non-default yt_dlp_command in x.json must auto-migrate into ShellSettings"
-    );
-    assert!(
-        profile.shell_settings_path().is_file(),
-        "Migrated ShellSettings must be persisted to shell.json"
-    );
-    let cleaned_x_raw = std::fs::read_to_string(&x_cfg_path).expect("read cleaned x.json");
-    assert!(
-        !cleaned_x_raw.contains("external_player_command")
-            && !cleaned_x_raw.contains("yt_dlp_command"),
-        "Migrated binary fields must be cleaned from x.json so subsequent resets stay reset: {cleaned_x_raw}"
-    );
-    assert!(
-        cleaned_x_raw.contains("open_link_in_player"),
-        "XPlugin archive-on-play mode must remain intact in x.json: {cleaned_x_raw}"
+        "/opt/custom/yt-dlp-legacy",
     );
 
     // Verify global SettingsController exposes External Media Playback controls while XPlugin settings UI

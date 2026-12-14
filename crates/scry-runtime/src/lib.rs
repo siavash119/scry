@@ -4999,17 +4999,17 @@ mod tests {
             }
         }
 
-        // 1. Automatic one-time migration from legacy `plugins/chan.json` on `SettingsController::load`
+        // 1. Configure `shell.json` with RelativeToArchive screenshot settings
         let sandbox = TestSandbox::new("runtime_unified_screenshot_seam");
-        let plugins_cfg_dir = sandbox.root().join("config").join("plugins");
-        std::fs::create_dir_all(&plugins_cfg_dir).expect("create plugins cfg dir");
+        let cfg_dir = sandbox.root().join("config");
+        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
         let fallback_shots_dir = sandbox.root().join("global_screenshots");
         let archive_root = sandbox.root().join("plugin_archives");
-        let legacy_chan_json = serde_json::json!({
-            "screenshot_save_to_archive": true,
+        let shell_json = serde_json::json!({
+            "screenshot_save_to_disk": true,
             "screenshot_copy_to_clipboard": true,
-            "screenshots_directory": fallback_shots_dir.to_string_lossy(),
-            "screenshot_storage_mode": "relative_to_data",
+            "screenshots_directory_override": fallback_shots_dir.to_string_lossy(),
+            "screenshot_storage_mode": "relative_to_archive",
             "screenshot_filename_config": {
                 "thread_template": "{plugin}-{collection}-{stream}-{target}",
                 "container_template": "{plugin}-uf-{title}-{target}",
@@ -5019,10 +5019,10 @@ mod tests {
             }
         });
         std::fs::write(
-            plugins_cfg_dir.join("chan.json"),
-            serde_json::to_string_pretty(&legacy_chan_json).expect("json"),
+            cfg_dir.join("shell.json"),
+            serde_json::to_string_pretty(&shell_json).expect("json"),
         )
-        .expect("write legacy chan.json");
+        .expect("write shell.json");
 
         let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
         let router = RuntimeRouter::new().with_plugin(ShotPlugin {

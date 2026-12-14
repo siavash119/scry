@@ -2143,12 +2143,6 @@ pub trait PluginCore: Any + Send + 'static {
         Vec::new()
     }
 
-    /// Legacy `(legacy_action_id, shared_stream_action_id)` mappings migrated from
-    /// `ShellSettings::plugin_keybinds[self.id()]` into `ShellSettings::stream_keybinds`.
-    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
-        &[]
-    }
-
     /// Whether `ShellCore` should dispatch `SharedKeybind` (`ShellSettings::stream_keybinds`) actions
     /// as `PluginEvent::KeybindAction(action_id)` to this plugin when its tab or composer panel is active.
     fn supports_shared_stream_keybinds(&self) -> bool {

@@ -958,14 +958,6 @@ impl ArchiveStore {
             return Some(found);
         }
 
-        // Legacy site-less `{storage_dir}/{board}/{YYYY-MM}/{thread}` fallback for 4chan
-        if self.site_id == SiteId::four_chan() {
-            let legacy_board_dir = self.storage_dir.join(&clean);
-            if let Some(found) = Self::scan_board_root_for_thread(&legacy_board_dir, thread_no) {
-                return Some(found);
-            }
-        }
-
         // Custom multi-level template fallback
         let t_str = thread_no.to_string();
         let t_prefix = format!("{t_str}-");

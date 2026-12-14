@@ -44,7 +44,6 @@ pub enum ScreenshotStorageMode {
     HardPath,
     /// Delegate destination lookup to the owning plugin's local archive folder when archived,
     /// falling back to the global screenshots directory for unarchived streams and `UnifiedFeed`.
-    #[serde(alias = "relative_to_data")]
     RelativeToArchive,
 }
 
