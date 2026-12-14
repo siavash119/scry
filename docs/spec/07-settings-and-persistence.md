@@ -75,9 +75,9 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 ### Default `CardLayoutSettings`
 ```json
 {
-  "card_width_mode": "Tight",
-  "max_card_width": 860,
-  "gallery_layout_mode": "Tight"
+  "card_width_mode": "tight",
+  "max_card_width": 0,
+  "gallery_layout_mode": "tight"
 }
 ```
 Plugins (`chan`, `x`, `reddit`, `rss`) persist an optional `card_layout_override` (`{ "inherit_global": boolean, "settings": CardLayoutSettings }`), defaulting to `inherit_global: true` so every plugin follows Main Appearance defaults until explicitly customized.

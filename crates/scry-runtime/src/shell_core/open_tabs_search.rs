@@ -168,16 +168,16 @@ where
         let search_all = self.open_tabs_search.all_windows && !is_priv_win;
         let matcher = CompiledTextMatcher::compile_search(&raw_q);
         let mut hits: Vec<OpenTabSearchHit> = Vec::new();
-        type ColdTask = (
-            u64,
-            scry_core::TabId,
-            String,
-            String,
-            std::pin::Pin<
+        struct ColdOpenTabSearchTask {
+            window_id: u64,
+            tab_id: scry_core::TabId,
+            plugin_id: String,
+            tab_title: String,
+            future: std::pin::Pin<
                 Box<dyn std::future::Future<Output = Vec<crate::plugin::OpenTabMatch>> + Send>,
             >,
-        );
-        let mut cold_tasks: Vec<ColdTask> = Vec::new();
+        }
+        let mut cold_tasks: Vec<ColdOpenTabSearchTask> = Vec::new();
 
         for &wid in self.workspace.window_ids() {
             let Some(win) = self.workspace.window(wid) else {
@@ -232,13 +232,13 @@ where
                         &self.media,
                     )
                 {
-                    cold_tasks.push((
-                        wid.0,
-                        tid,
-                        route.plugin_id.clone(),
-                        node.title.clone(),
-                        fut,
-                    ));
+                    cold_tasks.push(ColdOpenTabSearchTask {
+                        window_id: wid.0,
+                        tab_id: tid,
+                        plugin_id: route.plugin_id.clone(),
+                        tab_title: node.title.clone(),
+                        future: fut,
+                    });
                     continue;
                 }
                 for m in matches.into_iter().take(MAX_OPEN_TAB_HITS_PER_TAB) {
@@ -264,13 +264,18 @@ where
         if !cold_tasks.is_empty() {
             fx.shell_tasks.push(Box::pin(async move {
                 let mut cold_hits = Vec::new();
-                for (window_id, tab_id, plugin_id, tab_title, fut) in cold_tasks {
-                    for m in fut.await.into_iter().take(MAX_OPEN_TAB_HITS_PER_TAB) {
+                for task in cold_tasks {
+                    for m in task
+                        .future
+                        .await
+                        .into_iter()
+                        .take(MAX_OPEN_TAB_HITS_PER_TAB)
+                    {
                         cold_hits.push(OpenTabSearchHit {
-                            window_id,
-                            tab_id,
-                            plugin_id: plugin_id.clone(),
-                            tab_title: tab_title.clone(),
+                            window_id: task.window_id,
+                            tab_id: task.tab_id,
+                            plugin_id: task.plugin_id.clone(),
+                            tab_title: task.tab_title.clone(),
                             item_key: m.item_key,
                             author: m.author,
                             snippet: m.snippet,

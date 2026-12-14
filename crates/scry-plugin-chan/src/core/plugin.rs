@@ -971,6 +971,8 @@ impl PluginCore for ChanCore {
         let mut out = ChanOutcome::none();
         let task = self.update_inner(tabs, state.media, topo, &mut out, msg);
         if !self.pending_open_tab_focus.is_empty() {
+            self.pending_open_tab_focus
+                .retain(|&tid, _| topo.route(tid).is_some());
             let pending: Vec<(TabId, u64)> = self
                 .pending_open_tab_focus
                 .iter()
