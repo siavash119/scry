@@ -2351,13 +2351,46 @@ pub trait PluginCore: Any + Send + 'static {
         Err(1)
     }
 
-    /// Optional object-safe stateless headless capability facet covering `AgentBridge`
+        /// Optional object-safe stateless headless capability facet covering `AgentBridge`
     /// (`fetch`, `search`, `list_archives`, `save_media`, `archive_thread`) and `ArchiveExplorer`
     /// (`delete_archive_entry`, `supports_archive_rescan`, `rescan_archive`), usable both
     /// synchronously in CLI/MCP mode and off the GUI thread via `tokio::task::spawn_blocking`.
     fn agent_ops(&self) -> Option<Arc<dyn PluginAgentOps>> {
         None
     }
+
+    /// Searches a single open tab's live in-memory posts/comments (with optional local cache
+    /// fallback for cold/unhydrated tabs, never touching network or disk on private tabs).
+    fn search_open_tab(
+        &self,
+        _tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        _matcher: &crate::CompiledTextMatcher,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<OpenTabMatch> {
+        Vec::new()
+    }
+
+    /// Focuses and emits a `ScrollOp::AlignItem` scroll intent for `item_key` inside `tab_id`
+    /// when a user activates a match from `OpenTabsSearch`.
+    fn focus_item_in_tab(
+        &mut self,
+        _tab_id: TabId,
+        _item_key: u64,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        PluginOutcome::none()
+    }
+}
+
+/// Single matched item returned by [`PluginCore::search_open_tab`] during `OpenTabsSearch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTabMatch {
+    pub item_key: u64,
+    pub author: String,
+    pub snippet: String,
+    pub score: i32,
 }
 
 /// Object-safe, stateless `'static + Send + Sync` capability facet exposed by a [`PluginCore`]

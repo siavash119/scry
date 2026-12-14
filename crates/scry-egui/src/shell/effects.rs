@@ -114,6 +114,9 @@ impl BrowserShell {
             if self.pending_focus_quick_switcher == Some(*wid) {
                 self.pending_focus_quick_switcher = None;
             }
+            if self.pending_focus_open_tabs_search == Some(*wid) {
+                self.pending_focus_open_tabs_search = None;
+            }
         }
 
         if let Some(matched_tid) = fx.matched_existing_tab
@@ -225,6 +228,9 @@ impl BrowserShell {
                 }
                 ShellFocusRequest::QuickSwitcherInput(wid) => {
                     self.pending_focus_quick_switcher = Some(wid);
+                }
+                ShellFocusRequest::OpenTabsSearchInput(wid) => {
+                    self.pending_focus_open_tabs_search = Some(wid);
                 }
                 ShellFocusRequest::KeybindHelpInput(wid) => {
                     self.pending_focus_keybind_help = Some(wid);

@@ -1969,6 +1969,157 @@ impl PluginCore for ChanCore {
     fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
         Some(std::sync::Arc::new(ChanAgentOps))
     }
+
+    fn search_open_tab(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        matcher: &scry_runtime::CompiledTextMatcher,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_runtime::OpenTabMatch> {
+        let mut out = Vec::new();
+        let mut match_post = |post: &crate::model::api::post::Post, base_score: i32| {
+            let author = if post.name.trim().is_empty() {
+                "Anonymous".to_string()
+            } else {
+                post.name.clone()
+            };
+            let sub = post
+                .sub
+                .as_deref()
+                .map(crate::model::api::post::clean_html_comment)
+                .unwrap_or_default();
+            let com = post
+                .com
+                .as_deref()
+                .map(crate::model::api::post::clean_html_comment)
+                .unwrap_or_default();
+            if let Some(m) = matcher.first_match_range(&sub) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: post.no,
+                    author,
+                    snippet: scry_core::build_search_snippet(&sub, Some(m.0), 140),
+                    score: base_score + 15,
+                });
+            } else if let Some(m) = matcher.first_match_range(&com) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: post.no,
+                    author,
+                    snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
+                    score: base_score,
+                });
+            } else if let Some(ref fname) = post.filename
+                && matcher.is_match(fname)
+            {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: post.no,
+                    author,
+                    snippet: format!("[File] {fname}"),
+                    score: base_score - 10,
+                });
+            }
+        };
+        if let Some(sess) = snap.tab(tab_id) {
+            if let Some(thread) = sess.thread_data() {
+                for p in &thread.posts {
+                    match_post(p, 100);
+                }
+                return out;
+            }
+            if let Some(threads) = sess.catalog_data() {
+                for t in threads {
+                    let sub = t
+                        .sub
+                        .as_deref()
+                        .map(crate::model::api::post::clean_html_comment)
+                        .unwrap_or_default();
+                    let com = t
+                        .com
+                        .as_deref()
+                        .map(crate::model::api::post::clean_html_comment)
+                        .unwrap_or_default();
+                    let author = if t.name.trim().is_empty() {
+                        "Anonymous".to_string()
+                    } else {
+                        t.name.clone()
+                    };
+                    if let Some(m) = matcher.first_match_range(&sub) {
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: t.no,
+                            author,
+                            snippet: scry_core::build_search_snippet(&sub, Some(m.0), 140),
+                            score: 110,
+                        });
+                    } else if let Some(m) = matcher.first_match_range(&com) {
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: t.no,
+                            author,
+                            snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
+                            score: 95,
+                        });
+                    }
+                }
+                return out;
+            }
+        }
+        // Cold/unhydrated non-private thread fallback via local SQLite ArchiveStore (zero network).
+        if let crate::model::tab::ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        } = route
+            && let Some(thread) = self
+                .repo
+                .cached_thread_for_search(is_private, board_code, *thread_no)
+        {
+            for p in &thread.posts {
+                match_post(p, 95);
+            }
+        }
+        out
+    }
+
+    fn focus_item_in_tab(
+        &mut self,
+        tab_id: TabId,
+        item_key: u64,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        if let Some(sess) = state.tab_mut(tab_id) {
+            if let Some(thread) = sess.thread_data()
+                && let Some(pos) = thread.posts.iter().position(|p| p.no == item_key)
+            {
+                sess.focus_item(pos);
+                return PluginOutcome::none().with_scroll_intent(scry_runtime::ScrollIntent {
+                    tab_id,
+                    scroller: scry_runtime::StreamScrollerKind::Primary,
+                    op: scry_runtime::ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: scry_runtime::ScrollSlot::Card,
+                        mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                });
+            }
+            if let Some(threads) = sess.catalog_data()
+                && let Some(pos) = threads.iter().position(|t| t.no == item_key)
+            {
+                sess.focus_item(pos);
+                return PluginOutcome::none().with_scroll_intent(scry_runtime::ScrollIntent {
+                    tab_id,
+                    scroller: scry_runtime::StreamScrollerKind::Primary,
+                    op: scry_runtime::ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: scry_runtime::ScrollSlot::Card,
+                        mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                });
+            }
+        }
+        PluginOutcome::none()
+    }
 }
 
 struct ChanAgentOps;

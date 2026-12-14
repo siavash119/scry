@@ -279,3 +279,250 @@ async fn test_quick_switcher_page_down_and_page_up_navigation() {
     assert!(fx_up.key_consumed, "PageUp must be consumed by QuickSwitcher");
     assert_eq!(core.quick_switcher().selected_idx, 0);
 }
+
+#[tokio::test]
+async fn test_open_tabs_search_full_text_jump_regex_paging_and_privacy_isolation() {
+    let sandbox = TestSandbox::new("open_tabs_search_e2e");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+    let notes_ctx = profile.plugin_context_for("notes", &shell_settings);
+    std::fs::create_dir_all(&notes_ctx.plugin_data_dir).expect("create notes dir");
+
+    // Seed three notes with distinct paragraph bodies so we can verify body matching,
+    // regex matching, cross-window toggle, and strict private isolation.
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("alpha.json"),
+        r#"{
+            "slug": "alpha",
+            "title": "Alpha Design",
+            "author": "alice",
+            "paragraphs": [
+                "Introductory overview of the architecture",
+                "Quantum entanglement benchmark number 42",
+                "Closing thoughts"
+            ],
+            "updated_unix": 1775000100,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write alpha");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("beta.json"),
+        r#"{
+            "slug": "beta",
+            "title": "Beta Notes",
+            "author": "bob",
+            "paragraphs": [
+                "Completely unrelated grocery list",
+                "Another note mentioning quantum physics"
+            ],
+            "updated_unix": 1775000200,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write beta");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("secret-vault.json"),
+        r#"{
+            "slug": "secret-vault",
+            "title": "Private Vault",
+            "author": "eve",
+            "paragraphs": [
+                "Top secret quantum launch code"
+            ],
+            "updated_unix": 1775000300,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write secret-vault");
+
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    // Tab 1 in win1: note:alpha
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win1),
+        url: Some("note:alpha".to_string()),
+    });
+    let alpha_tab = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("alpha tab");
+
+    // Private tab in win1: note:secret-vault (MUST NOT leak into normal window OpenTabsSearch)
+    let _ = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddBlankTab {
+            parent_id: None,
+            force_private: true,
+            select: true,
+        },
+    );
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win1),
+        url: Some("note:secret-vault".to_string()),
+    });
+
+    // Switch back to a normal blank tab in win1 so activating alpha actually switches tabs.
+    let _ = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddBlankTab {
+            parent_id: None,
+            force_private: false,
+            select: true,
+        },
+    );
+
+    // Window 2 (normal): note:beta
+    let win2 = RuntimeWindowId::unique();
+    let mut tree2 = scry_core::TabTree::new();
+    tree2.bump_next_id(core.workspace().next_tab_id());
+    tree2.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+    let _ = core
+        .workspace_mut()
+        .open_window(win2, tree2, WindowGeometry::default(), false);
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win2),
+        url: Some("note:beta".to_string()),
+    });
+    let beta_tab = core
+        .workspace()
+        .window(win2)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("beta tab");
+
+    // Window 3 (PrivateWindow): note:secret-vault
+    let priv_win = RuntimeWindowId::unique();
+    let mut priv_tree = scry_core::TabTree::new_private_window();
+    priv_tree.bump_next_id(core.workspace().next_tab_id());
+    priv_tree.add_private_tab(None, "New Private Tab".to_string(), ShellTabKind::Blank);
+    let _ = core
+        .workspace_mut()
+        .open_window(priv_win, priv_tree, WindowGeometry::default(), false);
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(priv_win),
+        url: Some("note:secret-vault".to_string()),
+    });
+
+    // 1. Open via Ctrl+Alt+f in win1.
+    let fx_open = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    assert!(fx_open.key_consumed, "Ctrl+Alt+f must open OpenTabsSearch");
+    assert!(core.open_tabs_search().is_open);
+    assert!(!core.open_tabs_search().is_private_window);
+    assert!(!core.open_tabs_search().all_windows);
+
+    // 2. Substring query "quantum" in win1 (current window only):
+    //    MUST find alpha's paragraph 1, MUST NOT find beta (win2), MUST NOT find secret-vault (private tab or priv_win).
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(win1),
+        action: scry_runtime::OpenTabsSearchAction::SetQuery("quantum".to_string()),
+    });
+    let hits = &core.open_tabs_search().hits;
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected only win1 non-private hit, got {hits:?}"
+    );
+    assert_eq!(hits[0].tab_id, alpha_tab);
+    assert_eq!(hits[0].item_key, 1, "paragraph index 1 has 'Quantum entanglement'");
+    assert!(hits[0].snippet.contains("Quantum entanglement"));
+
+    // 3. Toggle All Windows in win1: MUST now include beta (win2) and STILL exclude private tab & PrivateWindow.
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(win1),
+        action: scry_runtime::OpenTabsSearchAction::ToggleAllWindows,
+    });
+    assert!(core.open_tabs_search().all_windows);
+    let hits_all = &core.open_tabs_search().hits;
+    assert_eq!(
+        hits_all.len(),
+        2,
+        "expected alpha + beta across normal windows, still excluding private tabs/windows, got {hits_all:?}"
+    );
+    assert!(hits_all.iter().any(|h| h.tab_id == alpha_tab));
+    assert!(hits_all.iter().any(|h| h.tab_id == beta_tab));
+    assert!(
+        !hits_all.iter().any(|h| h.snippet.contains("launch code")),
+        "private content must NEVER leak into normal OpenTabsSearch"
+    );
+
+    // 4. Regex query `/number\s+\d+/` matches only alpha's paragraph 1.
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(win1),
+        action: scry_runtime::OpenTabsSearchAction::SetQuery(r"/number\s+\d+/".to_string()),
+    });
+    assert_eq!(core.open_tabs_search().hits.len(), 1);
+    assert_eq!(core.open_tabs_search().hits[0].tab_id, alpha_tab);
+    assert_eq!(core.open_tabs_search().hits[0].item_key, 1);
+
+    // 5. Activate hit: closes modal, focuses alpha_tab, and emits ScrollOp::AlignItem for item_key 1.
+    let fx_act = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+        is_input_focused: true,
+    });
+    assert!(fx_act.key_consumed);
+    assert!(!core.open_tabs_search().is_open);
+    assert_eq!(
+        core.workspace()
+            .window(win1)
+            .and_then(|w| w.tab_tree().active_tab_id),
+        Some(alpha_tab)
+    );
+    assert!(
+        fx_act
+            .scroll_intents
+            .iter()
+            .flat_map(|(_, intents)| intents.iter())
+            .any(|si| {
+                si.tab_id == alpha_tab
+                    && matches!(
+                        si.op,
+                        scry_runtime::ScrollOp::AlignItem { item_key: 1, .. }
+                    )
+            }),
+        "activating OpenTabsSearch hit must emit ScrollOp::AlignItem for matched item_key, got {:?}",
+        fx_act.scroll_intents
+    );
+
+    // 6. Inside PrivateWindow: searches ONLY priv_win tabs, refuses ToggleAllWindows, never sees alpha/beta.
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(priv_win),
+        action: scry_runtime::OpenTabsSearchAction::Open,
+    });
+    assert!(core.open_tabs_search().is_open);
+    assert!(core.open_tabs_search().is_private_window);
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(priv_win),
+        action: scry_runtime::OpenTabsSearchAction::ToggleAllWindows,
+    });
+    assert!(
+        !core.open_tabs_search().all_windows,
+        "PrivateWindow must not enable All Windows"
+    );
+    let _ = core.dispatch(ShellAction::OpenTabsSearch {
+        window_id: Some(priv_win),
+        action: scry_runtime::OpenTabsSearchAction::SetQuery("quantum".to_string()),
+    });
+    let priv_hits = &core.open_tabs_search().hits;
+    assert_eq!(priv_hits.len(), 1);
+    assert!(priv_hits[0].snippet.contains("launch code"));
+    assert_eq!(priv_hits[0].window_id, priv_win.0);
+
+    // Escape closes modal cleanly.
+    let fx_esc = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(priv_win),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: true,
+    });
+    assert!(fx_esc.key_consumed);
+    assert!(!core.open_tabs_search().is_open);
+}

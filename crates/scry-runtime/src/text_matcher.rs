@@ -585,6 +585,57 @@ impl CompiledTextMatcher {
         fields.iter().any(|f| !f.is_empty() && self.is_match(f))
     }
 
+    /// Returns the first UTF-8 byte range `(start, end)` matching `haystack`, if any.
+    pub fn first_match_range(&self, haystack: &str) -> Option<(usize, usize)> {
+        if haystack.is_empty() {
+            return None;
+        }
+        match &self.repr {
+            MatcherRepr::Empty => None,
+            MatcherRepr::Regex { regex, .. } => regex.find(haystack).map(|m| (m.start(), m.end())),
+            MatcherRepr::ExactTrimmed { target } => {
+                let trimmed = haystack.trim();
+                if trimmed == target.as_str() {
+                    let start = haystack.find(trimmed).unwrap_or(0);
+                    Some((start, start + trimmed.len()))
+                } else {
+                    None
+                }
+            }
+            MatcherRepr::AsciiLiteralCi { needle_lower } => {
+                let nlen = needle_lower.len();
+                if nlen == 0 || haystack.len() < nlen {
+                    return None;
+                }
+                let bytes = haystack.as_bytes();
+                for i in 0..=(bytes.len() - nlen) {
+                    if bytes[i..i + nlen]
+                        .iter()
+                        .zip(needle_lower.iter())
+                        .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+                    {
+                        return Some((i, i + nlen));
+                    }
+                }
+                None
+            }
+            MatcherRepr::UnicodeLiteralCi { folded_chars } => {
+                unicode_ci_find_ranges(haystack, folded_chars, true)
+                    .into_iter()
+                    .next()
+                    .map(|r| (r.start, r.end))
+            }
+            MatcherRepr::PrefixedTokenCi {
+                prefix,
+                token_folded,
+                ..
+            } => prefixed_token_find_ranges(haystack, *prefix, token_folded, true)
+                .into_iter()
+                .next()
+                .map(|r| (r.start, r.end)),
+        }
+    }
+
     /// Matches `candidate` as a bare unprefixed token (e.g. matching author `handle` against an
     /// `@handle` matcher without allocating an intermediate `@`-prefixed string).
     pub fn matches_bare_token(&self, candidate: &str) -> bool {

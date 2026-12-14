@@ -104,8 +104,9 @@ pub use virtual_stream::{
     is_within_geometry_lookahead, stream_page_scroll_delta,
 };
 pub use bookmarks::{
-    BookmarkEntry, BookmarkStore, MAX_VISIT_HISTORY_ENTRIES, QuickSwitcherItem, QuickSwitcherKind,
-    VisitHistoryEntry, VisitHistoryStore, score_fuzzy_match,
+    BookmarkEntry, BookmarkStore, MAX_VISIT_HISTORY_ENTRIES, OpenTabSearchHit, QuickSwitcherItem,
+    QuickSwitcherKind, VisitHistoryEntry, VisitHistoryStore, build_search_snippet,
+    score_fuzzy_match,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledScopedKeybinds, CompiledSequenceMap,

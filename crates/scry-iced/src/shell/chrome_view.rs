@@ -607,6 +607,20 @@ impl BrowserShell {
             );
         }
 
+        if self.core.open_tabs_search().is_open
+            && self.core.open_tabs_search().window_id == runtime_wid
+        {
+            layers.push(
+                crate::open_tabs_search::view_open_tabs_search(
+                    window_id,
+                    self.core.open_tabs_search(),
+                    content_palette,
+                )
+                .map(move |a| ShellMessage::OpenTabsSearch(window_id, a))
+                .boxed(),
+            );
+        }
+
         if self.core.keybind_help().is_open && self.core.keybind_help().window_id == runtime_wid {
             layers.push(
                 crate::keybind_help::view_keybind_help(

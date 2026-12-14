@@ -34,6 +34,9 @@ where
             ShellCommand::OpenQuickSwitcher => {
                 return self.open_quick_switcher_internal(current_window);
             }
+            ShellCommand::SearchOpenTabs => {
+                return self.open_tabs_search_internal(current_window);
+            }
             ShellCommand::ToggleKeybindHelp => {
                 return self.toggle_keybind_help_internal(current_window);
             }
@@ -947,6 +950,72 @@ where
                 }
                 // Always return Some(fx) for the modal's owning window so typed text reaches the
                 // focused QuickSwitcher TextEdit without leaking to plugins.
+                Some(fx)
+            }
+            ActiveModal::OpenTabsSearch(owid) if eff_wid == Some(owid) => {
+                let mut fx = HostEffects::none();
+                let handled = match &input.key {
+                    DomainKey::Named(DomainNamedKey::Escape) => {
+                        fx.merge(self.close_open_tabs_search_internal());
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::ArrowDown) => {
+                        fx.merge(self.handle_open_tabs_search_action(
+                            eff_wid,
+                            crate::shell_core::OpenTabsSearchAction::StepNext,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::ArrowUp) => {
+                        fx.merge(self.handle_open_tabs_search_action(
+                            eff_wid,
+                            crate::shell_core::OpenTabsSearchAction::StepPrev,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::PageDown) => {
+                        fx.merge(self.handle_open_tabs_search_action(
+                            eff_wid,
+                            crate::shell_core::OpenTabsSearchAction::PageDown,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::PageUp) => {
+                        fx.merge(self.handle_open_tabs_search_action(
+                            eff_wid,
+                            crate::shell_core::OpenTabsSearchAction::PageUp,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::Enter) => {
+                        fx.merge(self.handle_open_tabs_search_action(
+                            eff_wid,
+                            crate::shell_core::OpenTabsSearchAction::Activate(None),
+                        ));
+                        true
+                    }
+                    DomainKey::Character(c) if input.modifiers().ctrl && !input.modifiers().alt => {
+                        if c.eq_ignore_ascii_case("n") {
+                            fx.merge(self.handle_open_tabs_search_action(
+                                eff_wid,
+                                crate::shell_core::OpenTabsSearchAction::StepNext,
+                            ));
+                            true
+                        } else if c.eq_ignore_ascii_case("p") {
+                            fx.merge(self.handle_open_tabs_search_action(
+                                eff_wid,
+                                crate::shell_core::OpenTabsSearchAction::StepPrev,
+                            ));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if handled {
+                    fx.key_consumed = true;
+                }
                 Some(fx)
             }
             ActiveModal::KeybindHelp(kwid) if eff_wid == Some(kwid) => {

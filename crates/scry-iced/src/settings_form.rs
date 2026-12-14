@@ -2401,7 +2401,7 @@ mod tests {
         // Contains short bindings (`"n"`, `"/"`), long multi-chord bindings (`"Ctrl+Shift+Tab, Ctrl+PageUp"`),
         // and Unbound (`""`, e.g. `clear_closed_history`).
         let (baseline_card, baseline_rows) = measure_card_rows(&ctrl, &router, &renderer, 2);
-        assert_eq!(baseline_rows.len(), 46);
+        assert_eq!(baseline_rows.len(), scry_core::ShellCommand::ALL.len());
 
         let ref_row = baseline_rows[0];
         assert_eq!(KEYBIND_ROW_HEIGHT, 30.0);

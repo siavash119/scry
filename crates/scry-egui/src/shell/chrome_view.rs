@@ -476,6 +476,27 @@ impl BrowserShell {
                 });
             }
         }
+        if self.core.open_tabs_search().is_open
+            && self.core.open_tabs_search().window_id == Some(wid)
+        {
+            let should_focus = if self.pending_focus_open_tabs_search == Some(wid) {
+                self.pending_focus_open_tabs_search = None;
+                true
+            } else {
+                false
+            };
+            if let Some(action) = crate::open_tabs_search::show_open_tabs_search(
+                &ctx,
+                self.core.open_tabs_search(),
+                &content_p,
+                should_focus,
+            ) {
+                let _ = self.dispatch_shell(ShellAction::OpenTabsSearch {
+                    window_id: Some(wid),
+                    action,
+                });
+            }
+        }
         if self.core.keybind_help().is_open && self.core.keybind_help().window_id == Some(wid) {
             let should_focus = if self.pending_focus_keybind_help == Some(wid) {
                 self.pending_focus_keybind_help = None;

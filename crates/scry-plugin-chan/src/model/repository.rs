@@ -399,6 +399,20 @@ impl ChanRepository {
         ChanClient::private_thread_thumbnail_filename_key(board, thread_no, filename)
     }
 
+    /// Reads an archived/cached thread snapshot for offline full-text open-tab search.
+    /// Always returns `None` for private tabs so private tabs never touch disk storage.
+    pub fn cached_thread_for_search(
+        &self,
+        is_private: bool,
+        board_code: &str,
+        thread_no: u64,
+    ) -> Option<Thread> {
+        if is_private {
+            return None;
+        }
+        self.archive.load_thread(board_code, thread_no)
+    }
+
     pub fn from_settings(
         settings: &AppSettings,
         cookie_store: SharedCookieStore,

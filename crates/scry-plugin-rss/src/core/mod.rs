@@ -2166,4 +2166,70 @@ impl PluginCore for RssCore {
     fn agent_ops(&self) -> Option<Arc<dyn PluginAgentOps>> {
         Some(Arc::new(RssAgentOps::new(self.settings.clone())))
     }
+
+    fn search_open_tab(
+        &self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        matcher: &scry_runtime::CompiledTextMatcher,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_runtime::OpenTabMatch> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (idx, entry) in sess.entries.iter().enumerate() {
+            let author = entry.author.clone().unwrap_or_default();
+            if let Some(m) = matcher.first_match_range(&entry.title) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: idx as u64,
+                    author,
+                    snippet: scry_core::build_search_snippet(&entry.title, Some(m.0), 140),
+                    score: 110,
+                });
+            } else if let Some(m) = matcher.first_match_range(&entry.summary) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: idx as u64,
+                    author,
+                    snippet: scry_core::build_search_snippet(&entry.summary, Some(m.0), 140),
+                    score: 95,
+                });
+            } else if let Some(m) = matcher.first_match_range(&entry.content_text) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: idx as u64,
+                    author,
+                    snippet: scry_core::build_search_snippet(&entry.content_text, Some(m.0), 140),
+                    score: 90,
+                });
+            }
+        }
+        out
+    }
+
+    fn focus_item_in_tab(
+        &mut self,
+        tab_id: TabId,
+        item_key: u64,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let idx = item_key as usize;
+        if let Some(sess) = state.tab_mut(tab_id)
+            && !sess.entries.is_empty()
+        {
+            let clamped = idx.min(sess.entries.len() - 1);
+            let _ = sess.stream.set_focus(clamped, None);
+            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: clamped as u64,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                },
+            });
+        }
+        PluginOutcome::none()
+    }
 }

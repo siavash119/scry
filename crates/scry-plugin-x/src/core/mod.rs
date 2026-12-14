@@ -7692,6 +7692,100 @@ impl PluginCore for XCore {
             endpoints: self.endpoints.clone(),
         }))
     }
+
+    fn search_open_tab(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        matcher: &scry_runtime::CompiledTextMatcher,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_runtime::OpenTabMatch> {
+        let mut out = Vec::new();
+        let mut push_post = |post: &XPost, base_score: i32| {
+            if let Some(m) = matcher.first_match_range(&post.text) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: scry_core::clamp_stream_item_key(post.status_id),
+                    author: format!("@{}", post.author.handle),
+                    snippet: scry_core::build_search_snippet(&post.text, Some(m.0), 140),
+                    score: base_score,
+                });
+            } else if matcher.is_match(&post.author.handle) || matcher.is_match(&post.author.name) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: scry_core::clamp_stream_item_key(post.status_id),
+                    author: format!("@{}", post.author.handle),
+                    snippet: scry_core::build_search_snippet(&post.text, None, 140),
+                    score: base_score - 15,
+                });
+            }
+        };
+        if let Some(tab) = snap.tab(tab_id) {
+            if let Some(th) = tab.thread() {
+                for p in &th.ancestors {
+                    push_post(p, 95);
+                }
+                if let Some(ref fp) = th.focal_post {
+                    push_post(fp, 115);
+                }
+                for (p, _) in &th.replies {
+                    push_post(p, 95);
+                }
+                return out;
+            }
+            if let Some(tl) = tab.timeline() {
+                for p in &tl.posts {
+                    push_post(p, 100);
+                }
+                return out;
+            }
+        }
+        // Cold/unhydrated non-private thread fallback via local SQLite store (zero network).
+        if !is_private
+            && let XRoute::ConversationThread { status_id, .. } = route
+            && let Some(ref store) = self.store
+            && let Ok(Some(rec)) = store.load_thread(*status_id)
+        {
+            for p in &rec.thread.ancestors {
+                push_post(p, 90);
+            }
+            if let Some(ref fp) = rec.thread.focal_post {
+                push_post(fp, 110);
+            }
+            for (p, _) in &rec.thread.replies {
+                push_post(p, 90);
+            }
+        }
+        out
+    }
+
+    fn focus_item_in_tab(
+        &mut self,
+        tab_id: TabId,
+        item_key: u64,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let settings_snap = self.settings.clone();
+        if let Some(tab) = state.tab_mut(tab_id) {
+            let items = tab.projected_items_with_settings(&settings_snap);
+            if let Some(pos) = items
+                .iter()
+                .position(|it| scry_core::clamp_stream_item_key(it.stream_key()) == item_key)
+            {
+                let _ = tab.stream.set_focus(pos, None);
+                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                });
+            }
+        }
+        PluginOutcome::none()
+    }
 }
 
 struct XAgentOps {

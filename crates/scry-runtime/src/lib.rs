@@ -117,7 +117,7 @@ pub use player::{
 pub use plugin::{
     AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadData,
     ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, CrossUrlRequest, FocusCycleIntent,
-    FocusTarget, InFlightTaskGuard, InFlightTracker, LivePluginTab, OpenPanelInfo,
+    FocusTarget, InFlightTaskGuard, InFlightTracker, LivePluginTab, OpenPanelInfo, OpenTabMatch,
     PluginAgentOps, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
     PluginInputEvent, PluginInputRole, PluginOutcome, PluginPanelAction, PluginScreenshotRequest,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
@@ -182,7 +182,8 @@ pub use shell_core::{
     LogicalPanelState, LogicalPanelUiAction, PanelBounds, MAX_SIDEBAR_WIDTH, MIN_CONTENT_HEIGHT,
     MIN_CONTENT_WIDTH, MIN_SIDEBAR_WIDTH, MediaBytesFetcher, MediaLightboxAction,
     MediaLightboxItem, MediaLightboxRequest, MediaLightboxState, MediaLightboxZoom, PanelFrame,
-    PendingArchiveDelete, QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome,
+    OpenTabsSearchAction, OpenTabsSearchState, PendingArchiveDelete, QuickSwitcherAction,
+    QuickSwitcherState, RuntimeWindowChrome,
     SavedMediaExportRequest, SettingsWindowFrame, ShellAction, ShellAsyncFuture, ShellBoot,
     ShellCore, ShellFocusRequest, ShellFrame, ViewLifecycleStep, WindowFrame,
     apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
