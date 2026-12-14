@@ -1078,14 +1078,18 @@ impl PluginView<RedditCore> for RedditIcedView {
                 ctx.timestamp_display_mode,
                 &match_set,
             );
-            if projected.is_empty() && !sess.loading {
+            let has_load_more = sess
+                .listing
+                .as_ref()
+                .is_some_and(|page| page.after.is_some());
+            if projected.is_empty() && !has_load_more && !sess.loading {
                 list_col = list_col.push(
                     text("No Reddit items loaded yet. Click Refresh to fetch.")
                         .size(scaled_pt(13.0, font_scale))
                         .color(p.text_muted)
                         .boxed(),
                 );
-            } else if !projected.is_empty() {
+            } else if !projected.is_empty() || has_load_more {
                 let (routes, tiles): (Vec<RedditRoute>, Vec<scry_core::CatalogTileSpec>) =
                     projected.into_iter().unzip();
                 let metrics = scry_core::compute_catalog_card_metrics(font_scale);

@@ -3832,11 +3832,21 @@ impl PluginCore for XCore {
                     let new_items = tab.projected_items_with_settings(&settings_snap);
                     if let Some(new_idx) = new_items.iter().position(|it| it.stream_key() == pk) {
                         let _ = tab.stream.set_focus(new_idx, None);
+                        let item_key = if next_mode == scry_core::ListingViewMode::Catalog
+                            && matches!(
+                                new_items.get(new_idx),
+                                Some(XStreamItem::LoadMoreTimeline { .. })
+                            )
+                        {
+                            scry_core::CATALOG_LOAD_MORE_ITEM_KEY
+                        } else {
+                            clamp_stream_item_key(pk)
+                        };
                         return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::AlignItem {
-                                item_key: clamp_stream_item_key(pk),
+                                item_key,
                                 sub_path: None,
                                 slot: ScrollSlot::Card,
                                 mode: ScrollAlignMode::AlignEdge { align_top: true },

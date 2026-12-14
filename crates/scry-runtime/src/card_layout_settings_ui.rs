@@ -331,7 +331,7 @@ pub fn build_card_layout_controls<Message: Clone + 'static>(
         controls.push(SettingsControlSpec::SegmentedChoices {
             label: Some("Catalog Grid Navigation".to_string()),
             description: Some(
-                "Linear steps sequentially through catalog tiles (j/k); Vim Grid navigates in 2D across rows and columns (h/j/k/l). Toggle per tab with Alt+Shift+g."
+                "Linear steps sequentially through catalog tiles; Vim Grid navigates in 2D across rows and columns."
                     .to_string(),
             ),
             options: vec![

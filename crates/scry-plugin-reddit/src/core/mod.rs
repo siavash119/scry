@@ -3292,6 +3292,16 @@ impl PluginCore for RedditCore {
                             }
                             existing.after = page.after;
                             existing.before = page.before;
+                            if existing.after.is_none() {
+                                let card_len = sess
+                                    .project_cards(&self.settings, TimestampDisplayMode::SystemTime)
+                                    .len();
+                                if card_len > 0 {
+                                    sess.stream.clamp_focus_index(card_len);
+                                } else {
+                                    sess.stream.focused_idx = 0;
+                                }
+                            }
                         } else {
                             sess.listing = Some(page);
                             sess.stream.focused_idx = 0;

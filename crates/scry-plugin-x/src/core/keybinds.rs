@@ -244,25 +244,36 @@ impl XCore {
                     }
                 };
                 if let Some((next_tile, is_down)) = target_tile_and_dir {
-                    let next_item_idx = post_indices[next_tile];
-                    let _ = tab.stream.set_focus(next_item_idx, None);
-                    if let Some(it) = items.get(next_item_idx) {
-                        let item_key = if matches!(it, XStreamItem::LoadMoreTimeline { .. }) {
-                            scry_core::CATALOG_LOAD_MORE_ITEM_KEY
-                        } else {
-                            clamp_stream_item_key(it.stream_key())
-                        };
-                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Primary,
-                            op: ScrollOp::AlignItem {
-                                item_key,
-                                sub_path: None,
-                                slot: ScrollSlot::Card,
-                                mode: ScrollAlignMode::FocusStep { is_down },
-                            },
-                        });
+                    if let Some(&next_item_idx) = post_indices.get(next_tile) {
+                        let _ = tab.stream.set_focus(next_item_idx, None);
+                        if let Some(it) = items.get(next_item_idx) {
+                            let item_key = if matches!(it, XStreamItem::LoadMoreTimeline { .. }) {
+                                scry_core::CATALOG_LOAD_MORE_ITEM_KEY
+                            } else {
+                                clamp_stream_item_key(it.stream_key())
+                            };
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::FocusStep { is_down },
+                                },
+                            });
+                        }
                     }
+                    return PluginOutcome::none();
+                }
+                // In Catalog Linear mode, h/l (NestParent/NestChild) are no-ops rather than
+                // falling through to hidden inline-nested / quoted-post handlers.
+                if !grid_nav_2d
+                    && matches!(
+                        nested_cmd,
+                        NestedStreamCommand::NestParent | NestedStreamCommand::NestChild
+                    )
+                {
                     return PluginOutcome::none();
                 }
             }

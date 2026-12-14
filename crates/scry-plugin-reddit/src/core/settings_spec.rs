@@ -131,7 +131,7 @@ impl RedditCore {
                 SettingsControlSpec::SegmentedChoices {
                     label: Some("Default Listing Layout".to_string()),
                     description: Some(
-                        "Display subreddits, user profiles, and search results as a vertical Stream or multi-column Catalog Grid. Toggle per tab with `V` or from the toolbar."
+                        "Display subreddits, user profiles, and search results as a vertical Stream or multi-column Catalog Grid (can also be toggled per tab from the toolbar)."
                             .to_string(),
                     ),
                     options: listing_mode_opts,
