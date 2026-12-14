@@ -64,6 +64,35 @@ pub struct RuntimeEffectBatch {
     pub screenshot_requests: Vec<(String, PluginScreenshotRequest<RouterMessage>)>,
 }
 
+impl RuntimeEffectBatch {
+    /// Returns `true` when this batch contains no effects to execute.
+    pub fn is_empty(&self) -> bool {
+        self.clipboard_reads.is_empty()
+            && self.settings_clipboard_reads.is_empty()
+            && self.file_dialogs.is_empty()
+            && self.settings_pickers.is_empty()
+            && self.screenshot_requests.is_empty()
+    }
+
+    /// Returns `true` when this batch requests any clipboard read.
+    pub fn has_clipboard_reads(&self) -> bool {
+        !self.clipboard_reads.is_empty() || !self.settings_clipboard_reads.is_empty()
+    }
+
+    /// Returns `true` when this batch requests an image or text-or-image clipboard read.
+    pub fn has_image_clipboard_reads(&self) -> bool {
+        self.clipboard_reads
+            .iter()
+            .any(|r| matches!(r.kind, ClipboardReadKind::Image | ClipboardReadKind::TextOrImage))
+            || self.settings_clipboard_reads.iter().any(|r| {
+                matches!(
+                    r.kind,
+                    ClipboardReadKind::Image | ClipboardReadKind::TextOrImage
+                )
+            })
+    }
+}
+
 /// Narrow toolkit adapter seam satisfied by `scry-iced`, `scry-egui`, and in-memory test hosts.
 pub trait HostEffectAdapter {
     /// Optional frontend-local sandbox clipboard cache (falls back to `ShellCore`'s internal

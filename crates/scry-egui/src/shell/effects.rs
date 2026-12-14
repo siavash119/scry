@@ -771,7 +771,10 @@ impl BrowserShell {
             }
         }
 
-        let policy = self.core.host_effect_policy();
+        if batch.is_empty() {
+            return Vec::new();
+        }
+        let policy = self.core.host_effect_policy_for_batch(&batch);
         let mut adapter = EguiHostEffectAdapter {
             views: &self.views,
             async_tx: &self.async_tx,

@@ -797,6 +797,16 @@ impl BrowserShell {
             return Some(core_data);
         }
         let content = self.last_clipboard_content.as_ref()?;
+        if kind == ClipboardReadKind::Text
+            && matches!(content, iced::clipboard::Content::Image(_))
+        {
+            return None;
+        }
+        if kind == ClipboardReadKind::Image
+            && !matches!(content, iced::clipboard::Content::Image(_))
+        {
+            return None;
+        }
         let data = clipboard_content_to_read_data(content);
         match kind {
             ClipboardReadKind::Text => data.text.is_some().then_some(data),
@@ -1658,8 +1668,9 @@ impl BrowserShell {
                 }
             }
         }
-        if let Some(internal_clip) = self.core.sandbox_clipboard().cloned()
+        if self.last_clipboard_content.is_none()
             && !self.core.capabilities().image_clipboard
+            && let Some(internal_clip) = self.core.sandbox_clipboard().cloned()
             && !matches!(internal_clip, ClipboardPayload::Text(_))
             && let Some(clip) = clipboard_payload_to_iced(internal_clip)
         {
@@ -1799,11 +1810,22 @@ impl BrowserShell {
             }
         }
 
-        let cached_text_clip = self.resolve_cached_clipboard_read(ClipboardReadKind::Text);
-        let cached_image_clip = self.resolve_cached_clipboard_read(ClipboardReadKind::Image);
+        if batch.is_empty() {
+            return Task::none();
+        }
+        let cached_text_clip = if batch.has_clipboard_reads() {
+            self.resolve_cached_clipboard_read(ClipboardReadKind::Text)
+        } else {
+            None
+        };
+        let cached_image_clip = if batch.has_image_clipboard_reads() {
+            self.resolve_cached_clipboard_read(ClipboardReadKind::Image)
+        } else {
+            None
+        };
         let parent_window = self.focused_window_id();
         let (mut tasks, immediate_actions) = {
-            let policy = self.core.host_effect_policy();
+            let policy = self.core.host_effect_policy_for_batch(&batch);
             let mut adapter = IcedHostEffectAdapter {
                 views: &self.views,
                 router: self.core.router(),

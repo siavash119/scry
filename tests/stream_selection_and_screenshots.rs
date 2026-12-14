@@ -1598,3 +1598,99 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         assert!(decoded.width() >= 240 && decoded.height() > 30);
     }
 }
+
+#[test]
+fn test_perf_after_ctrl_shift_p_entire_stream_capture() {
+    use std::time::Instant;
+
+    let sandbox = TestSandbox::new("perf_ctrl_shift_p");
+    let mut shell = build_iced_multi_shell(&sandbox);
+    let shots_dir = sandbox.join("shots");
+    let _ = shell.update(scry_iced::ShellMessage::Settings(
+        SettingsEvent::screenshots_dir_picked(Some(shots_dir.clone())),
+    ));
+    let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleScreenshotSaveToDisk(true),
+        false,
+    )));
+    let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleScreenshotCopyToClipboard(true),
+        false,
+    )));
+
+    let chan_tab = open_url_in_iced_shell(&mut shell, "https://boards.4chan.org/g/thread/99100");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let posts: Vec<Post> = (0..80)
+        .map(|i| Post {
+            no: 99100 + i,
+            resto: if i == 0 { 0 } else { 99100 },
+            time: 1_700_000_000 + i * 10,
+            name: "Anonymous".to_string(),
+            sub: (i == 0).then(|| "Perf Repro Thread".to_string()),
+            com: Some(format!(
+                "Post #{i} with enough text to wrap across a couple of lines and exercise layout measurement."
+            )),
+            ..Default::default()
+        })
+        .collect();
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tab,
+            "g",
+            99100,
+            false,
+            Ok(Thread::new(posts)),
+        ),
+    );
+    // Warm up + measure 5 update() calls BEFORE Ctrl+Shift+P
+    let _ = shell.view();
+    let t_before = Instant::now();
+    for _ in 0..5 {
+        let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+            window_id: None,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+    }
+    let before_ms = t_before.elapsed().as_secs_f64() * 1000.0;
+
+    // Trigger Ctrl+Shift+P (FullStream capture)
+    let t_dispatch = Instant::now();
+    let ctrl_shift_p = KeyPressInput::char("P", DomainKeyCode::KeyP)
+        .with_ctrl()
+        .with_shift();
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: ctrl_shift_p,
+        is_input_focused: false,
+    });
+    let dispatch_ms = t_dispatch.elapsed().as_secs_f64() * 1000.0;
+
+    let t_wait = Instant::now();
+    let done = shell.wait_for_pending_screenshots(Duration::from_secs(30));
+    let wait_ms = t_wait.elapsed().as_secs_f64() * 1000.0;
+
+    // Measure 5 update() calls AFTER Ctrl+Shift+P
+    let t_after = Instant::now();
+    for _ in 0..5 {
+        let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+            window_id: None,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+    }
+    let after_ms = t_after.elapsed().as_secs_f64() * 1000.0;
+
+    assert!(done, "screenshot should finish within 30s");
+    assert!(
+        after_ms < 200.0,
+        "5 ordinary KeyPressed updates after Ctrl+Shift+P must stay fast (<200ms), got {after_ms:.2}ms (before was {before_ms:.2}ms, dispatch={dispatch_ms:.2}ms, wait={wait_ms:.2}ms)"
+    );
+}
