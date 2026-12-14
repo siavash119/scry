@@ -1277,7 +1277,7 @@ pub fn estimate_nested_replies_height_headless(
                     nested_vp_w,
                     viewport_height,
                     24.0,
-                    false,
+                    width_mode == PostCardWidthMode::Tight,
                     None,
                 );
                 (outer_w + scry_core::NESTED_CARD_RAIL_INDENT, h)

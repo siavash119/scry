@@ -246,12 +246,16 @@ fn resolve_egui_reddit_nested_widths(
     max_visual_depth: u16,
     font_scale: f32,
 ) -> NestedCardWidthTree {
-    let rail_overhead = nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let root_rail_overhead =
+        nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let nested_rail_overhead =
+        nested_card_rail_overhead(NESTED_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
     crate::core::card_spec::resolve_reddit_nested_tree_widths(
         root,
         stream_avail_w,
         max_visual_depth,
-        rail_overhead,
+        root_rail_overhead,
+        nested_rail_overhead,
         font_scale,
     )
 }
