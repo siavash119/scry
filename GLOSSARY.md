@@ -100,6 +100,10 @@ _Avoid_: BrowsingLog, UrlCache
 A keyboard-driven fuzzy search overlay for jumping across open tabs in all windows, `Bookmark`s, `VisitHistory`, `ThreadArchive`s, and shell commands without altering the direct address bar.
 _Avoid_: CommandModal, OmniDropdown, FuzzyBar
 
+**OpenTabsSearch**:
+A keyboard-driven full-text search overlay (`Ctrl+Alt+f`) that searches loaded post and comment bodies across open tabs (with offline local-store fallback for unhydrated non-private tabs and strict `PrivateTab` / `PrivateWindow` isolation) and jumps directly to the matching tab and item.
+_Avoid_: TabContentSearch, GlobalTabFind, OpenTabFinder
+
 **KeybindCheatSheet**:
 A live, read-only, searchable multi-column keyboard shortcut reference overlay (`F1` / `?`) reflecting effective user-customized bindings for the active window/plugin context (with an all-plugins toggle, Settings jump, and offscreen PNG export).
 _Avoid_: ShortcutPopup, HelpDialog, KeyMapModal

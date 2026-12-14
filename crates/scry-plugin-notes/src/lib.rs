@@ -1047,6 +1047,61 @@ impl PluginCore for NotesCore {
     fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
         Some(std::sync::Arc::new(NotesAgentOps))
     }
+
+    fn search_open_tab(
+        &self,
+        _tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        matcher: &scry_runtime::CompiledTextMatcher,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_runtime::OpenTabMatch> {
+        let Some(doc) = self.get_note(&route.slug, is_private) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(m) = matcher.first_match_range(&doc.title) {
+            out.push(scry_runtime::OpenTabMatch {
+                item_key: 0,
+                author: doc.author.clone(),
+                snippet: scry_core::build_search_snippet(&doc.title, Some(m.0), 140),
+                score: 120,
+            });
+        }
+        for (idx, para) in doc.paragraphs.iter().enumerate() {
+            if let Some(m) = matcher.first_match_range(para) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: idx as u64,
+                    author: doc.author.clone(),
+                    snippet: scry_core::build_search_snippet(para, Some(m.0), 140),
+                    score: 100,
+                });
+            }
+        }
+        out
+    }
+
+    fn focus_item_in_tab(
+        &mut self,
+        tab_id: TabId,
+        item_key: u64,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let idx = item_key as usize;
+        let is_priv = state.is_tab_private(tab_id);
+        let tab = state.tab_or_default(tab_id, is_priv);
+        tab.current_para_idx = Some(idx);
+        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::AlignEdge { align_top: true },
+            },
+        })
+    }
 }
 
 struct NotesAgentOps;

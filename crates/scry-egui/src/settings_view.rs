@@ -2878,7 +2878,7 @@ mod tests {
 
         let base = measure(&ctrl, &router, Vec::new());
         let (base_cards, base_rows, base_galleys) = (base.cards, base.rows, base.galleys);
-        assert_eq!(base_rows.len(), 46);
+        assert_eq!(base_rows.len(), scry_core::ShellCommand::ALL.len());
         let base_shell_card = base_cards
             .iter()
             .find(|(t, _)| t == "Shell")

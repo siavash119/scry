@@ -10,7 +10,8 @@ use scry_core::{
 };
 use scry_runtime::{
     ArchiveExplorerAction, ClipboardPayload, HostCapabilities, HostEffects, LogicalPanelUiAction,
-    MediaLightboxAction, QuickSwitcherAction, RuntimeCliOutcome, ShellAction, ShellBoot, ShellCore,
+    MediaLightboxAction, OpenTabsSearchAction, QuickSwitcherAction, RuntimeCliOutcome,
+    ShellAction, ShellBoot, ShellCore,
     ShellFocusRequest, resolve_and_dispatch_cli,
 };
 use iced::{Subscription, Task};
@@ -30,6 +31,9 @@ use crate::plugin::{
 };
 use crate::profile::{ShellProfile, os_file_dialog_task};
 use crate::keybind_help::keybind_help_input_id;
+use crate::open_tabs_search::{
+    open_tabs_search_input_id, open_tabs_search_row_id, open_tabs_search_scroll_id,
+};
 use crate::quick_switcher::{
     quick_switcher_input_id, quick_switcher_row_id, quick_switcher_scroll_id,
 };
@@ -84,6 +88,7 @@ pub enum ShellMessage {
     ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
     ArchiveExplorerStream(crate::virtual_stream::VirtualStreamMessage<()>),
     QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
+    OpenTabsSearch(Option<iced::window::Id>, OpenTabsSearchAction),
     KeybindHelp(Option<iced::window::Id>, scry_runtime::KeybindCheatSheetAction),
     MediaLightbox(MediaLightboxAction),
     ShellAction(DeferredShellAction),
@@ -182,6 +187,8 @@ pub struct BrowserShell {
     pub(crate) settings_chrome: IcedSettingsChrome,
     pub(crate) last_quick_switcher_selection_rev: u64,
     pub(crate) last_quick_switcher_selected_idx: usize,
+    pub(crate) last_open_tabs_search_selection_rev: u64,
+    pub(crate) last_open_tabs_search_selected_idx: usize,
     pub(crate) window_ids: WindowIdBijection,
     pub(crate) window_positions: HashMap<RuntimeWindowId, iced::Point>,
     pub(crate) window_scale_factors: HashMap<iced::window::Id, f32>,
@@ -440,6 +447,8 @@ impl BrowserShell {
             settings_chrome,
             last_quick_switcher_selection_rev: 0,
             last_quick_switcher_selected_idx: 0,
+            last_open_tabs_search_selection_rev: 0,
+            last_open_tabs_search_selected_idx: 0,
             window_ids: WindowIdBijection::default(),
             window_positions: HashMap::new(),
             window_scale_factors: HashMap::new(),
@@ -1298,6 +1307,25 @@ impl BrowserShell {
             }
         }
 
+        let ots = self.core.open_tabs_search();
+        if ots.is_open && ots.selection_rev != self.last_open_tabs_search_selection_rev {
+            self.last_open_tabs_search_selection_rev = ots.selection_rev;
+            if !ots.hits.is_empty() {
+                let iid = ots
+                    .window_id
+                    .and_then(|rwid| self.to_iced_wid(rwid))
+                    .or_else(|| self.focused_window_id());
+                let sel_idx = ots.selected_idx.min(ots.hits.len() - 1);
+                let is_down = sel_idx >= self.last_open_tabs_search_selected_idx;
+                self.last_open_tabs_search_selected_idx = sel_idx;
+                tasks.push(crate::scroll_ops::scroll_into_view(
+                    open_tabs_search_scroll_id(iid),
+                    open_tabs_search_row_id(iid, sel_idx),
+                    scry_core::ScrollAlignmentMode::FocusStep { is_down },
+                ));
+            }
+        }
+
         // 1. Closed OS browser windows
         for wid in &fx.closed_windows {
             self.window_positions.remove(wid);
@@ -1485,6 +1513,10 @@ impl BrowserShell {
                 ShellFocusRequest::QuickSwitcherInput(rwid) => {
                     let iid = self.to_iced_wid(rwid).or_else(|| self.focused_window_id());
                     tasks.push(focus_and_select_all(quick_switcher_input_id(iid)));
+                }
+                ShellFocusRequest::OpenTabsSearchInput(rwid) => {
+                    let iid = self.to_iced_wid(rwid).or_else(|| self.focused_window_id());
+                    tasks.push(focus_and_select_all(open_tabs_search_input_id(iid)));
                 }
                 ShellFocusRequest::KeybindHelpInput(rwid) => {
                     let iid = self.to_iced_wid(rwid).or_else(|| self.focused_window_id());
@@ -2389,6 +2421,12 @@ impl BrowserShell {
             }
             ShellMessage::QuickSwitcher(wid, action) => {
                 self.dispatch_core(ShellAction::QuickSwitcher {
+                    window_id: self.to_runtime_wid_opt(wid),
+                    action,
+                })
+            }
+            ShellMessage::OpenTabsSearch(wid, action) => {
+                self.dispatch_core(ShellAction::OpenTabsSearch {
                     window_id: self.to_runtime_wid_opt(wid),
                     action,
                 })

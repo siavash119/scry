@@ -127,8 +127,24 @@ A modal fuzzy-search palette over four live sources, ranked by match score and r
 - Typing filters results instantaneously (case-insensitive substring / subsequence scoring).
 - `ArrowDown` / `Ctrl+n` / `Tab`: Next result.
 - `ArrowUp` / `Ctrl+p` / `Shift+Tab`: Previous result.
+- `PageDown` / `PageUp`: Page results down / up.
 - `Enter`: Focus existing open tab (switching windows if necessary) or open selected bookmark/history/archive item in a new tab.
 - `Escape`: Close palette without changing focus.
+
+---
+
+## 6b. Open-Tabs Full-Text Search (`Ctrl+Alt+f`)
+
+A dedicated modal full-text search overlay (`OpenTabsSearch`) over the bodies, titles, and authors of posts/comments inside open tabs:
+- **Matcher:** Reuses the shared text matcher supporting case-insensitive substring queries and `/regex/flags` syntax.
+- **Loaded + Cold Local-Cache Fallback:** Searches in-memory loaded posts/comments across open tabs immediately, and for cold/unhydrated non-private tabs falls back to local plugin stores with zero network traffic.
+- **Scope & Privacy Isolation:**
+  - Normal windows default to searching tabs in the current window, with an `"All Windows"` toggle to search across all non-private windows. Normal windows **MUST** exclude all `PrivateTab`s and all tabs in `PrivateWindow`s.
+  - `PrivateWindow`s search only tabs within that `PrivateWindow` (and hide/disable `"All Windows"`), and never query disk-backed local stores for private tabs.
+- **Activation & Navigation:**
+  - `ArrowDown` / `Ctrl+n`, `ArrowUp` / `Ctrl+p`, `PageDown` / `PageUp`: Move selection and scroll the highlighted row into view.
+  - `Enter`: Focuses the target window and tab, focuses the matched item inside the tab, and aligns it in the stream viewport.
+  - `Escape`: Closes the overlay without changing focus.
 
 ---
 

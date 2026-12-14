@@ -43,6 +43,7 @@ mod commands;
 mod dockable_panels;
 mod keybind_help;
 mod media_lightbox;
+mod open_tabs_search;
 mod outcomes;
 mod quick_switcher;
 mod saved_media;
@@ -59,6 +60,7 @@ pub use keybind_help::{
     KeybindCheatSheetPluginSource, KeybindCheatSheetSectionKind, KeybindCheatSheetState,
     balance_keybind_groups_into_columns, build_keybind_cheat_sheet_groups,
 };
+pub use open_tabs_search::{OpenTabsSearchAction, OpenTabsSearchState};
 pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
 pub use media_lightbox::{
     LightboxOriginalFetcher, LightboxRect, LightboxStatus, LightboxStatusTone,
@@ -210,6 +212,7 @@ pub enum ShellFocusRequest {
     SidebarUrlInput(RuntimeWindowId),
     BottomSearchInput(RuntimeWindowId),
     QuickSwitcherInput(RuntimeWindowId),
+    OpenTabsSearchInput(RuntimeWindowId),
     KeybindHelpInput(RuntimeWindowId),
     SettingsSearchInput {
         is_window: bool,
@@ -376,6 +379,7 @@ pub enum ActiveModal {
     #[default]
     None,
     QuickSwitcher(RuntimeWindowId),
+    OpenTabsSearch(RuntimeWindowId),
     MediaLightbox(RuntimeWindowId),
     KeybindHelp(RuntimeWindowId),
 }
@@ -385,6 +389,7 @@ impl ActiveModal {
         match self {
             Self::None => None,
             Self::QuickSwitcher(wid)
+            | Self::OpenTabsSearch(wid)
             | Self::MediaLightbox(wid)
             | Self::KeybindHelp(wid) => Some(wid),
         }
@@ -607,6 +612,10 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         action: QuickSwitcherAction,
     },
+    OpenTabsSearch {
+        window_id: Option<RuntimeWindowId>,
+        action: OpenTabsSearchAction,
+    },
     KeybindHelp {
         window_id: Option<RuntimeWindowId>,
         action: KeybindCheatSheetAction,
@@ -827,6 +836,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     bookmarks: scry_core::BookmarkStore,
     visit_history: scry_core::VisitHistoryStore,
     quick_switcher: QuickSwitcherState,
+    open_tabs_search: OpenTabsSearchState,
     keybind_help: KeybindCheatSheetState,
     media_lightbox: MediaLightboxState,
     active_modal: ActiveModal,
@@ -964,6 +974,7 @@ where
             bookmarks,
             visit_history,
             quick_switcher: QuickSwitcherState::default(),
+            open_tabs_search: OpenTabsSearchState::default(),
             keybind_help: KeybindCheatSheetState::default(),
             media_lightbox: MediaLightboxState::default(),
             active_modal: ActiveModal::None,
@@ -1098,6 +1109,7 @@ where
         match self.active_modal {
             ActiveModal::None => HostEffects::none(),
             ActiveModal::QuickSwitcher(_) => self.close_quick_switcher_internal(),
+            ActiveModal::OpenTabsSearch(_) => self.close_open_tabs_search_internal(),
             ActiveModal::MediaLightbox(_) => self.close_media_lightbox_internal(),
             ActiveModal::KeybindHelp(_) => self.close_keybind_help_internal(),
         }
@@ -1731,6 +1743,9 @@ where
             }
             ShellAction::QuickSwitcher { window_id, action } => {
                 self.handle_quick_switcher_action(window_id, action)
+            }
+            ShellAction::OpenTabsSearch { window_id, action } => {
+                self.handle_open_tabs_search_action(window_id, action)
             }
             ShellAction::KeybindHelp { window_id, action } => {
                 self.handle_keybind_help_action(window_id, action)

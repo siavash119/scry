@@ -15,6 +15,7 @@ pub mod media;
 pub mod media_grid;
 pub mod media_lightbox;
 pub mod plugin;
+pub mod open_tabs_search;
 pub mod quick_switcher;
 pub mod rich_text;
 pub mod router;

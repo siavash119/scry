@@ -232,6 +232,47 @@ pub struct QuickSwitcherItem {
     pub score: i32,
 }
 
+/// Single ranked full-text match row returned by `OpenTabsSearch` (`Ctrl+Alt+f`) across open tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTabSearchHit {
+    pub window_id: u64,
+    pub tab_id: u64,
+    pub plugin_id: String,
+    pub tab_title: String,
+    pub item_key: u64,
+    pub author: String,
+    pub snippet: String,
+    pub score: i32,
+}
+
+/// Builds a compact centered snippet around the first match in `text` (at most `max_chars` chars).
+pub fn build_search_snippet(text: &str, match_byte_start: Option<usize>, max_chars: usize) -> String {
+    let normalized: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() <= max_chars {
+        return normalized;
+    }
+    let approx_char = match_byte_start
+        .map(|b| text[..b.min(text.len())].chars().count())
+        .unwrap_or(0)
+        .min(chars.len());
+    let half = max_chars / 2;
+    let start = approx_char.saturating_sub(half).min(chars.len().saturating_sub(max_chars));
+    let end = (start + max_chars).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
 /// Computes a lightweight case-insensitive fuzzy/substring match score for `query` against `haystack`.
 ///
 /// - Empty `query` returns `Some(0)`.

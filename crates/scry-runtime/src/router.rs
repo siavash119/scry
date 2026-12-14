@@ -767,6 +767,24 @@ trait ErasedPluginCore: Send + 'static {
         media: &MediaStore,
     ) -> bool;
 
+    fn search_open_tab_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        matcher: &crate::CompiledTextMatcher,
+        media: &MediaStore,
+    ) -> Vec<crate::plugin::OpenTabMatch>;
+
+    fn focus_item_in_tab_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        item_key: u64,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage>;
+
     fn tab_refresh_wave_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1415,6 +1433,51 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
             .has_feed_items(tab_id, typed, self.snapshot(workspace, Some(tab_id), media))
     }
 
+    fn search_open_tab_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        matcher: &crate::CompiledTextMatcher,
+        media: &MediaStore,
+    ) -> Vec<crate::plugin::OpenTabMatch> {
+        let Some(typed) = route.typed::<C::Route>() else {
+            return Vec::new();
+        };
+        self.core.search_open_tab(
+            tab_id,
+            typed,
+            is_private,
+            matcher,
+            self.snapshot(workspace, Some(tab_id), media),
+        )
+    }
+
+    fn focus_item_in_tab_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        item_key: u64,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let topology = PluginTopology::new(
+            workspace,
+            self.core.id(),
+            Some(tab_id),
+            &self.open_panels_cache,
+        );
+        let outcome = {
+            let state = PluginStateRef {
+                tabs: &mut self.tabs,
+                topology,
+                media,
+            };
+            self.core.focus_item_in_tab(tab_id, item_key, state)
+        };
+        self.map_outcome(outcome)
+    }
+
     fn tab_refresh_wave_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1805,6 +1868,49 @@ impl RuntimeRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .and_then(|e| e.plugin.preferred_card_width())
+    }
+
+    /// Searches a single open tab's content via its owning plugin.
+    pub fn search_open_tab(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        is_private: bool,
+        matcher: &crate::CompiledTextMatcher,
+        media: &MediaStore,
+    ) -> Vec<crate::plugin::OpenTabMatch> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|e| e.plugin.id() == route.plugin_id)
+        else {
+            return Vec::new();
+        };
+        entry
+            .plugin
+            .search_open_tab_erased(workspace, tab_id, route, is_private, matcher, media)
+    }
+
+    /// Focuses and scrolls to `item_key` inside `tab_id` via its owning plugin.
+    pub fn focus_item_in_tab(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        item_key: u64,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == route.plugin_id)
+        else {
+            return PluginOutcome::none();
+        };
+        entry
+            .plugin
+            .focus_item_in_tab_erased(workspace, tab_id, item_key, media)
     }
 
     pub fn plugin_cookie_store(

@@ -42,7 +42,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 3. All 46 `ShellCommand` Actions
+## 3. All 47 `ShellCommand` Actions
 
 | # | Action ID | Label | Category | Default Sequences |
 |---|---|---|---|---|
@@ -88,10 +88,11 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 | 40 | `open_settings` | Open Settings | Search & Appearance | `Ctrl+,` |
 | 41 | `open_archive` | Open Archive Explorer | Search & Appearance | `Ctrl+Shift+a` |
 | 42 | `open_quick_switcher` | Open Quick Switcher | Search & Appearance | `Ctrl+Shift+k` |
-| 43 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
-| 44 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
-| 45 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
-| 46 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
+| 43 | `search_open_tabs` | Search Across Open Tabs | Search & Appearance | `Ctrl+Alt+f` |
+| 44 | `toggle_keybind_help` | Toggle Keybind Cheat Sheet | Search & Appearance | `F1`, `?` |
+| 45 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
+| 46 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
+| 47 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
 
 ---
 

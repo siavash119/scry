@@ -16,6 +16,7 @@ pub mod media_lightbox;
 pub mod page_layout;
 pub mod plugin;
 pub mod profile;
+pub mod open_tabs_search;
 pub mod quick_switcher;
 pub mod rich_text;
 pub mod router;

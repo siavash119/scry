@@ -4114,4 +4114,136 @@ impl PluginCore for RedditCore {
             self.settings.clone(),
         )))
     }
+
+    fn search_open_tab(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        is_private: bool,
+        matcher: &scry_runtime::CompiledTextMatcher,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_runtime::OpenTabMatch> {
+        let mut out = Vec::new();
+        if let Some(sess) = snap.tab(tab_id) {
+            if let Some(ref tree) = sess.thread {
+                let sub = &tree.submission;
+                if let Some(m) = matcher.first_match_range(&sub.title) {
+                    out.push(scry_runtime::OpenTabMatch {
+                        item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
+                        author: format!("u/{}", sub.author),
+                        snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
+                        score: 120,
+                    });
+                } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
+                    out.push(scry_runtime::OpenTabMatch {
+                        item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
+                        author: format!("u/{}", sub.author),
+                        snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
+                        score: 105,
+                    });
+                }
+                for entry in tree.flatten_visible(&HashSet::new()) {
+                    if let crate::model::comment::FlatCommentEntry::Comment { comment: c, .. } =
+                        entry
+                        && let Some(m) = matcher.first_match_range(&c.body)
+                    {
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
+                            author: format!("u/{}", c.author),
+                            snippet: scry_core::build_search_snippet(&c.body, Some(m.0), 140),
+                            score: 95,
+                        });
+                    }
+                }
+                return out;
+            }
+            if let Some(ref page) = sess.listing {
+                for sub in &page.submissions {
+                    let key = reddit_card_stream_key(&format!("sub:{}", sub.id));
+                    if let Some(m) = matcher.first_match_range(&sub.title) {
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: key,
+                            author: format!("u/{}", sub.author),
+                            snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
+                            score: 110,
+                        });
+                    } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
+                        out.push(scry_runtime::OpenTabMatch {
+                            item_key: key,
+                            author: format!("u/{}", sub.author),
+                            snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
+                            score: 95,
+                        });
+                    }
+                }
+                return out;
+            }
+        }
+        // Cold/unhydrated non-private thread tab fallback via local SQLite store (zero network).
+        if !is_private
+            && let RedditRoute::Thread { submission_id, .. } = route
+            && let Ok(Some(rec)) = self.store.load_thread(submission_id)
+        {
+            let sub = &rec.tree.submission;
+            if let Some(m) = matcher.first_match_range(&sub.title) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
+                    author: format!("u/{}", sub.author),
+                    snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
+                    score: 115,
+                });
+            } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: reddit_card_stream_key(&format!("sub:{}", sub.id)),
+                    author: format!("u/{}", sub.author),
+                    snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
+                    score: 100,
+                });
+            }
+            for entry in rec.tree.flatten_visible(&HashSet::new()) {
+                if let crate::model::comment::FlatCommentEntry::Comment { comment: c, .. } = entry
+                    && let Some(m) = matcher.first_match_range(&c.body)
+                {
+                    out.push(scry_runtime::OpenTabMatch {
+                        item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
+                        author: format!("u/{}", c.author),
+                        snippet: scry_core::build_search_snippet(&c.body, Some(m.0), 140),
+                        score: 90,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn focus_item_in_tab(
+        &mut self,
+        tab_id: TabId,
+        item_key: u64,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        if let Some(sess) = state.tab_mut(tab_id) {
+            let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+            if let Some(pos) = cards
+                .iter()
+                .position(|(k, _)| reddit_card_stream_key(k) == item_key)
+            {
+                let _ = sess.stream.set_focus(pos, None);
+                let is_catalog = sess.effective_listing_view_mode(&self.settings)
+                    == scry_core::ListingViewMode::Catalog;
+                let align_key = if is_catalog { item_key } else { pos as u64 };
+                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key: align_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                });
+            }
+        }
+        PluginOutcome::none()
+    }
 }
