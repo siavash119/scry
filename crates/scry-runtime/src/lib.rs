@@ -7,6 +7,7 @@ pub mod card_layout_settings_ui;
 pub mod chrome_models;
 pub mod cli_screenshot;
 pub mod cookies;
+pub mod document_store;
 pub mod host_effects;
 pub mod http;
 pub mod ipc;
@@ -76,6 +77,10 @@ pub use cookies::{
     seed_sandbox_gecko_profile_with_timestamps,
 };
 
+pub use document_store::{
+    ArchivedDocumentSummary, DocumentSearchHit, DocumentStore, DocumentStoreStats, DocumentWrite,
+    HashedMediaDir, StoredDocumentRecord,
+};
 pub use host_effects::{
     HostEffectAdapter, HostEffectExecutor, HostEffectPolicyInput, RuntimeEffectBatch,
     ScreenshotRenderJob, evict_closed_tab_private_media, settings_picker_dialog_spec,

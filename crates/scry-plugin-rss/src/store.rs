@@ -10,9 +10,7 @@ use scry_runtime::rolling_cache::{
     DEFAULT_ROLLING_PRUNE_THROTTLE_SECS, RollingPruneItem, RollingPruneThrottle,
     plan_rolling_evictions,
 };
-use scry_runtime::verified_io::{verify_media_payload, write_atomic_0600};
 use scry_runtime::{AgentArchiveEntry, open_sqlite_rw};
-use sha2::{Digest, Sha256};
 
 use crate::model::{FeedSubscription, RssEntry, RssFeed, compute_entry_key};
 
@@ -75,34 +73,8 @@ impl RssStore {
         self.root_dir.join("screenshots")
     }
 
-    fn url_hash_and_filename(url: &str) -> (String, String) {
-        let ext = url
-            .split('?')
-            .next()
-            .and_then(|u| u.rsplit('.').next())
-            .filter(|e| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "png" | "gif" | "webp"
-                )
-            })
-            .unwrap_or("jpg");
-        let mut hasher = Sha256::new();
-        hasher.update(url.as_bytes());
-        let digest = hasher.finalize();
-        let hex: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        (hex.clone(), format!("{hex}.{ext}"))
-    }
-
     fn probe_hashed_media_path(dir: &Path, url: &str) -> PathBuf {
-        let (url_hash, fallback_filename) = Self::url_hash_and_filename(url);
-        for ext in ["webp", "jpg", "jpeg", "png", "gif", "mp4"] {
-            let candidate = dir.join(format!("{url_hash}.{ext}"));
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-        dir.join(fallback_filename)
+        scry_runtime::HashedMediaDir::probe_path(dir, url)
     }
 
     pub fn media_path_for_url(&self, url: &str) -> PathBuf {
@@ -118,13 +90,7 @@ impl RssStore {
     }
 
     pub fn persist_verified_media(&self, url: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        let fmt = verify_media_payload(bytes, None)
-            .map_err(|e| format!("RSS media verification failed for {url}: {e}"))?;
-        let (url_hash, _) = Self::url_hash_and_filename(url);
-        let path = self.media_dir.join(format!("{url_hash}{}", fmt.dot_extension()));
-        write_atomic_0600(&path, bytes)
-            .map_err(|e| format!("Failed to persist RSS media {}: {e}", path.display()))?;
-        Ok(path)
+        scry_runtime::HashedMediaDir::persist_verified(&self.media_dir, url, bytes)
     }
 
     fn open_rw(&self) -> Result<rusqlite::Connection, String> {
