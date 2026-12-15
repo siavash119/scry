@@ -24,7 +24,7 @@ impl ChanCore {
                 thread_no,
                 title,
             } => {
-                if self.current_modifiers.ctrl {
+                if self.current_modifiers.command() {
                     self.open_child_thread_tab_in_background(topo, out, board_code, thread_no, title)
                 } else {
                     self.open_child_thread_tab(topo, out, board_code, thread_no, title)

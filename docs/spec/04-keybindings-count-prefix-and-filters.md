@@ -3,9 +3,13 @@
 ## 1. Keybind Sequence Format & 4-Stage Scoped Resolution
 
 ### Sequence Syntax
-A keybind sequence is a whitespace-separated list of chords (typically 1 chord, optionally multi-chord), formatted canonically as `[Ctrl+][Alt+][Shift+][Meta+]<Key>`:
+A keybind sequence is a whitespace-separated list of chords (typically 1 chord, optionally multi-chord), formatted canonically in config as `[Ctrl+][Alt+][Shift+]<Key>`:
 - Named keys: `Enter`, `Escape`, `Tab`, `Space`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `F1`..`F12`.
 - Printable shifted characters: Uppercase letters (`G`, `J`, `K`, `P`, `S`, `A`, `Y`, `Z`, `X`, `O`, `D`, `E`, `C`, `T`, `N`) and shifted punctuation (`{`, `}`, `/`, `+`, `_`) match without requiring an explicit `Shift+` prefix unless combined with `Ctrl` or `Alt` (e.g., `Ctrl+Shift+p`, `Alt+Shift+a`).
+- **Platform Modifier Mapping & Display (macOS parity):**
+  - The canonical primary modifier (`Ctrl`) in `shell.json` accepts **both** `Cmd` (`⌘`) and physical `Ctrl` (`⌃`) on macOS (while `Ctrl+Tab` / `Ctrl+Shift+Tab` remain on physical `Ctrl` because `Cmd+Tab` is reserved by macOS).
+  - Keybind text input parsing accepts `Ctrl` / `Control` / `Cmd` / `Super` for the primary modifier and `Alt` / `Opt` / `Option` for the alternate modifier, normalizing back to canonical `Ctrl+` / `Alt+` when persisted so configs stay portable across operating systems.
+  - UI display surfaces (`Settings`, `KeybindCheatSheet`, and exported cheat-sheet PNGs) render `Ctrl+` as `Cmd+` and `Alt+` as `Opt+` on macOS, except `Ctrl+Tab` and `Ctrl+Shift+Tab` which remain displayed as `Ctrl+Tab` / `Ctrl+Shift+Tab`.
 - Every action may bind zero, one, or multiple sequences (`string[]`).
 
 ### `KeybindScope` & 4-Stage Dispatch Precedence

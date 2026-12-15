@@ -104,6 +104,10 @@ _Avoid_: CommandModal, OmniDropdown, FuzzyBar
 A keyboard-driven full-text search overlay (`Ctrl+Alt+f`) that searches loaded post and comment bodies across open tabs (with offline local-store fallback for unhydrated non-private tabs and strict `PrivateTab` / `PrivateWindow` isolation) and jumps directly to the matching tab and item.
 _Avoid_: TabContentSearch, GlobalTabFind, OpenTabFinder
 
+**KeybindChord**:
+A single normalized keyboard combination (key plus primary, `Alt`/`Opt`, and `Shift` modifiers) whose canonical primary modifier (`Ctrl`) accepts both `Cmd` and `Ctrl` on macOS and displays using platform-native modifier labels (`Cmd`/`Opt` on macOS, `Ctrl`/`Alt` elsewhere).
+_Avoid_: RawKeyString, ShortcutTuple
+
 **KeybindCheatSheet**:
 A live, read-only, searchable multi-column keyboard shortcut reference overlay (`F1` / `?`) reflecting effective user-customized bindings for the active window/plugin context (with an all-plugins toggle, Settings jump, and offscreen PNG export).
 _Avoid_: ShortcutPopup, HelpDialog, KeyMapModal

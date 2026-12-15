@@ -185,7 +185,7 @@ where
                 let mods = input.modifiers();
                 let kind = if mods.alt {
                     HintActivationKind::CopyUrl
-                } else if mods.ctrl {
+                } else if mods.command() {
                     HintActivationKind::Background
                 } else if mods.shift {
                     HintActivationKind::Secondary

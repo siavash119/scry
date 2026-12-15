@@ -267,7 +267,7 @@ impl KeybindChord {
                 match m.trim().to_lowercase().as_str() {
                     "ctrl" | "control" | "cmd" | "super" => ctrl = true,
                     "shift" => shift = true,
-                    "alt" => alt = true,
+                    "alt" | "opt" | "option" => alt = true,
                     _ => return None,
                 }
             }
@@ -392,12 +392,27 @@ impl KeybindSequence {
         }
     }
 
+    /// Formats this sequence in canonical storage casing (`Ctrl+...`, `Alt+...`).
     pub fn format_display(&self) -> String {
+        self.format_display_for_platform(false)
+    }
+
+    /// Formats this sequence for UI display on the target platform:
+    /// - On macOS (`is_macos == true`): renders `Ctrl+` as `Cmd+` and `Alt+` as `Opt+`,
+    ///   except `Ctrl+Tab` / `Ctrl+Shift+Tab` remain `Ctrl+...` (since `Cmd+Tab` is the
+    ///   macOS app switcher).
+    /// - Elsewhere (`is_macos == false`): identical to [`Self::format_display`].
+    pub fn format_display_for_platform(&self, is_macos: bool) -> String {
         self.steps
             .iter()
-            .map(KeybindChord::format_display)
+            .map(|c| c.format_display_for_platform(is_macos))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Formats this sequence for UI display on the current host OS.
+    pub fn format_display_for_os(&self) -> String {
+        self.format_display_for_platform(cfg!(target_os = "macos"))
     }
 
     /// Returns `true` if `self` and `other` are identical or one is a chord-prefix of the other.
@@ -440,7 +455,14 @@ impl KeybindChord {
         }
     }
 
+    /// Formats this chord in canonical storage casing (`Ctrl+...`, `Alt+...`).
     pub fn format_display(&self) -> String {
+        self.format_display_for_platform(false)
+    }
+
+    /// Formats this chord for UI display on the target platform (`Cmd+`/`Opt+` on macOS,
+    /// keeping `Ctrl+Tab` / `Ctrl+Shift+Tab` as `Ctrl+...`).
+    pub fn format_display_for_platform(&self, is_macos: bool) -> String {
         if !self.ctrl && !self.alt && self.shift {
             if self.key == "]" {
                 return "}".to_string();
@@ -465,10 +487,19 @@ impl KeybindChord {
         }
         let mut parts = Vec::new();
         if self.ctrl {
-            parts.push("Ctrl".to_string());
+            let keep_ctrl_on_macos = !self.alt && self.key == "tab";
+            if is_macos && !keep_ctrl_on_macos {
+                parts.push("Cmd".to_string());
+            } else {
+                parts.push("Ctrl".to_string());
+            }
         }
         if self.alt {
-            parts.push("Alt".to_string());
+            if is_macos {
+                parts.push("Opt".to_string());
+            } else {
+                parts.push("Alt".to_string());
+            }
         }
         if self.shift {
             parts.push("Shift".to_string());
@@ -476,6 +507,24 @@ impl KeybindChord {
         parts.push(Self::canonical_key_display(&self.key).to_string());
         parts.join("+")
     }
+
+    /// Formats this chord for UI display on the current host OS.
+    pub fn format_display_for_os(&self) -> String {
+        self.format_display_for_platform(cfg!(target_os = "macos"))
+    }
+}
+
+/// Formats a raw keybind sequence string for UI display on the specified platform
+/// (`Cmd+`/`Opt+` on macOS with `Ctrl+Tab`/`Ctrl+Shift+Tab` preserved; canonical elsewhere).
+pub fn format_keybind_for_platform(raw: &str, is_macos: bool) -> String {
+    KeybindSequence::parse(raw)
+        .map(|seq| seq.format_display_for_platform(is_macos))
+        .unwrap_or_else(|| raw.to_string())
+}
+
+/// Formats a raw keybind sequence string for UI display on the current host OS.
+pub fn format_keybind_for_os(raw: &str) -> String {
+    format_keybind_for_platform(raw, cfg!(target_os = "macos"))
 }
 
 /// Execution scope of a [`PluginKeybindSpec`] within the four-stage `ShellCore` key dispatcher.
@@ -1217,7 +1266,6 @@ impl CompiledScopedKeybinds {
 /// Extracts candidate [`KeybindChord`]s from an incoming [`KeyPressInput`], accounting for
 /// logical character keys, uppercase/punctuation shift inference, and physical keycode fallbacks.
 pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
-    let ctrl = input.ctrl;
     let shift = input.shift;
     let alt = input.alt;
     let key = &input.key;
@@ -1227,6 +1275,20 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
     let is_tab = *code == DomainKeyCode::Tab
         || matches!(key, DomainKey::Named(DomainNamedKey::Tab))
         || matches!(key, DomainKey::Character(s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
+
+    // Primary modifier accepts either `Ctrl` or `Cmd` (`input.has_ctrl_or_cmd()`), except for
+    // `Tab` without `Alt` where `Cmd+Tab` / `Cmd+Shift+Tab` are reserved by macOS's app switcher
+    // and tab cycling stays on physical `Ctrl`. Reject bare `Cmd+Tab` instead of stripping `Cmd`
+    // into a plain `Tab` candidate.
+    let keep_ctrl_on_macos = is_tab && !alt;
+    if keep_ctrl_on_macos && input.command && !input.ctrl {
+        return Vec::new();
+    }
+    let ctrl = if keep_ctrl_on_macos {
+        input.ctrl
+    } else {
+        input.has_ctrl_or_cmd()
+    };
 
     if is_tab {
         candidates.push(KeybindChord {
@@ -3436,6 +3498,80 @@ mod tests {
         assert_eq!(
             compiled.match_input(&qm_input, true, &mut seq_state),
             SequenceMatchOutcome::None
+        );
+    }
+
+    #[test]
+    fn macos_modifier_aliases_and_platform_display_formatting() {
+        // Parsing accepts Cmd/Super and Opt/Option aliases and normalizes to canonical Ctrl/Alt.
+        let cmd_opt = KeybindChord::parse("Cmd+Opt+t").expect("Cmd+Opt+t parses");
+        assert!(cmd_opt.ctrl && cmd_opt.alt && !cmd_opt.shift && cmd_opt.key == "t");
+        assert_eq!(cmd_opt.format_display(), "Ctrl+Alt+t");
+        assert_eq!(cmd_opt.format_display_for_platform(false), "Ctrl+Alt+t");
+        assert_eq!(cmd_opt.format_display_for_platform(true), "Cmd+Opt+t");
+
+        let option_alias = KeybindChord::parse("Option+Shift+o").expect("Option+Shift+o parses");
+        assert!(!option_alias.ctrl && option_alias.alt && option_alias.shift);
+        assert_eq!(option_alias.format_display(), "Alt+Shift+o");
+        assert_eq!(option_alias.format_display_for_platform(true), "Opt+Shift+o");
+
+        // Ctrl+Tab and Ctrl+Shift+Tab stay displayed as Ctrl+ even on macOS (Cmd+Tab is app switcher).
+        assert_eq!(format_keybind_for_platform("Ctrl+Tab", true), "Ctrl+Tab");
+        assert_eq!(
+            format_keybind_for_platform("Ctrl+Shift+Tab", true),
+            "Ctrl+Shift+Tab"
+        );
+        assert_eq!(
+            format_keybind_for_platform("Ctrl+Shift+u", true),
+            "Cmd+Shift+u"
+        );
+        assert_eq!(
+            format_keybind_for_platform("Ctrl+Alt+f", true),
+            "Cmd+Opt+f"
+        );
+        // Multi-chord sequences format each step cleanly.
+        assert_eq!(
+            format_keybind_for_platform("Ctrl+k Alt+c", true),
+            "Cmd+k Opt+c"
+        );
+        assert_eq!(format_keybind_for_platform("g g", true), "g g");
+
+        // Matching accepts Cmd (command) on macOS for Ctrl+t, while Ctrl+Tab stays on physical Ctrl.
+        let compiled = CompiledKeybinds::<ShellCommand>::default();
+        let mut seq_state = KeySequenceState::default();
+        let cmd_t = KeyPressInput::char("t", DomainKeyCode::KeyT).with_command();
+        assert_eq!(
+            compiled.match_input(&cmd_t, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::NewTab)
+        );
+        let ctrl_tab = KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab).with_ctrl();
+        assert_eq!(
+            compiled.match_input(&ctrl_tab, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::SelectNextTab)
+        );
+        let cmd_tab = KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab).with_command();
+        assert!(
+            extract_candidate_chords(&cmd_tab).is_empty(),
+            "Cmd+Tab must not degrade into a plain Tab candidate"
+        );
+        assert_eq!(
+            compiled.match_input(&cmd_tab, false, &mut seq_state),
+            SequenceMatchOutcome::None
+        );
+        // Ctrl+Alt+Tab displays as Cmd+Opt+Tab on macOS and matches Cmd+Opt+Tab consistently.
+        assert_eq!(
+            format_keybind_for_platform("Ctrl+Alt+Tab", true),
+            "Cmd+Opt+Tab"
+        );
+        let cmd_opt_tab = KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab)
+            .with_command()
+            .with_alt();
+        let cmd_opt_tab_chords = extract_candidate_chords(&cmd_opt_tab);
+        assert!(
+            cmd_opt_tab_chords
+                .iter()
+                .any(|c| c.key == "tab" && c.ctrl && c.alt && !c.shift),
+            "Cmd+Opt+Tab must match Ctrl+Alt+Tab: {cmd_opt_tab_chords:?}"
         );
     }
 }
