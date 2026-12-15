@@ -6,9 +6,15 @@ For portable contracts, schemas, and keybind registries, see [`docs/spec/README.
 
 ---
 
-## 1. Crate Structure & Feature Wiring
+## 1. Crate Structure & Five Deep Plugin-Authoring Seams
 
-Model new plugins after `crates/scry-plugin-reddit` (media + optional cookies) or `crates/scry-plugin-hn` (text-first, read-only):
+Before writing boilerplate, use the five shared seams introduced in [ADR 0021](../adr/0021-deepen-plugin-authoring-seams.md) (modeled on `crates/scry-plugin-forum` and `crates/scry-plugin-hn`):
+
+1. **HTTP Transport (`scry_runtime::OriginHttpSession`)**: Wrap all origin requests in `OriginHttpSession` (`OriginHttpRequest::new(...).accept(...)`) instead of calling `reqwest` directly. You automatically get sandbox loopback enforcement, `EndpointRateLimiter`, imported `User-Agent` matching, `PrivateTab`-aware cookies, HTTP/1.1 title-case headers, `Set-Cookie` ingestion, `429`/`503` backoff, `401`/`403` challenge classification, and capped body reads.
+2. **Inline Flat Reply Expansion & Recursive Trees (`scry_core::{FlatReplyTree, NestedCardNode, build_nested_card_tree, resolve_nested_card_tree_widths}`)**: Store `FlatReplyTree<Id>` on your tab session instead of a raw `HashSet<Vec<Id>>` to get descendant pruning, cycle-safe bounded `L` subtree expansion, and order-independent cache hashing for free.
+3. **Catalog & Stream Keyboard Navigation (`scry_runtime::{dispatch_catalog_action, dispatch_linear_stream_action, compute_live_catalog_columns}`)**: Delegate `CatalogGrid` (`Linear` vs `VimGrid`, `Alt+Shift+g`, live viewport `cols`, exclusive `Load More` focus) and linear stream/selection/screenshot `SharedStreamAction`s to `StreamNavigationController`.
+4. **Two-Tier SQLite Persistence (`scry_runtime::{DocumentStore, HashedMediaDir}`)**: Wrap `DocumentStore::new(data_dir.join("<id>_store.sqlite"))` for isolated per-plugin WAL persistence with `ArchivedOnly` no-file guards, throttled rolling eviction, `clear_rolling_cache`, `stats`, and local search. Use `HashedMediaDir` for SHA-256 magic-byte-verified `0600` media files.
+5. **Dual-Frontend Rendering (`scry_core::StreamPageSpec` + `scry_iced::StandardIcedView` / `scry_egui::StandardEguiView`)**: Project your tab session once in `core/page_spec.rs` into a toolkit-free `StreamPageSpec<Message>` (`ToolbarSpec`, `AuthRecoveryState`, `Catalog` or nested `Stream`) and write ~120-line `iced_view/mod.rs` and `egui_view/mod.rs` adapters over `StandardIcedView` and `StandardEguiView` (including offscreen `render_standard_cards_to_screenshot`).
 
 ```text
 crates/scry-plugin-<id>/
@@ -17,17 +23,18 @@ crates/scry-plugin-<id>/
   src/
     lib.rs                # Public re-exports + `pub type <Id>Plugin = <Id>Core;` + CLI screenshot wrapper
     model/                # Pure data types: route, story/post, comment tree, HTML/markdown -> RichTextSpan, settings
-    client.rs             # Origin HTTP client (injectable base URLs for loopback tests)
-    store.rs              # Two-tier SQLite WAL store (`<id>_store.sqlite`)
+    client.rs             # Origin HTTP client backed by `scry_runtime::OriginHttpSession` (injectable base URLs)
+    store.rs              # Thin typed wrapper over `scry_runtime::DocumentStore` (`<id>_store.sqlite`)
     cli.rs                # Toolkit-free CLI subcommands (`screenshot`, optional `download`/`import-cookies`)
     core/
-      mod.rs              # `PluginCore` impl, `<Id>TabSession`, `<Id>Message`, `UnifiedFeed`, `HintMode`
-      card_spec.rs        # Toolkit-independent card + `CatalogTileSpec` projections & `tight_width_px`
-      keybinds.rs         # `SharedStreamAction::from_action_id` + plugin-specific keybind dispatch
+      mod.rs              # `PluginCore` impl, `<Id>TabSession` (with `FlatReplyTree`), `<Id>Message`, `UnifiedFeed`, `HintMode`
+      card_spec.rs        # Toolkit-independent card + `CatalogTileSpec` projections & `NestedCardNode` helpers
+      page_spec.rs        # Single toolkit-free `StreamPageSpec<Message>` projection for both frontends
+      keybinds.rs         # `StreamNavigationController` (`dispatch_catalog_action` / `dispatch_linear_stream_action`) + plugin actions
       settings_spec.rs    # Declarative `SettingsSectionSpec` builders
       agent_bridge.rs     # Stateless `PluginAgentOps` (`fetch`, `search`, `list_archives`, `archive_thread`, `delete_archive_entry`)
-    iced_view/mod.rs      # `#[cfg(feature = "iced")]` `PluginView<Core>` + `vello-cpu` screenshot renderer
-    egui_view/mod.rs      # `#[cfg(feature = "egui")]` `PluginView<Core>` + `egui-wgpu` screenshot renderer
+    iced_view/mod.rs      # `#[cfg(feature = "iced")]` ~120-LOC adapter over `scry_iced::StandardIcedView`
+    egui_view/mod.rs      # `#[cfg(feature = "egui")]` ~120-LOC adapter over `scry_egui::StandardEguiView`
   tests/
     <id>_plugin.rs        # Loopback HTTP, `PrivateTab` isolation, `AgentBridge`, keybinds, dual-frontend screenshots
 ```
