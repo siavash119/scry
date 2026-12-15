@@ -83,7 +83,7 @@ pub struct HnTabSession {
     pub last_refreshed_unix: Option<u64>,
     pub is_archived: bool,
     pub collapsed_comments: HashSet<u64>,
-    pub flat_expanded_replies: HashSet<Vec<u64>>,
+    pub flat_expanded_replies: scry_core::FlatReplyTree<u64>,
     pub revealed_stubs: HashSet<String>,
     pub filter_query: String,
     pub stream: VirtualStream<String>,
@@ -122,7 +122,7 @@ impl HnTabSession {
             last_refreshed_unix: None,
             is_archived: false,
             collapsed_comments: HashSet::new(),
-            flat_expanded_replies: HashSet::new(),
+            flat_expanded_replies: scry_core::FlatReplyTree::new(Self::MAX_FLAT_INLINE_NESTED_DEPTH),
             revealed_stubs: HashSet::new(),
             filter_query: String::new(),
             stream: VirtualStream::default(),
@@ -147,15 +147,7 @@ impl HnTabSession {
     }
 
     pub fn flat_expanded_replies_hash(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.flat_expanded_replies.len().hash(&mut h);
-        let xor: u64 = self.flat_expanded_replies.iter().fold(0u64, |acc, path| {
-            let mut ph = std::collections::hash_map::DefaultHasher::new();
-            path.hash(&mut ph);
-            acc ^ ph.finish()
-        });
-        xor.hash(&mut h);
-        h.finish()
+        self.flat_expanded_replies.state_hash()
     }
 
     fn flat_children_by_parent(
@@ -188,23 +180,13 @@ impl HnTabSession {
     }
 
     pub fn toggle_flat_replies_at_path(&mut self, path: Vec<u64>, settings: &HnSettings) -> bool {
-        if path.is_empty() || path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
-            return false;
-        }
-        if self.flat_expanded_replies.remove(&path) {
-            self.flat_expanded_replies
-                .retain(|p| !(p.len() > path.len() && p.starts_with(&path)));
-            return false;
-        }
-        let Some(&leaf_id) = path.last() else {
-            return false;
-        };
         let children_map = self.flat_children_by_parent(settings);
-        if children_map.get(&leaf_id).is_none_or(Vec::is_empty) {
-            return false;
-        }
-        self.flat_expanded_replies.insert(path);
-        true
+        self.flat_expanded_replies
+            .toggle_at_path(path, |p| {
+                p.last()
+                    .is_some_and(|leaf_id| children_map.get(leaf_id).is_some_and(|v| !v.is_empty()))
+            })
+            .is_expanded()
     }
 
     pub fn toggle_all_flat_replies(&mut self, settings: &HnSettings) -> bool {
@@ -213,13 +195,8 @@ impl HnTabSession {
             return false;
         }
         let children_map = self.flat_children_by_parent(settings);
-        let mut expanded_any = false;
-        for &parent_id in children_map.keys() {
-            if self.flat_expanded_replies.insert(vec![parent_id]) {
-                expanded_any = true;
-            }
-        }
-        expanded_any
+        self.flat_expanded_replies
+            .toggle_all_roots(children_map.into_keys())
     }
 
     pub fn expand_full_flat_subtree_at_path(
@@ -227,47 +204,14 @@ impl HnTabSession {
         start_path: Vec<u64>,
         settings: &HnSettings,
     ) -> usize {
-        if start_path.is_empty() || start_path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
-            return 0;
-        }
         let children_map = self.flat_children_by_parent(settings);
-        let mut queue = std::collections::VecDeque::new();
-        let mut seen_comment_ids: HashSet<u64> = HashSet::new();
-        queue.push_back(start_path);
-        let mut newly_added_nodes = 0usize;
-        while let Some(path) = queue.pop_front() {
-            if newly_added_nodes >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
-                break;
-            }
-            if path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
-                continue;
-            }
-            let Some(&leaf_id) = path.last() else {
-                continue;
-            };
-            let Some(kids) = children_map.get(&leaf_id) else {
-                continue;
-            };
-            if kids.is_empty() {
-                continue;
-            }
-            let was_new_parent = self.flat_expanded_replies.insert(path.clone());
-            for child in kids {
-                if newly_added_nodes >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
-                    break;
-                }
-                if path.contains(&child.comment.id) {
-                    continue;
-                }
-                if was_new_parent && seen_comment_ids.insert(child.comment.id) {
-                    newly_added_nodes = newly_added_nodes.saturating_add(1);
-                }
-                let mut child_path = path.clone();
-                child_path.push(child.comment.id);
-                queue.push_back(child_path);
-            }
-        }
-        newly_added_nodes
+        self.flat_expanded_replies
+            .expand_full_subtree(start_path, |path| {
+                path.last()
+                    .and_then(|leaf_id| children_map.get(leaf_id))
+                    .map(|kids| kids.iter().map(|c| c.comment.id).collect())
+                    .unwrap_or_default()
+            })
     }
 
     /// Uncollapses `root_comment_id` and all of its descendant comments in `Threaded` mode

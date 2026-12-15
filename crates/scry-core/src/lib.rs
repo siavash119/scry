@@ -8,6 +8,7 @@ pub mod auth_recovery;
 pub mod catalog;
 pub mod cookie;
 pub mod feed;
+pub mod flat_reply_tree;
 pub mod hint_mode;
 pub mod icons;
 pub mod bookmarks;
@@ -41,6 +42,10 @@ pub use catalog::{
     CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryLayoutMode, ListingViewMode,
     compute_catalog_card_metrics, compute_catalog_thumb_slot_size, compute_catalog_tile_height,
     step_catalog_grid, visible_catalog_grid_range,
+};
+pub use flat_reply_tree::{
+    FlatReplyToggleOutcome, FlatReplyTree, NestedCardNode, build_nested_card_tree,
+    resolve_nested_card_tree_widths,
 };
 pub use hint_mode::{
     DEFAULT_HINT_LABEL_ALPHABET, HintActivationKind, HintBadgeView, HintCandidate, HintKeyOutcome,

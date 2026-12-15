@@ -208,54 +208,20 @@ impl ForumCardSpec {
 }
 
 /// Recursive nested post card node for `ForumIcedView` and `ForumEguiView`.
-#[derive(Debug, Clone)]
-pub struct ForumNestedCardNode {
-    pub item_key: u64,
-    pub card_idx: usize,
-    pub spec: ForumCardSpec,
-    pub raw_depth: u16,
-    pub children: Vec<ForumNestedCardNode>,
-}
+pub type ForumNestedCardNode = scry_core::NestedCardNode<ForumCardSpec>;
 
 /// Folds pre-order `(item_key, ForumCardSpec)` cards into a recursive forest of
 /// [`ForumNestedCardNode`]s preserving every card's exact `card_idx` 1-to-1.
 pub fn build_forum_nested_tree(cards: Vec<(u64, ForumCardSpec)>) -> Vec<ForumNestedCardNode> {
-    let mut roots: Vec<ForumNestedCardNode> = Vec::new();
-    let mut stack: Vec<ForumNestedCardNode> = Vec::new();
-
-    for (card_idx, (item_key, spec)) in cards.into_iter().enumerate() {
-        let raw_depth = spec.raw_depth;
-        let node = ForumNestedCardNode {
-            item_key,
-            card_idx,
-            spec,
-            raw_depth,
-            children: Vec::new(),
-        };
-        while let Some(top) = stack.last() {
-            if top.raw_depth >= node.raw_depth {
-                if let Some(finished) = stack.pop() {
-                    if let Some(parent) = stack.last_mut() {
-                        parent.children.push(finished);
-                    } else {
-                        roots.push(finished);
-                    }
-                }
-            } else {
-                break;
-            }
-        }
-        stack.push(node);
-    }
-
-    while let Some(finished) = stack.pop() {
-        if let Some(parent) = stack.last_mut() {
-            parent.children.push(finished);
-        } else {
-            roots.push(finished);
-        }
-    }
-    roots
+    scry_core::build_nested_card_tree(
+        cards
+            .into_iter()
+            .enumerate()
+            .map(|(card_idx, (item_key, spec))| {
+                let raw_depth = spec.raw_depth;
+                (card_idx, item_key, raw_depth, spec)
+            }),
+    )
 }
 
 /// Resolves outer card widths bottom-up for a recursive [`ForumNestedCardNode`] subtree.
@@ -268,84 +234,16 @@ pub fn resolve_forum_nested_tree_widths(
     nested_rail_overhead: f32,
     measure_tight: &impl Fn(&ForumCardSpec, CardPadding, f32) -> f32,
 ) -> NestedCardWidthTree {
-    fn resolve_rec(
-        node: &ForumNestedCardNode,
-        visual_depth: u16,
-        max_visual_depth: u16,
-        avail_w: f32,
-        root_rail_overhead: f32,
-        nested_rail_overhead: f32,
-        measure_tight: &impl Fn(&ForumCardSpec, CardPadding, f32) -> f32,
-    ) -> NestedCardWidthTree {
-        let is_nested = visual_depth > 0;
-        let padding = if is_nested {
-            NESTED_CARD_PADDING
-        } else {
-            ROOT_CARD_PADDING
-        };
-        let rail_overhead = if is_nested {
-            nested_rail_overhead
-        } else {
-            root_rail_overhead
-        };
-        let can_indent = visual_depth < max_visual_depth;
-        let child_avail = if can_indent {
-            scry_core::child_nested_avail_width(avail_w, rail_overhead)
-        } else {
-            avail_w
-        };
-        let children: Vec<NestedCardWidthTree> = if can_indent {
-            node.children
-                .iter()
-                .map(|c| {
-                    resolve_rec(
-                        c,
-                        visual_depth.saturating_add(1),
-                        max_visual_depth,
-                        child_avail,
-                        root_rail_overhead,
-                        nested_rail_overhead,
-                        measure_tight,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let max_child_outer = children
-            .iter()
-            .map(|c| c.outer_width)
-            .fold(0.0_f32, f32::max);
-        let own_tight_w = if node.spec.width_mode == CardWidthMode::Tight {
-            measure_tight(&node.spec, padding, avail_w)
-        } else {
-            0.0
-        };
-        let outer_width = scry_core::compute_nested_card_outer_width(
-            node.spec.width_mode,
-            node.spec.max_width_px as f32,
-            avail_w,
-            own_tight_w,
-            max_child_outer,
-            if children.is_empty() {
-                0.0
-            } else {
-                rail_overhead
-            },
-        );
-        NestedCardWidthTree {
-            outer_width,
-            children,
-        }
-    }
-
-    resolve_rec(
+    scry_core::resolve_nested_card_tree_widths(
         root,
-        0,
-        max_visual_depth,
         stream_avail_w.max(200.0),
+        max_visual_depth,
+        ROOT_CARD_PADDING,
+        NESTED_CARD_PADDING,
         root_rail_overhead,
         nested_rail_overhead,
+        &|spec| spec.width_mode,
+        &|spec| spec.max_width_px as f32,
         measure_tight,
     )
 }
