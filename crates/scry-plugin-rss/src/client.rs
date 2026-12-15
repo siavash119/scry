@@ -2,18 +2,16 @@
 //! `feed-rs`, [`EndpointRateLimiter`], and HTML `<link rel="alternate">` autodiscovery.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CONTENT_TYPE, ETAG, LAST_MODIFIED, RETRY_AFTER, USER_AGENT};
 use scry_core::decode_html_entities;
-use scry_runtime::http::{
-    SandboxRedirectGuard, apply_rate_limit_backoff, log_http_error,
-    log_http_request, log_http_response,
-};
+use scry_runtime::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
 pub use scry_runtime::http::is_loopback_url;
 use scry_runtime::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
+
+const MAX_RSS_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 use crate::model::autodiscover::discover_feed_urls;
 use crate::model::{RssEntry, RssFeed, compute_entry_key};
@@ -43,20 +41,11 @@ impl std::fmt::Display for RssClientError {
 /// Pure-Rust RSS / Atom / JSON Feed HTTP client with per-host rate limiting and sandbox guard.
 #[derive(Clone)]
 pub struct RssClient {
-    http: reqwest::Client,
-    limiter: Arc<EndpointRateLimiter>,
-    sandbox_guard: SandboxRedirectGuard,
+    session: OriginHttpSession,
 }
 
 impl RssClient {
     pub fn new(request_min_interval_ms: u64, is_sandboxed: bool) -> Self {
-        let sandbox_guard = SandboxRedirectGuard::new(is_sandboxed, 5);
-        let http = scry_runtime::http::build_origin_http_client(
-            Some(Duration::from_secs(20)),
-            Some(sandbox_guard.clone()),
-        )
-        .unwrap_or_else(|_| reqwest::Client::new());
-
         let cfg = EndpointRateLimitConfig {
             enforce_rate_limits: true,
             default_bucket: EndpointBucketConfig {
@@ -67,20 +56,23 @@ impl RssClient {
             ..Default::default()
         };
         let limiter = Arc::new(EndpointRateLimiter::new(cfg));
-
-        Self {
-            http,
+        let session = OriginHttpSession::new(
+            "rss",
+            Some(Duration::from_secs(20)),
             limiter,
-            sandbox_guard,
-        }
+            None,
+            is_sandboxed,
+        );
+
+        Self { session }
     }
 
     pub fn set_sandboxed(&mut self, is_sandboxed: bool) {
-        self.sandbox_guard.set_sandboxed(is_sandboxed);
+        self.session.set_sandboxed(is_sandboxed);
     }
 
     pub fn is_sandboxed(&self) -> bool {
-        self.sandbox_guard.is_sandboxed()
+        self.session.is_sandboxed()
     }
 
     pub fn set_min_interval_ms(&self, request_min_interval_ms: u64) {
@@ -93,16 +85,7 @@ impl RssClient {
             },
             ..Default::default()
         };
-        self.limiter.update_config(cfg);
-    }
-
-    fn check_sandbox_allowed(&self, url: &str) -> Result<(), RssClientError> {
-        if self.sandbox_guard.is_sandboxed() && !is_loopback_url(url) {
-            return Err(RssClientError::SandboxBlocked(format!(
-                "Outbound RSS request to '{url}' blocked in sandboxed mode"
-            )));
-        }
-        Ok(())
+        self.session.rate_limiter().update_config(cfg);
     }
 
     fn host_bucket(url: &str) -> String {
@@ -119,88 +102,32 @@ impl RssClient {
         context: &str,
     ) -> Result<(String, Option<String>, Option<String>, Option<String>, Vec<u8>), RssClientError>
     {
-        self.check_sandbox_allowed(url)?;
         let bucket = Self::host_bucket(url);
-        let _permit = self
-            .limiter
-            .acquire(&bucket, RequestPriority::Interactive)
-            .await;
+        let req = OriginHttpRequest::new(url, &bucket, context, MAX_RSS_RESPONSE_BYTES)
+            .accept(OriginHttpAccept::Custom(RSS_ACCEPT_HEADER))
+            .priority(RequestPriority::Interactive)
+            .user_agent_override((!user_agent.trim().is_empty()).then_some(user_agent));
 
-        log_http_request("rss", "GET", url, context);
-        let started = Instant::now();
-        let resp = self
-            .http
-            .get(url)
-            .header(USER_AGENT, user_agent)
-            .header(ACCEPT, RSS_ACCEPT_HEADER)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!("RSS HTTP request failed for {url}: {e}");
-                log_http_error("rss", "GET", url, &msg);
-                RssClientError::Network(msg)
-            })?;
-
-        let status = resp.status().as_u16();
-        let final_url = resp.url().to_string();
-        let content_type = resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let etag = resp
-            .headers()
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let last_modified = resp
-            .headers()
-            .get(LAST_MODIFIED)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let retry_after = resp
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-
-        let bytes = resp.bytes().await.map_err(|e| {
-            let msg = format!("Failed to read RSS response body from {url}: {e}");
-            log_http_error("rss", "GET", url, &msg);
-            RssClientError::Network(msg)
+        let resp = self.session.get(req).await.map_err(|e| match e {
+            OriginHttpError::SandboxBlocked(m) => RssClientError::SandboxBlocked(m),
+            OriginHttpError::RateLimited {
+                retry_after_secs,
+                message,
+                ..
+            } => RssClientError::RateLimited {
+                retry_after_secs,
+                message,
+            },
+            other => RssClientError::Network(other.to_string()),
         })?;
 
-        log_http_response(
-            "rss",
-            "GET",
-            &final_url,
-            status,
-            started.elapsed().as_millis(),
-            bytes.len(),
-        );
-
-        if matches!(status, 429 | 503) {
-            let backoff = apply_rate_limit_backoff(
-                &self.limiter,
-                &bucket,
-                status,
-                retry_after.as_deref(),
-                None,
-            );
-            let retry_after_secs = backoff.map(|d| d.as_secs()).unwrap_or(30);
-            return Err(RssClientError::RateLimited {
-                retry_after_secs,
-                message: format!("HTTP {status} rate limited on {final_url}"),
-            });
-        }
-
-        if !(200..300).contains(&status) {
-            return Err(RssClientError::Network(format!(
-                "HTTP {status} fetching RSS feed {final_url}"
-            )));
-        }
-
-        Ok((final_url, content_type, etag, last_modified, bytes.to_vec()))
+        Ok((
+            resp.final_url,
+            resp.content_type,
+            resp.etag,
+            resp.last_modified,
+            resp.bytes,
+        ))
     }
 
     /// Fetches a feed URL, parsing with `feed-rs`, and automatically falling back to HTML
@@ -246,60 +173,17 @@ impl RssClient {
 
     /// Downloads raw image/media bytes for thumbnails or full-media archiving.
     pub async fn fetch_media_bytes(&self, url: &str, user_agent: &str) -> Result<Vec<u8>, String> {
-        self.check_sandbox_allowed(url).map_err(|e| e.to_string())?;
         let bucket = Self::host_bucket(url);
-        let _permit = self
-            .limiter
-            .acquire(&bucket, RequestPriority::Background)
-            .await;
-
-        let started = std::time::Instant::now();
-        scry_runtime::http::log_http_request("rss", "GET", url, "media");
-        let resp = self
-            .http
-            .get(url)
-            .header(USER_AGENT, user_agent)
-            .header(ACCEPT, scry_runtime::http::IMAGE_ACCEPT_HEADER)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!("Failed to fetch RSS media {url}: {e}");
-                scry_runtime::http::log_http_error("rss", "GET", url, &msg);
-                msg
-            })?;
-        let status_u16 = resp.status().as_u16();
-        if !resp.status().is_success() {
-            scry_runtime::http::log_http_response(
-                "rss",
-                "GET",
-                url,
-                status_u16,
-                started.elapsed().as_millis(),
-                0,
-            );
-            return Err(format!("HTTP {} fetching RSS media {url}", resp.status()));
-        }
-        let is_html_ct = resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| {
-                let lower = ct.to_ascii_lowercase();
-                lower.starts_with("text/html") || lower.starts_with("application/xhtml")
-            });
-        let bytes = resp
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| format!("Failed to read RSS media body {url}: {e}"))?;
-        scry_runtime::http::log_http_response(
-            "rss",
-            "GET",
-            url,
-            status_u16,
-            started.elapsed().as_millis(),
-            bytes.len(),
-        );
+        let req = OriginHttpRequest::new(url, &bucket, "media", 64 * 1024 * 1024)
+            .accept(OriginHttpAccept::Custom(scry_runtime::http::IMAGE_ACCEPT_HEADER))
+            .priority(RequestPriority::Background)
+            .user_agent_override((!user_agent.trim().is_empty()).then_some(user_agent));
+        let resp = self.session.get(req).await.map_err(|e| e.to_string())?;
+        let is_html_ct = resp.content_type.as_deref().is_some_and(|ct| {
+            let lower = ct.to_ascii_lowercase();
+            lower.starts_with("text/html") || lower.starts_with("application/xhtml")
+        });
+        let bytes = resp.bytes;
         if is_html_ct || looks_like_html(&bytes) {
             return Err(format!("Rejected HTML response for RSS media {url}"));
         }

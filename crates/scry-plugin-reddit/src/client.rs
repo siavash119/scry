@@ -3,17 +3,14 @@
 //! [`scry_runtime::http`] challenge / backoff / tracing handling.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use reqwest::header::{
-    ACCEPT, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER, RETRY_AFTER, USER_AGENT,
-};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, REFERER, USER_AGENT};
 use scry_core::{AuthRecoveryState, CookieDomainSpec};
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::http::{
-    SandboxRedirectGuard, apply_rate_limit_backoff,
-    classify_auth_recovery, is_cloudflare_challenge_response, log_http_error, log_http_request,
-    log_http_response,
+    OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession,
+    classify_auth_recovery,
 };
 use scry_runtime::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
@@ -90,11 +87,11 @@ impl std::fmt::Display for RedditClientError {
 
 #[derive(Clone)]
 pub struct RedditClient {
+    session: OriginHttpSession,
     http: reqwest::Client,
     base_url: String,
     cookies: SharedCookieStore,
     limiter: Arc<EndpointRateLimiter>,
-    sandbox_guard: SandboxRedirectGuard,
 }
 
 impl RedditClient {
@@ -113,13 +110,6 @@ impl RedditClient {
         request_interval_ms: u64,
         enforce_rate_limits: bool,
     ) -> Self {
-        let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
-        let http = scry_runtime::http::build_origin_http_client(
-            Some(Duration::from_secs(20)),
-            Some(sandbox_guard.clone()),
-        )
-        .unwrap_or_else(|_| reqwest::Client::new());
-
         let cfg = EndpointRateLimitConfig {
             enforce_rate_limits,
             default_bucket: EndpointBucketConfig {
@@ -130,22 +120,30 @@ impl RedditClient {
             ..Default::default()
         };
         let limiter = Arc::new(EndpointRateLimiter::new(cfg));
+        let session = OriginHttpSession::new(
+            "reddit",
+            Some(Duration::from_secs(20)),
+            Arc::clone(&limiter),
+            Some(cookies.clone()),
+            scry_core::is_test_env(),
+        );
+        let http = session.raw_client().clone();
 
         Self {
+            session,
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             cookies,
             limiter,
-            sandbox_guard,
         }
     }
 
     pub fn set_sandboxed(&self, sandboxed: bool) {
-        self.sandbox_guard.set_sandboxed(sandboxed);
+        self.session.set_sandboxed(sandboxed);
     }
 
     pub fn is_sandboxed(&self) -> bool {
-        self.sandbox_guard.is_sandboxed()
+        self.session.is_sandboxed()
     }
 
     pub fn base_url(&self) -> &str {
@@ -300,7 +298,7 @@ impl RedditClient {
     }
 
     fn check_sandbox_allowed(&self, url: &str) -> Result<(), String> {
-        if self.sandbox_guard.is_sandboxed() && !scry_runtime::is_loopback_url(url) {
+        if self.session.is_sandboxed() && !scry_runtime::is_loopback_url(url) {
             return Err(format!(
                 "Blocked non-loopback Reddit request in sandbox mode: {url}"
             ));
@@ -317,109 +315,50 @@ impl RedditClient {
         is_private: bool,
         allow_account_cookies_in_private: bool,
     ) -> Result<String, RedditClientError> {
-        self.check_sandbox_allowed(url)
-            .map_err(RedditClientError::Network)?;
-        self.limiter
-            .acquire(endpoint_bucket, RequestPriority::Interactive)
-            .await;
-
         let specs = reddit_cookie_domain_specs();
         let resolved_ua = self.cookies.read(|store| {
             store.user_agent_for_url_in_context(url, user_agent, is_private, &specs)
         });
-        let mut headers = HeaderMap::new();
-        if let Ok(ua_val) = HeaderValue::from_str(&resolved_ua) {
-            headers.insert(USER_AGENT, ua_val);
-        }
-        let accept = if is_html_nav {
-            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        } else {
-            "application/json"
-        };
-        headers.insert(reqwest::header::ACCEPT, HeaderValue::from_static(accept));
-        if is_html_nav {
-            headers.insert(
-                reqwest::header::ACCEPT_LANGUAGE,
-                HeaderValue::from_static("en-US,en;q=0.9"),
-            );
-            headers.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
-            headers.insert("sec-fetch-dest", HeaderValue::from_static("document"));
-        }
+        let req = OriginHttpRequest::new(url, endpoint_bucket, endpoint_bucket, 16 * 1024 * 1024)
+            .accept(if is_html_nav {
+                OriginHttpAccept::Html
+            } else {
+                OriginHttpAccept::Json
+            })
+            .is_private(is_private)
+            .allow_account_cookies_in_private(!is_private || allow_account_cookies_in_private)
+            .user_agent_override(Some(&resolved_ua));
 
-        let include_account = !is_private || allow_account_cookies_in_private;
-        if let Some(cookie_hdr) = self
-            .cookies
-            .cookie_header_for_url(url, is_private, include_account)
-            && let Ok(cv) = HeaderValue::from_str(&cookie_hdr)
-        {
-            headers.insert(COOKIE, cv);
-        }
-
-        log_http_request("reddit", "GET", url, endpoint_bucket);
-        let started = Instant::now();
-        let resp = self.http.get(url).headers(headers).send().await.map_err(|e| {
-            let msg = format!("Reddit network error: {e}");
-            log_http_error("reddit", "GET", url, &msg);
-            RedditClientError::Network(msg)
-        })?;
-
-        let status = resp.status().as_u16();
-        let resp_headers = resp.headers().clone();
-        let body = resp.text().await.map_err(|e| {
-            let msg = format!("Failed to read Reddit response body: {e}");
-            log_http_error("reddit", "GET", url, &msg);
-            RedditClientError::Network(msg)
-        })?;
-        log_http_response(
-            "reddit",
-            "GET",
-            url,
-            status,
-            started.elapsed().as_millis(),
-            body.len(),
-        );
-
-        let cf_mitigated = resp_headers
-            .get("cf-mitigated")
-            .and_then(|v| v.to_str().ok());
-        let content_type = resp_headers
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok());
-        let retry_after = resp_headers
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok());
-        let rl_reset = resp_headers
-            .get("x-ratelimit-reset")
-            .and_then(|v| v.to_str().ok());
-
-        let is_challenge =
-            is_cloudflare_challenge_response(status, cf_mitigated, content_type, &body);
-        let backoff_opt =
-            apply_rate_limit_backoff(&self.limiter, endpoint_bucket, status, retry_after, rl_reset);
-        if is_challenge
-            && let Some(recovery) = classify_auth_recovery("reddit.com", url, status, true)
-        {
-            return Err(RedditClientError::AuthRecovery(recovery));
-        }
-        if let Some(backoff) = backoff_opt {
-            return Err(RedditClientError::RateLimited {
-                retry_after_secs: backoff.as_secs(),
+        match self.session.get(req).await {
+            Ok(resp) => Ok(resp.text_lossy()),
+            Err(OriginHttpError::AuthOrChallenge {
+                status,
+                final_url,
+                is_challenge,
+                ..
+            }) => {
+                if let Some(recovery) =
+                    classify_auth_recovery("reddit.com", &final_url, status, is_challenge)
+                {
+                    Err(RedditClientError::AuthRecovery(recovery))
+                } else {
+                    Err(RedditClientError::Network(format!(
+                        "Reddit returned HTTP {status} for {final_url}"
+                    )))
+                }
+            }
+            Err(OriginHttpError::RateLimited {
+                status,
+                retry_after_secs,
+                ..
+            }) => Err(RedditClientError::RateLimited {
+                retry_after_secs,
                 message: format!(
-                    "Reddit rate-limited (HTTP {status}); backing off for {}s.",
-                    backoff.as_secs()
+                    "Reddit rate-limited (HTTP {status}); backing off for {retry_after_secs}s."
                 ),
-            });
+            }),
+            Err(other) => Err(RedditClientError::Network(other.to_string())),
         }
-        if let Some(recovery) = classify_auth_recovery("reddit.com", url, status, false) {
-            return Err(RedditClientError::AuthRecovery(recovery));
-        }
-        if !(200..300).contains(&status) {
-            return Err(RedditClientError::Network(format!(
-                "Reddit returned HTTP {status} for {url}"
-            )));
-        }
-
-        Ok(body)
     }
 
     async fn fetch_json(

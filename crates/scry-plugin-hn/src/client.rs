@@ -10,13 +10,9 @@
 //! [`SandboxRedirectGuard`].
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
-use scry_runtime::http::{
-    SandboxRedirectGuard, log_http_error, log_http_request, log_http_response,
-    read_response_bytes_capped,
-};
+use scry_runtime::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
 use scry_runtime::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
@@ -52,11 +48,9 @@ impl std::fmt::Display for HnClientError {
 
 #[derive(Clone)]
 pub struct HnClient {
-    http: reqwest::Client,
+    session: OriginHttpSession,
     firebase_base_url: String,
     algolia_base_url: String,
-    limiter: Arc<EndpointRateLimiter>,
-    sandbox_guard: SandboxRedirectGuard,
 }
 
 impl HnClient {
@@ -77,13 +71,6 @@ impl HnClient {
     ) -> Self {
         let fb = firebase_base_url.into().trim_end_matches('/').to_string();
         let ag = algolia_base_url.into().trim_end_matches('/').to_string();
-        let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
-        let http = scry_runtime::http::build_origin_http_client(
-            Some(Duration::from_secs(20)),
-            Some(sandbox_guard.clone()),
-        )
-        .unwrap_or_else(|_| reqwest::Client::new());
-
         let interval = if enforce_rate_limits {
             Duration::from_millis(request_interval_ms.max(25))
         } else {
@@ -98,18 +85,24 @@ impl HnClient {
             },
             ..Default::default()
         };
+        let limiter = Arc::new(EndpointRateLimiter::new(cfg));
+        let session = OriginHttpSession::new(
+            "hn",
+            Some(Duration::from_secs(20)),
+            limiter,
+            None,
+            scry_core::is_test_env(),
+        );
 
         Self {
-            http,
+            session,
             firebase_base_url: fb,
             algolia_base_url: ag,
-            limiter: Arc::new(EndpointRateLimiter::new(cfg)),
-            sandbox_guard,
         }
     }
 
     pub fn set_sandboxed(&self, sandboxed: bool) {
-        self.sandbox_guard.set_sandboxed(sandboxed);
+        self.session.set_sandboxed(sandboxed);
     }
 
     pub fn firebase_base_url(&self) -> &str {
@@ -127,63 +120,25 @@ impl HnClient {
         user_agent: &str,
         priority: RequestPriority,
     ) -> Result<Value, HnClientError> {
-        if self.sandbox_guard.is_sandboxed() && !scry_runtime::is_loopback_url(url) {
-            return Err(HnClientError::Network(format!(
-                "Blocked non-loopback request in sandboxed mode: {url}"
-            )));
-        }
+        let req = OriginHttpRequest::new(url, bucket, bucket, MAX_HN_JSON_RESPONSE_BYTES)
+            .accept(OriginHttpAccept::Json)
+            .priority(priority)
+            .user_agent_override((!user_agent.trim().is_empty()).then_some(user_agent));
 
-        self.limiter.acquire(bucket, priority).await;
+        let resp = self.session.get(req).await.map_err(|e| match e {
+            OriginHttpError::RateLimited {
+                retry_after_secs,
+                message,
+                ..
+            } => HnClientError::RateLimited {
+                retry_after_secs,
+                message,
+            },
+            OriginHttpError::NotFound { message, .. } => HnClientError::NotFound(message),
+            other => HnClientError::Network(other.to_string()),
+        })?;
 
-        let mut headers = HeaderMap::new();
-        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        if let Ok(ua) = HeaderValue::from_str(user_agent) {
-            headers.insert(USER_AGENT, ua);
-        }
-
-        let started = Instant::now();
-        log_http_request("hn", "GET", url, bucket);
-        let resp = self
-            .http
-            .get(url)
-            .headers(headers)
-            .send()
-            .await
-            .map_err(|e| {
-                log_http_error("hn", "GET", url, &e.to_string());
-                HnClientError::Network(format!("HTTP request failed for {url}: {e}"))
-            })?;
-
-        let status = resp.status();
-        let bytes = read_response_bytes_capped(resp, MAX_HN_JSON_RESPONSE_BYTES, url)
-            .await
-            .map_err(|e| HnClientError::Network(format!("Read body failed for {url}: {e}")))?;
-        log_http_response(
-            "hn",
-            "GET",
-            url,
-            status.as_u16(),
-            started.elapsed().as_millis(),
-            bytes.len(),
-        );
-
-        if status.as_u16() == 429 {
-            return Err(HnClientError::RateLimited {
-                retry_after_secs: 5,
-                message: format!("Rate limited (429) on {url}"),
-            });
-        }
-        if status.as_u16() == 404 {
-            return Err(HnClientError::NotFound(format!("Not found (404): {url}")));
-        }
-        if !status.is_success() {
-            return Err(HnClientError::Network(format!(
-                "HTTP {} for {url}",
-                status.as_u16()
-            )));
-        }
-
-        serde_json::from_slice(&bytes)
+        serde_json::from_slice(&resp.bytes)
             .map_err(|e| HnClientError::Parse(format!("Invalid JSON from {url}: {e}")))
     }
 
