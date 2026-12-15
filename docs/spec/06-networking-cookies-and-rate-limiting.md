@@ -52,10 +52,13 @@ Every `StoredCookie` has a `class`:
    - On `AllPrivateClosed`, `private_overlay` and `private_user_agents` are immediately cleared.
 
 ### Browser Cookie Import (`CookieImportSource`)
-Supports importing cookies (and matching browser User-Agent) from 5 browser families across Linux, macOS, and Windows:
+Supports importing cookies (and matching browser User-Agent where available) across Linux, macOS, and Windows:
 - **Gecko (SQLite `cookies.sqlite`):** Firefox, LibreWolf, Zen Browser.
-- **Chromium (SQLite `Cookies` with OS keyring / DPAPI / PBKDF2 decryption):** Chrome, Brave, Chromium, Vivaldi.
-- **Import Safety Invariant:** Before opening a live browser's SQLite file, copy `cookies.sqlite` (and `-wal`/`-shm` if present) into a temporary `0700` working directory with `0600` file permissions so the running browser's DB is never locked or mutated; delete the temp directory immediately after import.
+- **Chromium (SQLite `Cookies` with OS keyring / Keychain / PBKDF2 decryption):** Chrome, Brave, Chromium, Vivaldi.
+  - Linux `v10` uses `PBKDF2-HMAC-SHA1("peanuts", "saltysalt", 1, 16)`; Linux `v11` looks up the Safe Storage secret via desktop keyring (`secret-tool`, 1 iteration).
+  - macOS `v10` lazily looks up the browser's Safe Storage secret in macOS Keychain (`/usr/bin/security find-generic-password -w -s "<Service>" -a "<Account>"`, cached per browser) and decrypts with `PBKDF2-HMAC-SHA1(secret, "saltysalt", 1003, 16)` (falling back to `"peanuts"` @ 1003 iterations for `--use-mock-keychain`). Both Linux and macOS strip the 32-byte SHA-256 host digest when `meta.version >= 24`.
+- **Safari (`Cookies.binarycookies`, macOS):** Built-in parser for Safari's `cook` binary cookie store (`~/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies` and legacy `~/Library/Cookies/Cookies.binarycookies`); surfaces an actionable Full Disk Access diagnostic when macOS TCC returns permission denied (`EACCES`/`EPERM`).
+- **Import Safety Invariant:** Before opening a live browser's SQLite file, copy `cookies.sqlite` / `Cookies` (and `-wal`/`-shm` if present) into a temporary `0700` working directory with `0600` file permissions so the running browser's DB is never locked or mutated; delete the temp directory immediately after import.
 - Also supports manual paste of `Cookie:` headers or Netscape `cookies.txt` format.
 
 ---

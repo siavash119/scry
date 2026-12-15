@@ -18,7 +18,7 @@ For portable filesystem layouts, `0600`/`0700` permission contracts, and IPC wir
 
 - **Standard Directories:** Resolved via `dirs::{config_dir, data_local_dir, cache_dir}` (`~/Library/Application Support/<app_id>` and `~/Library/Caches/<app_id>`), bypassed cleanly when `--profile-dir` / `ShellProfile::sandboxed` is active.
 - **Unix IPC & Permissions:** Uses the same `0o600` Unix domain socket and `write_atomic_0600` sibling-temp rename semantics as Linux.
-- **Browser Cookie Import:** Supports macOS Firefox/LibreWolf/Zen `cookies.sqlite` and Chromium `Cookies` (with macOS Keychain Safe Storage decryption).
+- **Browser Cookie Import:** Supports macOS Firefox/LibreWolf/Zen `cookies.sqlite`, Chromium `Cookies` (lazy per-browser macOS Keychain lookup via `/usr/bin/security find-generic-password` with 1003 PBKDF2 iterations + `"peanuts"` mock-keychain fallback), and Safari `Cookies.binarycookies` (with an actionable macOS TCC Full Disk Access diagnostic on `EPERM`/`EACCES`).
 
 ---
 
