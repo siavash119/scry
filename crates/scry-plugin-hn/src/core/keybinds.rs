@@ -11,8 +11,22 @@ use scry_runtime::{
 
 use crate::model::html::HnLinkTarget;
 use crate::model::route::HnRoute;
+use crate::model::settings::HnThreadViewMode;
 
-use super::{HnCore, HnMessage, HnTabSession};
+use super::{HnCore, HnMessage, HnTabSession, hn_card_stream_key};
+
+fn align_card_intent(tab_id: TabId, item_key: u64, mode: ScrollAlignMode) -> ScrollIntent {
+    ScrollIntent {
+        tab_id,
+        scroller: StreamScrollerKind::Primary,
+        op: ScrollOp::AlignItem {
+            item_key,
+            sub_path: None,
+            slot: ScrollSlot::Card,
+            mode,
+        },
+    }
+}
 
 impl HnCore {
     pub(super) fn handle_keybind_action(
@@ -115,6 +129,8 @@ impl HnCore {
                         &mut state,
                         &mut out,
                     );
+                } else {
+                    self.focus_parent_comment(tab_id, &mut state, &mut out);
                 }
             }
             SharedStreamAction::NestChild => {
@@ -126,6 +142,37 @@ impl HnCore {
                         &mut state,
                         &mut out,
                     );
+                } else {
+                    self.focus_or_expand_child_comment(tab_id, &mut state, &mut out);
+                }
+            }
+            SharedStreamAction::NestRoot => {
+                self.focus_root_comment(tab_id, &mut state, &mut out);
+            }
+            SharedStreamAction::NestExpandSubtree => {
+                self.expand_full_subtree_at_focused(tab_id, &mut state, &mut out);
+            }
+            SharedStreamAction::NextNested => {
+                self.step_nested_sibling(tab_id, true, step, &mut state, &mut out);
+            }
+            SharedStreamAction::PrevNested => {
+                self.step_nested_sibling(tab_id, false, step, &mut state, &mut out);
+            }
+            SharedStreamAction::CloseNested => {
+                self.close_nested_at_focused(tab_id, &mut state, &mut out);
+            }
+            SharedStreamAction::JumpToNestedPost => {
+                let target_cid = state.tab(tab_id).and_then(|sess| {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    let (_, spec) = cards.get(sess.stream.focused_idx)?;
+                    spec.is_inline_nested.then_some(spec.comment_id).flatten()
+                });
+                if let Some(cid) = target_cid {
+                    self.jump_to_comment_in_tab(tab_id, cid, &mut state, &mut out);
                 }
             }
             SharedStreamAction::Top => {
@@ -273,33 +320,120 @@ impl HnCore {
             SharedStreamAction::Refresh => {
                 return self.update(ctx, state, HnMessage::RefreshTab(tab_id));
             }
-            SharedStreamAction::TogglePostNesting => {
-                let cid = state.tab(tab_id).and_then(|sess| {
+            SharedStreamAction::TogglePostNesting | SharedStreamAction::ToggleRootNesting => {
+                let toggle_root = shared == SharedStreamAction::ToggleRootNesting;
+                let is_flat = state.tab(tab_id).is_some_and(|sess| {
+                    sess.thread.is_some()
+                        && sess.effective_thread_view_mode(&self.settings) == HnThreadViewMode::Flat
+                });
+
+                if is_flat {
+                    let flat_target = state.tab(tab_id).and_then(|sess| {
+                        sess.thread.as_ref()?;
+                        if sess.selected_only_filter {
+                            return None;
+                        }
+                        let cards = sess.project_cards(
+                            &self.settings,
+                            self.global_card_layout,
+                            TimestampDisplayMode::Relative,
+                        );
+                        let (_, spec) = cards.get(sess.stream.focused_idx)?;
+                        if spec.is_story_card {
+                            Some(None)
+                        } else if !spec.flat_path.is_empty() {
+                            let target_path = if toggle_root {
+                                vec![spec.flat_path[0]]
+                            } else {
+                                spec.flat_path.clone()
+                            };
+                            Some(Some(target_path))
+                        } else {
+                            None
+                        }
+                    });
+                    match flat_target {
+                        Some(None) => {
+                            if let Some(sess) = state.tab_mut(tab_id) {
+                                let expanded_all = sess.toggle_all_flat_replies(&self.settings);
+                                if let Some(ref tree) = sess.thread {
+                                    let root_key =
+                                        hn_card_stream_key(&format!("story:{}", tree.story.id));
+                                    let cards = sess.project_cards(
+                                        &self.settings,
+                                        self.global_card_layout,
+                                        TimestampDisplayMode::Relative,
+                                    );
+                                    if let Some(idx) =
+                                        cards.iter().position(|(k, _)| *k == root_key)
+                                    {
+                                        sess.stream.focused_idx = idx;
+                                    }
+                                    out.scroll_intents.push(align_card_intent(
+                                        tab_id,
+                                        root_key,
+                                        if expanded_all {
+                                            ScrollAlignMode::ExpandedCard
+                                        } else {
+                                            ScrollAlignMode::CollapsedCard
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        Some(Some(path)) => {
+                            return self.update(
+                                ctx,
+                                state,
+                                HnMessage::ToggleFlatReplies { tab_id, path },
+                            );
+                        }
+                        None => {}
+                    }
+                    return out;
+                }
+
+                // Threaded mode:
+                // `c` on OP toggles collapse of all top-level comments; on a comment toggles that comment.
+                // `C` on OP toggles collapse of all top-level comments; on a comment toggles its root comment.
+                let threaded_target = state.tab(tab_id).and_then(|sess| {
+                    sess.thread.as_ref()?;
+                    if sess.selected_only_filter {
+                        return None;
+                    }
                     let cards = sess.project_cards(
                         &self.settings,
                         self.global_card_layout,
                         TimestampDisplayMode::Relative,
                     );
-                    cards
-                        .get(sess.stream.focused_idx)
-                        .and_then(|(_, spec)| spec.comment_id)
+                    let (_, spec) = cards.get(sess.stream.focused_idx)?;
+                    if spec.is_story_card {
+                        Some(None)
+                    } else if toggle_root {
+                        spec.root_comment_id.or(spec.comment_id).map(Some)
+                    } else {
+                        spec.comment_id.map(Some)
+                    }
                 });
-                if let Some(comment_id) = cid {
-                    return self.update(
-                        ctx,
-                        state,
-                        HnMessage::ToggleCommentCollapse { tab_id, comment_id },
-                    );
+                match threaded_target {
+                    Some(None) => {
+                        let any_collapsed = state
+                            .tab(tab_id)
+                            .is_some_and(|s| !s.collapsed_comments.is_empty());
+                        if any_collapsed {
+                            return self.update(ctx, state, HnMessage::ExpandAllComments(tab_id));
+                        }
+                        return self.update(ctx, state, HnMessage::CollapseAllComments(tab_id));
+                    }
+                    Some(Some(comment_id)) => {
+                        return self.update(
+                            ctx,
+                            state,
+                            HnMessage::ToggleCommentCollapse { tab_id, comment_id },
+                        );
+                    }
+                    None => {}
                 }
-            }
-            SharedStreamAction::ToggleRootNesting => {
-                let any_collapsed = state
-                    .tab(tab_id)
-                    .is_some_and(|s| !s.collapsed_comments.is_empty());
-                if any_collapsed {
-                    return self.update(ctx, state, HnMessage::ExpandAllComments(tab_id));
-                }
-                return self.update(ctx, state, HnMessage::CollapseAllComments(tab_id));
             }
             SharedStreamAction::JumpBack => {
                 if let Some(sess) = state.tab_mut(tab_id) {
@@ -450,6 +584,348 @@ impl HnCore {
             );
         }
         PluginOutcome::none()
+    }
+
+    fn focus_parent_comment(
+        &self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let Some((_, spec)) = cards.get(sess.stream.focused_idx) else {
+            return;
+        };
+        let target_key = if spec.flat_path.len() > 1 {
+            let parent_path = &spec.flat_path[..spec.flat_path.len() - 1];
+            Some(hn_card_stream_key(&HnTabSession::flat_card_key_for_path(
+                parent_path,
+            )))
+        } else if spec.nesting_depth > 0 {
+            // Threaded mode: walk backward to first card with depth < spec.nesting_depth
+            let cur_depth = spec.nesting_depth;
+            cards[..sess.stream.focused_idx]
+                .iter()
+                .rev()
+                .find(|(_, c)| c.nesting_depth < cur_depth)
+                .map(|(k, _)| *k)
+        } else {
+            None
+        };
+        if let Some(key) = target_key
+            && let Some(idx) = cards.iter().position(|(k, _)| *k == key)
+        {
+            sess.stream.focused_idx = idx;
+            out.scroll_intents.push(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: key,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::FocusStep { is_down: false },
+                },
+            });
+        }
+    }
+
+    fn focus_or_expand_child_comment(
+        &self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        let is_flat = sess.thread.is_some()
+            && sess.effective_thread_view_mode(&self.settings) == HnThreadViewMode::Flat;
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let Some((_, spec)) = cards.get(sess.stream.focused_idx) else {
+            return;
+        };
+        if is_flat {
+            if spec.flat_path.is_empty() || sess.selected_only_filter {
+                return;
+            }
+            let path = spec.flat_path.clone();
+            if !sess.flat_expanded_replies.contains(&path)
+                && !sess.toggle_flat_replies_at_path(path.clone(), &self.settings)
+            {
+                return;
+            }
+            let updated_cards = sess.project_cards(
+                &self.settings,
+                self.global_card_layout,
+                TimestampDisplayMode::Relative,
+            );
+            let parent_key = hn_card_stream_key(&HnTabSession::flat_card_key_for_path(&path));
+            if let Some(p_idx) = updated_cards.iter().position(|(k, _)| *k == parent_key)
+                && let Some((child_key, child_spec)) = updated_cards.get(p_idx + 1)
+                && child_spec.flat_path.len() == path.len() + 1
+                && child_spec.flat_path.starts_with(&path)
+            {
+                sess.stream.focused_idx = p_idx + 1;
+                out.scroll_intents.push(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key: *child_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::FocusStep { is_down: true },
+                    },
+                });
+            }
+        } else if !sess.selected_only_filter
+            && let Some(cid) = spec.comment_id
+        {
+            let cur_depth = spec.nesting_depth;
+            let uncollapsed = sess.collapsed_comments.remove(&cid);
+            let target_cards = if uncollapsed {
+                sess.project_cards(
+                    &self.settings,
+                    self.global_card_layout,
+                    TimestampDisplayMode::Relative,
+                )
+            } else {
+                cards
+            };
+            let cur_idx = sess.stream.focused_idx;
+            if let Some((next_key, next_spec)) = target_cards.get(cur_idx + 1)
+                && next_spec.nesting_depth > cur_depth
+            {
+                sess.stream.focused_idx = cur_idx + 1;
+                out.scroll_intents.push(align_card_intent(
+                    tab_id,
+                    *next_key,
+                    ScrollAlignMode::FocusStep { is_down: true },
+                ));
+            }
+        }
+    }
+
+    fn focus_root_comment(
+        &self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let Some((_, spec)) = cards.get(sess.stream.focused_idx) else {
+            return;
+        };
+        let root_id = if !spec.flat_path.is_empty() {
+            Some(spec.flat_path[0])
+        } else {
+            spec.root_comment_id
+        };
+        if let Some(rid) = root_id {
+            let root_key = hn_card_stream_key(&format!("comment:{rid}"));
+            if let Some(idx) = cards.iter().position(|(k, _)| *k == root_key) {
+                sess.stream.focused_idx = idx;
+                out.scroll_intents.push(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key: root_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::FocusStep { is_down: false },
+                    },
+                });
+            }
+        }
+    }
+
+    fn expand_full_subtree_at_focused(
+        &self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        if sess.selected_only_filter || sess.thread.is_none() {
+            return;
+        }
+        let is_flat = sess.effective_thread_view_mode(&self.settings) == HnThreadViewMode::Flat;
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let Some((cur_key, spec)) = cards.get(sess.stream.focused_idx) else {
+            return;
+        };
+        let cur_key = *cur_key;
+        if is_flat {
+            if !spec.flat_path.is_empty() {
+                let path = spec.flat_path.clone();
+                let expanded = sess.expand_full_flat_subtree_at_path(path, &self.settings);
+                if expanded > 0 {
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::AlignItem {
+                            item_key: cur_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::ExpandedCard,
+                        },
+                    });
+                }
+            }
+        } else if let Some(cid) = spec.comment_id {
+            if sess.expand_threaded_subtree(cid) {
+                out.scroll_intents.push(align_card_intent(
+                    tab_id,
+                    cur_key,
+                    ScrollAlignMode::ExpandedCard,
+                ));
+            }
+        } else if spec.is_story_card && !sess.collapsed_comments.is_empty() {
+            sess.collapsed_comments.clear();
+            out.scroll_intents.push(align_card_intent(
+                tab_id,
+                cur_key,
+                ScrollAlignMode::ExpandedCard,
+            ));
+        }
+    }
+
+    fn step_nested_sibling(
+        &self,
+        tab_id: TabId,
+        is_down: bool,
+        step: usize,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        if cards.is_empty() {
+            return;
+        }
+        let cur = sess.stream.focused_idx.min(cards.len() - 1);
+        let nested_indices: Vec<usize> = cards
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, s))| s.is_inline_nested || s.nesting_depth > 0)
+            .map(|(i, _)| i)
+            .collect();
+        if nested_indices.is_empty() {
+            return;
+        }
+        let target_idx = if is_down {
+            nested_indices
+                .iter()
+                .copied()
+                .filter(|&i| i > cur)
+                .nth(step.saturating_sub(1))
+                .or_else(|| nested_indices.last().copied())
+        } else {
+            nested_indices
+                .iter()
+                .copied()
+                .filter(|&i| i < cur)
+                .rev()
+                .nth(step.saturating_sub(1))
+                .or_else(|| nested_indices.first().copied())
+        };
+        if let Some(idx) = target_idx {
+            sess.stream.focused_idx = idx;
+            let key = cards[idx].0;
+            out.scroll_intents.push(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: key,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::FocusStep { is_down },
+                },
+            });
+        }
+    }
+
+    fn close_nested_at_focused(
+        &self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        let is_flat = sess.thread.is_some()
+            && sess.effective_thread_view_mode(&self.settings) == HnThreadViewMode::Flat;
+        if !is_flat || sess.selected_only_filter {
+            return;
+        }
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let Some((_, spec)) = cards.get(sess.stream.focused_idx) else {
+            return;
+        };
+        if spec.flat_path.is_empty() {
+            return;
+        }
+        let close_path = if spec.flat_path.len() > 1 {
+            spec.flat_path[..spec.flat_path.len() - 1].to_vec()
+        } else if sess.flat_expanded_replies.contains(&spec.flat_path) {
+            spec.flat_path.clone()
+        } else {
+            return;
+        };
+        let _ = sess.toggle_flat_replies_at_path(close_path.clone(), &self.settings);
+        let target_key = hn_card_stream_key(&HnTabSession::flat_card_key_for_path(&close_path));
+        let updated = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        if let Some(idx) = updated.iter().position(|(k, _)| *k == target_key) {
+            sess.stream.focused_idx = idx;
+        }
+        out.scroll_intents.push(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: target_key,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::CollapsedCard,
+            },
+        });
     }
 
     fn navigate_stream(

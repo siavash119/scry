@@ -1,0 +1,156 @@
+# New Plugin Implementation Guide
+
+This guide is the authoritative checklist for building a new first-class plugin crate (`crates/scry-plugin-<id>`) in `scry` so it ships with full dual-toolkit (`iced` + `egui`), keyboard, privacy, archiving, and `AgentBridge` parity on the first pass.
+
+For portable contracts, schemas, and keybind registries, see [`docs/spec/README.md`](../spec/README.md). For crate boundaries and zero-panic rules, see [`rust-workspace.md`](rust-workspace.md) and [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md).
+
+---
+
+## 1. Crate Structure & Feature Wiring
+
+Model new plugins after `crates/scry-plugin-reddit` (media + optional cookies) or `crates/scry-plugin-hn` (text-first, read-only):
+
+```text
+crates/scry-plugin-<id>/
+  Cargo.toml              # version/edition/license/repository.workspace = true; NO redundant `homepage`
+  GLOSSARY.md             # Plugin-specific canonical domain terms + "Avoid:" aliases
+  src/
+    lib.rs                # Public re-exports + `pub type <Id>Plugin = <Id>Core;` + CLI screenshot wrapper
+    model/                # Pure data types: route, story/post, comment tree, HTML/markdown -> RichTextSpan, settings
+    client.rs             # Origin HTTP client (injectable base URLs for loopback tests)
+    store.rs              # Two-tier SQLite WAL store (`<id>_store.sqlite`)
+    cli.rs                # Toolkit-free CLI subcommands (`screenshot`, optional `download`/`import-cookies`)
+    core/
+      mod.rs              # `PluginCore` impl, `<Id>TabSession`, `<Id>Message`, `UnifiedFeed`, `HintMode`
+      card_spec.rs        # Toolkit-independent card + `CatalogTileSpec` projections & `tight_width_px`
+      keybinds.rs         # `SharedStreamAction::from_action_id` + plugin-specific keybind dispatch
+      settings_spec.rs    # Declarative `SettingsSectionSpec` builders
+      agent_bridge.rs     # Stateless `PluginAgentOps` (`fetch`, `search`, `list_archives`, `archive_thread`, `delete_archive_entry`)
+    iced_view/mod.rs      # `#[cfg(feature = "iced")]` `PluginView<Core>` + `vello-cpu` screenshot renderer
+    egui_view/mod.rs      # `#[cfg(feature = "egui")]` `PluginView<Core>` + `egui-wgpu` screenshot renderer
+  tests/
+    <id>_plugin.rs        # Loopback HTTP, `PrivateTab` isolation, `AgentBridge`, keybinds, dual-frontend screenshots
+```
+
+### Cargo & Shell Touchpoints
+1. **`crates/scry-plugin-<id>/Cargo.toml`**:
+   - `[features]`: `default = ["iced"]`, `iced = ["dep:scry-iced", "dep:iced"]`, `egui = ["dep:scry-egui", "dep:egui", "dep:egui_virtual_list"]` (`egui` must never pull `wgpu` or `iced`).
+   - `[dependencies]`: `scry-iced`, `iced`, `egui`, `egui_virtual_list` strictly `optional = true`; `scry-egui = { workspace = true, optional = true, default-features = false }`.
+   - `[dev-dependencies]`: never pull `scry-iced`, `scry-egui`, `iced`, `egui`, `eframe`, or `wgpu` unconditionally.
+2. **Root `Cargo.toml`**: add to `[workspace].members`, `[workspace.dependencies]` (`default-features = false`), `[dependencies]` (`optional = true`), `[features]` (`<id> = ["dep:scry-plugin-<id>"]`, `default` if shipped by default, `scry-plugin-<id>?/iced` under `iced`, `scry-plugin-<id>?/egui` under `egui` and `egui-glow`).
+3. **`src/main.rs`**: register `#[cfg(feature = "<id>")]` inside `register_compiled_plugins!`.
+4. **`crates/scry-core/src/profile.rs`**: add shorthand prefix (e.g. `hn:` → `https://news.ycombinator.com/`) to `default_short_protocols()` if applicable.
+5. **Packaging**: add `<id>` to `scripts/build.sh` and `.github/workflows/release.yml`.
+
+---
+
+## 2. Views, Defaults & Typography
+
+### Listings: `Stream` (Default) ↔ Shared `CatalogGrid`
+- Default to `scry_core::ListingViewMode::Stream`; toggle to `ListingViewMode::Catalog` via `v` (`ToggleCatalog` / `toggle_thread_mode`) and a toolbar toggle button.
+- Project each listing item to `scry_core::CatalogTileSpec` and render with:
+  - `scry_iced::catalog::{view_catalog_grid, CatalogGridViewSpec, CatalogLoadMoreTile}`
+  - `scry_egui::catalog::{ui_catalog_grid, CatalogGridEvent, CatalogLoadMoreTile}`
+- Use `scry_core::UniformGridLayout::from_item_heights`, `step_catalog_grid`, and `visible_catalog_grid_range` for virtualized 2D geometry and arrow/`h`/`j`/`k`/`l` navigation.
+- When more pages exist, append an inline keyboard-focusable **Load More** tile (`CatalogLoadMoreTile`) as the final grid tile (never highlight both the last story tile and `Load More` simultaneously).
+- Respect `scry_core::GalleryLayoutMode` (`Tight` default = hug thumbnail aspect ratio; `Fixed` = uniform slots).
+
+### Threads: `Flat` Chronological (Default) ↔ `Threaded`
+- Default all discussion/comment plugins to **`Flat` chronological** order (`default_thread_sort: Oldest`, `thread_view_mode: Flat`), with `v` toggling **`Threaded`** indented rails and a toolbar sort selector.
+- **Inline reply nesting in `Flat` mode** (matching `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `HnPlugin`):
+  - Track expanded inline reply paths (`flat_expanded_replies: HashSet<Vec<Id>>`, capped at `MAX_FLAT_INLINE_NESTED_DEPTH`) and include a deterministic `flat_expanded_replies_hash()` in both `iced` and `egui` `compute_state_hash` so toggling invalidates layout caches immediately.
+  - `c` (`TogglePostNesting`): on OP story toggles all top-level inline replies; on any comment (root or inline-nested) toggles that comment's direct replies inline underneath.
+  - `C` (`ToggleRootNesting`): on OP toggles all; on any comment toggles its root comment's inline branch and returns focus to that root on collapse.
+  - `l` (`NestChild`) / `h` (`NestParent`) / `H` (`NestRoot`) / `J`/`K` (`NextNested`/`PrevNested`) / `CloseNested` (`Esc`/`x`) / `JumpToNestedPost` (`T`).
+  - `L` (`NestExpandSubtree`): strictly local-only BFS expansion (zero network fetches), per-pass ID deduplication, capped at `scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES` (`150` newly added child nodes). In `Threaded` mode, uncollapse only the focused comment's subtree (never globally clear `collapsed_comments`).
+  - Render clickable `▸ N replies` / `▼ N replies` footer pills so mouse users can toggle inline replies identically in both toolkits.
+  - Guard all collapse/expansion mutations when `selected_only_filter` (`is_selected_only()`) is active.
+- **In-thread jumps:** Provide `^ parent` / `^^ root` links that record origins in `scry_core::StreamJumpList` (`Ctrl+o` / `Ctrl+i`).
+
+### Card Widths (`Tight` / `Fixed` / `Expand`) & Typography
+- Inherit global Appearance defaults via `scry_core::PluginCardLayoutOverride` (`resolve(global_card_layout)`), synced in `PluginCore::on_shell_settings_changed`.
+- Implement `tight_width_px(avail_w, font_scale)` and a shared `outer_width_px(stream_avail_w, font_scale)` method on the plugin's `*CardSpec` using `scry_core::compute_nested_card_outer_width` and `child_nested_avail_width` so both `iced` and `egui` shrink-wrap short posts/comments identically in `Tight` mode.
+- In `iced`, indented cards (`indent_px > 0.0`) **must** use `Length::Fixed((outer_w + indent_px).min(stream_avail_w))` in `Tight`/`Fixed` modes (never `Length::Fill`, which breaks `Tight` width and `crop_to_content_width` screenshots) and include `indent_px` in `KeyedVirtualColumn` width estimates.
+- **Typography:** Render story/thread titles in normal primary text color (`RichTextSpan::plain`, normal weight for long headlines via `title_normal_weight: true` in `CatalogTileSpec`) so titles are visually distinct from clickable accent-colored URLs (`RichTextSpan::link`, `teaser_is_link: true`). Card click opens the discussion thread in a child tab; middle-click / Cmd-click / `Alt+o` opens in background; domain pill / `O` opens the external URL (Scry-routed first, else system browser).
+
+---
+
+## 3. Media & Inline Expansion (When Applicable)
+
+- Expand images and animated GIFs inline (`e` / click) via `scry_core::{CardMediaGridSpec, MediaExpansionMode}` (`Thumbnail` → `Fit` → `FullResolution` `1:1` zoom via `z`), rendered by `scry_iced::CardMediaGrid` and `scry_egui::CardMediaGrid`.
+- Open full-screen `MediaLightbox` (`Z`) via `PluginOutcome::open_lightbox` (`MediaLightboxRequest`) and direct `SavedMedia` export (`S` / `Alt+Shift+s`) via `PluginOutcome::saved_media_exports`.
+- In `PrivateTab`s, keep all fetched media in RAM (`scry_runtime::SharedPrivateBytes`) so inline expansion never flashes empty or touches disk.
+
+---
+
+## 4. Search, Filtering, & `HintMode`
+
+- **In-page `/` search:** Compile queries once via `scry_runtime::CompiledTextMatcher::compile_search` and report match counts via `PluginCore::search_status`.
+- **`OpenTabsSearch` (`Ctrl+Shift+f`):** Implement `PluginCore::search_open_tab` (pure in-memory, zero disk/network I/O on the UI thread), `focus_item_in_tab` (emits `ScrollOp::AlignItem`), and optionally `spawn_cold_open_tab_search_task` (off-thread SQLite fallback for unhydrated non-private tabs; must return `None` for private tabs).
+- **Client-side filters:** Compile user rules with `CompiledTextMatcher` supporting both `Hide` (omit card) and `CollapseStub` (1-line clickable reveal stub — never let card-click navigate when `is_filtered_stub` is true).
+- **`HintMode` (`;` / `Ctrl+Shift+u`):** Implement `collect_visible_hint_targets` (using `visible_catalog_grid_range` in `Catalog` mode and `visible_stream_hint_range` in `Stream` mode) and `activate_hint_target`, and inject badges via `scry_core::inject_hint_badges_in_spans` (suppressed when `for_screenshot` is `true`).
+
+---
+
+## 5. Networking, Auth & Rate Limiting
+
+- Build origin HTTP clients via `scry_runtime::http::build_origin_http_client(timeout, Some(SandboxRedirectGuard::new(is_sandboxed, 5)))` (or `build_public_cookieless_client` for arbitrary third-party URLs).
+- **Always** read response bodies via `scry_runtime::http::read_response_bytes_capped(resp, max_bytes, url)` — never unbounded `resp.text().await` or `resp.bytes().await`.
+- Percent-encode all untrusted path segments and query parameters (handles, queries, IDs).
+- Pace every outbound request through `scry_runtime::rate_limiter::EndpointRateLimiter` and log with `log_http_request` / `log_http_response` / `log_http_error`.
+- For authenticated plugins, manage session cookies with `scry_runtime::SharedCookieStore` + `scry_core::CookieDomainSpec`, expose `PluginCore::{cookie_store, cookie_domains, on_cookies_updated}`, and surface 401/403/challenge states with `AuthRecoveryState` + `AuthRecoveryBanner`.
+
+---
+
+## 6. Persistence, Privacy, Screenshots, & `AgentBridge`
+
+- **Two-tier SQLite WAL (`<id>_store.sqlite`):**
+  - Open via `scry_runtime::open_sqlite_rw(&path)`.
+  - Resolve effective `ArchiveSettings` via `PluginArchiveOverride::resolve(global)` and obey all three `RetentionPolicy` modes:
+    - `RollingWithArchived`: normal visits → `RollingCache`; explicit archives → eviction-exempt `ThreadArchive`.
+    - `ArchiveEverything`: all visited threads → `ThreadArchive`.
+    - `ArchivedOnly`: skip rolling-cache writes before calling `open_conn()` so no empty SQLite file is created for unarchived visits.
+  - Prune rolling rows using `RollingPruneThrottle::should_run_default` + `plan_rolling_evictions`.
+- **Strict `PrivateTab` isolation:**
+  - Never read or write SQLite, rolling cache, or cookies on disk when `is_private` is `true`.
+  - `archive_screenshot_dir` must return `None` when `snap.is_tab_private(tab_id)`.
+  - Implement **all 5** `PluginView` cache-eviction hooks (`on_tab_stashed`, `on_tab_closed`, `on_tab_reset`, `on_prune_closed`, `on_all_private_closed`) delegating to `RwLockTabViewCache` (`iced`) / `TabViewCache` (`egui`), plus `on_core_outcome` (`execute_scroll_intents_with_scroll_prefs` in `iced`) and `on_scroll_intent` (`egui`).
+- **`StreamSelection` & `StreamScreenshot`:**
+  - Support `StreamSelection` marking (`ToggleSelection`, `ClearSelection`, `ToggleSelectedOnly`) with matching `Screenshot (N)` / `Clear` toolbar controls in both `iced` and `egui`.
+  - Implement `PluginCore::prepare_screenshot`, `on_screenshot_status_changed`, and `PluginView::render_screenshot` in both `iced` (`vello-cpu`) and `egui` (`egui-wgpu`). Always pass `for_screenshot: true` and `hint_mode: None` to strip focus borders, selection chrome, collapse buttons, and hint badges.
+- **`UnifiedFeed`, `ArchiveExplorer`, & `AgentBridge`:**
+  - Implement `PluginCore::feed_items` for `UnifiedFeed`.
+  - Return `Some(Arc<dyn PluginAgentOps>)` from `PluginCore::agent_ops()` (`agent_fetch`, `agent_search`, `agent_list_archives`, `agent_archive_thread`, `delete_archive_entry`, `agent_save_media`) — this powers `scry://archive`, `QuickSwitcher`, CLI `--json`, and `scry mcp`.
+  - Expose CLI subcommands via `cli_subcommands`, `claims_cli_url`, and `execute_cli`.
+
+---
+
+## 7. Declarative Settings & Keybinds
+
+- Expose declarative `PluginSettingsSection`s via `settings_sections()` / `settings_section_spec()` (standard sections: **Reading**, **Filters**, **Archiving & Retention**, and **Session & Auth** or **Appearance**).
+- Reuse `scry_runtime::build_card_layout_controls` and `scry_runtime::build_archive_settings_card`; gate `FileDialogRequest` `browse_dialog` on `!self.is_sandboxed`.
+- Opt into all 61 shared stream keybinds (`supports_shared_stream_keybinds() -> true`) and dispatch via `SharedStreamAction::from_action_id(action_id)`. Identify OP/target cards by projected card key rather than hardcoding `focused_idx == 0`.
+- Declare plugin-specific bindings via `keybind_specs()` and document every new `action_id` in [`docs/spec/04-keybindings-count-prefix-and-filters.md`](../spec/04-keybindings-count-prefix-and-filters.md).
+
+---
+
+## 8. Documentation, Anti-Drift Guards, & Testing
+
+1. **Docs & Glossaries:**
+   - Add `crates/scry-plugin-<id>/GLOSSARY.md` and register it in [`GLOSSARY-MAP.md`](../../GLOSSARY-MAP.md).
+   - Add strictly language/framework-agnostic `docs/spec/<NN>-plugin-<id>.md` (no `Rust`, `Cargo`, `iced`, `egui`, `eframe`, `wgpu`, `tokio`, `serde`, etc.) and index it in [`docs/spec/README.md`](../spec/README.md).
+   - Update [`rust-workspace.md`](rust-workspace.md), [`AGENTS.md`](../../AGENTS.md), and [`README.md`](../../README.md).
+2. **Workspace Guards (`tests/workspace_hygiene_and_arch_guards.rs`):**
+   - Update `package_src_dirs` + package count assert, `expected_member`, `plugin_specs` (Iced/egui module isolation), built-in `plugin_id` spec check, and `plugin_specific_action_ids`.
+3. **Mandatory Tests (`crates/scry-plugin-<id>/tests/<id>_plugin.rs`):**
+   - Isolate all disk I/O with `scry_core::TestSandbox` / `ShellProfile::sandboxed(...)`.
+   - Use local `127.0.0.1:0` loopback mock HTTP servers (never live network).
+   - Cover: route parsing, untrusted HTML/markup edge cases (e.g. unclosed tags), `RetentionPolicy` (`RollingWithArchived`, `ArchivedOnly`, `ArchiveEverything`), `PrivateTab` zero-disk-write isolation, `SharedStreamAction` + `Flat` inline reply nesting (`c`/`C`/`l`/`h`/`H`/`L`/`J`/`K`/`CloseNested`/`JumpToNestedPost`), `HintMode`, `UnifiedFeed`, `AgentBridge`, and dual-frontend (`iced` & `egui`) offscreen PNG screenshots.
+4. **Verification Gate:**
+   ```bash
+   cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+   cargo test --locked --workspace --all-features
+   cargo test --locked --no-default-features
+   cargo check --locked --no-default-features --features "egui,chan,x,reddit,rss,hn"
+   cargo check --locked --no-default-features --features "egui-glow,chan,x,reddit,rss,hn"
+   ```
