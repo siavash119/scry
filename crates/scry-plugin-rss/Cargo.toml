@@ -17,7 +17,7 @@ egui = { workspace = true, optional = true }
 egui_virtual_list = { workspace = true, optional = true }
 feed-rs = "2"
 iced = { workspace = true, optional = true }
-reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "blocking", "rustls"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 scry-core.workspace = true
 scry-egui = { workspace = true, optional = true, default-features = false }

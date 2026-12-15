@@ -1063,4 +1063,15 @@ mod tests {
             "read_response_bytes_capped must reject payloads exceeding max_bytes"
         );
     }
+
+    #[test]
+    fn test_origin_http_client_has_http2_enabled() {
+        // Compile-time & runtime guard: `reqwest`'s `http2` feature MUST stay enabled so TLS ALPN
+        // negotiates HTTP/2 with Cloudflare-fronted origins (e.g. vi-control.net thread routes
+        // return 403 Cf-Mitigated: challenge on HTTP/1.1 while serving HTTP/2 200).
+        let client = reqwest::Client::builder()
+            .http2_adaptive_window(true)
+            .build();
+        assert!(client.is_ok(), "reqwest HTTP/2 client must build cleanly");
+    }
 }
