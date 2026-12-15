@@ -19,6 +19,7 @@ pub mod refresh;
 pub mod rich_text;
 pub mod screenshot;
 pub mod scroll_geometry;
+pub mod stream_page;
 pub mod tab;
 pub mod tab_store;
 pub mod tab_view_cache;
@@ -103,6 +104,11 @@ pub use scroll_geometry::{
     DEFAULT_SCROLL_INSET, ScrollAlignmentMode, VerticalSpan,
     compute_expanded_media_vertical_scroll_delta, compute_stream_geometry_key,
     compute_vertical_scroll_delta, is_span_substantially_visible, resolve_clamped_focus_by_spans,
+};
+pub use stream_page::{
+    STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, StreamCardSpec,
+    StreamCatalogTileItem, StreamChipSpec, StreamEmbedSpec, StreamFooterPillSpec,
+    StreamLoadMoreSpec, StreamMediaPillSpec, StreamPageBody, StreamPageSpec, StreamTone,
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,

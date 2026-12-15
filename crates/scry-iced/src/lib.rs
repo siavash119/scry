@@ -30,6 +30,7 @@ pub mod settings_form;
 pub mod settings_view;
 pub mod shell;
 pub mod sidebar;
+pub mod standard_view;
 pub mod tab_view_cache;
 pub mod theme;
 pub mod toolbar;
@@ -55,6 +56,10 @@ pub use scry_runtime::{
     seed_sandbox_gecko_profile,
 };
 pub use archive_explorer::view_archive_explorer;
+pub use standard_view::{
+    StandardIcedCallbacks, StandardIcedView, render_standard_cards_to_screenshot, standard_card_id,
+    standard_scroller_id,
+};
 pub use archive_toolbar::view_archive_toolbar_controls;
 pub use auth_recovery::{
     AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_custom_dir_btn_id,

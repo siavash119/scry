@@ -1,0 +1,949 @@
+//! Generic `StandardEguiView` adapter for `scry-egui`.
+//!
+//! Renders any toolkit-free [`scry_core::StreamPageSpec<M>`] with full parity across:
+//! - declarative [`scry_core::ToolbarSpec<M>`] header (`ui_toolbar_spec`),
+//! - inline [`AuthRecoveryBanner`] in both Catalog and Stream modes,
+//! - virtualized `CatalogGrid` (`ui_catalog_grid`) with exclusive `Load More` tile,
+//! - virtualized `EguiVirtualStreamState` stream of flat and recursively nested
+//!   [`scry_core::NestedCardNode<StreamCardSpec<M>>`] cards with bottom-up `Tight`/`Fixed`/`Expand`
+//!   font-measured widths,
+//! - per-tab `TabViewCache` scroll/layout state with strict private-tab eviction, and
+//! - offscreen `StreamScreenshot` rendering.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
+use scry_core::{
+    AuthRecoveryAction, CardLayoutSettings, CardPadding, CardWidthMode, CookieImportSource,
+    CookieImportSourceOption, HintModeState, MIN_NESTED_CARD_WIDTH_PX, NESTED_CARD_RAIL_INDENT_PX,
+    NestedCardNode, NestedCardWidthTree, STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING,
+    StreamCardSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId,
+    TabViewCache, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
+    compute_catalog_card_metrics, compute_nested_card_outer_width, nested_card_rail_overhead,
+    post_font_scale, resolve_nested_card_tree_widths,
+};
+use scry_runtime::ScrollIntent;
+
+use crate::catalog::{CatalogLoadMoreTile, CatalogTileClickKind, ui_catalog_grid};
+use crate::toolbar::ui_toolbar_spec;
+use crate::{
+    AppPalette, AuthRecoveryBanner, CardSlotRects, EguiScrollSurface, EguiViewContext,
+    EguiVirtualStreamState, OffscreenRenderOptions, RenderedScreenshot, UniversalCard,
+    compute_egui_card_width, compute_egui_stream_geometry_key,
+    render_egui_offscreen_with_options, show_nested_card_rail,
+};
+
+const LOAD_MORE_ITEM_KEY: u64 = VIRTUAL_STREAM_SENTINEL_START - 1;
+
+fn scaled_pt(base: f32, font_scale: f32) -> f32 {
+    (base * font_scale).clamp(8.0, 48.0)
+}
+
+fn tone_color(tone: StreamTone, p: &AppPalette) -> egui::Color32 {
+    match tone {
+        StreamTone::Primary => p.text_primary,
+        StreamTone::Secondary => p.text_secondary,
+        StreamTone::Muted => p.text_muted,
+        StreamTone::Accent => p.accent,
+        StreamTone::Success => p.accent_green,
+        StreamTone::Warning => p.accent_orange,
+        StreamTone::Danger => p.danger,
+    }
+}
+
+fn egui_card_tight_width<M>(
+    ctx: &egui::Context,
+    spec: &StreamCardSpec<M>,
+    padding: CardPadding,
+    avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let u_spec = spec.to_universal_card_spec(font_scale, padding, for_screenshot);
+    compute_egui_card_width(ctx, &u_spec, avail_w.max(160.0), spec.max_width_px as f32)
+}
+
+fn egui_card_outer_width<M>(
+    ctx: &egui::Context,
+    spec: &StreamCardSpec<M>,
+    padding: CardPadding,
+    avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
+        egui_card_tight_width(ctx, spec, padding, avail_w, font_scale, for_screenshot)
+    } else {
+        0.0
+    };
+    compute_nested_card_outer_width(
+        spec.width_mode,
+        spec.max_width_px as f32,
+        avail_w.max(160.0),
+        own_tight_w,
+        0.0,
+        0.0,
+    )
+}
+
+fn resolve_egui_nested_widths<M>(
+    ctx: &egui::Context,
+    root: &NestedCardNode<StreamCardSpec<M>>,
+    stream_avail_w: f32,
+    max_visual_depth: u16,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> NestedCardWidthTree {
+    let root_overhead =
+        nested_card_rail_overhead(STANDARD_ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let nested_overhead =
+        nested_card_rail_overhead(STANDARD_NESTED_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    resolve_nested_card_tree_widths(
+        root,
+        stream_avail_w.max(200.0),
+        max_visual_depth,
+        STANDARD_ROOT_CARD_PADDING,
+        STANDARD_NESTED_CARD_PADDING,
+        root_overhead,
+        nested_overhead,
+        &|spec| spec.width_mode,
+        &|spec| spec.max_width_px as f32,
+        &|spec, padding, avail_w| {
+            egui_card_tight_width(ctx, spec, padding, avail_w, font_scale, for_screenshot)
+        },
+    )
+}
+
+#[derive(Default)]
+struct StandardEguiTabCache {
+    stream: EguiVirtualStreamState<String>,
+    catalog_scroll: EguiScrollSurface,
+    last_viewport: Option<(f32, f32)>,
+}
+
+/// Callback invoked when a catalog grid viewport scrolls `(tab_id, scroll_y, cols, vp_w, vp_h)`.
+pub type StandardCatalogScrollCallback<M> = Box<dyn Fn(TabId, f32, usize, f32, f32) -> M>;
+
+/// Event callbacks supplied by a plugin when delegating a tab's rendering to [`StandardEguiView`].
+pub struct StandardEguiCallbacks<M> {
+    pub on_scroll: Box<dyn Fn(TabId, f32, f32, f32) -> M>,
+    pub on_catalog_scroll: Option<StandardCatalogScrollCallback<M>>,
+    pub on_auth_action: Box<dyn Fn(TabId, AuthRecoveryAction) -> M>,
+    pub cookie_source: Option<(CookieImportSource, Vec<CookieImportSourceOption>)>,
+}
+
+/// Reusable egui view-state holder for any standard site plugin (`Forum`, `HN`, ...).
+#[derive(Default)]
+pub struct StandardEguiView {
+    tabs: TabViewCache<StandardEguiTabCache>,
+}
+
+impl StandardEguiView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn ensure_tab_mut(&mut self, tab_id: TabId, is_private: bool) -> &mut StandardEguiTabCache {
+        self.tabs
+            .get_or_insert_with(tab_id, is_private, StandardEguiTabCache::default)
+    }
+
+    pub fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.tabs.stash(tab_id, is_private);
+    }
+
+    pub fn on_tab_closed(&mut self, tab_id: TabId) {
+        self.tabs.remove(tab_id);
+    }
+
+    pub fn on_tab_reset(&mut self, tab_id: TabId) {
+        self.tabs.reset(tab_id);
+    }
+
+    pub fn on_prune_closed(&mut self, retained_live_or_closed_ids: &HashSet<TabId>) {
+        self.tabs.prune_closed(retained_live_or_closed_ids);
+    }
+
+    pub fn on_all_private_closed(&mut self) {
+        self.tabs.purge_all_private();
+    }
+
+    pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
+        let is_priv = self.tabs.is_private(intent.tab_id);
+        let tab = self.ensure_tab_mut(intent.tab_id, is_priv);
+        tab.stream.queue_scroll_intent(intent);
+        tab.catalog_scroll.push_op(intent.op.clone());
+    }
+
+    /// Renders a complete [`StreamPageSpec<M>`] (toolbar + auth recovery + error + Catalog or
+    /// virtualized Stream) into `ui`, returning all emitted plugin messages.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_page<M: Clone + 'static>(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab_id: TabId,
+        is_private: bool,
+        layout_settings: CardLayoutSettings,
+        page: StreamPageSpec<M>,
+        ctx: &EguiViewContext<'_>,
+        callbacks: StandardEguiCallbacks<M>,
+    ) -> Vec<M> {
+        let mut emitted: Vec<M> = Vec::new();
+        let p = ctx.palette;
+        let font_scale = post_font_scale(ctx.post_font_size);
+        let prefix = page.plugin_prefix;
+
+        // 1. Declarative Toolbar
+        let tb_msgs = ui_toolbar_spec(ui, (prefix, "toolbar", tab_id), &page.toolbar, &p);
+        emitted.extend(tb_msgs);
+
+        if let Some(ref ar) = page.auth_recovery {
+            let mut banner = AuthRecoveryBanner::new(ar, &p)
+                .id_salt((prefix, "auth_recovery", tab_id))
+                .font_scale(font_scale);
+            if let Some((ref active_src, ref src_opts)) = callbacks.cookie_source {
+                banner = banner.import_source(active_src, src_opts);
+            }
+            let resp = banner.show(ui);
+            if let Some(act) = resp.action {
+                emitted.push((callbacks.on_auth_action)(tab_id, act));
+            }
+        } else if let Some(ref err) = page.error {
+            ui.label(
+                RichText::new(format!("Error: {err}"))
+                    .size(scaled_pt(12.5, font_scale))
+                    .color(p.danger),
+            );
+        }
+
+        let vp_rect = ui.available_rect_before_wrap();
+        let vp_w = vp_rect.width().max(320.0);
+        let vp_h = vp_rect.height().max(240.0);
+        let stream_avail_w = (vp_w - 32.0).max(240.0);
+        let width_key = compute_egui_stream_geometry_key(
+            vp_w,
+            vp_h,
+            font_scale,
+            layout_settings.card_width_mode,
+            layout_settings.max_card_width as f32,
+            0,
+            false,
+        );
+        let filter_key = compute_egui_stream_geometry_key(
+            vp_w,
+            vp_h,
+            font_scale,
+            layout_settings.card_width_mode,
+            layout_settings.max_card_width as f32,
+            page.state_hash,
+            true,
+        );
+
+        let tab_cache = self.ensure_tab_mut(tab_id, is_private);
+        let (last_y, last_vp_h) = tab_cache.last_viewport.unwrap_or((0.0, 0.0));
+
+        match page.body {
+            StreamPageBody::Catalog {
+                tiles,
+                load_more,
+                empty_message,
+            } => {
+                if page.is_loading && tiles.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(&page.loading_message).color(p.text_muted));
+                    return emitted;
+                }
+                if tiles.is_empty() && page.auth_recovery.is_none() && page.error.is_none() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(&empty_message).color(p.text_muted));
+                    return emitted;
+                }
+
+                let tile_specs: Vec<scry_core::CatalogTileSpec> =
+                    tiles.iter().map(|t| t.spec.clone()).collect();
+                let metrics = compute_catalog_card_metrics(font_scale);
+                let layout_mode = layout_settings.gallery_layout_mode;
+                let pad_i8 = scry_core::GRID_VIEWPORT_PADDING.round() as i8;
+                let mut cols_seen = 1usize;
+                let mut events = Vec::new();
+                let lm_tile = load_more.as_ref().map(|lm| CatalogLoadMoreTile {
+                    label: if lm.is_loading {
+                        "Loading more...".to_string()
+                    } else {
+                        lm.label.clone()
+                    },
+                    is_focused: lm.is_focused,
+                    loading: lm.is_loading,
+                });
+
+                let surf = tab_cache.catalog_scroll.show_viewport(
+                    ui,
+                    (prefix, "catalog_scroll", tab_id),
+                    ctx.scroll.smooth_keyboard,
+                    ctx.scroll.focus_alignment,
+                    &p,
+                    |ui, rel_vp, scroll_plan| {
+                        Frame::NONE
+                            .inner_margin(Margin::same(pad_i8))
+                            .show(ui, |ui| {
+                                let avail_w = ui.available_width().max(metrics.outer_width);
+                                let load_more_h = metrics.thumb_box.min(120.0);
+                                let total_grid_items =
+                                    tile_specs.len() + usize::from(lm_tile.is_some());
+                                let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                                    total_grid_items,
+                                    avail_w,
+                                    metrics.outer_width,
+                                    scry_core::GRID_CARD_GAP,
+                                    scry_core::GRID_CARD_GAP,
+                                    |idx| {
+                                        if let Some(tile) = tile_specs.get(idx) {
+                                            scry_core::compute_catalog_tile_height(
+                                                tile,
+                                                metrics,
+                                                layout_mode,
+                                            )
+                                        } else {
+                                            load_more_h
+                                        }
+                                    },
+                                );
+                                cols_seen = grid_layout.cols.max(1);
+                                events = ui_catalog_grid(
+                                    ui,
+                                    rel_vp,
+                                    scry_core::GRID_VIEWPORT_PADDING,
+                                    vp_h,
+                                    avail_w,
+                                    &grid_layout,
+                                    metrics,
+                                    layout_mode,
+                                    tab_id,
+                                    &p,
+                                    ctx.hint_mode,
+                                    scroll_plan,
+                                    &tile_specs,
+                                    lm_tile.as_ref(),
+                                    |_ui| {},
+                                );
+                            });
+                    },
+                );
+
+                for ev in events {
+                    if ev.item_key == scry_core::CATALOG_LOAD_MORE_ITEM_KEY {
+                        if let Some(ref lm) = load_more {
+                            emitted.push(lm.on_click.clone());
+                        }
+                    } else if let Some(t) = tiles.get(ev.index) {
+                        if ev.kind == CatalogTileClickKind::Background
+                            && let Some(ref m) = t.on_middle_click
+                        {
+                            emitted.push(m.clone());
+                        } else {
+                            emitted.push(t.on_click.clone());
+                        }
+                    }
+                }
+
+                let new_y = surf.scroll_y;
+                if (new_y - last_y).abs() > 1.0 || (vp_h - last_vp_h).abs() > 1.0 {
+                    tab_cache.last_viewport = Some((new_y, vp_h));
+                    if let Some(ref cat_cb) = callbacks.on_catalog_scroll {
+                        emitted.push(cat_cb(tab_id, new_y, cols_seen, vp_w, vp_h));
+                    } else {
+                        emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y));
+                    }
+                }
+            }
+            StreamPageBody::Stream {
+                roots,
+                max_visual_depth,
+                load_more,
+                empty_message,
+            } => {
+                if page.is_loading && roots.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(&page.loading_message).color(p.text_muted));
+                    return emitted;
+                }
+                if roots.is_empty() && page.auth_recovery.is_none() && page.error.is_none() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(&empty_message).color(p.text_muted));
+                    return emitted;
+                }
+
+                let vstate = &mut tab_cache.stream;
+                vstate.set_scroll_prefs(ctx.scroll);
+                vstate.ensure_geometry_keys(width_key, filter_key);
+
+                let total_items = roots.len() + usize::from(load_more.is_some());
+                if let Some(fk) = page.focus_item_key
+                    && let Some(pos) = roots.iter().position(|n| node_contains_key(n, fk))
+                {
+                    vstate.stream.focused_idx = pos;
+                }
+
+                let mut card_msgs: Vec<M> = Vec::new();
+                let mut push_msg = |m: M| card_msgs.push(m);
+                vstate.show_virtual_cards_estimated(
+                    ui,
+                    (prefix, "stream", tab_id),
+                    filter_key,
+                    page.state_hash,
+                    total_items,
+                    |idx| roots.get(idx).map_or(LOAD_MORE_ITEM_KEY, |n| n.item_key),
+                    |_idx, _| 120.0,
+                    16.0,
+                    16.0,
+                    8.0,
+                    &p,
+                    |ui, idx| {
+                        if let Some(node) = roots.get(idx) {
+                            let rects = render_egui_standard_nested_node(
+                                ui,
+                                node,
+                                None,
+                                0,
+                                max_visual_depth,
+                                stream_avail_w,
+                                font_scale,
+                                false,
+                                &p,
+                                ctx.hint_mode,
+                                &mut push_msg,
+                            );
+                            (node.item_key, rects)
+                        } else if let Some(ref lm) = load_more {
+                            let resp =
+                                show_egui_load_more_button(ui, lm, font_scale, &p, &mut push_msg);
+                            (
+                                LOAD_MORE_ITEM_KEY,
+                                CardSlotRects {
+                                    card_rect: resp.rect,
+                                    body_rect: resp.rect,
+                                    media_rect: None,
+                                },
+                            )
+                        } else {
+                            let r = ui.max_rect();
+                            (
+                                LOAD_MORE_ITEM_KEY,
+                                CardSlotRects {
+                                    card_rect: r,
+                                    body_rect: r,
+                                    media_rect: None,
+                                },
+                            )
+                        }
+                    },
+                );
+                emitted.extend(card_msgs);
+                let new_y = vstate.stream.scroll_y;
+                if (new_y - last_y).abs() > 1.0 || (vp_h - last_vp_h).abs() > 1.0 {
+                    tab_cache.last_viewport = Some((new_y, vp_h));
+                    emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y));
+                }
+            }
+        }
+
+        emitted
+    }
+}
+
+fn node_contains_key<M>(node: &NestedCardNode<StreamCardSpec<M>>, key: u64) -> bool {
+    if node.item_key == key {
+        return true;
+    }
+    node.children.iter().any(|c| node_contains_key(c, key))
+}
+
+fn show_egui_load_more_button<M: Clone>(
+    ui: &mut egui::Ui,
+    lm: &StreamLoadMoreSpec<M>,
+    font_scale: f32,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(M),
+) -> egui::Response {
+    let label = if lm.is_loading {
+        "Loading..."
+    } else {
+        lm.label.as_str()
+    };
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .size(scaled_pt(12.5, font_scale))
+            .color(p.text_primary),
+    )
+    .fill(p.bg_card)
+    .stroke(Stroke::new(
+        if lm.is_focused { 2.0 } else { 1.0 },
+        if lm.is_focused {
+            p.accent
+        } else {
+            p.border_subtle
+        },
+    ))
+    .corner_radius(CornerRadius::same(6));
+    let resp = ui.add_enabled(!lm.is_loading, btn);
+    if resp.clicked() {
+        emit(lm.on_click.clone());
+    }
+    resp
+}
+
+fn show_egui_standard_header<M: Clone>(
+    ui: &mut egui::Ui,
+    spec: &StreamCardSpec<M>,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(M),
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for chip in &spec.header_chips {
+            let col = tone_color(chip.tone, p);
+            let mut rt = RichText::new(&chip.text)
+                .size(scaled_pt(12.0, font_scale))
+                .color(col);
+            if chip.bold {
+                rt = rt.strong();
+            }
+            if !for_screenshot && let Some(ref msg) = chip.on_click {
+                if ui.add(egui::Button::new(rt).frame(false)).clicked() {
+                    emit(msg.clone());
+                }
+            } else {
+                ui.label(rt);
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_egui_standard_body<M: Clone>(
+    ui: &mut egui::Ui,
+    spec: &StreamCardSpec<M>,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    hint_mode: Option<&HintModeState>,
+    emit: &mut dyn FnMut(M),
+) {
+    if spec.is_filtered_stub {
+        let label = spec
+            .filtered_stub_label
+            .as_deref()
+            .unwrap_or("Click to reveal filtered item");
+        let rt = RichText::new(label)
+            .size(scaled_pt(12.0, font_scale))
+            .color(p.text_muted);
+        if !for_screenshot && let Some(ref msg) = spec.on_reveal_stub {
+            if ui.button(rt).clicked() {
+                emit(msg.clone());
+            }
+        } else {
+            ui.label(rt);
+        }
+        return;
+    }
+
+    if !spec.body_spans.is_empty() {
+        let hint_prefix = format!("link:{}", spec.item_key);
+        let mut link_idx = 0usize;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for span in &spec.body_spans {
+                let color = match span.style {
+                    scry_core::RichTextStyle::Plain => p.text_primary,
+                    scry_core::RichTextStyle::Muted => p.text_muted,
+                    scry_core::RichTextStyle::Accent => p.accent,
+                    scry_core::RichTextStyle::AccentOrange => p.accent_orange,
+                    scry_core::RichTextStyle::Quote => p.accent_green,
+                    scry_core::RichTextStyle::PinkQuote | scry_core::RichTextStyle::Danger => {
+                        p.danger
+                    }
+                    scry_core::RichTextStyle::Callout => p.accent,
+                    scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode => {
+                        p.text_secondary
+                    }
+                    scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
+                };
+                let mut rt = RichText::new(&span.text)
+                    .size(scaled_pt(13.0, font_scale))
+                    .color(color);
+                if span.bold {
+                    rt = rt.strong();
+                }
+                if span.underline {
+                    rt = rt.underline();
+                }
+                if matches!(
+                    span.style,
+                    scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode
+                ) {
+                    rt = rt.monospace();
+                }
+                if let Some(ref target) = span.link {
+                    if let Some(hm) = hint_mode {
+                        let hid = format!("{hint_prefix}:{link_idx}");
+                        if let Some(badge) = hm.badge_for(&hid) {
+                            Frame::new()
+                                .fill(p.accent)
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(3, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(badge.label.to_uppercase())
+                                            .size(10.0)
+                                            .strong()
+                                            .color(p.bg_base),
+                                    );
+                                });
+                        }
+                    }
+                    link_idx += 1;
+                    if !for_screenshot
+                        && ui
+                            .add(egui::Label::new(rt).sense(egui::Sense::click()))
+                            .clicked()
+                    {
+                        emit(target.clone());
+                    }
+                } else {
+                    ui.label(rt);
+                }
+            }
+        });
+    }
+
+    if !spec.media_pills.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for mp in &spec.media_pills {
+                let col = if mp.is_expanded {
+                    p.accent
+                } else {
+                    p.text_secondary
+                };
+                let rt = RichText::new(&mp.label)
+                    .size(scaled_pt(11.5, font_scale))
+                    .color(col);
+                if !for_screenshot && let Some(ref msg) = mp.on_click {
+                    if ui
+                        .add(
+                            egui::Button::new(rt)
+                                .fill(p.bg_surface)
+                                .stroke(Stroke::new(1.0, p.border_subtle)),
+                        )
+                        .clicked()
+                    {
+                        emit(msg.clone());
+                    }
+                } else {
+                    ui.label(rt);
+                }
+            }
+        });
+    }
+
+    if !spec.embeds.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for emb in &spec.embeds {
+                let rt = RichText::new(&emb.label)
+                    .size(scaled_pt(11.5, font_scale))
+                    .color(p.accent);
+                if !for_screenshot && let Some(ref msg) = emb.on_click {
+                    if ui
+                        .add(
+                            egui::Button::new(rt)
+                                .fill(p.bg_surface)
+                                .stroke(Stroke::new(1.0, p.border_subtle)),
+                        )
+                        .clicked()
+                    {
+                        emit(msg.clone());
+                    }
+                } else {
+                    ui.label(rt);
+                }
+            }
+        });
+    }
+}
+
+fn show_egui_standard_footer<M: Clone>(
+    ui: &mut egui::Ui,
+    spec: &StreamCardSpec<M>,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(M),
+) {
+    if for_screenshot {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for pill in &spec.footer_pills {
+            let col = tone_color(pill.tone, p);
+            let rt = RichText::new(&pill.label)
+                .size(scaled_pt(11.5, font_scale))
+                .color(col);
+            if let Some(ref msg) = pill.on_click {
+                if ui
+                    .add(
+                        egui::Button::new(rt)
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0, p.border_subtle)),
+                    )
+                    .clicked()
+                {
+                    emit(msg.clone());
+                }
+            } else {
+                ui.label(rt);
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_egui_standard_nested_node<M: Clone>(
+    ui: &mut egui::Ui,
+    node: &NestedCardNode<StreamCardSpec<M>>,
+    width_tree: Option<&NestedCardWidthTree>,
+    visual_depth: u16,
+    max_visual_depth: u16,
+    avail_width: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    hint_mode: Option<&HintModeState>,
+    emit: &mut dyn FnMut(M),
+) -> CardSlotRects {
+    let avail_w = avail_width.max(MIN_NESTED_CARD_WIDTH_PX);
+    let computed_tree = if width_tree.is_none() {
+        Some(resolve_egui_nested_widths(
+            ui.ctx(),
+            node,
+            avail_w,
+            max_visual_depth.saturating_sub(visual_depth),
+            font_scale,
+            for_screenshot,
+        ))
+    } else {
+        None
+    };
+    let active_tree = width_tree.or(computed_tree.as_ref());
+
+    let is_nested = visual_depth > 0;
+    let padding = if is_nested {
+        STANDARD_NESTED_CARD_PADDING
+    } else {
+        STANDARD_ROOT_CARD_PADDING
+    };
+    let outer_w = active_tree.map_or_else(
+        || egui_card_outer_width(ui.ctx(), &node.spec, padding, avail_w, font_scale, for_screenshot),
+        |t| t.outer_width,
+    );
+    let bg_override = if !is_nested {
+        node.spec.is_category_header.then_some(p.bg_surface)
+    } else if visual_depth.is_multiple_of(2) {
+        Some(p.bg_input_alt)
+    } else {
+        Some(p.bg_input)
+    };
+    let depth_border_col = match node.raw_depth % 4 {
+        1 => p.accent,
+        2 => p.accent_orange,
+        3 => p.accent_green,
+        _ => p.border_subtle,
+    };
+    let semantic_border = if node.spec.is_selected && !for_screenshot {
+        Some((p.accent, 2.0))
+    } else if is_nested {
+        Some((depth_border_col, 1.0))
+    } else if node.spec.is_sticky {
+        Some((p.accent_orange, 1.0))
+    } else {
+        None
+    };
+
+    let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
+    let can_indent_children = visual_depth < max_visual_depth;
+    let pending: RefCell<Vec<M>> = RefCell::new(Vec::new());
+    let pending_ref = &pending;
+    let spec = &node.spec;
+
+    let mut card = UniversalCard::new(node.card_idx, p)
+        .outer_width(Some(outer_w))
+        .padding(padding)
+        .font_scale(font_scale)
+        .focused(spec.is_focused && !for_screenshot)
+        .matched(spec.is_matched && !for_screenshot)
+        .for_screenshot(for_screenshot)
+        .background_override(bg_override)
+        .semantic_border(semantic_border);
+
+    if !spec.header_chips.is_empty() {
+        card = card.header_left(move |ui| {
+            let mut push = |m: M| {
+                if let Ok(mut q) = pending_ref.try_borrow_mut() {
+                    q.push(m);
+                }
+            };
+            show_egui_standard_header(ui, spec, font_scale, for_screenshot, p, &mut push);
+        });
+    }
+
+    let has_body = spec.is_filtered_stub
+        || !spec.body_spans.is_empty()
+        || !spec.media_pills.is_empty()
+        || !spec.embeds.is_empty();
+    if has_body {
+        card = card.body(move |ui| {
+            let mut push = |m: M| {
+                if let Ok(mut q) = pending_ref.try_borrow_mut() {
+                    q.push(m);
+                }
+            };
+            show_egui_standard_body(ui, spec, font_scale, for_screenshot, p, hint_mode, &mut push);
+        });
+    }
+
+    if !spec.footer_pills.is_empty() && !for_screenshot {
+        card = card.footer(move |ui| {
+            let mut push = |m: M| {
+                if let Ok(mut q) = pending_ref.try_borrow_mut() {
+                    q.push(m);
+                }
+            };
+            show_egui_standard_footer(ui, spec, font_scale, for_screenshot, p, &mut push);
+        });
+    }
+
+    if !node.children.is_empty() && can_indent_children {
+        let children = &node.children;
+        let child_avail = child_nested_avail_width(avail_w, rail_overhead);
+        card = card.extra_children(move |ui| {
+            let mut push = |m: M| {
+                if let Ok(mut q) = pending_ref.try_borrow_mut() {
+                    q.push(m);
+                }
+            };
+            for (child_idx, child) in children.iter().enumerate() {
+                if child_idx > 0 {
+                    ui.add_space(6.0);
+                }
+                let child_is_focused = !for_screenshot && child.spec.is_focused;
+                let child_wt = active_tree.and_then(|t| t.children.get(child_idx));
+                let _ = show_nested_card_rail(ui, child_is_focused, for_screenshot, p, |ui| {
+                    render_egui_standard_nested_node(
+                        ui,
+                        child,
+                        child_wt,
+                        visual_depth.saturating_add(1),
+                        max_visual_depth,
+                        child_avail,
+                        font_scale,
+                        for_screenshot,
+                        p,
+                        hint_mode,
+                        &mut push,
+                    )
+                });
+            }
+        });
+    }
+
+    let resp = card.show(ui);
+    for m in pending.into_inner() {
+        emit(m);
+    }
+    if !for_screenshot && !spec.is_filtered_stub {
+        if resp.middle_clicked
+            && let Some(ref m) = spec.on_middle_click
+        {
+            emit(m.clone());
+        } else if resp.clicked
+            && let Some(ref m) = spec.on_click
+        {
+            emit(m.clone());
+        }
+    }
+
+    if !node.children.is_empty() && !can_indent_children {
+        for child in &node.children {
+            ui.add_space(6.0);
+            let _ = render_egui_standard_nested_node(
+                ui,
+                child,
+                None,
+                visual_depth,
+                max_visual_depth,
+                avail_w,
+                font_scale,
+                for_screenshot,
+                p,
+                hint_mode,
+                emit,
+            );
+        }
+    }
+
+    CardSlotRects {
+        card_rect: resp.card_rect,
+        body_rect: resp.body_rect,
+        media_rect: resp.media_rect,
+    }
+}
+
+/// Renders a slice of [`StreamCardSpec<M>`] into an offscreen [`RenderedScreenshot`] using
+/// `scry-egui`'s canonical offscreen screenshot pipeline.
+pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
+    cards: &[StreamCardSpec<M>],
+    width_px: u32,
+    crop_to_content_width: bool,
+    palette: AppPalette,
+    font_scale: f32,
+    private_bytes: scry_runtime::SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    let nodes: Vec<NestedCardNode<StreamCardSpec<M>>> = cards
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| NestedCardNode {
+            item_key: spec.item_key,
+            card_idx: i,
+            spec: spec.clone(),
+            raw_depth: 0,
+            children: Vec::new(),
+        })
+        .collect();
+    let avail_w = (width_px as f32 - 24.0).max(240.0);
+    let mut opts = OffscreenRenderOptions::new(width_px, palette.bg_base);
+    opts.palette = Some(palette);
+    opts.crop_to_content_width = crop_to_content_width;
+    render_egui_offscreen_with_options(&opts, private_bytes, |ui| {
+        let mut sink = |_m: M| {};
+        for node in &nodes {
+            let _ = render_egui_standard_nested_node(
+                ui,
+                node,
+                None,
+                0,
+                0,
+                avail_w,
+                font_scale,
+                true,
+                &palette,
+                None,
+                &mut sink,
+            );
+            ui.add_space(6.0);
+        }
+    })
+}

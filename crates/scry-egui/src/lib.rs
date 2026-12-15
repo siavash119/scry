@@ -26,6 +26,7 @@ pub mod search_bar;
 pub mod settings_view;
 pub mod shell;
 pub mod sidebar;
+pub mod standard_view;
 pub mod theme;
 pub mod toolbar;
 pub mod universal_card;
@@ -141,6 +142,9 @@ pub use shell::{
     BrowserShell, EguiWindowChrome, KeybindRecordingState, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
 };
 pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id};
+pub use standard_view::{
+    StandardEguiCallbacks, StandardEguiView, render_standard_cards_to_screenshot,
+};
 pub use theme::{
     AppPalette, BODY_LINE_HEIGHT_FACTOR, CustomColorsExt, DARK_PALETTE, EguiPalette,
     EguiTextMeasurer, LIGHT_PALETTE, apply_palette_to_style, apply_scroll_prefs_to_style,
