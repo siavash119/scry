@@ -23,6 +23,10 @@ macro_rules! register_compiled_plugins {
         {
             $router.register_plugin(scry_plugin_rss::RssPlugin::new());
         }
+        #[cfg(feature = "hn")]
+        {
+            $router.register_plugin(scry_plugin_hn::HnPlugin::new());
+        }
     };
 }
 
