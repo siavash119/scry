@@ -349,3 +349,27 @@ _Avoid_: StatusString, ScreenshotBanner, ToastTuple
 **ToolbarSpec**:
 A toolkit-free declarative specification of a view's top toolbar (title, metadata pills, `RefreshWave`, archive controls, icon-and-label buttons, zero-shift fixed-width toggles, semantic badges, and filter inputs) projected once per view and rendered identically by every `BrowserShell` frontend adapter.
 _Avoid_: ToolbarBuilder, ChromeRow, ActionStrip
+
+**OriginHttpSession**:
+A reusable origin-scoped HTTP transport wrapper used by site plugins that enforces sandbox loopback checks, rate-limiter permitting, browser `User-Agent` parity, `PrivateTab`-aware cookie attachment and `Set-Cookie` ingestion, HTTP/1.1 title-case headers, structured retry backoff, challenge classification, and capped response reading behind a single request boundary.
+_Avoid_: SiteHttpClient, PluginFetcher, RawReqwestWrapper
+
+**FlatReplyTree**:
+A generic path-keyed inline reply expansion model for chronological discussion views that tracks expanded ancestor chains, prunes collapsed descendants, enforces cycle-safe bounded full-subtree expansion, and produces deterministic view-cache invalidation hashes across plugins.
+_Avoid_: ExpandedReplySet, InlineMap, FlatToggleState
+
+**StreamNavigationController**:
+A shared keyboard navigation dispatcher handling `CatalogGrid` traversal (`Linear` and `VimGrid` modes, live column calculation, and mutually exclusive `Load More` focus) alongside linear stream stepping, selection filtering, jump lists, and screenshot capture intents across standard plugins.
+_Avoid_: KeybindRouter, GridNavHelper, StreamKeyDispatch
+
+**DocumentStore**:
+A reusable two-tier local persistence engine instantiated inside each plugin's isolated data directory that enforces `RetentionPolicy` write guards, no-file-on-read invariants, throttled `RollingCache` age and size eviction, eviction-exempt `ThreadArchive` preservation, and local full-text search.
+_Avoid_: GlobalDb, SharedPluginStore, GenericCache
+
+**StreamPageSpec**:
+A toolkit-free declarative page projection combining a `ToolbarSpec`, optional `AuthRecoveryBanner` and error callouts, and either a `CatalogGrid` or a virtualized flat or recursively nested `UniversalCard` stream emitted once by a plugin and rendered identically across frontends.
+_Avoid_: PageViewModel, PluginRenderTree, ScreenDto
+
+**StandardPluginView**:
+A generic frontend view adapter that renders any `StreamPageSpec` with full virtualization, per-tab layout caching, strict `PrivateTab` cache eviction, `CatalogGrid`, recursive nested reply rails, font-measured `CardWidthMode::Tight` sizing, and offscreen `StreamScreenshot` rendering.
+_Avoid_: DefaultViewAdapter, GenericPluginRenderer, AutoView
