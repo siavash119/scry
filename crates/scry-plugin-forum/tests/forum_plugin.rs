@@ -990,7 +990,15 @@ async fn cloudflare_clearance_sends_matching_imported_user_agent_and_cf_cookies(
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let mut got_ua = String::new();
                 let mut got_cookie = String::new();
+                let mut has_title_case_ua = false;
+                let mut has_title_case_accept = false;
                 for line in req.lines() {
+                    if line.starts_with("User-Agent:") {
+                        has_title_case_ua = true;
+                    }
+                    if line.starts_with("Accept:") {
+                        has_title_case_accept = true;
+                    }
                     if let Some((k, v)) = line.split_once(':') {
                         if k.eq_ignore_ascii_case("user-agent") {
                             got_ua = v.trim().to_string();
@@ -999,7 +1007,9 @@ async fn cloudflare_clearance_sends_matching_imported_user_agent_and_cf_cookies(
                         }
                     }
                 }
-                let ok = got_ua == ua_check
+                let ok = has_title_case_ua
+                    && has_title_case_accept
+                    && got_ua == ua_check
                     && got_cookie.contains("cf_clearance=valid_token")
                     && got_cookie.contains("__cf_bm=bot_mgmt");
                 let (status_line, extra_hdrs, body) = if ok {
