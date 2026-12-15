@@ -11,7 +11,6 @@ use scry_runtime::rolling_cache::{
 };
 use scry_runtime::verified_io::{verify_media_payload, write_atomic_0600};
 use scry_runtime::{AgentArchiveEntry, AgentSearchHit, open_sqlite_rw};
-use sha2::{Digest, Sha256};
 
 use crate::model::comment::RedditCommentTree;
 use crate::model::submission::RedditListingPage;
@@ -116,23 +115,7 @@ impl RedditStore {
     }
 
     fn url_hash_and_filename(url: &str) -> (String, String) {
-        let ext = url
-            .split('?')
-            .next()
-            .and_then(|u| u.rsplit('.').next())
-            .filter(|e| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "png" | "gif" | "webp"
-                )
-            })
-            .unwrap_or("jpg");
-        let mut hasher = Sha256::new();
-        hasher.update(url.as_bytes());
-        let digest = hasher.finalize();
-        let hex: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        let filename = format!("{hex}.{ext}");
-        (hex, filename)
+        scry_runtime::HashedMediaDir::url_hash_and_filename(url)
     }
 
     fn open_rw(&self) -> Result<rusqlite::Connection, String> {
