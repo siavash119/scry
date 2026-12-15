@@ -123,7 +123,7 @@ pub struct RedditTabSession {
     pub collapsed_comments: HashSet<String>,
     /// Comment paths (`[root_id]` or `[root_id, child_id, ...]`) whose direct replies are expanded
     /// inline underneath the card in Chan-style `RedditThreadViewMode::Flat` mode.
-    pub flat_expanded_replies: HashSet<Vec<String>>,
+    pub flat_expanded_replies: scry_core::FlatReplyTree<String>,
     pub revealed_sensitive: HashSet<String>,
     pub revealed_stubs: HashSet<String>,
     pub thread_view_mode: Option<RedditThreadViewMode>,
@@ -174,7 +174,7 @@ impl RedditTabSession {
             search_matches: Vec::new(),
             search_cursor: None,
             collapsed_comments: HashSet::new(),
-            flat_expanded_replies: HashSet::new(),
+            flat_expanded_replies: scry_core::FlatReplyTree::new(Self::MAX_FLAT_INLINE_NESTED_DEPTH),
             revealed_sensitive: HashSet::new(),
             revealed_stubs: HashSet::new(),
             thread_view_mode: None,
@@ -609,16 +609,7 @@ impl RedditTabSession {
     /// Returns a deterministic order-independent hash of `self.flat_expanded_replies` for
     /// Iced and egui view-cache invalidation.
     pub fn flat_expanded_replies_hash(&self) -> u64 {
-        use std::hash::{Hash as _, Hasher as _};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.flat_expanded_replies.len().hash(&mut h);
-        let xor: u64 = self.flat_expanded_replies.iter().fold(0u64, |acc, path| {
-            let mut ih = std::collections::hash_map::DefaultHasher::new();
-            path.hash(&mut ih);
-            acc ^ ih.finish()
-        });
-        xor.hash(&mut h);
-        h.finish()
+        self.flat_expanded_replies.state_hash()
     }
 
     fn is_comment_hidden_by_filter(
@@ -664,33 +655,28 @@ impl RedditTabSession {
         path: Vec<String>,
         settings: &RedditSettings,
     ) -> bool {
-        if path.is_empty() || path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
-            return false;
-        }
-        if self.flat_expanded_replies.remove(&path) {
-            self.flat_expanded_replies
-                .retain(|p| !(p.len() > path.len() && p.starts_with(&path)));
-            return false;
-        }
-        let Some(leaf_id) = path.last() else {
-            return false;
+        let can_expand = if path.is_empty() {
+            false
+        } else {
+            let leaf_id = path.last().map(String::as_str).unwrap_or("");
+            let card_key = Self::flat_card_key_for_path(&path);
+            let blocked_by_filter = self
+                .thread
+                .as_ref()
+                .and_then(|tree| {
+                    tree.flatten_chronological()
+                        .into_iter()
+                        .find(|c| c.id == leaf_id)
+                })
+                .is_some_and(|comment| {
+                    Self::is_comment_hidden_by_filter(comment, settings)
+                        || self.is_comment_stubbed_by_filter(&card_key, comment, settings)
+                });
+            !blocked_by_filter && self.flat_comment_has_replies(leaf_id, settings)
         };
-        let card_key = Self::flat_card_key_for_path(&path);
-        if let Some(ref tree) = self.thread
-            && let Some(comment) = tree
-                .flatten_chronological()
-                .into_iter()
-                .find(|c| c.id == *leaf_id)
-            && (Self::is_comment_hidden_by_filter(comment, settings)
-                || self.is_comment_stubbed_by_filter(&card_key, comment, settings))
-        {
-            return false;
-        }
-        if !self.flat_comment_has_replies(leaf_id, settings) {
-            return false;
-        }
-        self.flat_expanded_replies.insert(path);
-        true
+        self.flat_expanded_replies
+            .toggle_at_path(path, |_| can_expand)
+            .is_expanded()
     }
 
     /// Recursively expands all already-loaded direct/descendant replies beneath `start_path` in
@@ -704,9 +690,6 @@ impl RedditTabSession {
         let Some(ref tree) = self.thread else {
             return 0;
         };
-        if start_path.is_empty() || start_path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
-            return 0;
-        }
         let all_comments = tree.flatten_chronological();
         let mut children_by_parent: HashMap<&str, Vec<&crate::RedditComment>> = HashMap::new();
         for c in &all_comments {
@@ -716,46 +699,31 @@ impl RedditTabSession {
                 children_by_parent.entry(pid).or_default().push(c);
             }
         }
-        let mut queue: std::collections::VecDeque<Vec<String>> = std::collections::VecDeque::new();
-        queue.push_back(start_path);
-        let mut newly_expanded = 0usize;
-        while let Some(path) = queue.pop_front() {
-            if newly_expanded >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
-                break;
-            }
-            if path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
-                continue;
-            }
-            let Some(leaf_id) = path.last() else {
-                continue;
-            };
-            let Some(kids) = children_by_parent.get(leaf_id.as_str()) else {
-                continue;
-            };
-            if kids.is_empty() {
-                continue;
-            }
-            let card_key = Self::flat_card_key_for_path(&path);
-            if let Some(leaf_comment) = all_comments.iter().find(|c| c.id == *leaf_id)
-                && self.is_comment_stubbed_by_filter(&card_key, leaf_comment, settings)
-            {
-                continue;
-            }
-            if self.flat_expanded_replies.insert(path.clone()) {
-                newly_expanded = newly_expanded.saturating_add(1);
-            }
-            for child in kids {
-                if newly_expanded >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
-                    break;
+        let revealed_stubs = &self.revealed_stubs;
+        self.flat_expanded_replies
+            .expand_full_subtree(start_path, |path| {
+                let Some(leaf_id) = path.last() else {
+                    return Vec::new();
+                };
+                let card_key = Self::flat_card_key_for_path(path);
+                let is_stubbed = !revealed_stubs.contains(&card_key)
+                    && all_comments
+                        .iter()
+                        .find(|c| c.id == *leaf_id)
+                        .is_some_and(|comment| {
+                            settings.filter_rules.iter().any(|r| {
+                                r.action == RedditFilterAction::Stub
+                                    && r.matches_comment(&comment.author, &comment.body)
+                            })
+                        });
+                if is_stubbed {
+                    return Vec::new();
                 }
-                if !path.iter().any(|p| p == &child.id) {
-                    let mut child_path = path.clone();
-                    child_path.push(child.id.clone());
-                    queue.push_back(child_path);
-                }
-            }
-        }
-        newly_expanded
+                children_by_parent
+                    .get(leaf_id.as_str())
+                    .map(|kids| kids.iter().map(|c| c.id.clone()).collect())
+                    .unwrap_or_default()
+            })
     }
 
     /// Recursively uncollapses all already-loaded collapsed descendants of `root_comment_id` in
@@ -833,21 +801,15 @@ impl RedditTabSession {
                 has_children.insert(pid);
             }
         }
-        let to_expand: Vec<Vec<String>> = visible
+        let to_expand: Vec<String> = visible
             .iter()
             .filter(|c| {
                 has_children.contains(c.id.as_str())
                     && !self.is_comment_stubbed_by_filter(&format!("c:{}", c.id), c, settings)
             })
-            .map(|c| vec![c.id.clone()])
+            .map(|c| c.id.clone())
             .collect();
-        if to_expand.is_empty() {
-            return false;
-        }
-        for path in to_expand {
-            self.flat_expanded_replies.insert(path);
-        }
-        true
+        self.flat_expanded_replies.toggle_all_roots(to_expand)
     }
 
     fn project_flat_thread_nodes(

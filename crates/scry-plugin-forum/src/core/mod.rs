@@ -5,7 +5,7 @@ pub mod card_spec;
 pub mod keybinds;
 pub mod settings_spec;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use scry_core::{
     ArchiveSettings, AuthRecoveryAction, AuthRecoveryState, CardLayoutSettings, CardMediaTileKind,
     CardWidthMode, CatalogTileSpec, CookieDomainSpec, CustomColors,
-    DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES, FeedItem, ListingViewMode, MediaKey, NavAction,
+    FeedItem, ListingViewMode, MediaKey, NavAction,
     PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ScreenshotCaptureScope,
     ScreenshotFilenameContext, StreamJumpEntry, TabId, TimestampDisplayMode, VirtualStream,
 };
@@ -108,7 +108,7 @@ pub struct ForumTabSession {
     pub revealed_stubs: HashSet<String>,
     pub revealed_spoilers: HashSet<(u64, usize)>,
     pub expanded_media_urls: HashSet<String>,
-    pub flat_expanded_replies: HashSet<Vec<u64>>,
+    pub flat_expanded_replies: scry_core::FlatReplyTree<u64>,
     pub selected_only_filter: bool,
     pub stream: VirtualStream<u64>,
     pub jump_list: scry_core::StreamJumpList,
@@ -155,7 +155,7 @@ impl ForumTabSession {
             revealed_stubs: HashSet::new(),
             revealed_spoilers: HashSet::new(),
             expanded_media_urls: HashSet::new(),
-            flat_expanded_replies: HashSet::new(),
+            flat_expanded_replies: scry_core::FlatReplyTree::new(Self::MAX_INLINE_NESTED_DEPTH),
             selected_only_filter: false,
             stream: VirtualStream::new(),
             jump_list: scry_core::StreamJumpList::default(),
@@ -213,13 +213,7 @@ impl ForumTabSession {
     }
 
     pub fn flat_expanded_replies_hash(&self) -> u64 {
-        let mut paths: Vec<&Vec<u64>> = self.flat_expanded_replies.iter().collect();
-        paths.sort();
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        for p in paths {
-            p.hash(&mut h);
-        }
-        h.finish()
+        self.flat_expanded_replies.state_hash()
     }
 
     pub fn effective_listing_view_mode(&self, settings: &ForumSettings) -> ListingViewMode {
@@ -246,28 +240,15 @@ impl ForumTabSession {
     }
 
     pub fn toggle_flat_replies_at_path(&mut self, path: Vec<u64>) -> bool {
-        if path.is_empty() || path.len() >= Self::MAX_INLINE_NESTED_DEPTH {
-            return false;
-        }
-        if self.flat_expanded_replies.contains(&path) {
-            self.flat_expanded_replies
-                .retain(|p| !(p.len() >= path.len() && p[..path.len()] == path[..]));
-            true
-        } else {
-            let Some(&post_id) = path.last() else {
-                return false;
-            };
-            let has_replies = self
-                .thread
-                .as_ref()
-                .is_some_and(|t| !t.build_reply_graph().replies_for(post_id).is_empty());
-            if has_replies {
-                self.flat_expanded_replies.insert(path);
-                true
-            } else {
-                false
-            }
-        }
+        let thread = self.thread.as_ref();
+        self.flat_expanded_replies
+            .toggle_at_path(path, |p| {
+                let Some(&post_id) = p.last() else {
+                    return false;
+                };
+                thread.is_some_and(|t| !t.build_reply_graph().replies_for(post_id).is_empty())
+            })
+            .changed()
     }
 
     pub fn toggle_all_flat_replies(&mut self) -> bool {
@@ -284,16 +265,7 @@ impl ForumTabSession {
         if root_ids.is_empty() {
             return false;
         }
-        let any_open = root_ids
-            .iter()
-            .any(|id| self.flat_expanded_replies.contains(&vec![*id]));
-        if any_open {
-            self.flat_expanded_replies.clear();
-        } else {
-            for id in root_ids {
-                self.flat_expanded_replies.insert(vec![id]);
-            }
-        }
+        self.flat_expanded_replies.toggle_all_roots(root_ids);
         true
     }
 
@@ -302,40 +274,13 @@ impl ForumTabSession {
             return false;
         };
         let graph = thread.build_reply_graph();
-        let mut queue: VecDeque<Vec<u64>> = VecDeque::new();
-        queue.push_back(start_path);
-        let mut visited_ids: HashSet<u64> = HashSet::new();
-        let mut added_nodes = 0usize;
-        let mut changed = false;
-
-        while let Some(path) = queue.pop_front() {
-            if path.len() >= Self::MAX_INLINE_NESTED_DEPTH {
-                continue;
-            }
-            let Some(&parent_id) = path.last() else {
-                continue;
-            };
-            let replies = graph.replies_for(parent_id);
-            if replies.is_empty() {
-                continue;
-            }
-            if self.flat_expanded_replies.insert(path.clone()) {
-                changed = true;
-            }
-            for &rid in replies {
-                if path.contains(&rid) || !visited_ids.insert(rid) {
-                    continue;
-                }
-                added_nodes += 1;
-                if added_nodes > DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
-                    return changed;
-                }
-                let mut child_path = path.clone();
-                child_path.push(rid);
-                queue.push_back(child_path);
-            }
-        }
-        changed
+        self.flat_expanded_replies
+            .expand_full_subtree(start_path, |path| {
+                path.last()
+                    .map(|&parent_id| graph.replies_for(parent_id).to_vec())
+                    .unwrap_or_default()
+            })
+            > 0
     }
 
     /// Projects the active tab into flat `(stream_key, ForumCardSpec)` cards in pre-order DFS.
