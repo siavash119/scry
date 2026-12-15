@@ -287,6 +287,9 @@ pub fn build_origin_http_client(
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
+    if redirect_guard.as_ref().is_some_and(SandboxRedirectGuard::is_sandboxed) {
+        builder = builder.no_proxy();
+    }
     let policy = match redirect_guard {
         Some(guard) => reqwest::redirect::Policy::custom(move |attempt| {
             match guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
