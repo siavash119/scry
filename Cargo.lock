@@ -5042,6 +5042,7 @@ dependencies = [
  "scry-egui",
  "scry-iced",
  "scry-plugin-chan",
+ "scry-plugin-hn",
  "scry-plugin-notes",
  "scry-plugin-reddit",
  "scry-plugin-rss",
@@ -5141,6 +5142,27 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "scry-plugin-hn"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "egui 0.38.0",
+ "egui_virtual_list",
+ "iced",
+ "reqwest",
+ "rusqlite",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

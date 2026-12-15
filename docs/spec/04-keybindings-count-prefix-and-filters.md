@@ -252,6 +252,14 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 |---|---|---|---|
 | `toggle_scratchpad` | Panel(`quick_note`, input-allowed) | `Alt+n` | Toggle `"quick_note"` scratchpad panel |
 
+### Hacker News (`hn`)
+| Action ID | Scope | Default | Description |
+|---|---|---|---|
+| `toggle_thread_mode` | Tab | `v` | Toggle Flat/Threaded comment view (or Stream/Catalog on listings) |
+| `cycle_sort` | Tab | `s` | Cycle HN thread sort (`HN Order` / `Oldest` / `Newest`) or search sort (`Relevance` / `Date`) |
+| `load_more_listing` | Tab | `m` | Load next 30 HN stories |
+| `open_external_url` | Tab | `O` | Open the focused story's external article URL |
+
 ### Built-In Surface Shortcuts (`ArchiveExplorer`, `Container`, & `MediaLightbox`)
 - **`ArchiveExplorer` (`scry://archive`):** Supports `SharedKeybind`s (`j`/`k`/`g`/`G`/`ArrowUp`/`ArrowDown`/`PageUp`/`PageDown`/`Ctrl+o`/`Ctrl+i`/`t`/`b`, `Ctrl+f` & `/` focus search, `i` Full Media Only, `Ctrl+e` Open Folder, `Enter`/`o` open or confirm pending delete, `Alt+o`/`Ctrl+Alt+o`/`Alt+Shift+o`, `D` request delete, `Escape` cancel pending delete, `Alt+y` copy URL, `w` open in browser, `r` refresh) plus `[` / `]` (cycle plugin filter), `{` / `}` (cycle site filter), `Alt+[` / `Alt+]` (cycle board/container filter), `s` (cycle sort order), `v` (toggle `Search Bodies`), and `Alt+r` (rescan archive).
 - **`Container` / `UnifiedFeed`:** Supports `SharedKeybind`s (including `Ctrl+f` filter focus) plus `v` (cycle `ContainerViewMode` when not claimed by a merged plugin) and `s` (toggle `UnifiedFeed` Newest/Oldest sort).

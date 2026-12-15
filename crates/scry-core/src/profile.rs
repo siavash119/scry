@@ -493,7 +493,7 @@ const RESERVED_SHORT_PROTOCOLS: &[&str] = &[
     "data",
 ];
 
-/// Returns the default short protocol mappings (`4:`, `8:`, `x:`, `r:`).
+/// Returns the default short protocol mappings (`4:`, `8:`, `x:`, `r:`, `hn:`).
 pub fn default_short_protocols() -> Vec<ShortProtocolMapping> {
     vec![
         ShortProtocolMapping {
@@ -511,6 +511,10 @@ pub fn default_short_protocols() -> Vec<ShortProtocolMapping> {
         ShortProtocolMapping {
             prefix: "r".to_string(),
             target: "https://www.reddit.com/".to_string(),
+        },
+        ShortProtocolMapping {
+            prefix: "hn".to_string(),
+            target: "https://news.ycombinator.com/".to_string(),
         },
     ]
 }

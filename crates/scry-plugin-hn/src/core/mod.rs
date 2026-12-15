@@ -1,0 +1,1873 @@
+//! Toolkit-independent [`PluginCore`] implementation for Hacker News (`HnCore`).
+
+pub mod agent_bridge;
+pub mod card_spec;
+pub mod keybinds;
+pub mod settings_spec;
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use scry_core::{
+    ArchiveSettings, CardLayoutSettings, CardWidthMode, CatalogTileSpec, CustomColors, FeedItem,
+    KeybindScope, ListingViewMode, NavAction, PluginCliSubcommand, PluginKeybindSpec,
+    PluginTabStore, ScreenshotCaptureScope, ScreenshotFilenameContext, StreamJumpEntry, TabBadge,
+    TabId, TimestampDisplayMode, VirtualStream,
+};
+use scry_runtime::plugin::{
+    CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent, PluginOutcome, PluginSnapshot,
+    PluginStateRef, PluginTask, PluginUpdateContext, PreparedStreamScreenshot,
+};
+use scry_runtime::{
+    ArchiveSettingsAction, CardLayoutSettingsAction, PluginContext, PluginRouteMeta,
+    PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
+    SettingsSectionSpec, StreamScreenshotIntent, StreamScrollerKind,
+};
+
+use crate::client::{DEFAULT_HN_ALGOLIA_BASE_URL, DEFAULT_HN_FIREBASE_BASE_URL, HnClient};
+use crate::model::comment::{HnCommentTree, HnFlatCommentRow};
+use crate::model::html::{HnLinkTarget, hn_html_to_plain_text};
+use crate::model::route::{HnFeedKind, HnRoute, HnSearchSort, HnThreadSort};
+use crate::model::settings::{
+    HnFilterAction, HnSettings, HnThreadViewMode, parse_hn_filter_rules_text,
+};
+use crate::model::story::{HnListingPage, HnStory};
+use crate::store::{HnStore, HnStoreStats};
+
+use self::card_spec::{
+    HnCardSpec, project_comment_card, project_story_card, project_story_catalog_tile,
+    project_user_profile_card,
+};
+
+pub const HN_PLUGIN_ID: &str = "hn";
+
+/// Stable deterministic `u64` stream key from an HN card string key (`story:<id>`, `comment:<id>`, etc.).
+pub fn hn_card_stream_key(key: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "hn_card_v1".hash(&mut h);
+    key.hash(&mut h);
+    h.finish()
+}
+
+/// Offscreen PNG screenshot job prepared by [`HnCore::prepare_stream_screenshot`].
+#[derive(Debug, Clone)]
+pub struct HnScreenshotJob {
+    pub tab_id: TabId,
+    pub tab_state: HnTabSession,
+    pub captured_cards: Vec<HnCardSpec>,
+    pub settings: HnSettings,
+    pub global_card_layout: CardLayoutSettings,
+    pub is_private: bool,
+    pub render_width: f32,
+    pub render_height: f32,
+    pub font_scale: f32,
+    pub crop_to_content_width: bool,
+    pub effective_theme: CustomColors,
+}
+
+/// Per-tab state owned by [`HnCore`] for an open [`HnRoute`].
+#[derive(Debug, Clone)]
+pub struct HnTabSession {
+    pub route: HnRoute,
+    pub listing: Option<HnListingPage>,
+    pub thread: Option<HnCommentTree>,
+    pub thread_sort: HnThreadSort,
+    pub thread_view_mode_override: Option<HnThreadViewMode>,
+    pub listing_view_mode_override: Option<ListingViewMode>,
+    pub is_loading: bool,
+    pub is_loading_more: bool,
+    pub error: Option<String>,
+    pub last_refreshed_unix: Option<u64>,
+    pub is_archived: bool,
+    pub collapsed_comments: HashSet<u64>,
+    pub revealed_stubs: HashSet<String>,
+    pub filter_query: String,
+    pub stream: VirtualStream<String>,
+    pub catalog_cols: usize,
+    pub catalog_scroll_y: f32,
+    pub load_more_focused: bool,
+    pub selected_only_filter: bool,
+    pub screenshot_status: Option<String>,
+    pub screenshot_in_progress: bool,
+}
+
+impl Default for HnTabSession {
+    fn default() -> Self {
+        Self::new(
+            HnRoute::Feed {
+                kind: HnFeedKind::Top,
+            },
+            &HnSettings::default(),
+        )
+    }
+}
+
+impl HnTabSession {
+    pub fn new(route: HnRoute, settings: &HnSettings) -> Self {
+        Self {
+            route,
+            listing: None,
+            thread: None,
+            thread_sort: settings.default_thread_sort,
+            thread_view_mode_override: None,
+            listing_view_mode_override: None,
+            is_loading: false,
+            is_loading_more: false,
+            error: None,
+            last_refreshed_unix: None,
+            is_archived: false,
+            collapsed_comments: HashSet::new(),
+            revealed_stubs: HashSet::new(),
+            filter_query: String::new(),
+            stream: VirtualStream::default(),
+            catalog_cols: 3,
+            catalog_scroll_y: 0.0,
+            load_more_focused: false,
+            selected_only_filter: false,
+            screenshot_status: None,
+            screenshot_in_progress: false,
+        }
+    }
+
+    pub fn effective_thread_view_mode(&self, settings: &HnSettings) -> HnThreadViewMode {
+        self.thread_view_mode_override
+            .unwrap_or(settings.thread_view_mode)
+    }
+
+    pub fn effective_listing_view_mode(&self, settings: &HnSettings) -> ListingViewMode {
+        self.listing_view_mode_override
+            .unwrap_or(settings.default_listing_view_mode)
+    }
+
+    pub fn has_more_listing(&self) -> bool {
+        self.listing.as_ref().is_some_and(HnListingPage::has_more)
+    }
+
+    /// Projects the active tab into ordered `(stream_key, HnCardSpec)` stream cards.
+    pub fn project_cards(
+        &self,
+        settings: &HnSettings,
+        global_layout: CardLayoutSettings,
+        ts_mode: TimestampDisplayMode,
+    ) -> Vec<(u64, HnCardSpec)> {
+        let mut cards: Vec<(u64, HnCardSpec)> = Vec::new();
+        let filter_lower = self.filter_query.trim().to_ascii_lowercase();
+
+        if let Some(ref tree) = self.thread {
+            let root_card = project_story_card(
+                &tree.story,
+                None,
+                true,
+                false,
+                settings,
+                global_layout,
+                ts_mode,
+            );
+            cards.push((root_card.stream_key, root_card));
+
+            let flat_mode = self.effective_thread_view_mode(settings) == HnThreadViewMode::Flat;
+            let rows: Vec<HnFlatCommentRow> = tree.project_rows(
+                flat_mode,
+                self.thread_sort,
+                settings.hide_dead_comments,
+                &self.collapsed_comments,
+                settings.max_comment_indent_depth,
+            );
+            for row in &rows {
+                let mut filtered_action: Option<HnFilterAction> = None;
+                for rule in &settings.filter_rules {
+                    if rule.matches_comment(&row.comment) {
+                        filtered_action = Some(rule.action);
+                        break;
+                    }
+                }
+                if filtered_action == Some(HnFilterAction::Hide) {
+                    continue;
+                }
+                let card_key = format!("comment:{}", row.comment.id);
+                let is_stub = filtered_action == Some(HnFilterAction::CollapseStub)
+                    && !self.revealed_stubs.contains(&card_key);
+                if !filter_lower.is_empty() && !is_stub {
+                    let plain = hn_html_to_plain_text(&row.comment.text_html).to_ascii_lowercase();
+                    let author = row.comment.author.to_ascii_lowercase();
+                    if !plain.contains(&filter_lower) && !author.contains(&filter_lower) {
+                        continue;
+                    }
+                }
+                let spec = project_comment_card(
+                    row,
+                    &tree.story.author,
+                    is_stub,
+                    settings,
+                    global_layout,
+                    ts_mode,
+                );
+                cards.push((spec.stream_key, spec));
+            }
+        } else if let Some(ref page) = self.listing {
+            if let Some(ref profile) = page.user_profile {
+                let profile_card =
+                    project_user_profile_card(profile, settings, global_layout, ts_mode);
+                cards.push((profile_card.stream_key, profile_card));
+            }
+            for (idx, story) in page.stories.iter().enumerate() {
+                let mut filtered_action: Option<HnFilterAction> = None;
+                for rule in &settings.filter_rules {
+                    if rule.matches_story(story) {
+                        filtered_action = Some(rule.action);
+                        break;
+                    }
+                }
+                if filtered_action == Some(HnFilterAction::Hide) {
+                    continue;
+                }
+                let card_key = format!("story:{}", story.id);
+                let is_stub = filtered_action == Some(HnFilterAction::CollapseStub)
+                    && !self.revealed_stubs.contains(&card_key);
+                if !filter_lower.is_empty() && !is_stub {
+                    let title_l = story.title.to_ascii_lowercase();
+                    let author_l = story.author.to_ascii_lowercase();
+                    let domain_l = story
+                        .effective_domain()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if !title_l.contains(&filter_lower)
+                        && !author_l.contains(&filter_lower)
+                        && !domain_l.contains(&filter_lower)
+                    {
+                        continue;
+                    }
+                }
+                let rank = matches!(self.route, HnRoute::Feed { .. }).then_some(idx + 1);
+                let spec = project_story_card(
+                    story,
+                    rank,
+                    false,
+                    is_stub,
+                    settings,
+                    global_layout,
+                    ts_mode,
+                );
+                cards.push((spec.stream_key, spec));
+            }
+        }
+
+        if self.selected_only_filter && !self.stream.selection.is_empty() {
+            cards.retain(|(k, _)| self.stream.selection.contains(*k));
+        }
+        cards
+    }
+
+    /// Projects listing stories into `(HnRoute, CatalogTileSpec)` pairs for shared `CatalogGrid`.
+    pub fn project_catalog_tiles(
+        &self,
+        settings: &HnSettings,
+        ts_mode: TimestampDisplayMode,
+        matched_keys: &HashSet<u64>,
+    ) -> Vec<(HnRoute, CatalogTileSpec)> {
+        let Some(ref page) = self.listing else {
+            return Vec::new();
+        };
+        let filter_lower = self.filter_query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for (idx, story) in page.stories.iter().enumerate() {
+            let mut hidden = false;
+            for rule in &settings.filter_rules {
+                if rule.matches_story(story) && rule.action == HnFilterAction::Hide {
+                    hidden = true;
+                    break;
+                }
+            }
+            if hidden {
+                continue;
+            }
+            if !filter_lower.is_empty() {
+                let title_l = story.title.to_ascii_lowercase();
+                let author_l = story.author.to_ascii_lowercase();
+                let domain_l = story
+                    .effective_domain()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if !title_l.contains(&filter_lower)
+                    && !author_l.contains(&filter_lower)
+                    && !domain_l.contains(&filter_lower)
+                {
+                    continue;
+                }
+            }
+            let item_key = hn_card_stream_key(&format!("story:{}", story.id));
+            if self.selected_only_filter
+                && !self.stream.selection.is_empty()
+                && !self.stream.selection.contains(item_key)
+            {
+                continue;
+            }
+            let tile_idx = out.len();
+            let is_focused = !self.load_more_focused && self.stream.focused_idx == tile_idx;
+            let is_matched = matched_keys.contains(&item_key);
+            let is_selected = self.stream.selection.contains(item_key);
+            let rank = matches!(self.route, HnRoute::Feed { .. }).then_some(idx + 1);
+            let tile = project_story_catalog_tile(
+                story,
+                rank,
+                is_focused,
+                is_matched,
+                is_selected,
+                ts_mode,
+            );
+            out.push((HnRoute::Item { id: story.id }, tile));
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum HnMessage {
+    RefreshTab(TabId),
+    ListingFetched {
+        tab_id: TabId,
+        route: HnRoute,
+        result: Result<HnListingPage, String>,
+    },
+    LoadMoreListing(TabId),
+    MoreStoriesFetched {
+        tab_id: TabId,
+        result: Result<(Vec<HnStory>, usize, Option<usize>), String>,
+    },
+    ThreadFetched {
+        tab_id: TabId,
+        story_id: u64,
+        result: Result<HnCommentTree, String>,
+    },
+    SwitchFeed {
+        tab_id: TabId,
+        kind: HnFeedKind,
+    },
+    SelectThreadSort {
+        tab_id: TabId,
+        sort: HnThreadSort,
+    },
+    SelectSearchSort {
+        tab_id: TabId,
+        sort: HnSearchSort,
+    },
+    ToggleThreadViewMode(TabId),
+    ToggleListingViewMode(TabId),
+    ToggleCommentCollapse {
+        tab_id: TabId,
+        comment_id: u64,
+    },
+    CollapseAllComments(TabId),
+    ExpandAllComments(TabId),
+    RevealStub {
+        tab_id: TabId,
+        card_key: String,
+    },
+    OpenLink {
+        tab_id: TabId,
+        target: HnLinkTarget,
+        background: bool,
+        force_external: bool,
+    },
+    FocusCard {
+        tab_id: TabId,
+        index: usize,
+    },
+    ToggleArchiveThread(TabId),
+    UpdateFilterQuery {
+        tab_id: TabId,
+        query: String,
+    },
+    ToggleSelectedOnly(TabId),
+    ClearSelection(TabId),
+    ScreenshotSelected(TabId),
+    StreamScrolled {
+        tab_id: TabId,
+        scroll_y: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+        content_height: f32,
+    },
+    CatalogScrolled {
+        tab_id: TabId,
+        scroll_y: f32,
+        cols: usize,
+        viewport_width: f32,
+        viewport_height: f32,
+    },
+    // Settings messages
+    SetDefaultListingViewMode(ListingViewMode),
+    SetDefaultThreadViewMode(HnThreadViewMode),
+    SetDefaultThreadSort(HnThreadSort),
+    ToggleHideDeadComments(bool),
+    StepMaxCommentIndentDepth(i32),
+    SetMaxCommentIndentDepth(u16),
+    StepAutoRefreshMins(i32),
+    SetAutoRefreshMins(u32),
+    CardLayoutSettings(CardLayoutSettingsAction),
+    ArchiveSettings(ArchiveSettingsAction),
+    ClearRollingCache,
+    SetCustomDataDirText(String),
+    ResetCustomDataDir,
+    SetFilterRulesText(String),
+}
+
+/// Toolkit-independent [`PluginCore`] for Hacker News (`HnPlugin`).
+pub struct HnCore {
+    pub settings: HnSettings,
+    pub client: HnClient,
+    pub store: HnStore,
+    pub global_archive_settings: ArchiveSettings,
+    pub global_card_layout: CardLayoutSettings,
+    pub cached_store_stats: HnStoreStats,
+    pub max_card_width_draft: String,
+    pub filter_rules_draft: Option<String>,
+    pub default_user_agent: String,
+    pub is_sandboxed: bool,
+    pub default_data_dir: PathBuf,
+    pub last_content_size: Option<(f32, f32)>,
+    pending_open_tab_focus: HashMap<TabId, u64>,
+}
+
+impl Default for HnCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HnCore {
+    pub fn new() -> Self {
+        Self::with_base_urls(DEFAULT_HN_FIREBASE_BASE_URL, DEFAULT_HN_ALGOLIA_BASE_URL)
+    }
+
+    pub fn with_base_urls(
+        firebase_base_url: impl Into<String>,
+        algolia_base_url: impl Into<String>,
+    ) -> Self {
+        let settings = HnSettings::default();
+        let client = HnClient::with_base_urls(
+            firebase_base_url,
+            algolia_base_url,
+            settings.request_interval_ms,
+            settings.enforce_rate_limits,
+        );
+        let default_data_dir = PathBuf::from(".");
+        let store = HnStore::new(default_data_dir.clone());
+        let global_card_layout = CardLayoutSettings::default();
+        let max_card_width_draft = settings
+            .effective_max_card_width_px(global_card_layout)
+            .to_string();
+        Self {
+            settings,
+            client,
+            store,
+            global_archive_settings: ArchiveSettings::default(),
+            global_card_layout,
+            cached_store_stats: HnStoreStats::default(),
+            max_card_width_draft,
+            filter_rules_draft: None,
+            default_user_agent: crate::model::DEFAULT_HN_USER_AGENT.to_string(),
+            is_sandboxed: false,
+            default_data_dir,
+            last_content_size: None,
+            pending_open_tab_focus: HashMap::new(),
+        }
+    }
+
+    fn effective_archive_settings(&self) -> ArchiveSettings {
+        self.settings
+            .effective_archive_settings(self.global_archive_settings)
+    }
+
+    fn effective_user_agent(&self) -> String {
+        self.settings
+            .effective_user_agent(Some(&self.default_user_agent))
+    }
+
+    fn spawn_fetch_for_route(
+        &self,
+        tab_id: TabId,
+        route: HnRoute,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let client = self.client.clone();
+        let ua = self.effective_user_agent();
+        let task = match route.clone() {
+            HnRoute::Feed { kind } => PluginTask::perform(
+                async move {
+                    let res = client
+                        .fetch_feed(kind, &ua)
+                        .await
+                        .map_err(|e| e.to_string());
+                    HnMessage::ListingFetched {
+                        tab_id,
+                        route,
+                        result: res,
+                    }
+                },
+                std::convert::identity,
+            ),
+            HnRoute::User { handle } => PluginTask::perform(
+                async move {
+                    let res = client
+                        .fetch_user(&handle, &ua)
+                        .await
+                        .map_err(|e| e.to_string());
+                    HnMessage::ListingFetched {
+                        tab_id,
+                        route,
+                        result: res,
+                    }
+                },
+                std::convert::identity,
+            ),
+            HnRoute::Search { query, sort } => PluginTask::perform(
+                async move {
+                    let res = client
+                        .fetch_search(&query, sort, 0, &ua)
+                        .await
+                        .map_err(|e| e.to_string());
+                    HnMessage::ListingFetched {
+                        tab_id,
+                        route,
+                        result: res,
+                    }
+                },
+                std::convert::identity,
+            ),
+            HnRoute::Item { id } => PluginTask::perform(
+                async move {
+                    let res = client
+                        .fetch_thread(id, &ua)
+                        .await
+                        .map_err(|e| e.to_string());
+                    HnMessage::ThreadFetched {
+                        tab_id,
+                        story_id: id,
+                        result: res,
+                    }
+                },
+                std::convert::identity,
+            ),
+        };
+        let prev = std::mem::replace(&mut out.tasks, PluginTask::none());
+        out.tasks = PluginTask::batch([prev, task]);
+    }
+
+    pub(crate) fn jump_to_comment_in_tab(
+        &self,
+        tab_id: TabId,
+        comment_id: u64,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let target_key = hn_card_stream_key(&format!("comment:{comment_id}"));
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return;
+        };
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        if let Some(target_idx) = cards.iter().position(|(k, _)| *k == target_key) {
+            if let Some((cur_key, _)) = cards.get(sess.stream.focused_idx) {
+                sess.stream
+                    .jump_list
+                    .record_jump(StreamJumpEntry::root(*cur_key, sess.stream.scroll_y));
+            }
+            sess.stream.focused_idx = target_idx;
+            out.scroll_intents.push(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: target_key,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                },
+            });
+        }
+    }
+
+    fn activate_tab_route(
+        &mut self,
+        tab_id: TabId,
+        route: HnRoute,
+        is_private: bool,
+        state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let already_loaded_and_fresh = state.tab(tab_id).is_some_and(|s| {
+            if s.route != route {
+                return false;
+            }
+            if s.is_loading {
+                return true;
+            }
+            if s.listing.is_none() && s.thread.is_none() {
+                return false;
+            }
+            if self.settings.auto_refresh_interval_mins > 0
+                && let Some(last) = s.last_refreshed_unix
+            {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let max_age = u64::from(self.settings.auto_refresh_interval_mins) * 60;
+                if now.saturating_sub(last) >= max_age {
+                    return false;
+                }
+            }
+            true
+        });
+        if already_loaded_and_fresh {
+            return;
+        }
+        let sess = state.tab_or_default(tab_id, is_private);
+        sess.route = route.clone();
+        sess.thread_sort = self.settings.default_thread_sort;
+        if let Some((cw, ch)) = self.last_content_size {
+            sess.stream.set_viewport_size(cw, ch);
+        }
+
+        if !is_private {
+            match &route {
+                HnRoute::Item { id } => {
+                    if let Some(rec) = self.store.load_thread(*id) {
+                        out.title_updates
+                            .push((tab_id, rec.tree.story.title.clone()));
+                        sess.is_archived = rec.archived;
+                        sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
+                        sess.thread = Some(rec.tree);
+                    }
+                }
+                _ => {
+                    if let Some(rec) = self.store.load_listing(&route.cache_key()) {
+                        sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
+                        sess.listing = Some(rec.page);
+                    }
+                }
+            }
+        }
+
+        sess.is_loading = true;
+        self.spawn_fetch_for_route(tab_id, route, out);
+    }
+}
+
+pub fn build_screenshot_filename_context(
+    route: &HnRoute,
+    sess: &HnTabSession,
+    scope: ScreenshotCaptureScope,
+) -> ScreenshotFilenameContext {
+    let (collection, stream, title) = match route {
+        HnRoute::Feed { kind } => (
+            kind.slug().to_string(),
+            kind.slug().to_string(),
+            kind.label().to_string(),
+        ),
+        HnRoute::Item { id } => (
+            "item".to_string(),
+            id.to_string(),
+            sess.thread
+                .as_ref()
+                .map(|t| t.story.title.clone())
+                .unwrap_or_else(|| format!("hn-{id}")),
+        ),
+        HnRoute::User { handle } => ("user".to_string(), handle.clone(), handle.clone()),
+        HnRoute::Search { query, .. } => ("search".to_string(), query.clone(), query.clone()),
+    };
+    ScreenshotFilenameContext {
+        plugin: HN_PLUGIN_ID.to_string(),
+        site: "news.ycombinator.com".to_string(),
+        collection,
+        stream,
+        author: sess
+            .thread
+            .as_ref()
+            .map(|t| t.story.author.clone())
+            .unwrap_or_default(),
+        title,
+        mode: "stream".to_string(),
+        scope,
+        item_ids: Vec::new(),
+        is_container: false,
+    }
+}
+
+impl PluginCore for HnCore {
+    type Route = HnRoute;
+    type TabState = HnTabSession;
+    type Message = HnMessage;
+    type Settings = HnSettings;
+
+    fn id(&self) -> &'static str {
+        HN_PLUGIN_ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Hacker News"
+    }
+
+    fn short_display_name(&self) -> &str {
+        "HN"
+    }
+
+    fn description(&self) -> &'static str {
+        "Read-only Hacker News (news.ycombinator.com) browsing, comment trees, and SQLite archiving"
+    }
+
+    fn init(
+        &mut self,
+        ctx: &PluginContext,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> PluginTask<Self::Message> {
+        self.is_sandboxed = ctx.is_sandboxed;
+        self.default_data_dir = ctx.plugin_data_dir.clone();
+        if !ctx.default_user_agent.trim().is_empty() {
+            self.default_user_agent = ctx.default_user_agent.clone();
+        }
+        self.settings = settings;
+        let data_dir = self
+            .settings
+            .custom_data_dir
+            .clone()
+            .unwrap_or_else(|| ctx.plugin_data_dir.clone());
+        self.store = HnStore::new(data_dir);
+        self.client.set_sandboxed(ctx.is_sandboxed);
+        self.cached_store_stats = self.store.stats();
+        self.max_card_width_draft = self
+            .settings
+            .effective_max_card_width_px(self.global_card_layout)
+            .to_string();
+        PluginTask::none()
+    }
+
+    fn settings(&self) -> Self::Settings {
+        self.settings.clone()
+    }
+
+    fn apply_settings(
+        &mut self,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) {
+        self.settings = settings;
+        let data_dir = self
+            .settings
+            .custom_data_dir
+            .clone()
+            .unwrap_or_else(|| self.default_data_dir.clone());
+        self.store = HnStore::new(data_dir);
+        self.cached_store_stats = self.store.stats();
+        self.max_card_width_draft = self
+            .settings
+            .effective_max_card_width_px(self.global_card_layout)
+            .to_string();
+    }
+
+    fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
+        self.global_archive_settings = settings.archive;
+        self.global_card_layout = settings.card_layout;
+        if self.settings.card_layout.inherit_global {
+            self.max_card_width_draft = settings.card_layout.max_card_width.to_string();
+        }
+    }
+
+    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        PluginRouteMeta {
+            canonical_uri: Some(route.canonical_url()),
+            default_title: route.display_title(),
+            display_type: match route {
+                HnRoute::Feed { .. } => "Feed".to_string(),
+                HnRoute::Item { .. } => "Thread".to_string(),
+                HnRoute::User { .. } => "User".to_string(),
+                HnRoute::Search { .. } => "Search".to_string(),
+            },
+            icon: "Y".to_string(),
+        }
+    }
+
+    fn parse_url(
+        &mut self,
+        input: &str,
+        _active_route: Option<&Self::Route>,
+        _is_private: bool,
+    ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+        let route = HnRoute::parse(input)?;
+        let title = route.display_title();
+        Some((
+            NavAction::FocusOrOpen {
+                title,
+                route,
+                focus: true,
+            },
+            PluginTask::none(),
+        ))
+    }
+
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+        let make = |action_id: &str, label: &str, seq: &str| PluginKeybindSpec {
+            action_id: action_id.to_string(),
+            label: label.to_string(),
+            default_sequences: vec![seq.to_string()],
+            allow_while_input_focused: false,
+            category: Some("Hacker News".to_string()),
+            scope: KeybindScope::Tab,
+        };
+        vec![
+            make(
+                "toggle_thread_mode",
+                "Toggle Flat / Threaded View (or Stream / Catalog)",
+                "v",
+            ),
+            make("cycle_sort", "Cycle HN Thread / Search Sort", "s"),
+            make("load_more_listing", "Load More HN Stories", "m"),
+            make(
+                "open_external_url",
+                "Open Focused Story External Article",
+                "O",
+            ),
+        ]
+    }
+
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        true
+    }
+
+    fn settings_sections(&self) -> Vec<PluginSettingsSection> {
+        settings_spec::hn_settings_sections()
+    }
+
+    fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
+        self.build_settings_section_spec(section_id)
+    }
+
+    fn update(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        msg: Self::Message,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let mut out = PluginOutcome::none();
+
+        match msg {
+            HnMessage::RefreshTab(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let route = sess.route.clone();
+                    sess.is_loading = true;
+                    sess.error = None;
+                    self.spawn_fetch_for_route(tab_id, route, &mut out);
+                }
+            }
+            HnMessage::ListingFetched {
+                tab_id,
+                route,
+                result,
+            } => {
+                let is_private = state.topology.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.is_loading = false;
+                    match result {
+                        Ok(page) => {
+                            sess.error = None;
+                            sess.last_refreshed_unix = Some(page.fetched_at_unix);
+                            if !is_private {
+                                let arch = self.effective_archive_settings();
+                                let _ = self.store.save_listing(&route.cache_key(), &page, &arch);
+                                self.cached_store_stats = self.store.stats();
+                            }
+                            sess.listing = Some(page);
+                            out.badge_updates.push((tab_id, TabBadge::default()));
+                        }
+                        Err(e) => {
+                            sess.error = Some(e);
+                        }
+                    }
+                }
+            }
+            HnMessage::LoadMoreListing(tab_id) => {
+                let req = state.tab_mut(tab_id).and_then(|sess| {
+                    if sess.is_loading_more {
+                        return None;
+                    }
+                    let page = sess.listing.as_ref()?;
+                    if !page.has_more() {
+                        return None;
+                    }
+                    sess.is_loading_more = true;
+                    Some((sess.route.clone(), page.all_ids.clone(), page.next_offset))
+                });
+                if let Some((route, all_ids, offset)) = req {
+                    let client = self.client.clone();
+                    let ua = self.effective_user_agent();
+                    let prev = std::mem::replace(&mut out.tasks, PluginTask::none());
+                    out.tasks = PluginTask::batch([
+                        prev,
+                        PluginTask::perform(
+                            async move {
+                                let res = match route {
+                                    HnRoute::Search { query, sort } => client
+                                        .fetch_search(&query, sort, offset, &ua)
+                                        .await
+                                        .map(|p| (p.stories, p.next_offset, p.total_pages))
+                                        .map_err(|e| e.to_string()),
+                                    _ => client
+                                        .fetch_more_from_ids(&all_ids, offset, &ua)
+                                        .await
+                                        .map(|(stories, next)| (stories, next, None))
+                                        .map_err(|e| e.to_string()),
+                                };
+                                HnMessage::MoreStoriesFetched {
+                                    tab_id,
+                                    result: res,
+                                }
+                            },
+                            std::convert::identity,
+                        ),
+                    ]);
+                }
+            }
+            HnMessage::MoreStoriesFetched { tab_id, result } => {
+                let is_private = state.topology.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.is_loading_more = false;
+                    match result {
+                        Ok((more, next_offset, total_pages)) => {
+                            if let Some(ref mut page) = sess.listing {
+                                let existing: HashSet<u64> =
+                                    page.stories.iter().map(|s| s.id).collect();
+                                for story in more {
+                                    if !existing.contains(&story.id) {
+                                        page.stories.push(story);
+                                    }
+                                }
+                                page.next_offset = next_offset;
+                                if total_pages.is_some() {
+                                    page.total_pages = total_pages;
+                                }
+                                if !is_private {
+                                    let arch = self.effective_archive_settings();
+                                    let _ = self.store.save_listing(
+                                        &sess.route.cache_key(),
+                                        page,
+                                        &arch,
+                                    );
+                                }
+                            }
+                            sess.load_more_focused = false;
+                        }
+                        Err(e) => {
+                            sess.error = Some(e);
+                        }
+                    }
+                }
+            }
+            HnMessage::ThreadFetched {
+                tab_id,
+                story_id: _,
+                result,
+            } => {
+                let is_private = state.topology.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.is_loading = false;
+                    match result {
+                        Ok(tree) => {
+                            sess.error = None;
+                            sess.last_refreshed_unix = Some(tree.fetched_at_unix);
+                            out.title_updates
+                                .push((tab_id, tree.story.title.clone()));
+                            if !is_private {
+                                let arch = self.effective_archive_settings();
+                                if let Ok(archived) = self.store.save_thread(&tree, false, &arch) {
+                                    sess.is_archived = archived;
+                                    self.cached_store_stats = self.store.stats();
+                                }
+                            }
+                            sess.thread = Some(tree);
+                            if let Some(pending_key) = self.pending_open_tab_focus.remove(&tab_id) {
+                                let cards = sess.project_cards(
+                                    &self.settings,
+                                    self.global_card_layout,
+                                    TimestampDisplayMode::Relative,
+                                );
+                                if let Some(idx) = cards.iter().position(|(k, _)| *k == pending_key)
+                                {
+                                    sess.stream.focused_idx = idx;
+                                    out.scroll_intents.push(ScrollIntent {
+                                        tab_id,
+                                        scroller: StreamScrollerKind::Primary,
+                                        op: ScrollOp::AlignItem {
+                                            item_key: pending_key,
+                                            sub_path: None,
+                                            slot: ScrollSlot::Card,
+                                            mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                        },
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            sess.error = Some(e);
+                        }
+                    }
+                }
+            }
+            HnMessage::SwitchFeed { tab_id, kind } => {
+                let new_route = HnRoute::Feed { kind };
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.route = new_route.clone();
+                    sess.thread = None;
+                    sess.listing = None;
+                    sess.is_loading = true;
+                    sess.error = None;
+                    sess.load_more_focused = false;
+                    sess.stream.focused_idx = 0;
+                    sess.stream.scroll_y = 0.0;
+                }
+                out.nav_actions.push((
+                    Some(tab_id),
+                    NavAction::ReplaceActive {
+                        route: new_route.clone(),
+                        title: new_route.display_title(),
+                    },
+                ));
+                self.spawn_fetch_for_route(tab_id, new_route, &mut out);
+            }
+            HnMessage::SelectThreadSort { tab_id, sort } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.thread_sort = sort;
+                }
+            }
+            HnMessage::SelectSearchSort { tab_id, sort } => {
+                let new_route = state.tab(tab_id).and_then(|sess| match &sess.route {
+                    HnRoute::Search { query, .. } => Some(HnRoute::Search {
+                        query: query.clone(),
+                        sort,
+                    }),
+                    _ => None,
+                });
+                if let Some(route) = new_route {
+                    if let Some(sess) = state.tab_mut(tab_id) {
+                        sess.route = route.clone();
+                        sess.is_loading = true;
+                        sess.error = None;
+                    }
+                    out.nav_actions.push((
+                        Some(tab_id),
+                        NavAction::ReplaceActive {
+                            route: route.clone(),
+                            title: route.display_title(),
+                        },
+                    ));
+                    self.spawn_fetch_for_route(tab_id, route, &mut out);
+                }
+            }
+            HnMessage::ToggleThreadViewMode(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    if sess.route.is_listing() {
+                        let cur = sess.effective_listing_view_mode(&self.settings);
+                        sess.listing_view_mode_override = Some(cur.toggle());
+                        sess.load_more_focused = false;
+                    } else {
+                        let cur = sess.effective_thread_view_mode(&self.settings);
+                        sess.thread_view_mode_override = Some(cur.toggle());
+                    }
+                }
+            }
+            HnMessage::ToggleListingViewMode(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let cur = sess.effective_listing_view_mode(&self.settings);
+                    sess.listing_view_mode_override = Some(cur.toggle());
+                    sess.load_more_focused = false;
+                }
+            }
+            HnMessage::ToggleCommentCollapse { tab_id, comment_id } => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !sess.selected_only_filter
+                    && !sess.collapsed_comments.remove(&comment_id)
+                {
+                    sess.collapsed_comments.insert(comment_id);
+                }
+            }
+            HnMessage::CollapseAllComments(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !sess.selected_only_filter
+                    && let Some(ref tree) = sess.thread
+                {
+                    for root in &tree.roots {
+                        sess.collapsed_comments.insert(root.comment.id);
+                    }
+                }
+            }
+            HnMessage::ExpandAllComments(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !sess.selected_only_filter
+                {
+                    sess.collapsed_comments.clear();
+                }
+            }
+            HnMessage::RevealStub { tab_id, card_key } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.revealed_stubs.insert(card_key);
+                }
+            }
+            HnMessage::OpenLink {
+                tab_id,
+                target,
+                background,
+                force_external,
+            } => {
+                let bg = background || ctx.modifiers.command() || ctx.modifiers.alt;
+                match target {
+                    HnLinkTarget::Item(id) => {
+                        let route = HnRoute::Item { id };
+                        let title = route.display_title();
+                        out.nav_actions.push((
+                            Some(tab_id),
+                            if bg {
+                                NavAction::OpenBackground { route, title }
+                            } else {
+                                NavAction::OpenNew { route, title }
+                            },
+                        ));
+                    }
+                    HnLinkTarget::User(handle) => {
+                        let route = HnRoute::User { handle };
+                        let title = route.display_title();
+                        out.nav_actions.push((
+                            Some(tab_id),
+                            if bg {
+                                NavAction::OpenBackground { route, title }
+                            } else {
+                                NavAction::OpenNew { route, title }
+                            },
+                        ));
+                    }
+                    HnLinkTarget::JumpToComment(cid) => {
+                        self.jump_to_comment_in_tab(tab_id, cid, &mut state, &mut out);
+                    }
+                    HnLinkTarget::ExternalUrl(url) => {
+                        let mode = if force_external {
+                            CrossUrlMode::ForceExternal
+                        } else if bg {
+                            CrossUrlMode::OpenChildBackground
+                        } else {
+                            CrossUrlMode::OpenChild
+                        };
+                        out.cross_url_actions.push(CrossUrlRequest {
+                            source_tab: Some(tab_id),
+                            url,
+                            mode,
+                        });
+                    }
+                }
+            }
+            HnMessage::FocusCard { tab_id, index } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.load_more_focused = false;
+                    sess.stream.focused_idx = index;
+                }
+            }
+            HnMessage::ToggleArchiveThread(tab_id) => {
+                let is_private = state.topology.is_tab_private(tab_id);
+                if !is_private
+                    && let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(ref tree) = sess.thread
+                {
+                    let new_archived = !sess.is_archived;
+                    if new_archived {
+                        let arch = self.effective_archive_settings();
+                        if self.store.save_thread(tree, true, &arch).is_ok() {
+                            sess.is_archived = true;
+                        }
+                    } else if self.store.set_thread_archived(tree.story.id, false).is_ok() {
+                        sess.is_archived = false;
+                    }
+                    self.cached_store_stats = self.store.stats();
+                }
+            }
+            HnMessage::UpdateFilterQuery { tab_id, query } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.filter_query = query;
+                    sess.stream.focused_idx = 0;
+                    sess.load_more_focused = false;
+                }
+            }
+            HnMessage::ToggleSelectedOnly(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.selected_only_filter = !sess.selected_only_filter;
+                }
+            }
+            HnMessage::ClearSelection(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.stream.selection.clear();
+                    sess.selected_only_filter = false;
+                }
+            }
+            HnMessage::ScreenshotSelected(tab_id) => {
+                out.stream_screenshot_intents
+                    .push(StreamScreenshotIntent::Capture {
+                        tab_id,
+                        scope: ScreenshotCaptureScope::SelectedOrFocused,
+                    });
+            }
+            HnMessage::StreamScrolled {
+                tab_id,
+                scroll_y,
+                viewport_width,
+                viewport_height,
+                content_height,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.stream.scroll_y = scroll_y;
+                    if viewport_width > 0.0 && viewport_height > 0.0 {
+                        sess.stream.set_viewport_size(viewport_width, viewport_height);
+                    }
+                    if content_height > 0.0 {
+                        sess.stream.content_height = content_height;
+                    }
+                }
+            }
+            HnMessage::CatalogScrolled {
+                tab_id,
+                scroll_y,
+                cols,
+                viewport_width,
+                viewport_height,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.catalog_scroll_y = scroll_y;
+                    sess.stream.scroll_y = scroll_y;
+                    if cols > 0 {
+                        sess.catalog_cols = cols;
+                    }
+                    if viewport_width > 0.0 && viewport_height > 0.0 {
+                        sess.stream.set_viewport_size(viewport_width, viewport_height);
+                    }
+                }
+            }
+            // Settings
+            HnMessage::SetDefaultListingViewMode(mode) => {
+                self.settings.default_listing_view_mode = mode;
+                out.save_settings = true;
+            }
+            HnMessage::SetDefaultThreadViewMode(mode) => {
+                self.settings.thread_view_mode = mode;
+                out.save_settings = true;
+            }
+            HnMessage::SetDefaultThreadSort(sort) => {
+                self.settings.default_thread_sort = sort;
+                out.save_settings = true;
+            }
+            HnMessage::ToggleHideDeadComments(enabled) => {
+                self.settings.hide_dead_comments = enabled;
+                out.save_settings = true;
+            }
+            HnMessage::StepMaxCommentIndentDepth(delta) => {
+                let next = (i32::from(self.settings.max_comment_indent_depth) + delta).clamp(1, 16)
+                    as u16;
+                self.settings.max_comment_indent_depth = next;
+                out.save_settings = true;
+            }
+            HnMessage::SetMaxCommentIndentDepth(depth) => {
+                self.settings.max_comment_indent_depth = depth.clamp(1, 16);
+                out.save_settings = true;
+            }
+            HnMessage::StepAutoRefreshMins(delta) => {
+                let next = (self.settings.auto_refresh_interval_mins as i32 + delta).clamp(0, 120)
+                    as u32;
+                self.settings.auto_refresh_interval_mins = next;
+                out.save_settings = true;
+            }
+            HnMessage::SetAutoRefreshMins(mins) => {
+                self.settings.auto_refresh_interval_mins = mins.min(120);
+                out.save_settings = true;
+            }
+            HnMessage::CardLayoutSettings(action) => {
+                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                    &mut self.settings.card_layout,
+                    self.global_card_layout,
+                    &mut self.max_card_width_draft,
+                    action,
+                );
+                if changed {
+                    out.save_settings = true;
+                }
+            }
+            HnMessage::ArchiveSettings(action) => {
+                let mut drafts = scry_runtime::ArchiveSettingsDrafts::from_settings(
+                    self.settings
+                        .effective_archive_settings(self.global_archive_settings),
+                );
+                let changed = scry_runtime::apply_plugin_archive_override_action(
+                    &mut self.settings.archive_override,
+                    &mut drafts,
+                    self.global_archive_settings,
+                    action,
+                );
+                if changed {
+                    out.save_settings = true;
+                }
+            }
+            HnMessage::ClearRollingCache => {
+                let _ = self.store.clear_rolling_cache();
+                self.cached_store_stats = self.store.stats();
+            }
+            HnMessage::SetCustomDataDirText(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    self.settings.custom_data_dir = None;
+                    self.store = HnStore::new(self.default_data_dir.clone());
+                } else {
+                    let path = PathBuf::from(trimmed);
+                    self.settings.custom_data_dir = Some(path.clone());
+                    self.store = HnStore::new(path);
+                }
+                self.cached_store_stats = self.store.stats();
+                out.save_settings = true;
+            }
+            HnMessage::ResetCustomDataDir => {
+                self.settings.custom_data_dir = None;
+                self.store = HnStore::new(self.default_data_dir.clone());
+                self.cached_store_stats = self.store.stats();
+                out.save_settings = true;
+            }
+            HnMessage::SetFilterRulesText(text) => {
+                self.settings.filter_rules = parse_hn_filter_rules_text(&text);
+                self.filter_rules_draft = Some(text);
+                out.save_settings = true;
+            }
+        }
+
+        out
+    }
+
+    fn on_event(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let mut out = PluginOutcome::none();
+        match event {
+            PluginEvent::WindowResized {
+                content_width,
+                content_height,
+                ..
+            } => {
+                if content_width.is_finite()
+                    && content_width > 0.0
+                    && content_height.is_finite()
+                    && content_height > 0.0
+                {
+                    self.last_content_size = Some((content_width, content_height));
+                }
+                for (_, tab) in state.tabs.iter_live_mut() {
+                    tab.stream.set_viewport_size(content_width, content_height);
+                }
+            }
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            }
+            | PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                self.activate_tab_route(tab_id, route, is_private, &mut state, &mut out);
+            }
+            PluginEvent::KeybindAction(action_id) => {
+                return self.handle_keybind_action(ctx, state, &action_id, None);
+            }
+            PluginEvent::CountedKeybindAction { action_id, count } => {
+                return self.handle_keybind_action(ctx, state, &action_id, Some(count));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn feed_items(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let Some(ref page) = sess.listing else {
+            return Vec::new();
+        };
+        let source_label = route.display_title();
+        page.stories
+            .iter()
+            .map(|s| {
+                let body_summary = s
+                    .text_html
+                    .as_deref()
+                    .map(hn_html_to_plain_text)
+                    .or_else(|| s.effective_domain())
+                    .unwrap_or_default();
+                let mut badges = vec![format!("▲ {} pts", s.score)];
+                if !s.is_job() {
+                    badges.push(format!("{} comments", s.descendants));
+                }
+                if let Some(dom) = s.effective_domain() {
+                    badges.push(dom);
+                }
+                FeedItem {
+                    id: format!("hn:{}", s.id),
+                    plugin_id: HN_PLUGIN_ID.to_string(),
+                    plugin_badge: "HN".to_string(),
+                    source_tab_id: tab_id,
+                    source_label: source_label.clone(),
+                    author: Some(s.author.clone()),
+                    title: Some(s.title.clone()),
+                    body_summary,
+                    timestamp_unix: s.created_utc as i64,
+                    timestamp_display: String::new(),
+                    footer_badges: badges,
+                    target_url: s.discussion_url(),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    fn archive_screenshot_dir(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<PathBuf> {
+        if snap.is_tab_private(tab_id) {
+            return None;
+        }
+        match route {
+            HnRoute::Item { id } => Some(self.store.thread_screenshots_dir(*id)),
+            _ => None,
+        }
+    }
+
+    fn prepare_screenshot(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+        scope: ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        let is_private = state.topology.is_tab_private(tab_id);
+        let sess = state
+            .tab(tab_id)
+            .ok_or_else(|| format!("HN tab {tab_id:?} not found"))?;
+        let route = &sess.route;
+        let all_cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::SystemTime,
+        );
+        if all_cards.is_empty() {
+            return Err("No Hacker News cards available to capture".to_string());
+        }
+
+        let captured_cards: Vec<HnCardSpec> = match scope {
+            ScreenshotCaptureScope::SelectedOrFocused => {
+                let selected: Vec<HnCardSpec> = all_cards
+                    .iter()
+                    .filter(|(k, _)| sess.stream.selection.contains(*k))
+                    .map(|(_, spec)| spec.clone())
+                    .collect();
+                if selected.is_empty() {
+                    let idx = sess.stream.focused_idx.min(all_cards.len().saturating_sub(1));
+                    vec![all_cards[idx].1.clone()]
+                } else {
+                    selected
+                }
+            }
+            ScreenshotCaptureScope::FullStream => {
+                all_cards.into_iter().map(|(_, s)| s).collect()
+            }
+        };
+
+        let render_width = if let Some(w) = render_width_override {
+            (w as f32).clamp(320.0, 2400.0)
+        } else if sess.stream.viewport_width >= 320.0 {
+            sess.stream.viewport_width.clamp(320.0, 2400.0)
+        } else {
+            920.0
+        };
+        let render_height = if sess.stream.viewport_height >= 240.0 {
+            sess.stream.viewport_height.clamp(240.0, 4096.0)
+        } else {
+            720.0
+        };
+
+        let mut tab_state = sess.clone();
+        tab_state.stream.sub_focus = None;
+        tab_state.stream.viewport_width = render_width;
+        tab_state.stream.viewport_height = render_height;
+
+        let layout = self
+            .settings
+            .effective_card_layout(self.global_card_layout);
+        let crop_to_content_width = layout.card_width_mode != CardWidthMode::Expand;
+
+        let metadata = build_screenshot_filename_context(route, sess, scope);
+        let archive_screenshots_dir = match route {
+            HnRoute::Item { id } if !is_private => Some(self.store.thread_screenshots_dir(*id)),
+            _ => None,
+        };
+
+        let job = HnScreenshotJob {
+            tab_id,
+            tab_state,
+            captured_cards,
+            settings: self.settings.clone(),
+            global_card_layout: self.global_card_layout,
+            is_private,
+            render_width,
+            render_height,
+            font_scale: 1.0,
+            crop_to_content_width,
+            effective_theme,
+        };
+
+        Ok(PreparedStreamScreenshot {
+            plugin_id: HN_PLUGIN_ID.to_string(),
+            tab_id,
+            is_private,
+            metadata,
+            preformatted_filename: None,
+            archive_screenshots_dir,
+            payload: Box::new(job),
+        })
+    }
+
+    fn on_screenshot_status_changed(
+        &mut self,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        tab_id: TabId,
+        status: Option<&str>,
+        in_progress: bool,
+    ) {
+        if let Some(sess) = tabs.get_mut(tab_id) {
+            sess.screenshot_status = status.map(str::to_string);
+            sess.screenshot_in_progress = in_progress;
+        }
+    }
+
+    fn agent_ops(&self) -> Option<Arc<dyn scry_runtime::PluginAgentOps>> {
+        Some(Arc::new(agent_bridge::HnAgentOps::new(
+            self.client.firebase_base_url(),
+            self.client.algolia_base_url(),
+            self.settings.clone(),
+        )))
+    }
+
+    fn search_open_tab(
+        &self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        _is_private: bool,
+        matcher: &scry_runtime::CompiledTextMatcher,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_runtime::OpenTabMatch> {
+        let mut out = Vec::new();
+        let Some(sess) = snap.tab(tab_id) else {
+            return out;
+        };
+        if let Some(ref tree) = sess.thread {
+            let root_key = hn_card_stream_key(&format!("story:{}", tree.story.id));
+            if let Some(m) = matcher.first_match_range(&tree.story.title) {
+                out.push(scry_runtime::OpenTabMatch {
+                    item_key: root_key,
+                    author: tree.story.author.clone(),
+                    snippet: scry_core::build_search_snippet(&tree.story.title, Some(m.0), 140),
+                    score: 110,
+                });
+            }
+            let rows = tree.project_rows(
+                true,
+                self.settings.default_thread_sort,
+                self.settings.hide_dead_comments,
+                &HashSet::new(),
+                self.settings.max_comment_indent_depth,
+            );
+            for row in rows {
+                let plain = hn_html_to_plain_text(&row.comment.text_html);
+                if let Some(m) = matcher.first_match_range(&plain) {
+                    out.push(scry_runtime::OpenTabMatch {
+                        item_key: hn_card_stream_key(&format!("comment:{}", row.comment.id)),
+                        author: row.comment.author.clone(),
+                        snippet: scry_core::build_search_snippet(&plain, Some(m.0), 140),
+                        score: 95,
+                    });
+                }
+            }
+        } else if let Some(ref page) = sess.listing {
+            for story in &page.stories {
+                let key = hn_card_stream_key(&format!("story:{}", story.id));
+                if let Some(m) = matcher.first_match_range(&story.title) {
+                    out.push(scry_runtime::OpenTabMatch {
+                        item_key: key,
+                        author: story.author.clone(),
+                        snippet: scry_core::build_search_snippet(&story.title, Some(m.0), 140),
+                        score: 110,
+                    });
+                } else if matcher.first_match_range(&story.author).is_some() {
+                    out.push(scry_runtime::OpenTabMatch {
+                        item_key: key,
+                        author: story.author.clone(),
+                        snippet: scry_core::build_search_snippet(&story.title, None, 140),
+                        score: 85,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn focus_item_in_tab(
+        &mut self,
+        tab_id: TabId,
+        item_key: u64,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        if let Some(sess) = state.tab_mut(tab_id) {
+            let cards = sess.project_cards(
+                &self.settings,
+                self.global_card_layout,
+                TimestampDisplayMode::Relative,
+            );
+            if let Some(idx) = cards.iter().position(|(k, _)| *k == item_key) {
+                sess.stream.focused_idx = idx;
+                self.pending_open_tab_focus.remove(&tab_id);
+                let mut out = PluginOutcome::none();
+                out.scroll_intents.push(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                });
+                return out;
+            }
+        }
+        self.pending_open_tab_focus.insert(tab_id, item_key);
+        PluginOutcome::none()
+    }
+
+    fn collect_visible_hint_targets(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        _is_private: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::HintCandidate> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let scroll_y = sess.stream.scroll_y.max(0.0);
+        let vp_h = if sess.stream.viewport_height > 120.0 {
+            sess.stream.viewport_height
+        } else {
+            viewport_height.max(240.0)
+        };
+        let mut out = Vec::new();
+
+        if route.is_listing()
+            && sess.effective_listing_view_mode(&self.settings) == ListingViewMode::Catalog
+        {
+            let empty_matches = HashSet::new();
+            let projected = sess.project_catalog_tiles(
+                &self.settings,
+                TimestampDisplayMode::Relative,
+                &empty_matches,
+            );
+            let range = scry_core::visible_catalog_grid_range(
+                projected.len(),
+                viewport_width,
+                vp_h,
+                scroll_y,
+                1.0,
+            );
+            let end = range.end;
+            for (tile_route, tile) in &projected[range] {
+                out.push(scry_core::HintCandidate::plugin_action(
+                    format!("cat:{}", tile.item_key),
+                    self.id(),
+                    tab_id,
+                    format!("cat:{}", tile.item_key),
+                    Some(tile_route.canonical_url()),
+                ));
+            }
+            if end >= projected.len() && sess.has_more_listing() {
+                out.push(scry_core::HintCandidate::plugin_action(
+                    "cat:load_more",
+                    self.id(),
+                    tab_id,
+                    "cat:load_more",
+                    None,
+                ));
+            }
+            return out;
+        }
+
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        if cards.is_empty() {
+            return Vec::new();
+        }
+        let range = scry_core::visible_stream_hint_range(&sess.stream, cards.len(), vp_h, 140.0);
+
+        for (item_key, spec) in &cards[range] {
+            let mut link_idx = 0usize;
+            for span in &spec.body_spans {
+                if let Some(ref link) = span.link {
+                    match link {
+                        HnLinkTarget::ExternalUrl(u) => {
+                            out.push(scry_core::HintCandidate::open_url(
+                                format!("hn:span:{item_key}:{link_idx}"),
+                                u.clone(),
+                            ));
+                        }
+                        HnLinkTarget::Item(id) => {
+                            out.push(scry_core::HintCandidate::open_url(
+                                format!("hn:span:{item_key}:{link_idx}"),
+                                HnRoute::Item { id: *id }.canonical_url(),
+                            ));
+                        }
+                        HnLinkTarget::User(handle) => {
+                            out.push(scry_core::HintCandidate::open_url(
+                                format!("hn:span:{item_key}:{link_idx}"),
+                                HnRoute::User {
+                                    handle: handle.clone(),
+                                }
+                                .canonical_url(),
+                            ));
+                        }
+                        HnLinkTarget::JumpToComment(cid) => {
+                            out.push(scry_core::HintCandidate::plugin_action(
+                                format!("hn:span:{item_key}:{link_idx}"),
+                                self.id(),
+                                tab_id,
+                                format!("jump:{cid}"),
+                                None,
+                            ));
+                        }
+                    }
+                    link_idx += 1;
+                }
+            }
+        }
+        out
+    }
+
+    fn activate_hint_target(
+        &mut self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        is_private: bool,
+        target_id: &str,
+        kind: scry_core::HintActivationKind,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let update_ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            is_private,
+            current_window: None,
+            window_size: scry_core::Size2D::new(1200.0, 800.0),
+            modifiers: scry_core::KeyModifiers::EMPTY,
+        };
+        if target_id == "cat:load_more" {
+            return self.update(update_ctx, state, HnMessage::LoadMoreListing(tab_id));
+        }
+        if let Some(cid_str) = target_id.strip_prefix("jump:")
+            && let Ok(cid) = cid_str.parse::<u64>()
+        {
+            let mut out = PluginOutcome::none();
+            self.jump_to_comment_in_tab(tab_id, cid, &mut state, &mut out);
+            return out;
+        }
+        if let Some(key_str) = target_id.strip_prefix("cat:")
+            && let Ok(item_key) = key_str.parse::<u64>()
+            && let Some(sess) = state.tab(tab_id)
+        {
+            let empty_matches = HashSet::new();
+            let projected = sess.project_catalog_tiles(
+                &self.settings,
+                TimestampDisplayMode::Relative,
+                &empty_matches,
+            );
+            if let Some((target_route, _)) =
+                projected.into_iter().find(|(_, t)| t.item_key == item_key)
+            {
+                let bg = matches!(
+                    kind,
+                    scry_core::HintActivationKind::Secondary
+                        | scry_core::HintActivationKind::Background
+                );
+                let title = target_route.display_title();
+                let mut out = PluginOutcome::none();
+                out.nav_actions.push((
+                    Some(tab_id),
+                    if bg {
+                        NavAction::OpenBackground {
+                            route: target_route,
+                            title,
+                        }
+                    } else {
+                        NavAction::OpenNew {
+                            route: target_route,
+                            title,
+                        }
+                    },
+                ));
+                return out;
+            }
+        }
+        PluginOutcome::none()
+    }
+
+    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+        crate::cli::HN_CLI_SUBCOMMAND_SPECS
+    }
+
+    fn claims_cli_url(&self, _ctx: &PluginContext, url: &str) -> bool {
+        HnRoute::parse(url).is_some()
+    }
+
+    fn execute_cli(
+        &self,
+        ctx: &PluginContext,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        crate::cli::execute_hn_cli_with_base_urls(
+            ctx,
+            self.client.firebase_base_url(),
+            self.client.algolia_base_url(),
+            subcommand,
+            args,
+        )
+    }
+}
