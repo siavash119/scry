@@ -22,7 +22,7 @@ egui = { workspace = true, optional = true }
 egui_virtual_list = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 regex = "1.13"
-reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "blocking", "rustls"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
