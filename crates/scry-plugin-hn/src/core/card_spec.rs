@@ -1,8 +1,24 @@
 //! Toolkit-independent card and catalog-tile projections for `HnPlugin`.
 
+use std::borrow::Cow;
+
 use scry_core::{
-    CardLayoutSettings, CardWidthMode, CatalogTileSpec, RichTextSpan, RichTextStyle,
-    TimestampDisplayMode,
+    CardLayoutSettings, CardPadding, CardWidthMode, CatalogTileSpec, HeaderItemSpec,
+    NestedCardWidthTree, RichTextSpan, RichTextStyle, TimestampDisplayMode, UniversalCardSpec,
+};
+
+pub const ROOT_CARD_PADDING: CardPadding = CardPadding {
+    top: 10.0,
+    right: 12.0,
+    bottom: 10.0,
+    left: 12.0,
+};
+
+pub const NESTED_CARD_PADDING: CardPadding = CardPadding {
+    top: 8.0,
+    right: 10.0,
+    bottom: 8.0,
+    left: 10.0,
 };
 
 fn format_hn_timestamp(unix_secs: u64, mode: TimestampDisplayMode) -> String {
@@ -103,6 +119,7 @@ pub struct HnCardSpec {
     pub body_spans: Vec<RichTextSpan<HnLinkTarget>>,
     pub footer_pills: Vec<HnFooterPill>,
     pub nesting_depth: u16,
+    pub raw_depth: u16,
     pub is_collapsed: bool,
     pub is_filtered_stub: bool,
     pub is_op: bool,
@@ -134,65 +151,299 @@ impl HnCardSpec {
         )
     }
 
-    /// Estimates a tight outer card width in logical pixels from header chips, longest body line,
-    /// and footer pills, capped at `max_width_px` (when non-zero) and `avail_w`.
-    pub fn tight_width_px(&self, avail_w: f32, font_scale: f32) -> f32 {
-        let scale = font_scale.max(0.5);
-        let max_w = self.max_width_px as f32;
-        let cap = if max_w > 0.0 {
-            max_w.max(260.0).min(avail_w.max(260.0))
-        } else {
-            avail_w.max(260.0)
-        };
+    /// Builds a declarative [`UniversalCardSpec`] matching the rendered header, body, and footer
+    /// so `scry_iced::compute_universal_card_width` and `scry_egui::compute_egui_card_width` can
+    /// measure exact rendered font metrics for [`CardWidthMode::Tight`], identical to `ChanPlugin`.
+    pub fn to_universal_card_spec(
+        &self,
+        font_scale: f32,
+        padding: CardPadding,
+        for_screenshot: bool,
+    ) -> UniversalCardSpec<'static> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let header_pt = (12.0 * scale).round().max(8.0);
+        let toggle_pt = (11.0 * scale).round().max(8.0);
+        let footer_pt = (11.5 * scale).round().max(8.0);
 
-        let mut natural_w: f32 = 260.0;
-
-        if !self.header_chips.is_empty() {
-            let hdr_w: f32 = self
-                .header_chips
-                .iter()
-                .map(|c| {
-                    let cw = (if c.bold { 7.8 } else { 7.2 }) * scale;
-                    c.text.chars().count() as f32 * cw + 12.0
-                })
-                .sum::<f32>()
-                + 36.0;
-            natural_w = natural_w.max(hdr_w);
+        let mut header_items: Vec<HeaderItemSpec<'static>> = self
+            .header_chips
+            .iter()
+            .map(|chip| HeaderItemSpec {
+                label: Cow::Owned(chip.text.clone()),
+                font_size: header_pt,
+                horizontal_padding: if chip.link.is_some() && !for_screenshot {
+                    8.0
+                } else {
+                    0.0
+                },
+            })
+            .collect();
+        if self.comment_id.is_some() && !for_screenshot {
+            header_items.push(HeaderItemSpec {
+                label: Cow::Borrowed(if self.is_collapsed { "[+]" } else { "[-]" }),
+                font_size: toggle_pt,
+                horizontal_padding: 8.0,
+            });
         }
 
-        if !self.body_spans.is_empty() {
-            let mut cur_line_w = 0.0_f32;
-            let mut max_line_w = 0.0_f32;
+        let mut mono_max_line_w = 0.0_f32;
+        let body_text = if self.is_filtered_stub {
+            Some(Cow::Borrowed("Click to reveal filtered item"))
+        } else if !self.body_spans.is_empty() {
+            let body_pt = (13.0 * scale).round();
+            let mut plain = String::new();
+            let mut cur_line_mono_w = 0.0_f32;
+            let mut line_has_mono = false;
             for span in &self.body_spans {
-                let cw = match span.style {
-                    RichTextStyle::InlineCode | RichTextStyle::BlockCode => 8.2 * scale,
-                    _ if span.bold => 8.0 * scale,
-                    _ => 7.4 * scale,
+                plain.push_str(&span.text);
+                let is_mono = matches!(
+                    span.style,
+                    RichTextStyle::InlineCode | RichTextStyle::BlockCode
+                );
+                let char_w = if is_mono {
+                    body_pt * 0.64
+                } else if span.bold {
+                    body_pt * 0.58
+                } else {
+                    body_pt * 0.54
                 };
                 for (i, seg) in span.text.split('\n').enumerate() {
                     if i > 0 {
-                        max_line_w = max_line_w.max(cur_line_w);
-                        cur_line_w = 0.0;
+                        if line_has_mono {
+                            mono_max_line_w = mono_max_line_w.max(cur_line_mono_w);
+                        }
+                        cur_line_mono_w = 0.0;
+                        line_has_mono = false;
                     }
-                    cur_line_w += seg.chars().count() as f32 * cw;
+                    if is_mono {
+                        line_has_mono = true;
+                    }
+                    cur_line_mono_w += (seg.chars().count() as f32) * char_w;
                 }
             }
-            max_line_w = max_line_w.max(cur_line_w);
-            natural_w = natural_w.max(max_line_w + 36.0);
+            if line_has_mono {
+                mono_max_line_w = mono_max_line_w.max(cur_line_mono_w);
+            }
+            if mono_max_line_w > 0.0 {
+                // Account for monospace glyph advance + code block padding.
+                mono_max_line_w = (mono_max_line_w + 14.0).ceil();
+            }
+            if plain.is_empty() {
+                None
+            } else {
+                Some(Cow::Owned(plain))
+            }
+        } else {
+            None
+        };
+
+        let mut footer_min_width = if !self.footer_pills.is_empty() && !self.is_collapsed {
+            let mut w = 0.0_f32;
+            for (i, pill) in self.footer_pills.iter().enumerate() {
+                if i > 0 {
+                    w += 10.0;
+                }
+                let pad = if pill.link.is_some() && !for_screenshot {
+                    8.0
+                } else {
+                    0.0
+                };
+                w += (pill.label.chars().count() as f32) * (footer_pt * 0.56) + pad;
+            }
+            w.ceil()
+        } else {
+            0.0
+        };
+        if mono_max_line_w > footer_min_width {
+            footer_min_width = mono_max_line_w;
         }
 
-        if !self.footer_pills.is_empty() && !self.is_collapsed {
-            let ftr_w: f32 = self
-                .footer_pills
-                .iter()
-                .map(|p| p.label.chars().count() as f32 * (7.0 * scale) + 14.0)
-                .sum::<f32>()
-                + 32.0;
-            natural_w = natural_w.max(ftr_w);
+        UniversalCardSpec {
+            font_scale: scale,
+            is_compact: false,
+            padding,
+            header_items,
+            body_text,
+            footer_min_width,
+            ..UniversalCardSpec::default()
         }
-
-        natural_w.min(cap).max(260.0_f32.min(avail_w.max(120.0)))
     }
+
+    /// Computes a tight outer card width in logical pixels using [`UniversalCardSpec`] and
+    /// `scry_core::compute_universal_card_width` (headless fallback; GUI views pass their toolkit
+    /// `TextMeasurer` via `scry_iced::compute_universal_card_width` / `scry_egui::compute_egui_card_width`).
+    pub fn tight_width_px(&self, avail_w: f32, font_scale: f32) -> f32 {
+        let u_spec = self.to_universal_card_spec(font_scale, ROOT_CARD_PADDING, false);
+        scry_core::compute_universal_card_width(
+            &u_spec,
+            avail_w.max(160.0),
+            self.max_width_px as f32,
+            None,
+        )
+    }
+}
+
+/// Recursive nested comment card node for `HnIcedView` and `HnEguiView`.
+///
+/// Used in both `Threaded` mode and `Flat` mode (when inline replies are expanded via `c`/`C`/`L`)
+/// so child comments render **inside** their parent `UniversalCard` via `universal_card_nested_rail`
+/// / `show_nested_card_rail` rather than as flat `Space`-indented sibling cards.
+#[derive(Debug, Clone)]
+pub struct HnNestedCardNode {
+    pub item_key: u64,
+    pub card_idx: usize,
+    pub spec: HnCardSpec,
+    pub raw_depth: u16,
+    pub children: Vec<HnNestedCardNode>,
+}
+
+/// Folds a pre-order list of `(item_key, HnCardSpec)` cards into an optional root story card
+/// (when `cards[0]` is a thread-OP story card) plus a recursive forest of [`HnNestedCardNode`]s.
+///
+/// Every node preserves its exact `card_idx` from the flat `cards` slice so focus (`j`/`k`),
+/// click-to-focus, and nested reply commands remain 1-to-1 with `HnTabSession::project_cards`.
+pub fn build_hn_nested_tree(
+    cards: Vec<(u64, HnCardSpec)>,
+) -> (Option<(usize, HnCardSpec)>, Vec<HnNestedCardNode>) {
+    let mut iter = cards.into_iter().enumerate().peekable();
+    let root_story = match iter.peek() {
+        Some((_, (_, spec))) if spec.is_story_card && spec.is_op => {
+            iter.next().map(|(idx, (_, spec))| (idx, spec))
+        }
+        _ => None,
+    };
+
+    let mut roots: Vec<HnNestedCardNode> = Vec::new();
+    let mut stack: Vec<HnNestedCardNode> = Vec::new();
+
+    for (card_idx, (item_key, spec)) in iter {
+        let raw_depth = spec.raw_depth;
+        let node = HnNestedCardNode {
+            item_key,
+            card_idx,
+            spec,
+            raw_depth,
+            children: Vec::new(),
+        };
+        while let Some(top) = stack.last() {
+            if top.raw_depth >= node.raw_depth {
+                if let Some(finished) = stack.pop() {
+                    if let Some(parent) = stack.last_mut() {
+                        parent.children.push(finished);
+                    } else {
+                        roots.push(finished);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        stack.push(node);
+    }
+
+    while let Some(finished) = stack.pop() {
+        if let Some(parent) = stack.last_mut() {
+            parent.children.push(finished);
+        } else {
+            roots.push(finished);
+        }
+    }
+
+    (root_story, roots)
+}
+
+/// Resolves outer card widths bottom-up for a recursive [`HnNestedCardNode`] subtree using
+/// `scry_core::resolve_nested_tree_outer_widths`, calling `measure_tight` for each node in
+/// [`CardWidthMode::Tight`].
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_hn_nested_tree_widths(
+    root: &HnNestedCardNode,
+    stream_avail_w: f32,
+    max_visual_depth: u16,
+    root_rail_overhead: f32,
+    nested_rail_overhead: f32,
+    measure_tight: &impl Fn(&HnCardSpec, CardPadding, f32) -> f32,
+) -> NestedCardWidthTree {
+    fn resolve_rec(
+        node: &HnNestedCardNode,
+        visual_depth: u16,
+        max_visual_depth: u16,
+        avail_w: f32,
+        root_rail_overhead: f32,
+        nested_rail_overhead: f32,
+        measure_tight: &impl Fn(&HnCardSpec, CardPadding, f32) -> f32,
+    ) -> NestedCardWidthTree {
+        let is_nested = visual_depth > 0;
+        let padding = if is_nested {
+            NESTED_CARD_PADDING
+        } else {
+            ROOT_CARD_PADDING
+        };
+        let rail_overhead = if is_nested {
+            nested_rail_overhead
+        } else {
+            root_rail_overhead
+        };
+        let can_indent = visual_depth < max_visual_depth;
+        let child_avail = if can_indent {
+            scry_core::child_nested_avail_width(avail_w, rail_overhead)
+        } else {
+            avail_w
+        };
+        let children: Vec<NestedCardWidthTree> = if can_indent {
+            node.children
+                .iter()
+                .map(|c| {
+                    resolve_rec(
+                        c,
+                        visual_depth.saturating_add(1),
+                        max_visual_depth,
+                        child_avail,
+                        root_rail_overhead,
+                        nested_rail_overhead,
+                        measure_tight,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let max_child_outer = children
+            .iter()
+            .map(|c| c.outer_width)
+            .fold(0.0_f32, f32::max);
+        let own_tight_w = if node.spec.width_mode == CardWidthMode::Tight {
+            measure_tight(&node.spec, padding, avail_w)
+        } else {
+            0.0
+        };
+        let outer_width = scry_core::compute_nested_card_outer_width(
+            node.spec.width_mode,
+            node.spec.max_width_px as f32,
+            avail_w,
+            own_tight_w,
+            max_child_outer,
+            if children.is_empty() {
+                0.0
+            } else {
+                rail_overhead
+            },
+        );
+        NestedCardWidthTree {
+            outer_width,
+            children,
+        }
+    }
+
+    resolve_rec(
+        root,
+        0,
+        max_visual_depth,
+        stream_avail_w.max(200.0),
+        root_rail_overhead,
+        nested_rail_overhead,
+        measure_tight,
+    )
 }
 
 /// Projects an [`HnStory`] into a stream [`HnCardSpec`] for listings or thread root.
@@ -228,6 +479,7 @@ pub fn project_story_card(
             body_spans: Vec::new(),
             footer_pills: Vec::new(),
             nesting_depth: 0,
+            raw_depth: 0,
             is_collapsed: false,
             is_filtered_stub: true,
             is_op: false,
@@ -356,6 +608,7 @@ pub fn project_story_card(
         body_spans,
         footer_pills,
         nesting_depth: 0,
+        raw_depth: 0,
         is_collapsed: false,
         is_filtered_stub: false,
         is_op: is_thread_root,
@@ -424,6 +677,7 @@ pub fn project_user_profile_card(
             link: None,
         }],
         nesting_depth: 0,
+        raw_depth: 0,
         is_collapsed: false,
         is_filtered_stub: false,
         is_op: true,
@@ -457,6 +711,12 @@ pub fn project_comment_card(
     let is_op = !story_author.is_empty() && row.comment.author == story_author;
     let root_comment_id = row.root_comment_id.or(Some(row.comment.id));
 
+    let raw_depth = if !flat_path.is_empty() {
+        (flat_path.len().saturating_sub(1)) as u16
+    } else {
+        row.comment.depth
+    };
+
     if is_filtered_stub {
         return HnCardSpec {
             key,
@@ -479,6 +739,7 @@ pub fn project_comment_card(
             body_spans: Vec::new(),
             footer_pills: Vec::new(),
             nesting_depth: row.visual_depth,
+            raw_depth,
             is_collapsed: false,
             is_filtered_stub: true,
             is_op,
@@ -601,6 +862,7 @@ pub fn project_comment_card(
         body_spans,
         footer_pills,
         nesting_depth: row.visual_depth,
+        raw_depth,
         is_collapsed: row.is_collapsed,
         is_filtered_stub: false,
         is_op,
@@ -767,5 +1029,134 @@ mod tests {
         assert!((long_w - 820.0).abs() < 1.0, "Long comment should cap at max_width_px");
 
         settings.hide_dead_comments = true;
+    }
+
+    #[test]
+    fn nested_tree_groups_children_inside_parents_and_resolves_bottom_up_tight_widths() {
+        let settings = HnSettings::default();
+        let layout = CardLayoutSettings {
+            card_width_mode: CardWidthMode::Tight,
+            max_card_width: 820,
+            ..CardLayoutSettings::default()
+        };
+        let story = HnStory {
+            id: 100,
+            title: "Nested Tree Story".to_string(),
+            url: None,
+            domain: None,
+            author: "op".to_string(),
+            score: 10,
+            descendants: 3,
+            created_utc: 1700000000,
+            text_html: None,
+            item_type: "story".to_string(),
+            dead: false,
+            deleted: false,
+            kids: vec![200],
+        };
+        let root_story = project_story_card(
+            &story,
+            None,
+            true,
+            false,
+            &settings,
+            layout,
+            TimestampDisplayMode::Relative,
+        );
+        let mk_comment = |id: u64, parent_id: u64, depth: u16, text: &str, flat_path: Vec<u64>| {
+            let row = HnFlatCommentRow {
+                comment: HnComment {
+                    id,
+                    parent_id,
+                    author: "u".to_string(),
+                    created_utc: 1700000100,
+                    text_html: text.to_string(),
+                    dead: false,
+                    deleted: false,
+                    depth,
+                },
+                visual_depth: depth,
+                parent_comment_id: (parent_id != 100).then_some(parent_id),
+                parent_author: (parent_id != 100).then(|| "u".to_string()),
+                root_comment_id: Some(200),
+                descendant_count: 0,
+                is_collapsed: false,
+                child_ids: Vec::new(),
+            };
+            project_comment_card(
+                &row,
+                "op",
+                false,
+                flat_path,
+                false,
+                &settings,
+                layout,
+                TimestampDisplayMode::Relative,
+            )
+        };
+
+        // Flat mode with inline nested replies: root [200] -> child [200, 201] -> grandchild [200, 201, 202]
+        let c_root = mk_comment(200, 100, 0, "ok", vec![200]);
+        let c_child = mk_comment(
+            201,
+            200,
+            1,
+            "This nested child reply is much wider than its short parent comment.",
+            vec![200, 201],
+        );
+        let c_grand = mk_comment(202, 201, 2, "deep", vec![200, 201, 202]);
+        let cards = vec![
+            (root_story.stream_key, root_story),
+            (c_root.stream_key, c_root),
+            (c_child.stream_key, c_child),
+            (c_grand.stream_key, c_grand),
+        ];
+
+        let (story_opt, roots) = build_hn_nested_tree(cards);
+        assert!(story_opt.is_some());
+        assert_eq!(story_opt.as_ref().map(|(i, _)| *i), Some(0));
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].card_idx, 1);
+        assert_eq!(roots[0].children.len(), 1);
+        assert_eq!(roots[0].children[0].card_idx, 2);
+        assert_eq!(roots[0].children[0].children.len(), 1);
+        assert_eq!(roots[0].children[0].children[0].card_idx, 3);
+
+        let root_oh = scry_core::nested_card_rail_overhead(
+            ROOT_CARD_PADDING,
+            scry_core::NESTED_CARD_RAIL_INDENT_PX,
+        );
+        let nested_oh = scry_core::nested_card_rail_overhead(
+            NESTED_CARD_PADDING,
+            scry_core::NESTED_CARD_RAIL_INDENT_PX,
+        );
+        let own_root_w = roots[0].spec.tight_width_px(1200.0, 1.0);
+        let wt = resolve_hn_nested_tree_widths(
+            &roots[0],
+            1200.0,
+            6,
+            root_oh,
+            nested_oh,
+            &|spec, pad, avail| {
+                let u_spec = spec.to_universal_card_spec(1.0, pad, false);
+                scry_core::compute_universal_card_width(
+                    &u_spec,
+                    avail,
+                    spec.max_width_px as f32,
+                    None,
+                )
+            },
+        );
+        assert!(
+            wt.outer_width > own_root_w,
+            "Parent card ({}) must expand bottom-up to wrap wider nested child (own={own_root_w})",
+            wt.outer_width
+        );
+        assert!(
+            wt.outer_width >= wt.children[0].outer_width + root_oh - 1.0,
+            "Parent outer width ({}) must cover child outer width ({}) + rail overhead ({root_oh})",
+            wt.outer_width,
+            wt.children[0].outer_width
+        );
     }
 }

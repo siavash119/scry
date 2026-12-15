@@ -55,8 +55,17 @@ crates/scry-plugin-<id>/
 - When more pages exist, append an inline keyboard-focusable **Load More** tile (`CatalogLoadMoreTile`) as the final grid tile (never highlight both the last story tile and `Load More` simultaneously).
 - Respect `scry_core::GalleryLayoutMode` (`Tight` default = hug thumbnail aspect ratio; `Fixed` = uniform slots).
 
-### Threads: `Flat` Chronological (Default) ↔ `Threaded`
-- Default all discussion/comment plugins to **`Flat` chronological** order (`default_thread_sort: Oldest`, `thread_view_mode: Flat`), with `v` toggling **`Threaded`** indented rails and a toolbar sort selector.
+### Threads: `Flat` Chronological (Default) ↔ `Threaded` & Recursive Card Nesting
+- Default all discussion/comment plugins to **`Flat` chronological** order (`default_thread_sort: Oldest`, `thread_view_mode: Flat`), with `v` toggling **`Threaded`** mode and a toolbar sort selector.
+- **Default Nesting Convention (True Recursive `UniversalCard` Nesting):**
+  - **All plugins must nest child replies *inside* their parent `UniversalCard`** in both `Threaded` mode and `Flat` mode (when inline replies are expanded) — **never** render nested replies as flat `Space`-indented sibling cards!
+  - Project thread cards into a recursive `*NestedCardNode { item_key, card_idx, spec, raw_depth, children }` tree (preserving each card's flat `card_idx` 1-to-1 with `project_cards` so focus and keyboard navigation stay exact).
+  - Resolve outer widths bottom-up using `scry_core::{NestedCardWidthTree, compute_nested_card_outer_width, nested_card_rail_overhead, child_nested_avail_width}` so parent cards automatically expand to contain wider nested children plus rail overhead.
+  - Render nested children inside the parent card with:
+    - **`iced`:** `UniversalCard::push_nested_child(child_el, Length::Fill, child_is_focused)` (wraps each child in `universal_card_nested_rail`)
+    - **`egui`:** `UniversalCard::extra_children(|ui| { show_nested_card_rail(ui, child_is_focused, for_screenshot, p, |ui| { ... }) })`
+  - Give nested levels (`visual_depth > 0`) `NESTED_CARD_PADDING`, alternating `bg_input` / `bg_input_alt` backgrounds, and a subtle `1.0`px depth-colored border (`accent`, `accent_orange`, `accent_green`, `border_subtle`), capping visual indentation at `max_comment_indent_depth` (flattening deeper overflow siblings cleanly).
+  - Apply the same recursive tree renderer in `render_screenshot` so captured threads and multi-selected parent+child cards preserve true nesting in exported PNGs.
 - **Inline reply nesting in `Flat` mode** (matching `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `HnPlugin`):
   - Track expanded inline reply paths (`flat_expanded_replies: HashSet<Vec<Id>>`, capped at `MAX_FLAT_INLINE_NESTED_DEPTH`) and include a deterministic `flat_expanded_replies_hash()` in both `iced` and `egui` `compute_state_hash` so toggling invalidates layout caches immediately.
   - `c` (`TogglePostNesting`): on OP story toggles all top-level inline replies; on any comment (root or inline-nested) toggles that comment's direct replies inline underneath.
@@ -69,8 +78,13 @@ crates/scry-plugin-<id>/
 
 ### Card Widths (`Tight` / `Fixed` / `Expand`) & Typography
 - Inherit global Appearance defaults via `scry_core::PluginCardLayoutOverride` (`resolve(global_card_layout)`), synced in `PluginCore::on_shell_settings_changed`.
-- Implement `tight_width_px(avail_w, font_scale)` and a shared `outer_width_px(stream_avail_w, font_scale)` method on the plugin's `*CardSpec` using `scry_core::compute_nested_card_outer_width` and `child_nested_avail_width` so both `iced` and `egui` shrink-wrap short posts/comments identically in `Tight` mode.
-- In `iced`, indented cards (`indent_px > 0.0`) **must** use `Length::Fixed((outer_w + indent_px).min(stream_avail_w))` in `Tight`/`Fixed` modes (never `Length::Fill`, which breaks `Tight` width and `crop_to_content_width` screenshots) and include `indent_px` in `KeyedVirtualColumn` width estimates.
+- **Canonical `Tight` Width Pattern (matching `ChanPlugin`):**
+  - Do **not** use rough `chars * N` pixel heuristics for `Tight` mode (they over-estimate proportional fonts and leave excess whitespace on the right).
+  - Instead, project each `*CardSpec` to a declarative `scry_core::UniversalCardSpec` (`header_items`, `sub_header_texts`, `heading_text`, `body_text`, `media_items`, `footer_min_width`, `padding`, `font_scale`) and measure exact rendered font metrics:
+    - **`iced`:** `scry_iced::compute_universal_card_width(&u_spec, avail_w, max_w)` (uses `IcedTextMeasurer` / `cosmic-text`)
+    - **`egui`:** `scry_egui::compute_egui_card_width(ui.ctx(), &u_spec, avail_w, max_w)` (uses `EguiTextMeasurer` / `egui` font galleys)
+    - **Headless / unit tests:** `scry_core::compute_universal_card_width(&u_spec, avail_w, max_w, None)`
+  - Combine each node's measured tight width with `scry_core::compute_nested_card_outer_width` (and `NestedCardWidthTree` for nested threads) so `Tight`, `Fixed`, and `Expand` behave identically across `iced`, `egui`, and offscreen screenshots.
 - **Typography:** Render story/thread titles in normal primary text color (`RichTextSpan::plain`, normal weight for long headlines via `title_normal_weight: true` in `CatalogTileSpec`) so titles are visually distinct from clickable accent-colored URLs (`RichTextSpan::link`, `teaser_is_link: true`). Card click opens the discussion thread in a child tab; middle-click / Cmd-click / `Alt+o` opens in background; domain pill / `O` opens the external URL (Scry-routed first, else system browser).
 
 ---

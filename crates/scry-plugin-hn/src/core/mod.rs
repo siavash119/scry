@@ -37,8 +37,8 @@ use crate::model::story::{HnListingPage, HnStory};
 use crate::store::{HnStore, HnStoreStats};
 
 use self::card_spec::{
-    HnCardSpec, project_comment_card, project_story_card, project_story_catalog_tile,
-    project_user_profile_card,
+    HnCardSpec, HnNestedCardNode, build_hn_nested_tree, project_comment_card, project_story_card,
+    project_story_catalog_tile, project_user_profile_card,
 };
 
 pub const HN_PLUGIN_ID: &str = "hn";
@@ -513,6 +513,19 @@ impl HnTabSession {
             cards.retain(|(k, _)| self.stream.selection.contains(*k));
         }
         cards
+    }
+
+    /// Projects a thread view into `(Option<(root_card_idx, HnCardSpec)>, Vec<HnNestedCardNode>)`
+    /// so `HnIcedView` and `HnEguiView` render replies **inside** their parent `UniversalCard`
+    /// via nested rails in both `Threaded` mode and `Flat` mode (when inline replies are expanded).
+    pub fn project_thread_tree(
+        &self,
+        settings: &HnSettings,
+        global_layout: CardLayoutSettings,
+        ts_mode: TimestampDisplayMode,
+    ) -> (Option<(usize, HnCardSpec)>, Vec<HnNestedCardNode>) {
+        let cards = self.project_cards(settings, global_layout, ts_mode);
+        build_hn_nested_tree(cards)
     }
 
     /// Projects listing stories into `(HnRoute, CatalogTileSpec)` pairs for shared `CatalogGrid`.
