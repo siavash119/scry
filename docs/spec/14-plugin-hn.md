@@ -40,23 +40,22 @@
 Two-tier SQLite WAL database (`hn_store.sqlite`) obeying global `RetentionPolicy` with per-plugin override:
 
 ```sql
-CREATE TABLE IF NOT EXISTS hn_listings (
+CREATE TABLE IF NOT EXISTS scry_listings (
     cache_key TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
     cached_at_unix INTEGER NOT NULL,
     last_accessed_unix INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS hn_threads (
-    story_id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS scry_documents (
+    doc_key TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     author TEXT NOT NULL,
-    domain TEXT NOT NULL,
     url TEXT NOT NULL,
-    created_utc INTEGER NOT NULL,
-    comment_count INTEGER NOT NULL,
+    item_count INTEGER NOT NULL DEFAULT 0,
     searchable_text TEXT NOT NULL,
     payload_json TEXT NOT NULL,
+    extra_meta_json TEXT NOT NULL DEFAULT '{}',
     archived INTEGER NOT NULL DEFAULT 0,
     cached_at_unix INTEGER NOT NULL,
     last_accessed_unix INTEGER NOT NULL

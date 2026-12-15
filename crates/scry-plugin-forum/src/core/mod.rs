@@ -605,6 +605,7 @@ pub enum ForumMessage {
         background: bool,
         force_external: bool,
     },
+    Noop,
     FocusCard {
         tab_id: TabId,
         index: usize,
@@ -2001,6 +2002,7 @@ impl PluginCore for ForumCore {
                     });
                 }
             },
+            ForumMessage::Noop => {}
             ForumMessage::FocusCard { tab_id, index } => {
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
                     sess.stream.focused_idx = index;

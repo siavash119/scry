@@ -84,6 +84,7 @@ pub struct StreamEmbedSpec<M> {
 pub struct StreamCardSpec<M> {
     pub key: String,
     pub item_key: u64,
+    pub title: Option<(String, Option<M>)>,
     pub header_chips: Vec<StreamChipSpec<M>>,
     pub body_spans: Vec<RichTextSpan<M>>,
     pub media_pills: Vec<StreamMediaPillSpec<M>>,
@@ -204,11 +205,18 @@ impl<M> StreamCardSpec<M> {
             footer_min_width = mono_max_line_w;
         }
 
+        let heading_text = self
+            .title
+            .as_ref()
+            .filter(|(t, _)| !t.is_empty())
+            .map(|(t, _)| Cow::Owned(t.clone()));
+
         UniversalCardSpec {
             font_scale: scale,
             is_compact: false,
             padding,
             header_items,
+            heading_text,
             body_text,
             footer_min_width,
             ..UniversalCardSpec::default()
@@ -271,6 +279,7 @@ mod tests {
         let card: StreamCardSpec<()> = StreamCardSpec {
             key: "c:1".to_string(),
             item_key: 1,
+            title: None,
             header_chips: vec![StreamChipSpec {
                 text: "alice".to_string(),
                 tone: StreamTone::Accent,

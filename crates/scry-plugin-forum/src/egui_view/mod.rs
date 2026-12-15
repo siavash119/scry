@@ -147,7 +147,9 @@ fn render_forum_screenshot_job_with_private(
         .map(|(i, spec)| forum_card_to_stream_card(spec, job.tab_id, i, false, false, false, None))
         .collect();
     render_standard_cards_to_screenshot(
+        "forum",
         &stream_cards,
+        job.settings.max_nested_indent_depth,
         job.render_width.round().max(320.0) as u32,
         job.crop_to_content_width,
         p,

@@ -85,9 +85,10 @@ pub fn forum_card_to_stream_card(
             StreamMediaPillSpec {
                 label,
                 is_expanded: is_exp,
-                on_click: Some(ForumMessage::ToggleMediaExpand {
+                on_click: Some(ForumMessage::OpenMediaLightbox {
                     tab_id,
                     url: m.url.clone(),
+                    alt: m.filename.clone(),
                 }),
             }
         })
@@ -147,6 +148,7 @@ pub fn forum_card_to_stream_card(
     StreamCardSpec {
         key: spec.key.clone(),
         item_key: spec.stream_key,
+        title: None,
         header_chips,
         body_spans,
         media_pills,
@@ -243,7 +245,7 @@ fn build_toolbar_spec(
     route: &ForumRoute,
     sess: &ForumTabSession,
 ) -> ToolbarSpec<ForumMessage> {
-    let mut tb = ToolbarSpec::new();
+    let mut tb = ToolbarSpec::new().title(route.display_title(&core.settings.site_registry));
     if let Some(site_id) = route.site_id() {
         tb = tb.push_left_toggle(
             None,

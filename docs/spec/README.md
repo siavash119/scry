@@ -47,7 +47,7 @@ Implementers building Scry from scratch should proceed in dependency order:
 3. **Networking & Security Layer (`06`):** Implement `SharedCookieStore` (RFC 6265 matching, private RAM overlay, browser DB importers), `AuthRecoveryState`, and `EndpointRateLimiter`.
 4. **Runtime, IPC & Agent Bridge (`01`, `08`):** Implement `RuntimeRouter`, system routes (`scry://settings`, `scry://archive`, `scry://unclaimed`), single-instance IPC (Unix socket / Named Pipe), CLI subcommands, and the MCP stdio JSON-RPC 2.0 server.
 5. **UI Shell & Shared Stream Widgets (`03`, `05`):** Implement the sidebar `TabTree`, fixed-width toolbars, `UniversalCard` + `CardMediaGrid`, `RichTextSpan` renderer, `MediaStore` byte-budgeted LRU cache, `MediaLightbox`, `DockablePanel`, `QuickSwitcher`, `ArchiveExplorer`, and offscreen `StreamScreenshot` renderer.
-6. **Plugins (`09` → `13`):** Implement `notes` first (minimal reference plugin), followed by `rss`, `reddit`, `chan`, and `x`.
+6. **Plugins (`09` → `15`):** Implement `notes` first (minimal reference plugin), followed by `rss`, `hn`, `forum`, `reddit`, `chan`, and `x`.
 
 ---
 
