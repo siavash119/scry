@@ -124,7 +124,7 @@ fn format_effective_chords(raw: &[String]) -> Vec<String> {
         .into_iter()
         .map(|s| {
             KeybindSequence::parse(&s)
-                .map(|seq| seq.format_display())
+                .map(|seq| seq.format_display_for_os())
                 .unwrap_or(s)
         })
         .collect()

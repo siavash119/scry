@@ -836,7 +836,7 @@ impl SettingsController {
                         "Overlaps {} '{}' ({})",
                         other.full_scope,
                         other.action_label,
-                        seq.format_display()
+                        seq.format_display_for_os()
                     ));
                 badges.insert(a.key.clone(), badge);
             }
@@ -857,7 +857,11 @@ impl SettingsController {
     ) -> SettingsControlSpec<ShellSettingsMessage> {
         let deduped_default = deduplicate_keybind_sequences(default_vec);
         let deduped_effective = deduplicate_keybind_sequences(effective_vec);
-        let effective_csv = deduped_effective.join(", ");
+        let display_effective: Vec<String> = deduped_effective
+            .iter()
+            .map(|s| scry_core::format_keybind_for_os(s))
+            .collect();
+        let effective_csv = display_effective.join(", ");
         let staged_draft = self.keybind_drafts.get(&draft_key).cloned();
         let has_dirty_draft = staged_draft
             .as_ref()
@@ -878,7 +882,7 @@ impl SettingsController {
                 KeybindSequence {
                     steps: rec.steps.clone()
                 }
-                .format_display()
+                .format_display_for_os()
             ),
             _ => "Press keys… (Esc to cancel)".to_string(),
         };
@@ -892,7 +896,7 @@ impl SettingsController {
         SettingsControlSpec::KeybindCaptureRow {
             label,
             description,
-            sequences: deduped_effective,
+            sequences: display_effective,
             is_modified,
             is_recording,
             recording_prompt,
@@ -933,12 +937,17 @@ impl SettingsController {
         let deduped_effective = deduplicate_keybind_sequences(effective_vec);
         let is_modified = deduped_effective != deduped_default;
         let effective_csv = deduped_effective.join(", ");
+        let display_effective_csv = deduped_effective
+            .iter()
+            .map(|s| scry_core::format_keybind_for_os(s))
+            .collect::<Vec<_>>()
+            .join(", ");
         let shown_csv = self
             .keybind_drafts
             .get(draft_key)
             .cloned()
-            .unwrap_or_else(|| effective_csv.clone());
-        let has_dirty_draft = shown_csv != effective_csv;
+            .unwrap_or_else(|| display_effective_csv.clone());
+        let has_dirty_draft = shown_csv != display_effective_csv;
         let is_recording = self
             .recording_keybind
             .as_ref()
@@ -954,6 +963,7 @@ impl SettingsController {
                 || category_title.to_lowercase().contains(filter_lower)
                 || scope_title.to_lowercase().contains(filter_lower)
                 || effective_csv.to_lowercase().contains(filter_lower)
+                || display_effective_csv.to_lowercase().contains(filter_lower)
                 || shown_csv.to_lowercase().contains(filter_lower);
             if !matches_query {
                 return false;
