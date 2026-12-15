@@ -281,7 +281,9 @@ pub fn build_origin_http_client(
     timeout: Option<Duration>,
     redirect_guard: Option<SandboxRedirectGuard>,
 ) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder().user_agent(scry_core::DEFAULT_SHELL_USER_AGENT);
+    let mut builder = reqwest::Client::builder()
+        .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
+        .http1_title_case_headers();
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
@@ -313,6 +315,7 @@ pub async fn build_public_cookieless_client(
         .map_err(|e| format!("Invalid {context_label} URL '{url_str}': {e}"))?;
     let mut builder = reqwest::Client::builder()
         .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
+        .http1_title_case_headers()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
 
