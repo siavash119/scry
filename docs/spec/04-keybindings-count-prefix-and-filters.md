@@ -112,7 +112,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ## 4. All 61 `SharedKeybind` Actions
 
-Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`, and `UnifiedFeed`):
+Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `forum`, `notes`, and `UnifiedFeed`):
 
 | # | Action ID | Label | Scope | Default Sequences |
 |---|---|---|---|---|
@@ -178,7 +178,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 60 | `toggle_catalog` | Toggle Catalog View | Tab | `V` |
 | 61 | `toggle_catalog_navigation_mode` | Toggle Catalog Grid Navigation | Tab | `Alt+Shift+g` |
 
-### Plugin-Specific Keybinds (52 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
+### Plugin-Specific Keybinds (61 Actions Across 7 Plugins, Collision-Free with Shell & Shared)
 
 #### `chan` Plugin (25 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
@@ -259,6 +259,13 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | `cycle_sort` | Tab | `s` | Cycle HN thread sort (`HN Order` / `Oldest` / `Newest`) or search sort (`Relevance` / `Date`) |
 | `load_more_listing` | Tab | `m` | Load next 30 HN stories |
 | `open_external_url` | Tab | `O` | Open the focused story's external article URL |
+
+### Forums (`forum`)
+| Action ID | Scope | Default | Description |
+|---|---|---|---|
+| `forum_next_page` | Tab | `]` | Load or jump to the next page of a forum listing or thread |
+| `forum_prev_page` | Tab | `[` | Load or jump to the previous page of a forum thread |
+| `forum_archive_all_pages` | Tab | `gA` | Fetch and archive remaining pages of the active forum thread (up to the page cap) |
 
 ### Built-In Surface Shortcuts (`ArchiveExplorer`, `Container`, & `MediaLightbox`)
 - **`ArchiveExplorer` (`scry://archive`):** Supports `SharedKeybind`s (`j`/`k`/`g`/`G`/`ArrowUp`/`ArrowDown`/`PageUp`/`PageDown`/`Ctrl+o`/`Ctrl+i`/`t`/`b`, `Ctrl+f` & `/` focus search, `i` Full Media Only, `Ctrl+e` Open Folder, `Enter`/`o` open or confirm pending delete, `Alt+o`/`Ctrl+Alt+o`/`Alt+Shift+o`, `D` request delete, `Escape` cancel pending delete, `Alt+y` copy URL, `w` open in browser, `r` refresh) plus `[` / `]` (cycle plugin filter), `{` / `}` (cycle site filter), `Alt+[` / `Alt+]` (cycle board/container filter), `s` (cycle sort order), `v` (toggle `Search Bodies`), and `Alt+r` (rescan archive).

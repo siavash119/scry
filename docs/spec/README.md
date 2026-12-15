@@ -1,8 +1,8 @@
 # Scry Clean-Room Specification Suite
 
-This directory contains the complete, **language- and framework-agnostic** specification for **Scry** — a local-first, keyboard-driven, offline-capable Tree Style Tab desktop browser and archiver with six built-in content plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `notes`) and an agent-accessible CLI, MCP server, and local IPC interface.
+This directory contains the complete, **language- and framework-agnostic** specification for **Scry** — a local-first, keyboard-driven, offline-capable Tree Style Tab desktop browser and archiver with seven built-in content plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `forum`, `notes`) and an agent-accessible CLI, MCP server, and local IPC interface.
 
-A developer implementing Scry in any programming language and any desktop UI framework should be able to build a behaviorally compatible, on-disk-compatible, and wire-compatible implementation solely from these 15 documents and the domain terminology in [`../../GLOSSARY.md`](../../GLOSSARY.md).
+A developer implementing Scry in any programming language and any desktop UI framework should be able to build a behaviorally compatible, on-disk-compatible, and wire-compatible implementation solely from these 16 documents and the domain terminology in [`../../GLOSSARY.md`](../../GLOSSARY.md).
 
 ---
 
@@ -25,6 +25,7 @@ A developer implementing Scry in any programming language and any desktop UI fra
 | 12 | [`12-plugin-rss.md`](12-plugin-rss.md) | `rss` plugin: RSS 2.0 / Atom 1.0 / JSON Feed 1.1 & OPML 1.0/2.0, `rss_store.sqlite` SQLite DDL, HTML autodiscovery, read/unread & article reader |
 | 13 | [`13-plugin-notes.md`](13-plugin-notes.md) | `notes` plugin: local-first JSON note documents, `"quick_note"` scratchpad panel, `UnifiedFeed` projection, privacy isolation |
 | 14 | [`14-plugin-hn.md`](14-plugin-hn.md) | `hn` plugin: Hacker News hybrid Firebase/Algolia protocol, `hn_store.sqlite` SQLite DDL, `Flat`/`Threaded` comment trees & `CatalogGrid` |
+| 15 | [`15-plugin-forum.md`](15-plugin-forum.md) | `forum` plugin: multi-engine desktop forum reader (`XenForo2Engine`), `ForumSite` registry, `forum_store.sqlite` SQLite DDL, quote-backlink recursive nesting & `CatalogGrid` |
 
 ---
 

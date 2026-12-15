@@ -1,0 +1,33 @@
+[package]
+name = "scry-plugin-forum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Read-only multi-engine desktop forum reader (XenForo 2.x), quote-backlink recursive thread browser, and two-tier SQLite archiver plugin for scry"
+
+[features]
+default = ["iced"]
+iced = ["dep:scry-iced", "dep:iced"]
+egui = ["dep:scry-egui", "dep:egui", "dep:egui_virtual_list"]
+
+[dependencies]
+chrono = "0.4"
+egui = { workspace = true, optional = true }
+egui_virtual_list = { workspace = true, optional = true }
+iced = { workspace = true, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+scraper = "0.23"
+scry-core.workspace = true
+scry-egui = { workspace = true, optional = true, default-features = false }
+scry-iced = { workspace = true, optional = true }
+scry-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing.workspace = true
+url = "2.5"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

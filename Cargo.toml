@@ -11,6 +11,7 @@ members = [
     "crates/scry-plugin-reddit",
     "crates/scry-plugin-rss",
     "crates/scry-plugin-hn",
+    "crates/scry-plugin-forum",
     "crates/scry-chan",
     "crates/scry-x",
 ]
@@ -34,6 +35,7 @@ scry-plugin-x = { path = "crates/scry-plugin-x", default-features = false }
 scry-plugin-reddit = { path = "crates/scry-plugin-reddit", default-features = false }
 scry-plugin-rss = { path = "crates/scry-plugin-rss", default-features = false }
 scry-plugin-hn = { path = "crates/scry-plugin-hn", default-features = false }
+scry-plugin-forum = { path = "crates/scry-plugin-forum", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 egui = { version = "0.38.0", default-features = false, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
@@ -71,7 +73,7 @@ readme.workspace = true
 description = "Multi-window Tree Style Tab desktop browser and archiver"
 
 [features]
-default = ["iced", "chan", "x", "reddit", "rss", "hn"]
+default = ["iced", "chan", "x", "reddit", "rss", "hn", "forum"]
 iced = [
     "dep:scry-iced",
     "dep:iced",
@@ -81,6 +83,7 @@ iced = [
     "scry-plugin-reddit?/iced",
     "scry-plugin-rss?/iced",
     "scry-plugin-hn?/iced",
+    "scry-plugin-forum?/iced",
 ]
 egui = [
     "dep:scry-egui",
@@ -92,6 +95,7 @@ egui = [
     "scry-plugin-reddit?/egui",
     "scry-plugin-rss?/egui",
     "scry-plugin-hn?/egui",
+    "scry-plugin-forum?/egui",
 ]
 egui-glow = [
     "dep:scry-egui",
@@ -103,6 +107,7 @@ egui-glow = [
     "scry-plugin-reddit?/egui",
     "scry-plugin-rss?/egui",
     "scry-plugin-hn?/egui",
+    "scry-plugin-forum?/egui",
 ]
 chan = ["dep:scry-plugin-chan"]
 notes = ["dep:scry-plugin-notes"]
@@ -110,6 +115,7 @@ x = ["dep:scry-plugin-x"]
 reddit = ["dep:scry-plugin-reddit"]
 rss = ["dep:scry-plugin-rss"]
 hn = ["dep:scry-plugin-hn"]
+forum = ["dep:scry-plugin-forum"]
 
 [dependencies]
 mimalloc.workspace = true
@@ -123,6 +129,7 @@ scry-plugin-x = { workspace = true, optional = true }
 scry-plugin-reddit = { workspace = true, optional = true }
 scry-plugin-rss = { workspace = true, optional = true }
 scry-plugin-hn = { workspace = true, optional = true }
+scry-plugin-forum = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 

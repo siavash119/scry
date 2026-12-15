@@ -1,6 +1,6 @@
 # scry (`scry`, `scry-chan`, & `scry-x`) — Agent Context (`AGENTS.md`)
 
-13-crate Rust workspace for **`scry`**, a multi-window Tree Style Tab desktop browser and offline-first archiver supporting pluggable frontends (`iced` `0.15-dev` default; optional `egui` `0.38` via `wgpu`/`glow`) and modular plugins (`chan`, `x`, `reddit`, `rss`, `hn`, optional `notes`), plus thin standalone `scry-chan` and `scry-x` binaries. See [`docs/impl/rust-workspace.md`](docs/impl/rust-workspace.md) for the full 13-crate map, Cargo features, and `scry-core` → `scry-runtime` → `scry-{iced,egui}` seam boundaries.
+14-crate Rust workspace for **`scry`**, a multi-window Tree Style Tab desktop browser and offline-first archiver supporting pluggable frontends (`iced` `0.15-dev` default; optional `egui` `0.38` via `wgpu`/`glow`) and modular plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `forum`, optional `notes`), plus thin standalone `scry-chan` and `scry-x` binaries. See [`docs/impl/rust-workspace.md`](docs/impl/rust-workspace.md) for the full 14-crate map, Cargo features, and `scry-core` → `scry-runtime` → `scry-{iced,egui}` seam boundaries.
 
 ---
 
@@ -9,7 +9,7 @@
 Read the target document when your task matches its trigger:
 
 - **Writing or reviewing production/test code:** Read [`CODING_STANDARDS.md`](CODING_STANDARDS.md) for zero-panic rules, cross-toolkit isolation, endpoint/archive routing, screenshot fidelity, `TestSandbox` isolation, and `docs/spec/` + `docs/impl/` anti-drift rules.
-- **Portable behavior, schemas, protocols, keybinds, & UI contracts (`docs/spec/`):** Read [`docs/spec/README.md`](docs/spec/README.md) (`01`–`14`). **Mandatory Anti-Drift Rule:** Any change to observable behavior, SQLite DDL, JSON schemas, wire protocols, keybindings, or UI layout invariants **MUST** update the corresponding `docs/spec/*.md` file(s) in the same commit (enforced by `docs_spec_suite_completeness_and_anti_drift_guard` in `tests/workspace_hygiene_and_arch_guards.rs`).
+- **Portable behavior, schemas, protocols, keybinds, & UI contracts (`docs/spec/`):** Read [`docs/spec/README.md`](docs/spec/README.md) (`01`–`15`). **Mandatory Anti-Drift Rule:** Any change to observable behavior, SQLite DDL, JSON schemas, wire protocols, keybindings, or UI layout invariants **MUST** update the corresponding `docs/spec/*.md` file(s) in the same commit (enforced by `docs_spec_suite_completeness_and_anti_drift_guard` in `tests/workspace_hygiene_and_arch_guards.rs`).
 - **Rust workspace, `iced`, `egui`, & OS implementation details (`docs/impl/`):** Read [`docs/impl/README.md`](docs/impl/README.md) (`rust-workspace.md`, `new-plugin-guide.md`, `iced.md`, `egui.md`, `platform-os.md`). When building a new plugin, follow [`docs/impl/new-plugin-guide.md`](docs/impl/new-plugin-guide.md).
 - **Naming domain concepts or recording architectural trade-offs:** Read [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md), [`GLOSSARY.md`](GLOSSARY.md), per-plugin `GLOSSARY.md` files, [`docs/adr/`](docs/adr/), [`docs/research/`](docs/research/), and [`docs/agents/domain.md`](docs/agents/domain.md).
 - **Tracking or triaging local issues under `.scratch/`:** Read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
