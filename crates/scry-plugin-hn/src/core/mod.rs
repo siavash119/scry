@@ -602,6 +602,7 @@ pub enum HnMessage {
         background: bool,
         force_external: bool,
     },
+    Noop,
     FocusCard {
         tab_id: TabId,
         index: usize,
@@ -1436,6 +1437,7 @@ impl PluginCore for HnCore {
                     }
                 }
             }
+            HnMessage::Noop => {}
             HnMessage::FocusCard { tab_id, index } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.load_more_focused = false;

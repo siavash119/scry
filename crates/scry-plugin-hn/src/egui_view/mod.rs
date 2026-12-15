@@ -138,7 +138,9 @@ fn render_hn_screenshot_job_with_private(
         .map(|(i, spec)| hn_card_to_stream_card(spec, job.tab_id, i, false, false, false))
         .collect();
     render_standard_cards_to_screenshot(
+        "hn",
         &stream_cards,
+        job.settings.max_comment_indent_depth,
         job.render_width.round().max(320.0) as u32,
         job.crop_to_content_width,
         p,

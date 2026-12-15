@@ -44,30 +44,25 @@
 Two-tier SQLite WAL database (`forum_store.sqlite`) obeying global `RetentionPolicy` with per-plugin override:
 
 ```sql
-CREATE TABLE IF NOT EXISTS forum_listings (
+CREATE TABLE IF NOT EXISTS scry_listings (
     cache_key TEXT PRIMARY KEY,
-    site_id TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     cached_at_unix INTEGER NOT NULL,
     last_accessed_unix INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS forum_threads (
-    site_id TEXT NOT NULL,
-    thread_id INTEGER NOT NULL,
-    subforum_id INTEGER NOT NULL DEFAULT 0,
+CREATE TABLE IF NOT EXISTS scry_documents (
+    doc_key TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     author TEXT NOT NULL,
     url TEXT NOT NULL,
-    loaded_pages INTEGER NOT NULL DEFAULT 1,
-    total_pages INTEGER NOT NULL DEFAULT 1,
-    post_count INTEGER NOT NULL DEFAULT 0,
+    item_count INTEGER NOT NULL DEFAULT 0,
     searchable_text TEXT NOT NULL,
     payload_json TEXT NOT NULL,
+    extra_meta_json TEXT NOT NULL DEFAULT '{}',
     archived INTEGER NOT NULL DEFAULT 0,
     cached_at_unix INTEGER NOT NULL,
-    last_accessed_unix INTEGER NOT NULL,
-    PRIMARY KEY (site_id, thread_id)
+    last_accessed_unix INTEGER NOT NULL
 );
 ```
 

@@ -747,6 +747,11 @@ impl OriginHttpSession {
             .get("cdn-challenge")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
+        let ratelimit_reset_hdr = resp
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let server_hdr = resp
             .headers()
             .get(reqwest::header::SERVER)
@@ -754,22 +759,39 @@ impl OriginHttpSession {
             .unwrap_or("")
             .to_string();
 
-        log_http_response(
-            self.plugin_id,
-            "GET",
-            req_spec.url,
-            status_u16,
-            started.elapsed().as_millis(),
-            0,
-        );
-
         if status_u16 == 429 || status_u16 == 503 {
+            let body_snippet = read_response_bytes_capped(resp, 64 * 1024, req_spec.url)
+                .await
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            log_http_response(
+                self.plugin_id,
+                "GET",
+                req_spec.url,
+                status_u16,
+                started.elapsed().as_millis(),
+                body_snippet.len(),
+            );
+            if is_cloudflare_challenge_response(
+                status_u16,
+                cf_mitigated.as_deref(),
+                content_type.as_deref(),
+                &body_snippet,
+            )
+            {
+                return Err(OriginHttpError::AuthOrChallenge {
+                    status: status_u16,
+                    final_url,
+                    detail: "Cloudflare challenge".to_string(),
+                    is_challenge: true,
+                });
+            }
             let applied = apply_rate_limit_backoff(
                 &self.rate_limiter,
                 req_spec.bucket,
                 status_u16,
                 retry_after_hdr.as_deref(),
-                None,
+                ratelimit_reset_hdr.as_deref(),
             );
             let secs = applied.map(|d| d.as_secs().max(1)).unwrap_or(10);
             return Err(OriginHttpError::RateLimited {
@@ -780,8 +802,27 @@ impl OriginHttpSession {
         }
 
         if status_u16 == 401 || status_u16 == 403 {
-            let is_cf = cf_mitigated.is_some();
-            let is_bunny = bunny_challenge.is_some() || server_hdr.contains("BunnyCDN");
+            let body_snippet = read_response_bytes_capped(resp, 64 * 1024, req_spec.url)
+                .await
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            log_http_response(
+                self.plugin_id,
+                "GET",
+                req_spec.url,
+                status_u16,
+                started.elapsed().as_millis(),
+                body_snippet.len(),
+            );
+            let is_cf = is_cloudflare_challenge_response(
+                status_u16,
+                cf_mitigated.as_deref(),
+                content_type.as_deref(),
+                &body_snippet,
+            );
+            let is_bunny = bunny_challenge.is_some()
+                || server_hdr.contains("BunnyCDN")
+                || body_snippet.contains("Bunny Shield");
             let detail = if is_cf {
                 "Cloudflare challenge".to_string()
             } else if is_bunny {
@@ -795,11 +836,19 @@ impl OriginHttpSession {
                 status: status_u16,
                 final_url,
                 detail,
-                is_challenge: is_cf || is_bunny || status_u16 == 403,
+                is_challenge: is_cf || is_bunny,
             });
         }
 
         if status_u16 == 404 {
+            log_http_response(
+                self.plugin_id,
+                "GET",
+                req_spec.url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Err(OriginHttpError::NotFound {
                 url: req_spec.url.to_string(),
                 message: format!("HTTP 404 for {}", req_spec.url),
@@ -807,6 +856,14 @@ impl OriginHttpSession {
         }
 
         if !status.is_success() {
+            log_http_response(
+                self.plugin_id,
+                "GET",
+                req_spec.url,
+                status_u16,
+                started.elapsed().as_millis(),
+                0,
+            );
             return Err(OriginHttpError::HttpStatus {
                 status: status_u16,
                 final_url,
@@ -817,6 +874,15 @@ impl OriginHttpSession {
         let bytes = read_response_bytes_capped(resp, req_spec.max_bytes, req_spec.url)
             .await
             .map_err(OriginHttpError::Network)?;
+
+        log_http_response(
+            self.plugin_id,
+            "GET",
+            req_spec.url,
+            status_u16,
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
 
         Ok(OriginHttpResponse {
             status: status_u16,

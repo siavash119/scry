@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::{Arc, RwLock};
 
-use iced::widget::{Id, button, column, container, row, scrollable, text};
+use iced::widget::{Id, button, column, container, row, text};
 use iced::{Alignment, Element, Length, Task, Widget};
 use scry_core::{
     AuthRecoveryAction, CardLayoutSettings, CardPadding, CardWidthMode, CookieImportSource,
@@ -490,24 +490,26 @@ impl StandardIcedView {
                 }
 
                 let on_scroll = Arc::clone(&on_scroll_cb);
-                scrollable(list_col)
-                    .id(scroller_id)
-                    .height(Length::Fill)
-                    .width(Length::Fill)
-                    .on_scroll(move |ev| {
-                        let y = ev.viewport.absolute_offset().y;
-                        let w = ev.viewport.bounds.width;
-                        let h = ev.viewport.bounds.height;
-                        if (y - prev_scroll).abs() > 2.0
-                            || (w - prev_vp_w).abs() > 1.0
-                            || (h - prev_vp_h).abs() > 1.0
-                        {
-                            Some(on_scroll(tab_id, w, h, y))
-                        } else {
-                            None
-                        }
-                    })
-                    .boxed()
+                crate::scroll_ops::autoscroll_scrollable(
+                    iced::widget::scrollable(list_col)
+                        .id(scroller_id)
+                        .smooth_scroll(self.scroll_prefs.smooth_wheel)
+                        .height(Length::Fill)
+                        .width(Length::Fill)
+                        .on_scroll(move |ev| {
+                            let y = ev.viewport.absolute_offset().y;
+                            let w = ev.viewport.bounds.width;
+                            let h = ev.viewport.bounds.height;
+                            if (y - prev_scroll).abs() > 2.0
+                                || (w - prev_vp_w).abs() > 1.0
+                                || (h - prev_vp_h).abs() > 1.0
+                            {
+                                Some(on_scroll(tab_id, w, h, y))
+                            } else {
+                                None
+                            }
+                        }),
+                )
             }
         };
 
@@ -604,8 +606,13 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     hint_mode: Option<&HintModeState>,
 ) -> UniversalCard<'a, M> {
     let palette = *p;
+    let card_width = if spec.width_mode == CardWidthMode::Expand {
+        Length::Fill
+    } else {
+        Length::Fixed(outer_w)
+    };
     let mut card = UniversalCard::new(card_idx, &palette)
-        .width(Length::Fixed(outer_w))
+        .width(card_width)
         .padding(card_padding_to_iced(padding))
         .focused(spec.is_focused && !for_screenshot)
         .matched(spec.is_matched && !for_screenshot)
@@ -679,16 +686,44 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             lbl.boxed()
         };
         card = card.body(el);
-    } else if !spec.body_spans.is_empty()
+    } else if spec.title.is_some()
+        || !spec.body_spans.is_empty()
         || !spec.media_pills.is_empty()
         || !spec.embeds.is_empty()
     {
         let mut body_col: iced::widget::Column<Element<'a, M>> =
             column![].spacing(6).width(Length::Fill);
+        if let Some((ref title, ref on_title_click)) = spec.title
+            && !title.is_empty()
+        {
+            let lbl = text(title.clone())
+                .size(scaled_pt(13.5, font_scale))
+                .color(palette.text_primary)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                });
+            if !for_screenshot && let Some(msg) = on_title_click {
+                body_col = body_col.push(
+                    button(lbl)
+                        .padding(0)
+                        .style(move |_, _| button::Style {
+                            background: None,
+                            text_color: palette.text_primary,
+                            border: iced::Border::default(),
+                            ..Default::default()
+                        })
+                        .on_press(msg.clone())
+                        .boxed(),
+                );
+            } else {
+                body_col = body_col.push(lbl.boxed());
+            }
+        }
         if !spec.body_spans.is_empty() {
             let hinted_spans: Option<Vec<scry_core::RichTextSpan<M>>> = hint_mode.map(|hm| {
                 let mut out = Vec::with_capacity(spec.body_spans.len() + 4);
-                let prefix_id = format!("link:{}", spec.item_key);
+                let prefix_id = format!("{prefix}:span:{}", spec.item_key);
                 let mut link_idx = 0usize;
                 for span in &spec.body_spans {
                     if span.link.is_some() {
@@ -974,12 +1009,13 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
     }
 }
 
-/// Renders a slice of [`StreamCardSpec<M>`] into an offscreen [`RenderedScreenshot`] using
-/// `scry-iced`'s canonical offscreen screenshot pipeline.
+/// Renders a slice of [`StreamCardSpec<M>`] (folding nested `raw_depth` trees) into an offscreen
+/// [`RenderedScreenshot`] using `scry-iced`'s canonical offscreen screenshot pipeline.
 #[allow(clippy::too_many_arguments)]
 pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     prefix: &str,
     cards: &[StreamCardSpec<M>],
+    max_visual_depth: u16,
     width_mode: CardWidthMode,
     max_card_width: f32,
     render_width: f32,
@@ -988,32 +1024,24 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     font_scale: f32,
 ) -> Result<RenderedScreenshot, String> {
     let avail_w = (render_width - 32.0).max(240.0);
-    let mut rendered: Vec<Element<'static, M>> = Vec::with_capacity(cards.len());
-    for (card_idx, spec) in cards.iter().enumerate() {
-        let outer_w = iced_card_outer_width(
-            spec,
-            STANDARD_ROOT_CARD_PADDING,
-            avail_w,
-            font_scale,
-            true,
-        );
-        let semantic_border = spec.is_sticky.then_some((palette.accent_orange, 1.0));
-        let bg_override = spec.is_category_header.then_some(palette.bg_surface);
-        let card = build_standard_universal_card(
-            spec,
-            card_idx,
+    let roots = scry_core::build_nested_card_tree(cards.iter().enumerate().map(|(i, spec)| {
+        (i, spec.item_key, spec.raw_depth, spec.clone())
+    }));
+    let mut rendered: Vec<Element<'static, M>> = Vec::with_capacity(roots.len());
+    for node in &roots {
+        rendered.push(render_standard_nested_node(
+            node,
+            None,
             prefix,
             0,
-            outer_w,
-            STANDARD_ROOT_CARD_PADDING,
-            bg_override,
-            semantic_border,
+            0,
+            max_visual_depth,
+            avail_w,
             font_scale,
             true,
             &palette,
             None,
-        );
-        rendered.push(card.into_element());
+        ));
     }
     let root = wrap_screenshot_card_column(rendered, width_mode, max_card_width, render_width, &palette);
     render_element_to_rendered_screenshot(root, render_width, crop_to_content_width, &palette)

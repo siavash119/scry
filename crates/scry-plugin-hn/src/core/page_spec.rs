@@ -54,10 +54,7 @@ pub fn hn_card_to_stream_card(
         })
         .collect();
 
-    let mut body_spans: Vec<RichTextSpan<HnMessage>> = Vec::new();
-    if let Some(ref title) = spec.title
-        && !title.is_empty()
-    {
+    let title = spec.title.as_ref().filter(|t| !t.is_empty()).map(|t| {
         let title_link = spec
             .story_id
             .map(|id| HnMessage::OpenLink {
@@ -74,21 +71,13 @@ pub fn hn_card_to_stream_card(
                     force_external: false,
                 })
             });
-        body_spans.push(RichTextSpan {
-            text: if spec.body_spans.is_empty() {
-                title.clone()
-            } else {
-                format!("{title}\n")
-            },
-            style: scry_core::RichTextStyle::Plain,
-            bold: true,
-            underline: false,
-            highlight: false,
-            link: title_link,
-        });
-    }
-    for s in &spec.body_spans {
-        body_spans.push(RichTextSpan {
+        (t.clone(), title_link)
+    });
+
+    let body_spans: Vec<RichTextSpan<HnMessage>> = spec
+        .body_spans
+        .iter()
+        .map(|s| RichTextSpan {
             text: s.text.clone(),
             style: s.style,
             bold: s.bold,
@@ -100,8 +89,8 @@ pub fn hn_card_to_stream_card(
                 background: false,
                 force_external: false,
             }),
-        });
-    }
+        })
+        .collect();
 
     let footer_pills = spec
         .footer_pills
@@ -145,6 +134,7 @@ pub fn hn_card_to_stream_card(
     StreamCardSpec {
         key: spec.key.clone(),
         item_key: spec.stream_key,
+        title,
         header_chips,
         body_spans,
         media_pills: Vec::new(),

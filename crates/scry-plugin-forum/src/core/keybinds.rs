@@ -226,6 +226,7 @@ impl ForumCore {
         }
 
         match action {
+            SharedStreamAction::Activate
             | SharedStreamAction::OpenBackground
             | SharedStreamAction::OpenPrivate
             | SharedStreamAction::OpenPrivateBackground

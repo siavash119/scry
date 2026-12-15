@@ -134,7 +134,7 @@ impl PluginView<HnCore> for HnIcedView {
                 })),
                 on_auth_action: Box::new(|tid, _| HnMessage::RefreshTab(tid)),
                 cookie_source: None,
-                noop: HnMessage::FocusCard { tab_id, index: 0 },
+                noop: HnMessage::Noop,
             },
         );
         el.map(ViewEvent::Core).boxed()
@@ -163,6 +163,7 @@ pub fn render_hn_screenshot_job(job: &HnScreenshotJob) -> Result<RenderedScreens
     render_standard_cards_to_screenshot(
         "hn",
         &stream_cards,
+        job.settings.max_comment_indent_depth,
         layout.card_width_mode,
         layout.max_card_width as f32,
         job.render_width,

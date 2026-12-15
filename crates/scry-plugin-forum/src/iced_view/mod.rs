@@ -136,7 +136,7 @@ impl PluginView<ForumCore> for ForumIcedView {
                     action,
                 }),
                 cookie_source,
-                noop: ForumMessage::FocusCard { tab_id, index: 0 },
+                noop: ForumMessage::Noop,
             },
         );
         el.map(ViewEvent::Core).boxed()
@@ -167,6 +167,7 @@ pub fn render_forum_screenshot_job(
     render_standard_cards_to_screenshot(
         "forum",
         &stream_cards,
+        job.settings.max_nested_indent_depth,
         layout.card_width_mode,
         layout.max_card_width as f32,
         job.render_width,

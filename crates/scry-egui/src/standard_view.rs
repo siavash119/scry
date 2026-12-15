@@ -119,7 +119,7 @@ fn resolve_egui_nested_widths<M>(
 struct StandardEguiTabCache {
     stream: EguiVirtualStreamState<String>,
     catalog_scroll: EguiScrollSurface,
-    last_viewport: Option<(f32, f32)>,
+    last_viewport: Option<(f32, f32, f32)>,
 }
 
 /// Callback invoked when a catalog grid viewport scrolls `(tab_id, scroll_y, cols, vp_w, vp_h)`.
@@ -172,8 +172,11 @@ impl StandardEguiView {
     pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         let is_priv = self.tabs.is_private(intent.tab_id);
         let tab = self.ensure_tab_mut(intent.tab_id, is_priv);
-        tab.stream.queue_scroll_intent(intent);
-        tab.catalog_scroll.push_op(intent.op.clone());
+        if matches!(intent.scroller, scry_runtime::StreamScrollerKind::Catalog) {
+            tab.catalog_scroll.push_op(intent.op.clone());
+        } else {
+            tab.stream.queue_scroll_intent(intent);
+        }
     }
 
     /// Renders a complete [`StreamPageSpec<M>`] (toolbar + auth recovery + error + Catalog or
@@ -241,7 +244,7 @@ impl StandardEguiView {
         );
 
         let tab_cache = self.ensure_tab_mut(tab_id, is_private);
-        let (last_y, last_vp_h) = tab_cache.last_viewport.unwrap_or((0.0, 0.0));
+        let (last_y, last_vp_w, last_vp_h) = tab_cache.last_viewport.unwrap_or((0.0, 0.0, 0.0));
 
         match page.body {
             StreamPageBody::Catalog {
@@ -348,8 +351,11 @@ impl StandardEguiView {
                 }
 
                 let new_y = surf.scroll_y;
-                if (new_y - last_y).abs() > 1.0 || (vp_h - last_vp_h).abs() > 1.0 {
-                    tab_cache.last_viewport = Some((new_y, vp_h));
+                if (new_y - last_y).abs() > 1.0
+                    || (vp_w - last_vp_w).abs() > 1.0
+                    || (vp_h - last_vp_h).abs() > 1.0
+                {
+                    tab_cache.last_viewport = Some((new_y, vp_w, vp_h));
                     if let Some(ref cat_cb) = callbacks.on_catalog_scroll {
                         emitted.push(cat_cb(tab_id, new_y, cols_seen, vp_w, vp_h));
                     } else {
@@ -405,6 +411,7 @@ impl StandardEguiView {
                                 ui,
                                 node,
                                 None,
+                                prefix,
                                 0,
                                 max_visual_depth,
                                 stream_avail_w,
@@ -441,8 +448,11 @@ impl StandardEguiView {
                 );
                 emitted.extend(card_msgs);
                 let new_y = vstate.stream.scroll_y;
-                if (new_y - last_y).abs() > 1.0 || (vp_h - last_vp_h).abs() > 1.0 {
-                    tab_cache.last_viewport = Some((new_y, vp_h));
+                if (new_y - last_y).abs() > 1.0
+                    || (vp_w - last_vp_w).abs() > 1.0
+                    || (vp_h - last_vp_h).abs() > 1.0
+                {
+                    tab_cache.last_viewport = Some((new_y, vp_w, vp_h));
                     emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y));
                 }
             }
@@ -526,6 +536,7 @@ fn show_egui_standard_header<M: Clone>(
 fn show_egui_standard_body<M: Clone>(
     ui: &mut egui::Ui,
     spec: &StreamCardSpec<M>,
+    prefix: &str,
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
@@ -550,12 +561,35 @@ fn show_egui_standard_body<M: Clone>(
         return;
     }
 
+    if let Some((ref title, ref on_title_click)) = spec.title
+        && !title.is_empty()
+    {
+        let rt = RichText::new(title)
+            .size(scaled_pt(13.5, font_scale))
+            .strong()
+            .color(p.text_primary);
+        if !for_screenshot && let Some(msg) = on_title_click {
+            if ui
+                .add(egui::Label::new(rt).sense(egui::Sense::click()))
+                .clicked()
+            {
+                emit(msg.clone());
+            }
+        } else {
+            ui.label(rt);
+        }
+    }
+
     if !spec.body_spans.is_empty() {
-        let hint_prefix = format!("link:{}", spec.item_key);
+        let hint_prefix = format!("{prefix}:span:{}", spec.item_key);
         let mut link_idx = 0usize;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for span in &spec.body_spans {
+                let is_hidden_spoiler = matches!(
+                    span.style,
+                    scry_core::RichTextStyle::Spoiler { revealed: false }
+                );
                 let color = match span.style {
                     scry_core::RichTextStyle::Plain => p.text_primary,
                     scry_core::RichTextStyle::Muted => p.text_muted,
@@ -571,7 +605,12 @@ fn show_egui_standard_body<M: Clone>(
                     }
                     scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
                 };
-                let mut rt = RichText::new(&span.text)
+                let display_text = if is_hidden_spoiler {
+                    "[spoiler]"
+                } else {
+                    span.text.as_str()
+                };
+                let mut rt = RichText::new(display_text)
                     .size(scaled_pt(13.0, font_scale))
                     .color(color);
                 if span.bold {
@@ -580,6 +619,11 @@ fn show_egui_standard_body<M: Clone>(
                 if span.underline {
                     rt = rt.underline();
                 }
+                if is_hidden_spoiler {
+                    rt = rt.background_color(p.bg_surface);
+                } else if span.highlight {
+                    rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
+                }
                 if matches!(
                     span.style,
                     scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode
@@ -587,7 +631,7 @@ fn show_egui_standard_body<M: Clone>(
                     rt = rt.monospace();
                 }
                 if let Some(ref target) = span.link {
-                    if let Some(hm) = hint_mode {
+                    if !for_screenshot && let Some(hm) = hint_mode {
                         let hid = format!("{hint_prefix}:{link_idx}");
                         if let Some(badge) = hm.badge_for(&hid) {
                             Frame::new()
@@ -605,10 +649,11 @@ fn show_egui_standard_body<M: Clone>(
                         }
                     }
                     link_idx += 1;
-                    if !for_screenshot
-                        && ui
-                            .add(egui::Label::new(rt).sense(egui::Sense::click()))
-                            .clicked()
+                    if for_screenshot {
+                        ui.label(rt);
+                    } else if ui
+                        .add(egui::Label::new(rt).sense(egui::Sense::click()))
+                        .clicked()
                     {
                         emit(target.clone());
                     }
@@ -716,6 +761,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     ui: &mut egui::Ui,
     node: &NestedCardNode<StreamCardSpec<M>>,
     width_tree: Option<&NestedCardWidthTree>,
+    prefix: &str,
     visual_depth: u16,
     max_visual_depth: u16,
     avail_width: f32,
@@ -801,6 +847,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     }
 
     let has_body = spec.is_filtered_stub
+        || spec.title.is_some()
         || !spec.body_spans.is_empty()
         || !spec.media_pills.is_empty()
         || !spec.embeds.is_empty();
@@ -811,7 +858,16 @@ fn render_egui_standard_nested_node<M: Clone>(
                     q.push(m);
                 }
             };
-            show_egui_standard_body(ui, spec, font_scale, for_screenshot, p, hint_mode, &mut push);
+            show_egui_standard_body(
+                ui,
+                spec,
+                prefix,
+                font_scale,
+                for_screenshot,
+                p,
+                hint_mode,
+                &mut push,
+            );
         });
     }
 
@@ -846,6 +902,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                         ui,
                         child,
                         child_wt,
+                        prefix,
                         visual_depth.saturating_add(1),
                         max_visual_depth,
                         child_avail,
@@ -883,6 +940,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 ui,
                 child,
                 None,
+                prefix,
                 visual_depth,
                 max_visual_depth,
                 avail_w,
@@ -902,27 +960,22 @@ fn render_egui_standard_nested_node<M: Clone>(
     }
 }
 
-/// Renders a slice of [`StreamCardSpec<M>`] into an offscreen [`RenderedScreenshot`] using
-/// `scry-egui`'s canonical offscreen screenshot pipeline.
+/// Renders a slice of [`StreamCardSpec<M>`] (folding nested `raw_depth` trees) into an offscreen
+/// [`RenderedScreenshot`] using `scry-egui`'s canonical offscreen screenshot pipeline.
+#[allow(clippy::too_many_arguments)]
 pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
+    prefix: &str,
     cards: &[StreamCardSpec<M>],
+    max_visual_depth: u16,
     width_px: u32,
     crop_to_content_width: bool,
     palette: AppPalette,
     font_scale: f32,
     private_bytes: scry_runtime::SharedPrivateBytes,
 ) -> Result<RenderedScreenshot, String> {
-    let nodes: Vec<NestedCardNode<StreamCardSpec<M>>> = cards
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| NestedCardNode {
-            item_key: spec.item_key,
-            card_idx: i,
-            spec: spec.clone(),
-            raw_depth: 0,
-            children: Vec::new(),
-        })
-        .collect();
+    let nodes = scry_core::build_nested_card_tree(cards.iter().enumerate().map(|(i, spec)| {
+        (i, spec.item_key, spec.raw_depth, spec.clone())
+    }));
     let avail_w = (width_px as f32 - 24.0).max(240.0);
     let mut opts = OffscreenRenderOptions::new(width_px, palette.bg_base);
     opts.palette = Some(palette);
@@ -934,8 +987,9 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
                 ui,
                 node,
                 None,
+                prefix,
                 0,
-                0,
+                max_visual_depth,
                 avail_w,
                 font_scale,
                 true,
