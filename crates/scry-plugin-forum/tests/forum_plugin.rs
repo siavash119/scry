@@ -1085,3 +1085,131 @@ async fn cloudflare_clearance_sends_matching_imported_user_agent_and_cf_cookies(
         "expected Set-Cookie xf_csrf to be ingested into SharedCookieStore, got '{cookie_hdr}'"
     );
 }
+
+#[test]
+fn catalog_grid_navigation_supports_linear_jk_and_vim_grid_hjkl_with_toggle() {
+    let sandbox = TestSandbox::new("forum_catalog_nav");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let ctx = profile.plugin_context("forum");
+    let mut core = ForumCore::new();
+    let mut tabs = scry_core::PluginTabStore::default();
+    let _ = core.init(&ctx, ForumSettings::default(), &mut tabs);
+
+    let route = ForumRoute::Subforum {
+        site_id: "vi-control".to_string(),
+        subforum_id: Some(32),
+        slug: "sample-talk".to_string(),
+        page: 1,
+    };
+    let pr = scry_runtime::PluginRoute::from_typed("forum", core.route_meta(&route), &route)
+        .expect("encode");
+    let mut ws = scry_runtime::ShellWorkspace::new();
+    let mut tree = scry_core::TabTree::new();
+    let tab_id = tree.add_tab(None, "Sample Talk".into(), scry_core::ShellTabKind::View(pr));
+    let _ = ws.open_window(
+        scry_runtime::RuntimeWindowId(1),
+        tree,
+        scry_core::WindowGeometry::default(),
+        false,
+    );
+
+    let mut sess = ForumTabSession::new(route, &core.settings);
+    sess.listing_view_mode_override = Some(scry_core::ListingViewMode::Catalog);
+    // Deliberately set viewport_width = 1100 without ever sending CatalogScrolled
+    sess.stream.viewport_width = 1100.0;
+    let threads = (1..=12)
+        .map(|i| scry_plugin_forum::model::forum::ForumThreadSummary {
+            thread_id: i,
+            slug: format!("t-{i}"),
+            title: format!("Thread {i}"),
+            prefix: None,
+            author: "Alice".to_string(),
+            author_id: None,
+            reply_count: i,
+            view_count: 100,
+            created_utc: 1700000000 + i,
+            last_post_utc: 1700000000 + i,
+            last_poster: None,
+            is_sticky: false,
+            is_locked: false,
+            subforum_id: Some(32),
+            subforum_title: Some("Sample Talk".to_string()),
+            snippet: None,
+        })
+        .collect();
+    sess.listing = Some(scry_plugin_forum::model::forum::ForumListingPage {
+        site_id: "vi-control".to_string(),
+        subforum_id: Some(32),
+        title: "Sample Talk".to_string(),
+        threads,
+        current_page: 1,
+        total_pages: 2,
+        fetched_at_unix: 1700000000,
+    });
+    tabs.insert(tab_id, sess, false);
+
+    let mut media = scry_runtime::MediaStore::default();
+    let uctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        is_private: false,
+        current_window: None,
+        window_size: scry_core::Size2D::new(1100.0, 800.0),
+        modifiers: scry_core::KeyModifiers::EMPTY,
+    };
+
+    let mut dispatch_focus = |action: scry_core::SharedStreamAction| -> usize {
+        let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+        let _ = core.on_event(
+            uctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: topo,
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(action.as_action_id().to_string()),
+        );
+        tabs.get(tab_id).expect("sess").stream.focused_idx
+    };
+
+    // 1. Default global CatalogNavigationMode::Linear -> j/k step sequentially by 1
+    assert_eq!(
+        dispatch_focus(scry_core::SharedStreamAction::Next),
+        1,
+        "Linear mode j must step 0 -> 1"
+    );
+    assert_eq!(
+        dispatch_focus(scry_core::SharedStreamAction::Prev),
+        0,
+        "Linear mode k must step 1 -> 0"
+    );
+
+    // 2. Toggle to VimGrid (Alt+Shift+g) -> h/j/k/l navigate 2D using live column count
+    let _ = dispatch_focus(scry_core::SharedStreamAction::ToggleCatalogNavigationMode);
+    let expected_cols = scry_core::compute_uniform_grid_columns(
+        (1100.0 - 2.0 * scry_core::GRID_VIEWPORT_PADDING).max(scry_core::CATALOG_CARD_OUTER_WIDTH),
+        scry_core::CATALOG_CARD_OUTER_WIDTH,
+        scry_core::GRID_CARD_GAP,
+    );
+    assert!(expected_cols >= 2);
+
+    assert_eq!(
+        dispatch_focus(scry_core::SharedStreamAction::NestChild),
+        1,
+        "VimGrid l must move right 0 -> 1"
+    );
+    assert_eq!(
+        dispatch_focus(scry_core::SharedStreamAction::Next),
+        1 + expected_cols,
+        "VimGrid j must move down 1 row (1 -> 1 + cols)"
+    );
+    assert_eq!(
+        dispatch_focus(scry_core::SharedStreamAction::NestParent),
+        expected_cols,
+        "VimGrid h must move left"
+    );
+    assert_eq!(
+        dispatch_focus(scry_core::SharedStreamAction::Prev),
+        0,
+        "VimGrid k must move up 1 row back to 0"
+    );
+}

@@ -47,11 +47,13 @@ crates/scry-plugin-<id>/
 ## 2. Views, Defaults & Typography
 
 ### Listings: `Stream` (Default) ↔ Shared `CatalogGrid`
-- Default to `scry_core::ListingViewMode::Stream`; toggle to `ListingViewMode::Catalog` via `v` (`ToggleCatalog` / `toggle_thread_mode`) and a toolbar toggle button.
+- Default to `scry_core::ListingViewMode::Stream`; toggle to `ListingViewMode::Catalog` via `V` (`SharedStreamAction::ToggleCatalog`) and a toolbar toggle button.
 - Project each listing item to `scry_core::CatalogTileSpec` and render with:
   - `scry_iced::catalog::{view_catalog_grid, CatalogGridViewSpec, CatalogLoadMoreTile}`
   - `scry_egui::catalog::{ui_catalog_grid, CatalogGridEvent, CatalogLoadMoreTile}`
-- Use `scry_core::UniformGridLayout::from_item_heights`, `step_catalog_grid`, and `visible_catalog_grid_range` for virtualized 2D geometry and arrow/`h`/`j`/`k`/`l` navigation.
+- Use `scry_core::UniformGridLayout::from_item_heights`, `step_catalog_grid`, and `visible_catalog_grid_range` for virtualized 2D geometry and keyboard navigation:
+  - **Respect `CatalogNavigationMode` (`Linear` vs `VimGrid`):** Inherit `CardLayoutSettings::catalog_navigation_mode` (via `effective_card_layout(global_card_layout)`) with a per-tab `catalog_navigation_mode_override` toggled by `SharedStreamAction::ToggleCatalogNavigationMode` (`Alt+Shift+g`) — never hardcode `grid_nav_2d` to `true` or `false`. In `Linear` mode, `j`/`k` step sequentially by 1 tile; in `VimGrid` mode, `h`/`l` step left/right and `j`/`k` step down/up by one row.
+  - **Compute `cols` live from viewport width:** Derive `cols` via `scry_core::compute_uniform_grid_columns((vp_w - 2.0 * GRID_VIEWPORT_PADDING).max(CATALOG_CARD_OUTER_WIDTH), CATALOG_CARD_OUTER_WIDTH, GRID_CARD_GAP)` (using `stream.viewport_width`, falling back to `ctx.window_size.width`) rather than relying solely on a cached `catalog_cols` updated on scroll events.
 - When more pages exist, append an inline keyboard-focusable **Load More** tile (`CatalogLoadMoreTile`) as the final grid tile (never highlight both the last story tile and `Load More` simultaneously).
 - Respect `scry_core::GalleryLayoutMode` (`Tight` default = hug thumbnail aspect ratio; `Fixed` = uniform slots).
 
