@@ -1,0 +1,1020 @@
+//! Generic `StandardIcedView` adapter for `scry-iced`.
+//!
+//! Renders any toolkit-free [`scry_core::StreamPageSpec<M>`] with full parity across:
+//! - declarative [`scry_core::ToolbarSpec<M>`] header (`view_toolbar_spec`),
+//! - inline [`AuthRecoveryBanner`] in both Catalog and Stream modes,
+//! - virtualized `CatalogGrid` with exclusive `Load More` tile,
+//! - virtualized `KeyedVirtualColumn` stream of flat and recursively nested
+//!   [`scry_core::NestedCardNode<StreamCardSpec<M>>`] cards with bottom-up `Tight`/`Fixed`/`Expand`
+//!   font-measured widths,
+//! - per-tab `RwLockTabViewCache` layout measurement with strict private-tab eviction, and
+//! - offscreen `StreamScreenshot` rendering.
+
+use std::collections::HashSet;
+use std::hash::Hash;
+use std::sync::{Arc, RwLock};
+
+use iced::widget::{Id, button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Task, Widget};
+use scry_core::{
+    AuthRecoveryAction, CardLayoutSettings, CardPadding, CardWidthMode, CookieImportSource,
+    CookieImportSourceOption, HintModeState, NESTED_CARD_RAIL_INDENT_PX, NestedCardNode,
+    NestedCardWidthTree, STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, ScrollPrefs,
+    StreamCardSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId,
+    VirtualStream, child_nested_avail_width, compute_catalog_card_metrics,
+    compute_nested_card_outer_width, nested_card_rail_overhead, post_font_scale,
+    resolve_nested_card_tree_widths,
+};
+use scry_runtime::ScrollIntent;
+
+use crate::catalog::{CatalogGridViewSpec, CatalogLoadMoreTile, view_catalog_grid};
+use crate::toolbar::view_toolbar_spec;
+use crate::{
+    AppPalette, AuthRecoveryBanner, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
+    PageLayout, PluginViewContext, RenderedScreenshot, RwLockTabViewCache, UniversalCard,
+    VirtualSliceMountSpec, card_padding_to_iced, compute_stream_geometry_key,
+    compute_universal_card_width, mount_virtual_stream_slice,
+    render_element_to_rendered_screenshot, render_rich_text_spans, wrap_screenshot_card_column,
+};
+
+/// Deterministic Iced scroller widget ID for a [`StandardIcedView`] tab.
+pub fn standard_scroller_id(prefix: &str, tab_id: TabId) -> Id {
+    Id::from(format!("{prefix}_stream_scroller_{tab_id}"))
+}
+
+/// Deterministic Iced card widget ID for a [`StandardIcedView`] card.
+pub fn standard_card_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
+    Id::from(format!("{prefix}_card_{tab_id}_{item_key}"))
+}
+
+fn scaled_pt(base: f32, font_scale: f32) -> f32 {
+    (base * font_scale).clamp(8.0, 48.0)
+}
+
+fn tone_color(tone: StreamTone, p: &AppPalette) -> iced::Color {
+    match tone {
+        StreamTone::Primary => p.text_primary,
+        StreamTone::Secondary => p.text_secondary,
+        StreamTone::Muted => p.text_muted,
+        StreamTone::Accent => p.accent,
+        StreamTone::Success => p.accent_green,
+        StreamTone::Warning => p.accent_orange,
+        StreamTone::Danger => p.danger,
+    }
+}
+
+fn iced_card_tight_width<M>(
+    spec: &StreamCardSpec<M>,
+    padding: CardPadding,
+    avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let u_spec = spec.to_universal_card_spec(font_scale, padding, for_screenshot);
+    compute_universal_card_width(&u_spec, avail_w.max(160.0), spec.max_width_px as f32)
+}
+
+fn iced_card_outer_width<M>(
+    spec: &StreamCardSpec<M>,
+    padding: CardPadding,
+    avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
+        iced_card_tight_width(spec, padding, avail_w, font_scale, for_screenshot)
+    } else {
+        0.0
+    };
+    compute_nested_card_outer_width(
+        spec.width_mode,
+        spec.max_width_px as f32,
+        avail_w.max(160.0),
+        own_tight_w,
+        0.0,
+        0.0,
+    )
+}
+
+fn resolve_iced_nested_widths<M>(
+    root: &NestedCardNode<StreamCardSpec<M>>,
+    stream_avail_w: f32,
+    max_visual_depth: u16,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> NestedCardWidthTree {
+    let root_overhead =
+        nested_card_rail_overhead(STANDARD_ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let nested_overhead =
+        nested_card_rail_overhead(STANDARD_NESTED_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    resolve_nested_card_tree_widths(
+        root,
+        stream_avail_w.max(200.0),
+        max_visual_depth,
+        STANDARD_ROOT_CARD_PADDING,
+        STANDARD_NESTED_CARD_PADDING,
+        root_overhead,
+        nested_overhead,
+        &|spec| spec.width_mode,
+        &|spec| spec.max_width_px as f32,
+        &|spec, padding, avail_w| {
+            iced_card_tight_width(spec, padding, avail_w, font_scale, for_screenshot)
+        },
+    )
+}
+
+/// Callback invoked when a catalog grid viewport scrolls `(tab_id, scroll_y, cols, vp_w, vp_h)`.
+pub type StandardCatalogScrollCallback<M> = Box<dyn Fn(TabId, f32, usize, f32, f32) -> M>;
+
+/// Event callbacks supplied by a plugin when delegating a tab's rendering to [`StandardIcedView`].
+pub struct StandardIcedCallbacks<M> {
+    pub on_scroll: Box<dyn Fn(TabId, f32, f32, f32) -> M>,
+    pub on_catalog_scroll: Option<StandardCatalogScrollCallback<M>>,
+    pub on_auth_action: Box<dyn Fn(TabId, AuthRecoveryAction) -> M>,
+    pub cookie_source: Option<(CookieImportSource, Vec<CookieImportSourceOption>)>,
+    pub noop: M,
+}
+
+/// Reusable Iced view-state holder for any standard site plugin (`Forum`, `HN`, ...).
+#[derive(Default)]
+pub struct StandardIcedView {
+    scroll_prefs: ScrollPrefs,
+    layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
+}
+
+impl StandardIcedView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn sync_scroll_prefs(&mut self, prefs: ScrollPrefs) {
+        self.scroll_prefs = prefs;
+    }
+
+    pub fn layout_cache(&self, tab_id: TabId) -> Option<Arc<RwLock<MeasuredLayoutCache>>> {
+        self.layout_caches.get_cloned(tab_id)
+    }
+
+    fn layout_cache_for_tab(
+        &self,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> Arc<RwLock<MeasuredLayoutCache>> {
+        self.layout_caches
+            .get_cloned_or_insert_with(tab_id, is_private, || {
+                Arc::new(RwLock::new(MeasuredLayoutCache::default()))
+            })
+    }
+
+    pub fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.layout_caches.stash(tab_id, is_private);
+    }
+
+    pub fn on_tab_closed(&mut self, tab_id: TabId) {
+        self.layout_caches.remove(tab_id);
+    }
+
+    pub fn on_tab_reset(&mut self, tab_id: TabId) {
+        self.layout_caches.reset(tab_id);
+    }
+
+    pub fn on_prune_closed(&mut self, retained_live_or_closed_ids: &HashSet<TabId>) {
+        self.layout_caches.prune_closed(retained_live_or_closed_ids);
+    }
+
+    pub fn on_all_private_closed(&mut self) {
+        self.layout_caches.purge_all_private();
+    }
+
+    pub fn execute_scroll_intents<M: Send + 'static>(
+        &mut self,
+        prefix: &str,
+        scroll_intents: &[ScrollIntent],
+    ) -> Task<M> {
+        if scroll_intents.is_empty() {
+            return Task::none();
+        }
+        let pfx1 = prefix.to_string();
+        let pfx2 = prefix.to_string();
+        crate::scroll_ops::execute_scroll_intents_with_scroll_prefs(
+            scroll_intents,
+            self.scroll_prefs,
+            move |tid, _| standard_scroller_id(&pfx1, tid),
+            move |tid, item_key, _, _| standard_card_id(&pfx2, tid, item_key),
+        )
+    }
+
+    /// Renders a complete [`StreamPageSpec<M>`] (toolbar + auth recovery + error + Catalog or
+    /// virtualized Stream) into an Iced [`Element`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_page<'a, M, SubKey>(
+        &'a self,
+        tab_id: TabId,
+        is_private: bool,
+        stream: &'a VirtualStream<SubKey>,
+        media_cache: &'a MediaCache,
+        layout_settings: CardLayoutSettings,
+        page: StreamPageSpec<M>,
+        ctx: PluginViewContext<'a>,
+        callbacks: StandardIcedCallbacks<M>,
+    ) -> Element<'a, M>
+    where
+        M: Clone + Send + 'static,
+        SubKey: Clone + Eq + Hash,
+    {
+        let p = ctx.palette;
+        let font_scale = post_font_scale(ctx.post_font_size);
+        let prefix = page.plugin_prefix;
+        let toolbar_el = view_toolbar_spec(page.toolbar, &p);
+
+        let on_auth_arc = Arc::new(callbacks.on_auth_action);
+        let auth_banner: Option<Element<'a, M>> = page.auth_recovery.as_ref().map(|ar| {
+            let on_auth = Arc::clone(&on_auth_arc);
+            let mut banner = AuthRecoveryBanner::new(ar, &p)
+                .scope(format!("{prefix}_tab_{tab_id}"))
+                .font_scale(font_scale);
+            if let Some((ref active_src, ref src_opts)) = callbacks.cookie_source {
+                banner = banner.import_source(active_src, src_opts);
+            }
+            banner
+                .on_action(move |action| on_auth(tab_id, action))
+                .into_element()
+        });
+
+        let error_banner: Option<Element<'a, M>> = page.error.as_ref().map(|err| {
+            container(
+                text(format!("Error: {err}"))
+                    .size(scaled_pt(12.5, font_scale))
+                    .color(p.danger),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(p.bg_surface)),
+                border: iced::Border {
+                    color: p.danger,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed()
+        });
+
+        let measured_cache = self.layout_cache_for_tab(tab_id, is_private);
+        let scroller_id = standard_scroller_id(prefix, tab_id);
+        let vp_w = if stream.viewport_width >= 200.0 {
+            stream.viewport_width
+        } else {
+            ctx.window_size.width.max(320.0)
+        };
+        let vp_h = if stream.viewport_height >= 160.0 {
+            stream.viewport_height
+        } else {
+            ctx.window_size.height.max(240.0)
+        };
+        let geometry_key = compute_stream_geometry_key(
+            vp_w,
+            vp_h,
+            font_scale,
+            layout_settings.card_width_mode,
+            layout_settings.max_card_width as f32,
+            page.state_hash,
+            false,
+        );
+
+        let on_scroll_cb = Arc::new(callbacks.on_scroll);
+        let on_cat_scroll_cb = callbacks.on_catalog_scroll.map(Arc::new);
+        let noop_msg = callbacks.noop;
+        let prev_scroll = stream.scroll_y;
+        let prev_vp_w = stream.viewport_width;
+        let prev_vp_h = stream.viewport_height;
+
+        let body_el: Element<'a, M> = match page.body {
+            StreamPageBody::Catalog {
+                tiles,
+                load_more,
+                empty_message,
+            } => {
+                if page.is_loading && tiles.is_empty() {
+                    centered_status_text(page.loading_message, font_scale, &p)
+                } else if tiles.is_empty() && auth_banner.is_none() && error_banner.is_none() {
+                    centered_status_text(empty_message, font_scale, &p)
+                } else {
+                    let tile_specs: Vec<scry_core::CatalogTileSpec> =
+                        tiles.iter().map(|t| t.spec.clone()).collect();
+                    let click_msgs: Vec<M> = tiles.iter().map(|t| t.on_click.clone()).collect();
+                    let mid_msgs: Vec<Option<M>> =
+                        tiles.iter().map(|t| t.on_middle_click.clone()).collect();
+                    let tile_count = tile_specs.len();
+                    let has_more = load_more.is_some();
+                    let total_items = tile_count.saturating_add(usize::from(has_more));
+                    let metrics = compute_catalog_card_metrics(font_scale);
+                    let layout_mode = layout_settings.gallery_layout_mode;
+                    let load_more_h = metrics.thumb_box.min(120.0);
+                    let load_more_tile = load_more.map(|lm| CatalogLoadMoreTile {
+                        label: if lm.is_loading {
+                            "Loading more...".to_string()
+                        } else {
+                            lm.label
+                        },
+                        is_focused: lm.is_focused,
+                        loading: lm.is_loading,
+                        on_press: Some(lm.on_click),
+                    });
+                    let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                        total_items,
+                        (vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING).max(metrics.outer_width),
+                        metrics.outer_width,
+                        scry_core::GRID_CARD_GAP,
+                        scry_core::GRID_CARD_GAP,
+                        |idx| {
+                            if let Some(tile) = tile_specs.get(idx) {
+                                scry_core::compute_catalog_tile_height(tile, metrics, layout_mode)
+                            } else {
+                                load_more_h
+                            }
+                        },
+                    );
+                    let cols = grid_layout.cols.max(1);
+                    let focused_item_idx = if load_more_tile.as_ref().is_some_and(|l| l.is_focused)
+                    {
+                        Some(tile_count)
+                    } else if tile_count > 0 {
+                        Some(stream.focused_idx.min(tile_count - 1))
+                    } else {
+                        None
+                    };
+                    let header_el = build_header_banners(auth_banner, error_banner);
+                    let on_scroll = Arc::clone(&on_scroll_cb);
+                    let on_cat_scroll = on_cat_scroll_cb.clone();
+                    let prefix_owned = prefix.to_string();
+                    let noop_for_click = noop_msg.clone();
+                    let noop_for_scroll = noop_msg.clone();
+
+                    view_catalog_grid(
+                        CatalogGridViewSpec {
+                            layout: &grid_layout,
+                            metrics,
+                            layout_mode,
+                            stream,
+                            cache: &measured_cache,
+                            geometry_key: geometry_key
+                                ^ 0x574D_CA7A
+                                ^ ((layout_mode as u64) << 4),
+                            scroller_id,
+                            viewport_height: vp_h,
+                            focused_item_idx,
+                            smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,
+                            header: header_el,
+                            footer: None,
+                            load_more: load_more_tile,
+                            hint_mode: ctx.hint_mode,
+                        },
+                        &tile_specs,
+                        media_cache,
+                        &p,
+                        move |_idx, item_key| standard_card_id(&prefix_owned, tab_id, item_key),
+                        move |idx, _| {
+                            click_msgs
+                                .get(idx)
+                                .cloned()
+                                .unwrap_or_else(|| noop_for_click.clone())
+                        },
+                        move |idx, _| mid_msgs.get(idx).cloned().flatten(),
+                        move |vp| {
+                            let y = vp.absolute_offset().y;
+                            let w = vp.bounds.width;
+                            let h = vp.bounds.height;
+                            if let Some(ref cat_cb) = on_cat_scroll {
+                                cat_cb(tab_id, y, cols, w, h)
+                            } else if (y - prev_scroll).abs() > 2.0
+                                || (w - prev_vp_w).abs() > 1.0
+                                || (h - prev_vp_h).abs() > 1.0
+                            {
+                                on_scroll(tab_id, w, h, y)
+                            } else {
+                                noop_for_scroll.clone()
+                            }
+                        },
+                    )
+                }
+            }
+            StreamPageBody::Stream {
+                roots,
+                max_visual_depth,
+                load_more,
+                empty_message,
+            } => {
+                let mut list_col: iced::widget::Column<Element<'a, M>> =
+                    column![].spacing(8).padding([8, 16]).width(Length::Fill);
+
+                if let Some(a) = auth_banner {
+                    list_col = list_col.push(a);
+                } else if let Some(e) = error_banner {
+                    list_col = list_col.push(e);
+                }
+
+                if page.is_loading && roots.is_empty() {
+                    list_col = list_col.push(
+                        text(page.loading_message)
+                            .size(scaled_pt(13.0, font_scale))
+                            .color(p.text_muted)
+                            .boxed(),
+                    );
+                } else if roots.is_empty() {
+                    list_col = list_col.push(
+                        text(empty_message)
+                            .size(scaled_pt(13.0, font_scale))
+                            .color(p.text_muted)
+                            .boxed(),
+                    );
+                } else {
+                    let stream_avail_w = (vp_w - 32.0).max(220.0);
+                    let total_items = roots.len();
+                    let focused_vis_idx = page.focus_item_key.and_then(|fk| {
+                        roots.iter().position(|n| node_contains_key(n, fk))
+                    });
+
+                    let mut vcol =
+                        KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+                            .spacing(8.0)
+                            .padding(0.0)
+                            .cache_item_layouts(false);
+
+                    mount_virtual_stream_slice(
+                        &mut vcol,
+                        VirtualSliceMountSpec {
+                            stream,
+                            cache: &measured_cache,
+                            geometry_key,
+                            len: total_items,
+                            focused_vis_idx,
+                            spacing: 8.0,
+                            unvirtualized: total_items <= 20,
+                            skip_premeasure_below_threshold: false,
+                            viewport_height_override: Some(vp_h),
+                        },
+                        |idx| roots[idx].item_key,
+                        |idx, _exact| {
+                            let wt = resolve_iced_nested_widths(
+                                &roots[idx],
+                                stream_avail_w,
+                                max_visual_depth,
+                                font_scale,
+                                false,
+                            );
+                            (wt.outer_width, 120.0)
+                        },
+                        |idx, _| {
+                            render_standard_nested_node(
+                                &roots[idx],
+                                None,
+                                prefix,
+                                tab_id,
+                                0,
+                                max_visual_depth,
+                                stream_avail_w,
+                                font_scale,
+                                false,
+                                &p,
+                                ctx.hint_mode,
+                            )
+                        },
+                    );
+                    list_col = list_col.push(vcol.into_element());
+
+                    if let Some(ref lm) = load_more {
+                        list_col = list_col.push(render_load_more_button(lm, font_scale, &p));
+                    }
+                }
+
+                let on_scroll = Arc::clone(&on_scroll_cb);
+                scrollable(list_col)
+                    .id(scroller_id)
+                    .height(Length::Fill)
+                    .width(Length::Fill)
+                    .on_scroll(move |ev| {
+                        let y = ev.viewport.absolute_offset().y;
+                        let w = ev.viewport.bounds.width;
+                        let h = ev.viewport.bounds.height;
+                        if (y - prev_scroll).abs() > 2.0
+                            || (w - prev_vp_w).abs() > 1.0
+                            || (h - prev_vp_h).abs() > 1.0
+                        {
+                            Some(on_scroll(tab_id, w, h, y))
+                        } else {
+                            None
+                        }
+                    })
+                    .boxed()
+            }
+        };
+
+        PageLayout::view(toolbar_el, body_el, &p)
+    }
+}
+
+fn node_contains_key<M>(node: &NestedCardNode<StreamCardSpec<M>>, key: u64) -> bool {
+    if node.item_key == key {
+        return true;
+    }
+    node.children.iter().any(|c| node_contains_key(c, key))
+}
+
+fn centered_status_text<'a, M: 'a>(msg: String, font_scale: f32, p: &AppPalette) -> Element<'a, M> {
+    container(text(msg).size(scaled_pt(13.5, font_scale)).color(p.text_muted))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(24)
+        .boxed()
+}
+
+fn build_header_banners<'a, M: 'a>(
+    auth_banner: Option<Element<'a, M>>,
+    error_banner: Option<Element<'a, M>>,
+) -> Option<Element<'a, M>> {
+    match (auth_banner, error_banner) {
+        (None, None) => None,
+        (Some(a), None) => Some(container(a).padding([8, 12]).width(Length::Fill).boxed()),
+        (None, Some(e)) => Some(container(e).padding([8, 12]).width(Length::Fill).boxed()),
+        (Some(a), Some(e)) => Some(
+            container(column![a, e].spacing(8).width(Length::Fill))
+                .padding([8, 12])
+                .width(Length::Fill)
+                .boxed(),
+        ),
+    }
+}
+
+fn render_load_more_button<'a, M: Clone + 'a>(
+    lm: &StreamLoadMoreSpec<M>,
+    font_scale: f32,
+    p: &AppPalette,
+) -> Element<'a, M> {
+    let palette = *p;
+    let is_focused = lm.is_focused;
+    let label = if lm.is_loading {
+        "Loading...".to_string()
+    } else {
+        lm.label.clone()
+    };
+    let mut btn = button(text(label).size(scaled_pt(12.5, font_scale)).color(p.text_primary))
+        .padding([8, 16])
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(iced::Background::Color(if hovered {
+                    palette.bg_card_hover
+                } else {
+                    palette.bg_card
+                })),
+                text_color: palette.text_primary,
+                border: iced::Border {
+                    color: if is_focused {
+                        palette.accent
+                    } else {
+                        palette.border_subtle
+                    },
+                    width: if is_focused { 2.0 } else { 1.0 },
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        });
+    if !lm.is_loading {
+        btn = btn.on_press(lm.on_click.clone());
+    }
+    container(btn).padding([6, 0]).boxed()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_standard_universal_card<'a, M: Clone + 'static>(
+    spec: &StreamCardSpec<M>,
+    card_idx: usize,
+    prefix: &str,
+    tab_id: TabId,
+    outer_w: f32,
+    padding: CardPadding,
+    bg_override: Option<iced::Color>,
+    semantic_border: Option<(iced::Color, f32)>,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    hint_mode: Option<&HintModeState>,
+) -> UniversalCard<'a, M> {
+    let palette = *p;
+    let mut card = UniversalCard::new(card_idx, &palette)
+        .width(Length::Fixed(outer_w))
+        .padding(card_padding_to_iced(padding))
+        .focused(spec.is_focused && !for_screenshot)
+        .matched(spec.is_matched && !for_screenshot)
+        .for_screenshot(for_screenshot)
+        .background_override(bg_override)
+        .semantic_border(semantic_border);
+    if !for_screenshot {
+        card = card.id(standard_card_id(prefix, tab_id, spec.item_key));
+    }
+
+    for chip in &spec.header_chips {
+        let col = tone_color(chip.tone, &palette);
+        let mut lbl = text(chip.text.clone())
+            .size(scaled_pt(12.0, font_scale))
+            .color(col);
+        if chip.bold {
+            lbl = lbl.font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            });
+        }
+        if !for_screenshot && let Some(ref msg) = chip.on_click {
+            card = card.push_header_item(
+                button(lbl)
+                    .padding([1, 4])
+                    .style(move |_, status| {
+                        let hovered = matches!(status, button::Status::Hovered);
+                        button::Style {
+                            background: hovered
+                                .then_some(iced::Background::Color(palette.bg_card_hover)),
+                            text_color: col,
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(msg.clone())
+                    .boxed(),
+            );
+        } else {
+            card = card.push_header_item(lbl.boxed());
+        }
+    }
+
+    if spec.is_filtered_stub {
+        let stub_text = spec
+            .filtered_stub_label
+            .clone()
+            .unwrap_or_else(|| "Click to reveal filtered item".to_string());
+        let lbl = text(stub_text)
+            .size(scaled_pt(12.0, font_scale))
+            .color(palette.text_muted);
+        let el: Element<'a, M> = if !for_screenshot && let Some(ref msg) = spec.on_reveal_stub {
+            button(lbl)
+                .padding([4, 8])
+                .style(move |_, _| button::Style {
+                    background: Some(iced::Background::Color(palette.bg_surface)),
+                    text_color: palette.text_muted,
+                    border: iced::Border {
+                        color: palette.border_subtle,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(msg.clone())
+                .boxed()
+        } else {
+            lbl.boxed()
+        };
+        card = card.body(el);
+    } else if !spec.body_spans.is_empty()
+        || !spec.media_pills.is_empty()
+        || !spec.embeds.is_empty()
+    {
+        let mut body_col: iced::widget::Column<Element<'a, M>> =
+            column![].spacing(6).width(Length::Fill);
+        if !spec.body_spans.is_empty() {
+            let hinted_spans: Option<Vec<scry_core::RichTextSpan<M>>> = hint_mode.map(|hm| {
+                let mut out = Vec::with_capacity(spec.body_spans.len() + 4);
+                let prefix_id = format!("link:{}", spec.item_key);
+                let mut link_idx = 0usize;
+                for span in &spec.body_spans {
+                    if span.link.is_some() {
+                        let hid = format!("{prefix_id}:{link_idx}");
+                        if let Some(badge) = hm.badge_for(&hid) {
+                            out.push(scry_core::RichTextSpan {
+                                text: format!("[{}] ", badge.label.to_uppercase()),
+                                style: scry_core::RichTextStyle::Accent,
+                                bold: true,
+                                underline: false,
+                                highlight: true,
+                                link: None,
+                            });
+                        }
+                        link_idx += 1;
+                    }
+                    out.push(span.clone());
+                }
+                out
+            });
+            let spans_ref = hinted_spans.as_deref().unwrap_or(&spec.body_spans);
+            let rt = render_rich_text_spans(
+                spans_ref,
+                scaled_pt(13.0, font_scale),
+                palette.text_primary,
+                &palette,
+                !for_screenshot,
+                for_screenshot,
+                |m: M| m,
+            );
+            body_col = body_col.push(rt);
+        }
+        if !spec.media_pills.is_empty() {
+            let mut mrow: iced::widget::Row<Element<'a, M>> =
+                row![].spacing(6).align_y(Alignment::Center);
+            for mp in &spec.media_pills {
+                let col = if mp.is_expanded {
+                    palette.accent
+                } else {
+                    palette.text_secondary
+                };
+                let lbl = text(mp.label.clone())
+                    .size(scaled_pt(11.5, font_scale))
+                    .color(col);
+                if !for_screenshot && let Some(ref msg) = mp.on_click {
+                    mrow = mrow.push(
+                        button(lbl)
+                            .padding([3, 7])
+                            .style(move |_, _| button::Style {
+                                background: Some(iced::Background::Color(palette.bg_surface)),
+                                text_color: col,
+                                border: iced::Border {
+                                    color: palette.border_subtle,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            })
+                            .on_press(msg.clone())
+                            .boxed(),
+                    );
+                } else {
+                    mrow = mrow.push(lbl.boxed());
+                }
+            }
+            body_col = body_col.push(mrow.boxed());
+        }
+        if !spec.embeds.is_empty() {
+            let mut erow: iced::widget::Row<Element<'a, M>> =
+                row![].spacing(6).align_y(Alignment::Center);
+            for emb in &spec.embeds {
+                let lbl = text(emb.label.clone())
+                    .size(scaled_pt(11.5, font_scale))
+                    .color(palette.accent);
+                if !for_screenshot && let Some(ref msg) = emb.on_click {
+                    erow = erow.push(
+                        button(lbl)
+                            .padding([3, 7])
+                            .style(move |_, _| button::Style {
+                                background: Some(iced::Background::Color(palette.bg_surface)),
+                                text_color: palette.accent,
+                                border: iced::Border {
+                                    color: palette.border_subtle,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            })
+                            .on_press(msg.clone())
+                            .boxed(),
+                    );
+                } else {
+                    erow = erow.push(lbl.boxed());
+                }
+            }
+            body_col = body_col.push(erow.boxed());
+        }
+        card = card.body(body_col.boxed());
+    }
+
+    if !spec.footer_pills.is_empty() && !for_screenshot {
+        let mut frow: iced::widget::Row<Element<'a, M>> =
+            row![].spacing(6).align_y(Alignment::Center);
+        for pill in &spec.footer_pills {
+            let col = tone_color(pill.tone, &palette);
+            let lbl = text(pill.label.clone())
+                .size(scaled_pt(11.5, font_scale))
+                .color(col);
+            if let Some(ref msg) = pill.on_click {
+                frow = frow.push(
+                    button(lbl)
+                        .padding([2, 7])
+                        .style(move |_, status| {
+                            let hovered = matches!(status, button::Status::Hovered);
+                            button::Style {
+                                background: Some(iced::Background::Color(if hovered {
+                                    palette.bg_card_hover
+                                } else {
+                                    palette.bg_surface
+                                })),
+                                text_color: col,
+                                border: iced::Border {
+                                    color: palette.border_subtle,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        })
+                        .on_press(msg.clone())
+                        .boxed(),
+                );
+            } else {
+                frow = frow.push(lbl.boxed());
+            }
+        }
+        card = card.footer(frow.boxed());
+    }
+
+    card
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_standard_nested_node<'a, M: Clone + 'static>(
+    node: &NestedCardNode<StreamCardSpec<M>>,
+    width_tree: Option<&NestedCardWidthTree>,
+    prefix: &str,
+    tab_id: TabId,
+    visual_depth: u16,
+    max_visual_depth: u16,
+    avail_width: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    hint_mode: Option<&HintModeState>,
+) -> Element<'a, M> {
+    let computed_tree = if width_tree.is_none() {
+        Some(resolve_iced_nested_widths(
+            node,
+            avail_width,
+            max_visual_depth.saturating_sub(visual_depth),
+            font_scale,
+            for_screenshot,
+        ))
+    } else {
+        None
+    };
+    let active_tree = width_tree.or(computed_tree.as_ref());
+
+    let is_nested = visual_depth > 0;
+    let padding = if is_nested {
+        STANDARD_NESTED_CARD_PADDING
+    } else {
+        STANDARD_ROOT_CARD_PADDING
+    };
+    let outer_w = active_tree.map_or_else(
+        || iced_card_outer_width(&node.spec, padding, avail_width, font_scale, for_screenshot),
+        |t| t.outer_width,
+    );
+    let bg_override = if !is_nested {
+        node.spec.is_category_header.then_some(p.bg_surface)
+    } else if visual_depth.is_multiple_of(2) {
+        Some(p.bg_input_alt)
+    } else {
+        Some(p.bg_input)
+    };
+    let depth_border_col = match node.raw_depth % 4 {
+        1 => p.accent,
+        2 => p.accent_orange,
+        3 => p.accent_green,
+        _ => p.border_subtle,
+    };
+    let semantic_border = if node.spec.is_selected && !for_screenshot {
+        Some((p.accent, 2.0))
+    } else if is_nested {
+        Some((depth_border_col, 1.0))
+    } else if node.spec.is_sticky {
+        Some((p.accent_orange, 1.0))
+    } else {
+        None
+    };
+
+    let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
+    let can_indent_children = visual_depth < max_visual_depth;
+
+    let mut card = build_standard_universal_card(
+        &node.spec,
+        node.card_idx,
+        prefix,
+        tab_id,
+        outer_w,
+        padding,
+        bg_override,
+        semantic_border,
+        font_scale,
+        for_screenshot,
+        p,
+        hint_mode,
+    );
+
+    let mut overflow_children: Vec<Element<'a, M>> = Vec::new();
+    if !node.children.is_empty() {
+        let child_avail = if can_indent_children {
+            child_nested_avail_width(avail_width, rail_overhead)
+        } else {
+            avail_width
+        };
+        for (idx, child) in node.children.iter().enumerate() {
+            let child_is_focused = !for_screenshot && child.spec.is_focused;
+            let child_wt = if can_indent_children {
+                active_tree.and_then(|t| t.children.get(idx))
+            } else {
+                None
+            };
+            let child_el = render_standard_nested_node(
+                child,
+                child_wt,
+                prefix,
+                tab_id,
+                if can_indent_children {
+                    visual_depth.saturating_add(1)
+                } else {
+                    visual_depth
+                },
+                max_visual_depth,
+                child_avail,
+                font_scale,
+                for_screenshot,
+                p,
+                hint_mode,
+            );
+            if can_indent_children {
+                card = card.push_nested_child(child_el, Length::Fill, child_is_focused);
+            } else {
+                overflow_children.push(child_el);
+            }
+        }
+    }
+
+    let mut el = card.into_element();
+    if !for_screenshot
+        && !node.spec.is_filtered_stub
+        && (node.spec.on_click.is_some() || node.spec.on_middle_click.is_some())
+    {
+        let mut ma = iced::widget::mouse_area(el);
+        if let Some(ref msg) = node.spec.on_click {
+            ma = ma.on_press(msg.clone());
+        }
+        if let Some(ref msg) = node.spec.on_middle_click {
+            ma = ma.on_middle_press(msg.clone());
+        }
+        el = ma.boxed();
+    }
+
+    if overflow_children.is_empty() {
+        el
+    } else {
+        let mut col = column![el].spacing(6).width(Length::Shrink);
+        for child_el in overflow_children {
+            col = col.push(child_el);
+        }
+        col.boxed()
+    }
+}
+
+/// Renders a slice of [`StreamCardSpec<M>`] into an offscreen [`RenderedScreenshot`] using
+/// `scry-iced`'s canonical offscreen screenshot pipeline.
+#[allow(clippy::too_many_arguments)]
+pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
+    prefix: &str,
+    cards: &[StreamCardSpec<M>],
+    width_mode: CardWidthMode,
+    max_card_width: f32,
+    render_width: f32,
+    crop_to_content_width: bool,
+    palette: AppPalette,
+    font_scale: f32,
+) -> Result<RenderedScreenshot, String> {
+    let avail_w = (render_width - 32.0).max(240.0);
+    let mut rendered: Vec<Element<'static, M>> = Vec::with_capacity(cards.len());
+    for (card_idx, spec) in cards.iter().enumerate() {
+        let outer_w = iced_card_outer_width(
+            spec,
+            STANDARD_ROOT_CARD_PADDING,
+            avail_w,
+            font_scale,
+            true,
+        );
+        let semantic_border = spec.is_sticky.then_some((palette.accent_orange, 1.0));
+        let bg_override = spec.is_category_header.then_some(palette.bg_surface);
+        let card = build_standard_universal_card(
+            spec,
+            card_idx,
+            prefix,
+            0,
+            outer_w,
+            STANDARD_ROOT_CARD_PADDING,
+            bg_override,
+            semantic_border,
+            font_scale,
+            true,
+            &palette,
+            None,
+        );
+        rendered.push(card.into_element());
+    }
+    let root = wrap_screenshot_card_column(rendered, width_mode, max_card_width, render_width, &palette);
+    render_element_to_rendered_screenshot(root, render_width, crop_to_content_width, &palette)
+}

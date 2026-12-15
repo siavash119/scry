@@ -149,6 +149,42 @@ impl<M> ToolbarSpec<M> {
         self.push_left(ToolbarItem::Refresh { wave, on_press })
     }
 
+    pub fn push_left_button(
+        self,
+        icon: Option<IconId>,
+        label: impl Into<String>,
+        on_press: M,
+    ) -> Self {
+        self.push_left(ToolbarItem::Button {
+            icon,
+            label: label.into(),
+            active: false,
+            min_width: None,
+            enabled: true,
+            tooltip: None,
+            on_press: Some(on_press),
+        })
+    }
+
+    pub fn push_left_toggle(
+        self,
+        icon: Option<IconId>,
+        label: impl Into<String>,
+        active: bool,
+        min_width: Option<f32>,
+        on_press: M,
+    ) -> Self {
+        self.push_left(ToolbarItem::Button {
+            icon,
+            label: label.into(),
+            active,
+            min_width,
+            enabled: true,
+            tooltip: None,
+            on_press: Some(on_press),
+        })
+    }
+
     pub fn push_right_button(
         self,
         icon: Option<IconId>,
