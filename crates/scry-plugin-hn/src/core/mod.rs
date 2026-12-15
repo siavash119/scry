@@ -76,6 +76,7 @@ pub struct HnTabSession {
     pub thread_sort: HnThreadSort,
     pub thread_view_mode_override: Option<HnThreadViewMode>,
     pub listing_view_mode_override: Option<ListingViewMode>,
+    pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     pub is_loading: bool,
     pub is_loading_more: bool,
     pub error: Option<String>,
@@ -114,6 +115,7 @@ impl HnTabSession {
             thread_sort: settings.default_thread_sort,
             thread_view_mode_override: None,
             listing_view_mode_override: None,
+            catalog_navigation_mode_override: None,
             is_loading: false,
             is_loading_more: false,
             error: None,
@@ -307,6 +309,18 @@ impl HnTabSession {
     pub fn effective_listing_view_mode(&self, settings: &HnSettings) -> ListingViewMode {
         self.listing_view_mode_override
             .unwrap_or(settings.default_listing_view_mode)
+    }
+
+    pub fn effective_catalog_navigation_mode(
+        &self,
+        settings: &HnSettings,
+        global_layout: CardLayoutSettings,
+    ) -> scry_core::CatalogNavigationMode {
+        self.catalog_navigation_mode_override.unwrap_or_else(|| {
+            settings
+                .effective_card_layout(global_layout)
+                .catalog_navigation_mode
+        })
     }
 
     pub fn has_more_listing(&self) -> bool {

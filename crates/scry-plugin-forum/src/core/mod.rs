@@ -98,6 +98,7 @@ pub struct ForumTabSession {
     pub auth_recovery: Option<AuthRecoveryState>,
     pub is_archived: bool,
     pub listing_view_mode_override: Option<ListingViewMode>,
+    pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     pub load_more_focused: bool,
     pub filter_query: String,
     pub search_query: String,
@@ -144,6 +145,7 @@ impl ForumTabSession {
             auth_recovery: None,
             is_archived: false,
             listing_view_mode_override: None,
+            catalog_navigation_mode_override: None,
             load_more_focused: false,
             filter_query: String::new(),
             search_query: String::new(),
@@ -223,6 +225,18 @@ impl ForumTabSession {
     pub fn effective_listing_view_mode(&self, settings: &ForumSettings) -> ListingViewMode {
         self.listing_view_mode_override
             .unwrap_or(settings.default_listing_view_mode)
+    }
+
+    pub fn effective_catalog_navigation_mode(
+        &self,
+        settings: &ForumSettings,
+        global_layout: CardLayoutSettings,
+    ) -> scry_core::CatalogNavigationMode {
+        self.catalog_navigation_mode_override.unwrap_or_else(|| {
+            settings
+                .effective_card_layout(global_layout)
+                .catalog_navigation_mode
+        })
     }
 
     pub fn has_more_listing(&self) -> bool {

@@ -84,7 +84,25 @@ impl ForumCore {
             );
             let has_more = sess.has_more_listing();
             let total = tiles.len().saturating_add(usize::from(has_more));
-            let cols = sess.catalog_cols.max(1);
+            let grid_nav_2d = sess
+                .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+                .is_2d();
+            let raw_vp_w = if sess.stream.viewport_width >= 200.0 {
+                sess.stream.viewport_width
+            } else {
+                ctx.window_size.width
+            };
+            let cols = if raw_vp_w >= 200.0 {
+                let grid_w = (raw_vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                    .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
+                scry_core::compute_uniform_grid_columns(
+                    grid_w,
+                    scry_core::CATALOG_CARD_OUTER_WIDTH,
+                    scry_core::GRID_CARD_GAP,
+                )
+            } else {
+                sess.catalog_cols.max(1)
+            };
             let step_grid = |dir: CatalogGridDir,
                              sess: &mut ForumTabSession,
                              outcome: &mut PluginOutcome<ForumRoute, ForumMessage>| {
@@ -96,7 +114,7 @@ impl ForumCore {
                 } else {
                     sess.stream.focused_idx.min(tiles.len().saturating_sub(1))
                 };
-                let next = scry_core::step_catalog_grid(cur, total, cols, dir, true, step);
+                let next = scry_core::step_catalog_grid(cur, total, cols, dir, grid_nav_2d, step);
                 sess.load_more_focused = has_more && next == tiles.len();
                 if !sess.load_more_focused {
                     sess.stream.focused_idx = next;
@@ -129,11 +147,17 @@ impl ForumCore {
             match action {
                 SharedStreamAction::Next => step_grid(CatalogGridDir::Down, sess, &mut outcome),
                 SharedStreamAction::Prev => step_grid(CatalogGridDir::Up, sess, &mut outcome),
-                SharedStreamAction::NestParent => {
+                SharedStreamAction::NestParent if grid_nav_2d => {
                     step_grid(CatalogGridDir::Left, sess, &mut outcome)
                 }
-                SharedStreamAction::NestChild => {
+                SharedStreamAction::NestChild if grid_nav_2d => {
                     step_grid(CatalogGridDir::Right, sess, &mut outcome)
+                }
+                SharedStreamAction::ToggleCatalogNavigationMode => {
+                    let next = sess
+                        .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+                        .toggle();
+                    sess.catalog_navigation_mode_override = Some(next);
                 }
                 SharedStreamAction::Top if total > 0 => {
                     sess.stream.focused_idx = 0;
@@ -435,6 +459,12 @@ impl ForumCore {
                 } else {
                     ListingViewMode::Catalog
                 });
+            }
+            SharedStreamAction::ToggleCatalogNavigationMode => {
+                let next = sess
+                    .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+                    .toggle();
+                sess.catalog_navigation_mode_override = Some(next);
             }
             SharedStreamAction::TogglePostNesting if !sess.selected_only_filter => {
                 if let Some((_, spec)) = cards.get(sess.stream.focused_idx) {

@@ -100,6 +100,7 @@ impl HnCore {
                         tab_id,
                         CatalogGridDir::Down,
                         step,
+                        ctx.window_size.width,
                         &mut state,
                         &mut out,
                     );
@@ -113,6 +114,7 @@ impl HnCore {
                         tab_id,
                         CatalogGridDir::Up,
                         step,
+                        ctx.window_size.width,
                         &mut state,
                         &mut out,
                     );
@@ -122,28 +124,50 @@ impl HnCore {
             }
             SharedStreamAction::NestParent => {
                 if is_catalog {
-                    self.navigate_catalog_grid(
-                        tab_id,
-                        CatalogGridDir::Left,
-                        step,
-                        &mut state,
-                        &mut out,
-                    );
+                    let is_2d = state.tab(tab_id).is_some_and(|s| {
+                        s.effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+                            .is_2d()
+                    });
+                    if is_2d {
+                        self.navigate_catalog_grid(
+                            tab_id,
+                            CatalogGridDir::Left,
+                            step,
+                            ctx.window_size.width,
+                            &mut state,
+                            &mut out,
+                        );
+                    }
                 } else {
                     self.focus_parent_comment(tab_id, &mut state, &mut out);
                 }
             }
             SharedStreamAction::NestChild => {
                 if is_catalog {
-                    self.navigate_catalog_grid(
-                        tab_id,
-                        CatalogGridDir::Right,
-                        step,
-                        &mut state,
-                        &mut out,
-                    );
+                    let is_2d = state.tab(tab_id).is_some_and(|s| {
+                        s.effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+                            .is_2d()
+                    });
+                    if is_2d {
+                        self.navigate_catalog_grid(
+                            tab_id,
+                            CatalogGridDir::Right,
+                            step,
+                            ctx.window_size.width,
+                            &mut state,
+                            &mut out,
+                        );
+                    }
                 } else {
                     self.focus_or_expand_child_comment(tab_id, &mut state, &mut out);
+                }
+            }
+            SharedStreamAction::ToggleCatalogNavigationMode => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let next = sess
+                        .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+                        .toggle();
+                    sess.catalog_navigation_mode_override = Some(next);
                 }
             }
             SharedStreamAction::NestRoot => {
@@ -972,6 +996,7 @@ impl HnCore {
         tab_id: TabId,
         dir: CatalogGridDir,
         step: usize,
+        window_width: f32,
         state: &mut PluginStateRef<'_, HnRoute, HnTabSession>,
         out: &mut PluginOutcome<HnRoute, HnMessage>,
     ) {
@@ -992,11 +1017,35 @@ impl HnCore {
         } else {
             sess.stream.focused_idx.min(total.saturating_sub(1))
         };
-        let cols = sess.catalog_cols.max(1);
-        let next = scry_core::step_catalog_grid(cur_idx, total, cols, dir, false, step);
+        let grid_nav_2d = sess
+            .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
+            .is_2d();
+        let raw_vp_w = if sess.stream.viewport_width >= 200.0 {
+            sess.stream.viewport_width
+        } else {
+            window_width
+        };
+        let cols = if raw_vp_w >= 200.0 {
+            let grid_w = (raw_vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
+                .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
+            scry_core::compute_uniform_grid_columns(
+                grid_w,
+                scry_core::CATALOG_CARD_OUTER_WIDTH,
+                scry_core::GRID_CARD_GAP,
+            )
+        } else {
+            sess.catalog_cols.max(1)
+        };
+        let next = scry_core::step_catalog_grid(cur_idx, total, cols, dir, grid_nav_2d, step);
         if has_more && next >= story_count {
             sess.load_more_focused = true;
             sess.stream.focused_idx = story_count.saturating_sub(1);
+            out.scroll_intents.push(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Catalog,
+                op: ScrollOp::SnapBottom,
+            });
+            return;
         } else {
             sess.load_more_focused = false;
             sess.stream.focused_idx = next;
