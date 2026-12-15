@@ -59,6 +59,8 @@ impl ForumAgentOps {
     }
 
     fn build_agent_client(&self, ctx: &PluginContext) -> ForumClient {
+        self.cookies
+            .set_default_user_agent(&ctx.default_user_agent);
         ForumClient::new(
             Arc::clone(&self.rate_limiter),
             self.cookies.clone(),

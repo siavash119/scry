@@ -22,7 +22,7 @@
 - `ForumPlugin` is read-only in v1 and paces all outbound HTTP requests through `EndpointRateLimiter` with capped response body reads.
 - **`XenForo2Engine` Transport:**
   - Parses standard XenForo 2.x HTML DOM pages (`forum_list`, `forum_view`, `whats_new_posts`, `thread_view`, `member_view`) without requiring admin-only REST API keys.
-  - Supports optional `SharedCookieStore` session and CDN clearance cookies per registered `ForumSite` domain (honoring custom `cookie_prefix`es as well as Cloudflare `cf_clearance`, Bunny Shield `bunny_shield` / `bunny_shield_chk`, and WAF/Fastly cookies).
+  - Supports optional `SharedCookieStore` session and CDN clearance cookies per registered `ForumSite` domain (preserving all site session cookies alongside Cloudflare `cf_clearance` / `__cf_bm` / `_cfuvid`, Bunny Shield `bunny_shield` / `bunny_shield_chk`, and WAF/Fastly cookies), sends each domain's imported browser `User-Agent` per request with standard HTML navigation headers, and ingests response `Set-Cookie` headers (persisting only outside `PrivateTab`s).
   - Any `401` or `403` response (including Cloudflare `cf-mitigated: challenge`, Bunny Shield `cdn-challenge: true`, bare Fastly/WAF `403 Forbidden`, or guest-restricted member/search pages) **MUST** surface `AuthRecoveryBanner` prompting browser cookie import; `ForumPlugin` **MUST NOT** attempt to solve or bypass anti-bot challenges.
 
 ## 3. Views, Pagination, Quotes & Rich Content

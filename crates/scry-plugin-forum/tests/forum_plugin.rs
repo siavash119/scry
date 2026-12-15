@@ -966,3 +966,112 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
         "next_nested must step from nested reply 11 to sibling nested reply 12"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloudflare_clearance_sends_matching_imported_user_agent_and_cf_cookies() {
+    let imported_ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback cf-ua mock");
+    let addr = listener.local_addr().expect("local_addr");
+    let base_url = format!("http://{addr}/community");
+    let expected_ua = imported_ua.to_string();
+
+    let _server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let ua_check = expected_ua.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut got_ua = String::new();
+                let mut got_cookie = String::new();
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("user-agent") {
+                            got_ua = v.trim().to_string();
+                        } else if k.eq_ignore_ascii_case("cookie") {
+                            got_cookie = v.trim().to_string();
+                        }
+                    }
+                }
+                let ok = got_ua == ua_check
+                    && got_cookie.contains("cf_clearance=valid_token")
+                    && got_cookie.contains("__cf_bm=bot_mgmt");
+                let (status_line, extra_hdrs, body) = if ok {
+                    (
+                        "HTTP/1.1 200 OK",
+                        "Content-Type: text/html; charset=utf-8\r\nSet-Cookie: xf_csrf=server_csrf; Path=/\r\n",
+                        r##"<!DOCTYPE html><html id="XF" data-xf="2.3"><head><title>VI-Control</title></head><body></body></html>"##,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 403 Forbidden",
+                        "cf-mitigated: challenge\r\nContent-Type: text/html\r\n",
+                        "<html><title>Just a moment...</title></html>",
+                    )
+                };
+                let resp = format!(
+                    "{status_line}\r\n{extra_hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // Build cookie store using build_forum_cookie_domains (exact production spec)
+    let mut reg = scry_plugin_forum::model::site::ForumSiteRegistry::default();
+    let site = ForumSite {
+        site_id: "cf-mock".to_string(),
+        name: "CF Mock".to_string(),
+        base_url: base_url.clone(),
+        engine: ForumEngineKind::XenForo2,
+        cookie_prefix: "xf_".to_string(),
+        route_prefixes: ForumRoutePrefixes::default(),
+        enabled: true,
+        is_builtin: false,
+    };
+    reg.sites.push(site.clone());
+    let specs = scry_plugin_forum::core::build_forum_cookie_domains(&reg);
+    let sandbox = TestSandbox::new("forum_cf_ua_match");
+    let cookies = SharedCookieStore::load_from_path(
+        sandbox.root().join("cookies.json"),
+        "127.0.0.1",
+        &specs,
+    );
+
+    // Simulate browser import providing cf_clearance + __cf_bm + browser User-Agent
+    let raw_curl = format!(
+        "curl '{base_url}/' -H 'User-Agent: {imported_ua}' -H 'Cookie: cf_clearance=valid_token; __cf_bm=bot_mgmt'"
+    );
+    let (imported, _batch) =
+        cookies.import_from_str(&raw_curl, Some("127.0.0.1"), "cf_clearance", true);
+    assert!(
+        imported >= 2,
+        "expected both cf_clearance and __cf_bm to be imported, got {imported}"
+    );
+
+    let client = ForumClient::new(
+        Arc::new(EndpointRateLimiter::default()),
+        cookies.clone(),
+        true,
+    );
+    let idx = client
+        .fetch_site_index(&site, false)
+        .await
+        .expect("fetch_site_index must succeed when imported UA + cf_clearance + __cf_bm match");
+    assert_eq!(idx.site_title, "VI-Control");
+
+    let cookie_hdr = cookies
+        .cookie_header_for_url(&format!("{base_url}/"), false, true)
+        .unwrap_or_default();
+    assert!(
+        cookie_hdr.contains("xf_csrf=server_csrf"),
+        "expected Set-Cookie xf_csrf to be ingested into SharedCookieStore, got '{cookie_hdr}'"
+    );
+}
