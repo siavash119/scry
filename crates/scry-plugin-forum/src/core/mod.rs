@@ -58,23 +58,16 @@ pub fn build_forum_cookie_domains(registry: &ForumSiteRegistry) -> Vec<CookieDom
             continue;
         }
         if let Some(domain) = site.cookie_domain() {
-            let pfx = if site.cookie_prefix.is_empty() {
-                "xf_"
-            } else {
-                site.cookie_prefix.as_str()
-            };
             let www_alias = format!("www.{domain}");
             out.push(
                 CookieDomainSpec::new(domain)
                     .with_aliases([www_alias])
-                    .with_access_cookies(["cf_clearance", "bunny_shield", "bunny_shield_chk"])
-                    .with_allowed_cookies([
-                        format!("{pfx}user"),
-                        format!("{pfx}session"),
-                        format!("{pfx}csrf"),
-                        "cf_clearance".to_string(),
-                        "bunny_shield".to_string(),
-                        "bunny_shield_chk".to_string(),
+                    .with_access_cookies([
+                        "cf_clearance",
+                        "__cf_bm",
+                        "_cfuvid",
+                        "bunny_shield",
+                        "bunny_shield_chk",
                     ]),
             );
         }
@@ -1233,6 +1226,7 @@ impl PluginCore for ForumCore {
             &primary_domain,
             &self.cookie_domains(),
         );
+        self.cookies.set_default_user_agent(&ctx.default_user_agent);
         self.client = ForumClient::new(
             Arc::clone(&self.rate_limiter),
             self.cookies.clone(),
@@ -1261,6 +1255,8 @@ impl PluginCore for ForumCore {
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_card_layout = settings.card_layout;
         self.global_archive_settings = settings.archive;
+        self.cookies
+            .set_default_user_agent(&settings.default_user_agent);
         self.sync_settings_drafts();
     }
 

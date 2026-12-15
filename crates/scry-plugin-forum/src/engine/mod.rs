@@ -109,6 +109,7 @@ pub struct ForumClient {
     http: reqwest::Client,
     rate_limiter: Arc<EndpointRateLimiter>,
     cookies: SharedCookieStore,
+    is_sandboxed: bool,
 }
 
 impl ForumClient {
@@ -126,6 +127,7 @@ impl ForumClient {
             http,
             rate_limiter,
             cookies,
+            is_sandboxed,
         }
     }
 
@@ -151,14 +153,20 @@ impl ForumClient {
 
         self.rate_limiter.acquire(&host, priority).await;
 
+        let effective_ua = self.cookies.effective_user_agent_for_url(url, is_private);
         let mut req = self
             .http
             .get(url)
+            .header(reqwest::header::USER_AGENT, effective_ua)
             .header(
                 reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             )
-            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .header("Upgrade-Insecure-Requests", "1")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none");
 
         if let Some(cookie_hdr) = self.cookies.cookie_header_for_url(url, is_private, true) {
             req = req.header(reqwest::header::COOKIE, cookie_hdr);
@@ -176,6 +184,23 @@ impl ForumClient {
 
         let status = resp.status();
         let final_url = resp.url().to_string();
+        let set_cookies: Vec<String> = resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect();
+        if !set_cookies.is_empty() {
+            let mutated = self.cookies.ingest_set_cookie_headers_for_url(
+                &final_url,
+                &set_cookies,
+                status.is_success(),
+                is_private,
+            );
+            if mutated && !is_private {
+                self.cookies.save_nonblocking(self.is_sandboxed);
+            }
+        }
         let cf_mitigated = resp
             .headers()
             .get("cf-mitigated")

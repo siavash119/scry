@@ -84,6 +84,7 @@ pub fn prepare_forum_cli_screenshot_from_args(
         &primary_domain,
         &cookie_specs,
     );
+    cookies.set_default_user_agent(&ctx.default_user_agent);
     let limiter = Arc::new(EndpointRateLimiter::default());
     let client = ForumClient::new(limiter, cookies, ctx.is_sandboxed);
 
