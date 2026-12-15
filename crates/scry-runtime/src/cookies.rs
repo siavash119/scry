@@ -852,6 +852,11 @@ pub fn browser_root_candidates_for_os(
                 ),
                 (BrowserKind::Chromium, app_support.join("Chromium")),
                 (BrowserKind::Vivaldi, app_support.join("Vivaldi")),
+                (
+                    BrowserKind::Safari,
+                    h.join("Library/Containers/com.apple.Safari/Data/Library/Cookies"),
+                ),
+                (BrowserKind::Safari, h.join("Library/Cookies")),
             ]
         }
         "windows" => {
@@ -981,6 +986,15 @@ pub fn discover_browser_profiles_in_dirs(dirs: &[PathBuf]) -> Vec<DetectedBrowse
                     });
                 }
             }
+            DiscoveredProfileDb::Safari { profile_dir, .. } => {
+                if seen.insert(profile_dir.clone()) {
+                    out.push(DetectedBrowserProfile {
+                        kind: BrowserKind::Safari,
+                        profile_name: "Default".to_string(),
+                        profile_dir,
+                    });
+                }
+            }
         }
     }
     out
@@ -1078,7 +1092,7 @@ pub fn import_cookies_from_source(
             if suppress_host_secrets {
                 Ok(None)
             } else {
-                lookup_linux_secret_tool_password(kind)
+                lookup_os_chromium_safe_storage_password(kind)
             }
         },
     )
@@ -1118,7 +1132,7 @@ where
                 if roots.is_empty() {
                     let mut rep = BrowserCookieImportReport::default();
                     rep.diagnostics.push(
-                        "No supported local Firefox/LibreWolf/Zen or Chrome/Brave/Chromium profiles found."
+                        "No supported local Firefox/LibreWolf/Zen, Chrome/Brave/Chromium/Vivaldi, or Safari profiles found."
                             .to_string(),
                     );
                     return rep;
@@ -1132,7 +1146,10 @@ where
             }
         },
         CookieImportSource::CustomDir(dir) => {
-            if !dir.exists() {
+            let allow_safari_tcc = std::fs::metadata(dir).err().is_some_and(|e| {
+                e.kind() == std::io::ErrorKind::PermissionDenied && is_safari_cookie_path_hint(dir)
+            });
+            if !dir.exists() && !allow_safari_tcc {
                 let mut rep = BrowserCookieImportReport::default();
                 rep.diagnostics.push(format!(
                     "Browser profile or directory '{}' does not exist.",
@@ -1215,7 +1232,13 @@ pub fn discover_local_browser_roots(is_sandboxed: bool) -> Vec<(BrowserKind, Pat
         local_appdata.as_deref(),
     )
     .into_iter()
-    .filter(|(_, p)| p.is_dir())
+    .filter(|(kind, p)| {
+        p.is_dir()
+            || (*kind == BrowserKind::Safari
+                && std::fs::metadata(p)
+                    .err()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+    })
     .collect()
 }
 
@@ -1235,7 +1258,7 @@ pub fn import_from_local_browsers(
     if roots.is_empty() {
         let mut rep = BrowserCookieImportReport::default();
         rep.diagnostics.push(
-            "No supported local Firefox/LibreWolf/Zen or Chrome/Brave/Chromium profiles found."
+            "No supported local Firefox/LibreWolf/Zen, Chrome/Brave/Chromium/Vivaldi, or Safari profiles found."
                 .to_string(),
         );
         return rep;
@@ -1245,7 +1268,7 @@ pub fn import_from_local_browsers(
     import_cookies_from_browser_dirs_with_secret_provider(
         &dirs,
         domain_specs,
-        lookup_linux_secret_tool_password,
+        lookup_os_chromium_safe_storage_password,
     )
 }
 
@@ -1260,7 +1283,7 @@ pub fn import_cookies_from_browser_dirs(
         if is_test {
             Ok(None)
         } else {
-            lookup_linux_secret_tool_password(kind)
+            lookup_os_chromium_safe_storage_password(kind)
         }
     })
 }
@@ -1332,8 +1355,26 @@ where
                     &profile_dir,
                     &cookies_db,
                     domain_specs,
+                    cfg!(target_os = "macos"),
                     &mut secret_provider,
                     &mut secret_cache,
+                    &mut merged_entries,
+                    &mut best_domain_ua_ts,
+                    &mut report,
+                );
+            }
+            DiscoveredProfileDb::Safari {
+                profile_dir,
+                binarycookies_path,
+            } => {
+                report.scanned_profiles.push(format!(
+                    "{} ({})",
+                    BrowserKind::Safari.display_name(),
+                    profile_dir.display()
+                ));
+                import_safari_profile(
+                    &binarycookies_path,
+                    domain_specs,
                     &mut merged_entries,
                     &mut best_domain_ua_ts,
                     &mut report,
@@ -1360,6 +1401,10 @@ enum DiscoveredProfileDb {
         profile_name: String,
         profile_dir: PathBuf,
         cookies_db: PathBuf,
+    },
+    Safari {
+        profile_dir: PathBuf,
+        binarycookies_path: PathBuf,
     },
 }
 
@@ -1602,15 +1647,56 @@ pub fn import_cookies_from_sqlite_file(
     import_cookies_from_browser_dirs(&[path.to_path_buf()], domain_specs)
 }
 
+fn is_safari_cookie_path_hint(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches(['/', '\\']);
+    trimmed.contains("com.apple.safari")
+        || trimmed.ends_with("library/cookies")
+        || trimmed.ends_with(".binarycookies")
+}
+
 fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
-    if !dir.exists() {
-        return;
+    match std::fs::metadata(dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && is_safari_cookie_path_hint(dir) => {
+            let binarycookies_path = if dir
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("binarycookies"))
+            {
+                dir.to_path_buf()
+            } else {
+                dir.join("Cookies.binarycookies")
+            };
+            let profile_dir = binarycookies_path
+                .parent()
+                .unwrap_or(dir)
+                .to_path_buf();
+            out.push(DiscoveredProfileDb::Safari {
+                profile_dir,
+                binarycookies_path,
+            });
+            return;
+        }
+        Err(_) => return,
     }
 
-    // Direct SQLite file passed
+    // Direct SQLite or Safari binarycookies file passed
     if dir.is_file() {
         let fname = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let parent = dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        if fname.eq_ignore_ascii_case("Cookies.binarycookies")
+            || dir
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("binarycookies"))
+        {
+            out.push(DiscoveredProfileDb::Safari {
+                profile_dir: parent,
+                binarycookies_path: dir.to_path_buf(),
+            });
+            return;
+        }
         if fname == "cookies.sqlite" {
             out.push(DiscoveredProfileDb::Gecko {
                 kind: infer_gecko_kind(dir),
@@ -1667,6 +1753,29 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
             }
         }
         return;
+    }
+
+    // 0. Direct Safari cookie directory (`<dir>/Cookies.binarycookies`)
+    let direct_safari = dir.join("Cookies.binarycookies");
+    match std::fs::metadata(&direct_safari) {
+        Ok(meta) if meta.is_file() => {
+            out.push(DiscoveredProfileDb::Safari {
+                profile_dir: dir.to_path_buf(),
+                binarycookies_path: direct_safari,
+            });
+            return;
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::PermissionDenied
+                && is_safari_cookie_path_hint(dir) =>
+        {
+            out.push(DiscoveredProfileDb::Safari {
+                profile_dir: dir.to_path_buf(),
+                binarycookies_path: direct_safari,
+            });
+            return;
+        }
+        _ => {}
     }
 
     // 1. Direct Gecko profile directory (`<dir>/cookies.sqlite`)
@@ -2301,6 +2410,7 @@ fn import_chromium_profile<F>(
     profile_dir: &Path,
     cookies_db: &Path,
     domain_specs: &[CookieDomainSpec],
+    macos_v10_keychain: bool,
     secret_provider: &mut F,
     secret_cache: &mut HashMap<BrowserKind, Option<String>>,
     merged_entries: &mut BTreeMap<(String, String), (u64, ImportedCookieEntry)>,
@@ -2397,15 +2507,69 @@ fn import_chromium_profile<F>(
         let resolved_val = if !plain_val.is_empty() && enc_val.is_empty() {
             plain_val
         } else if let Some(ciphertext) = enc_val.strip_prefix(b"v10") {
-            match decrypt_chromium_aes_cbc(b"peanuts", ciphertext, db_version >= 24) {
-                Ok(v) => v,
-                Err(err) => {
-                    report.push_diagnostic_unique(format!(
-                        "{} v10 cookie decryption failed for {}: {err}",
-                        kind.display_name(),
-                        clean_name
-                    ));
-                    continue;
+            if macos_v10_keychain {
+                let secret_opt = if let Some(cached) = secret_cache.get(&kind) {
+                    cached.clone()
+                } else {
+                    let fetched = match secret_provider(kind) {
+                        Ok(opt) => opt.filter(|s| !s.is_empty()),
+                        Err(err) => {
+                            report.push_diagnostic_unique(format!(
+                                "{} macOS Keychain lookup failed ({err}); unlock Keychain or import via Copy as cURL / Cookie-Editor.",
+                                kind.display_name()
+                            ));
+                            None
+                        }
+                    };
+                    secret_cache.insert(kind, fetched.clone());
+                    fetched
+                };
+                if let Some(secret) = secret_opt {
+                    match decrypt_chromium_aes_cbc(
+                        secret.as_bytes(),
+                        ciphertext,
+                        1003,
+                        db_version >= 24,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            report.push_diagnostic_unique(format!(
+                                "{} macOS v10 cookie decryption failed for {}: {err}",
+                                kind.display_name(),
+                                clean_name
+                            ));
+                            continue;
+                        }
+                    }
+                } else {
+                    // Fallback for Chromium launched with `--use-mock-keychain` (`"peanuts"`, 1003 iterations)
+                    match decrypt_chromium_aes_cbc(
+                        b"peanuts",
+                        ciphertext,
+                        1003,
+                        db_version >= 24,
+                    ) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            report.push_diagnostic_unique(format!(
+                                "{} macOS Keychain Safe Storage secret unavailable; allow Keychain access or import via Copy as cURL / Cookie-Editor.",
+                                kind.display_name()
+                            ));
+                            continue;
+                        }
+                    }
+                }
+            } else {
+                match decrypt_chromium_aes_cbc(b"peanuts", ciphertext, 1, db_version >= 24) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        report.push_diagnostic_unique(format!(
+                            "{} v10 cookie decryption failed for {}: {err}",
+                            kind.display_name(),
+                            clean_name
+                        ));
+                        continue;
+                    }
                 }
             }
         } else if let Some(ciphertext) = enc_val.strip_prefix(b"v11") {
@@ -2434,7 +2598,7 @@ fn import_chromium_profile<F>(
                 continue;
             };
 
-            match decrypt_chromium_aes_cbc(secret.as_bytes(), ciphertext, db_version >= 24) {
+            match decrypt_chromium_aes_cbc(secret.as_bytes(), ciphertext, 1, db_version >= 24) {
                 Ok(v) => v,
                 Err(err) => {
                     report.push_diagnostic_unique(format!(
@@ -2558,18 +2722,20 @@ fn read_chromium_meta_version(conn: &rusqlite::Connection) -> i64 {
     .unwrap_or(0)
 }
 
-/// Decrypts Linux Chromium `v10` / `v11` AES-128-CBC ciphertext (`PBKDF2-HMAC-SHA1(password, "saltysalt", 1, 16)`,
-/// `IV = [0x20; 16]`, PKCS#7 padding), stripping the leading 32-byte SHA-256 host digest when `strip_v24_digest` is `true`.
+/// Decrypts Chromium `v10` / `v11` AES-128-CBC ciphertext (`PBKDF2-HMAC-SHA1(password, "saltysalt", iterations, 16)`,
+/// `IV = [0x20; 16]`, PKCS#7 padding; `iterations = 1` on Linux, `iterations = 1003` on macOS),
+/// stripping the leading 32-byte SHA-256 host digest when `strip_v24_digest` is `true`.
 fn decrypt_chromium_aes_cbc(
     password: &[u8],
     ciphertext: &[u8],
+    iterations: u32,
     strip_v24_digest: bool,
 ) -> Result<String, String> {
     if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
         return Err("invalid AES-128-CBC ciphertext block length".to_string());
     }
     let mut key = [0u8; 16];
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", 1, &mut key);
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", iterations.max(1), &mut key);
     let cipher = aes::Aes128::new((&key).into());
 
     let mut prev_block = [0x20u8; 16];
@@ -2609,7 +2775,7 @@ fn decrypt_chromium_aes_cbc(
         .map_err(|_| "decrypted cookie value is not valid UTF-8".to_string())
 }
 
-fn lookup_linux_secret_tool_password(kind: BrowserKind) -> Result<Option<String>, String> {
+fn lookup_os_chromium_safe_storage_password(kind: BrowserKind) -> Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
         let Some(app_name) = kind.secret_tool_application() else {
@@ -2634,10 +2800,326 @@ fn lookup_linux_secret_tool_password(kind: BrowserKind) -> Result<Option<String>
             Ok(Some(secret))
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let Some((service, account)) = kind.macos_keychain_service_and_account() else {
+            return Ok(None);
+        };
+        let output = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-w", "-s", service, "-a", account])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("macOS security CLI unavailable: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // Exit status 44 = errSecItemNotFound -> allow fallback to mock keychain ("peanuts").
+            if output.status.code() == Some(44)
+                || stderr.contains("could not be found")
+                || stderr.contains("SecKeychainSearchCopyNext")
+            {
+                return Ok(None);
+            }
+            return Err(stderr.trim().to_string());
+        }
+        let secret = String::from_utf8_lossy(&output.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if secret.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(secret))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = kind;
         Ok(None)
+    }
+}
+
+/// Mac Absolute Time epoch (`2001-01-01T00:00:00Z`) expressed as Unix seconds.
+const MAC_ABSOLUTE_EPOCH_UNIX_SECS: f64 = 978_307_200.0;
+/// Hard safety cap on Safari `Cookies.binarycookies` file size (32 MiB).
+const MAX_SAFARI_BINARYCOOKIES_BYTES: usize = 32 * 1024 * 1024;
+/// Hard safety cap on parsed cookie records to prevent pointer-aliasing bombs.
+const MAX_SAFARI_COOKIES: usize = 50_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SafariCookieRecord {
+    domain: String,
+    name: String,
+    path: String,
+    value: String,
+    expires_unix: Option<u64>,
+    creation_unix_us: u64,
+    is_secure: bool,
+}
+
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    let arr: [u8; 4] = slice.try_into().ok()?;
+    Some(u32::from_be_bytes(arr))
+}
+
+fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    let arr: [u8; 4] = slice.try_into().ok()?;
+    Some(u32::from_le_bytes(arr))
+}
+
+fn read_le_f64(bytes: &[u8], offset: usize) -> Option<f64> {
+    let slice = bytes.get(offset..offset.checked_add(8)?)?;
+    let arr: [u8; 8] = slice.try_into().ok()?;
+    Some(f64::from_le_bytes(arr))
+}
+
+fn read_nul_terminated_str(record: &[u8], offset: usize) -> Option<String> {
+    let tail = record.get(offset..)?;
+    let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+    Some(String::from_utf8_lossy(&tail[..end]).into_owned())
+}
+
+/// Pure-Rust, zero-panic parser for Safari's `Cookies.binarycookies` (`cook`) binary format.
+fn parse_safari_binarycookies(bytes: &[u8]) -> Result<Vec<SafariCookieRecord>, String> {
+    if bytes.get(0..4) != Some(b"cook") {
+        return Err("invalid Safari Cookies.binarycookies magic header".to_string());
+    }
+    let num_pages = read_be_u32(bytes, 4)
+        .ok_or_else(|| "truncated Safari Cookies.binarycookies page count".to_string())?
+        as usize;
+    let table_end = 8usize
+        .checked_add(num_pages.checked_mul(4).ok_or_else(|| "page table overflow".to_string())?)
+        .ok_or_else(|| "page table offset overflow".to_string())?;
+    if table_end > bytes.len() {
+        return Err("truncated Safari Cookies.binarycookies page size table".to_string());
+    }
+
+    let mut page_sizes = Vec::with_capacity(num_pages);
+    for i in 0..num_pages {
+        let sz = read_be_u32(bytes, 8 + i * 4)
+            .ok_or_else(|| "truncated page size entry".to_string())? as usize;
+        page_sizes.push(sz);
+    }
+
+    let mut out = Vec::new();
+    let mut total_str_bytes = 0usize;
+    let max_str_bytes = bytes.len().saturating_mul(2).max(4096);
+    let mut cursor = table_end;
+    for page_size in page_sizes {
+        let Some(page_end) = cursor.checked_add(page_size) else {
+            break;
+        };
+        let Some(page) = bytes.get(cursor..page_end) else {
+            break;
+        };
+        cursor = page_end;
+
+        let Some(num_cookies) = read_le_u32(page, 4) else {
+            continue;
+        };
+        let num_cookies = num_cookies as usize;
+        let Some(min_record_off) = 8usize.checked_add(num_cookies.saturating_mul(4)) else {
+            continue;
+        };
+        if min_record_off > page.len() {
+            continue;
+        }
+        let mut seen_offsets = HashSet::new();
+        for ci in 0..num_cookies {
+            if out.len() >= MAX_SAFARI_COOKIES || total_str_bytes >= max_str_bytes {
+                break;
+            }
+            let Some(off_pos) = 8usize.checked_add(ci.saturating_mul(4)) else {
+                break;
+            };
+            let Some(cookie_off) = read_le_u32(page, off_pos) else {
+                break;
+            };
+            let cookie_off = cookie_off as usize;
+            if cookie_off < min_record_off || !seen_offsets.insert(cookie_off) {
+                continue;
+            }
+            let Some(rec_size) = read_le_u32(page, cookie_off) else {
+                continue;
+            };
+            let rec_size = rec_size as usize;
+            let Some(rec_end) = cookie_off.checked_add(rec_size) else {
+                continue;
+            };
+            let Some(record) = page.get(cookie_off..rec_end) else {
+                continue;
+            };
+            if record.len() < 56 {
+                continue;
+            }
+            let flags = read_le_u32(record, 8).unwrap_or(0);
+            let url_off = read_le_u32(record, 16).unwrap_or(0) as usize;
+            let name_off = read_le_u32(record, 20).unwrap_or(0) as usize;
+            let path_off = read_le_u32(record, 24).unwrap_or(0) as usize;
+            let val_off = read_le_u32(record, 28).unwrap_or(0) as usize;
+            let exp_mac = read_le_f64(record, 40).unwrap_or(0.0);
+            let create_mac = read_le_f64(record, 48).unwrap_or(0.0);
+
+            let Some(domain) = read_nul_terminated_str(record, url_off) else {
+                continue;
+            };
+            let Some(name) = read_nul_terminated_str(record, name_off) else {
+                continue;
+            };
+            let path = read_nul_terminated_str(record, path_off).unwrap_or_else(|| "/".to_string());
+            let value = read_nul_terminated_str(record, val_off).unwrap_or_default();
+
+            let expires_unix = if exp_mac.is_finite() && exp_mac > 0.0 {
+                let u = exp_mac + MAC_ABSOLUTE_EPOCH_UNIX_SECS;
+                (u > 0.0 && u < (u64::MAX as f64)).then_some(u as u64)
+            } else {
+                None
+            };
+            let creation_unix_us = if create_mac.is_finite() && create_mac > 0.0 {
+                let secs = (create_mac + MAC_ABSOLUTE_EPOCH_UNIX_SECS).max(0.0);
+                let us = secs * 1_000_000.0;
+                if us.is_finite() && us < (u64::MAX as f64) {
+                    us as u64
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
+            total_str_bytes = total_str_bytes
+                .saturating_add(domain.len())
+                .saturating_add(name.len())
+                .saturating_add(path.len())
+                .saturating_add(value.len());
+            if total_str_bytes > max_str_bytes {
+                break;
+            }
+
+            out.push(SafariCookieRecord {
+                domain,
+                name,
+                path,
+                value,
+                expires_unix,
+                creation_unix_us,
+                is_secure: (flags & 0x1) != 0,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn import_safari_profile(
+    binarycookies_path: &Path,
+    domain_specs: &[CookieDomainSpec],
+    merged_entries: &mut BTreeMap<(String, String), (u64, ImportedCookieEntry)>,
+    best_domain_ua_ts: &mut HashMap<String, u64>,
+    report: &mut BrowserCookieImportReport,
+) {
+    use std::io::Read;
+
+    let file = match std::fs::File::open(binarycookies_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            report.push_diagnostic_unique(
+                "Safari cookie store requires Full Disk Access on macOS (System Settings → Privacy & Security → Full Disk Access), or import via Copy as cURL / Cookie-Editor."
+                    .to_string(),
+            );
+            return;
+        }
+        Err(e) => {
+            report.push_diagnostic_unique(format!(
+                "Safari cookie read failed ({}): {e}",
+                binarycookies_path.display()
+            ));
+            return;
+        }
+    };
+    let mut bytes = Vec::new();
+    if let Err(e) = file
+        .take((MAX_SAFARI_BINARYCOOKIES_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+    {
+        report.push_diagnostic_unique(format!(
+            "Safari cookie read failed ({}): {e}",
+            binarycookies_path.display()
+        ));
+        return;
+    }
+    if bytes.len() > MAX_SAFARI_BINARYCOOKIES_BYTES {
+        report.push_diagnostic_unique(format!(
+            "Safari cookie file exceeds {} MiB safety limit ({})",
+            MAX_SAFARI_BINARYCOOKIES_BYTES / (1024 * 1024),
+            binarycookies_path.display()
+        ));
+        return;
+    }
+
+    let records = match parse_safari_binarycookies(&bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            report.push_diagnostic_unique(format!("Safari cookie parse failed: {err}"));
+            return;
+        }
+    };
+
+    let file_mtime_us = file_mtime_unix_us(binarycookies_path);
+    for rec in records {
+        let clean_name = rec.name.trim();
+        let clean_val = rec.value.trim();
+        if clean_name.is_empty() || clean_val.is_empty() {
+            continue;
+        }
+        let mut norm_dom = normalize_cookie_domain(&rec.domain);
+        if norm_dom.is_empty() {
+            continue;
+        }
+        let Some(matched_spec) = domain_specs.iter().find(|s| s.matches_host(&norm_dom)) else {
+            continue;
+        };
+        if !matched_spec.allows_cookie_name(clean_name) {
+            continue;
+        }
+        let mut host_only = !rec.domain.trim().starts_with('.');
+        let mut clean_path = if rec.path.trim().starts_with('/') {
+            rec.path.trim().to_string()
+        } else {
+            "/".to_string()
+        };
+        if matched_spec.consolidate_to_primary_domain {
+            norm_dom = normalize_cookie_domain(&matched_spec.primary_domain);
+            host_only = false;
+            clean_path = "/".to_string();
+        }
+        let freshness_ts_us = if rec.creation_unix_us > 0 {
+            rec.creation_unix_us
+        } else {
+            file_mtime_us
+        };
+        let domain_key = resolve_domain_key(&norm_dom, domain_specs);
+        let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
+        let _ = best_domain_ua_ts;
+        insert_fresher_entry(
+            merged_entries,
+            freshness_ts_us,
+            ImportedCookieEntry {
+                domain_key,
+                cookie: StoredCookie {
+                    name: clean_name.to_string(),
+                    value: clean_val.to_string(),
+                    domain: norm_dom,
+                    host_only,
+                    path: clean_path,
+                    secure: rec.is_secure,
+                    expires_at: rec.expires_unix,
+                    class,
+                    class_overridden: false,
+                },
+            },
+        );
     }
 }
 
@@ -3630,6 +4112,11 @@ mod tests {
                 BrowserKind::Vivaldi,
                 home.join("Library/Application Support/Vivaldi"),
             ),
+            (
+                BrowserKind::Safari,
+                home.join("Library/Containers/com.apple.Safari/Data/Library/Cookies"),
+            ),
+            (BrowserKind::Safari, home.join("Library/Cookies")),
         ];
         assert_eq!(mac_roots, mac_expected);
 
@@ -3894,5 +4381,203 @@ mod tests {
             x_store.snapshot().origins["x.com"].cookies["ct0"].value,
             "from_default_custom_dir"
         );
+    }
+
+    fn encrypt_test_chromium_aes_cbc(
+        password: &[u8],
+        iterations: u32,
+        plaintext: &[u8],
+    ) -> Vec<u8> {
+        use aes::cipher::{BlockCipherEncrypt, KeyInit};
+        let mut key = [0u8; 16];
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", iterations, &mut key);
+        let cipher = aes::Aes128::new((&key).into());
+        let pad_len = 16 - (plaintext.len() % 16);
+        let mut padded = plaintext.to_vec();
+        padded.extend(std::iter::repeat_n(pad_len as u8, pad_len));
+        let mut prev = [0x20u8; 16];
+        let mut out = Vec::with_capacity(padded.len());
+        for chunk in padded.as_chunks::<16>().0 {
+            let mut blk = [0u8; 16];
+            for i in 0..16 {
+                blk[i] = chunk[i] ^ prev[i];
+            }
+            let mut block = aes::Block::from(blk);
+            cipher.encrypt_block(&mut block);
+            let enc: [u8; 16] = block.into();
+            out.extend_from_slice(&enc);
+            prev = enc;
+        }
+        out
+    }
+
+    fn build_synthetic_binarycookies(records: &[(&str, &str, &str, &str, f64, bool)]) -> Vec<u8> {
+        let mut page = Vec::new();
+        page.extend_from_slice(&0x0000_0100u32.to_le_bytes());
+        page.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        let offsets_pos = page.len();
+        page.resize(offsets_pos + records.len() * 4, 0);
+        page.extend_from_slice(&0u32.to_le_bytes());
+
+        for (i, &(domain, name, path, value, exp_mac, is_sec)) in records.iter().enumerate() {
+            let rec_off = page.len() as u32;
+            page[offsets_pos + i * 4..offsets_pos + (i + 1) * 4]
+                .copy_from_slice(&rec_off.to_le_bytes());
+
+            let mut rec = vec![0u8; 56];
+            let url_off = rec.len() as u32;
+            rec.extend_from_slice(domain.as_bytes());
+            rec.push(0);
+            let name_off = rec.len() as u32;
+            rec.extend_from_slice(name.as_bytes());
+            rec.push(0);
+            let path_off = rec.len() as u32;
+            rec.extend_from_slice(path.as_bytes());
+            rec.push(0);
+            let val_off = rec.len() as u32;
+            rec.extend_from_slice(value.as_bytes());
+            rec.push(0);
+
+            let rec_size = rec.len() as u32;
+            rec[0..4].copy_from_slice(&rec_size.to_le_bytes());
+            rec[8..12].copy_from_slice(&(u32::from(is_sec)).to_le_bytes());
+            rec[16..20].copy_from_slice(&url_off.to_le_bytes());
+            rec[20..24].copy_from_slice(&name_off.to_le_bytes());
+            rec[24..28].copy_from_slice(&path_off.to_le_bytes());
+            rec[28..32].copy_from_slice(&val_off.to_le_bytes());
+            rec[40..48].copy_from_slice(&exp_mac.to_le_bytes());
+            rec[48..56].copy_from_slice(&750_000_000.0f64.to_le_bytes());
+            page.extend_from_slice(&rec);
+        }
+
+        let mut file = Vec::new();
+        file.extend_from_slice(b"cook");
+        file.extend_from_slice(&1u32.to_be_bytes());
+        file.extend_from_slice(&(page.len() as u32).to_be_bytes());
+        file.extend_from_slice(&page);
+        file
+    }
+
+    #[test]
+    fn macos_chromium_v10_keychain_1003_iterations_and_mock_fallback() {
+        let sandbox = scry_core::TestSandbox::new("macos_v10_keychain");
+        let chrome_root = sandbox.join("Google/Chrome");
+        let default_dir = chrome_root.join("Default");
+        std::fs::create_dir_all(&default_dir).expect("create chrome dir");
+
+        let keychain_secret = b"macos-keychain-super-secret";
+        let mut payload = vec![0xABu8; 32]; // 32-byte SHA-256 host digest for meta.version >= 24
+        payload.extend_from_slice(b"mac_auth_token_value");
+        let mut enc_v10 = b"v10".to_vec();
+        enc_v10.extend_from_slice(&encrypt_test_chromium_aes_cbc(
+            keychain_secret,
+            1003,
+            &payload,
+        ));
+
+        let cookies_db = default_dir.join("Cookies");
+        let conn = rusqlite::Connection::open(&cookies_db).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO meta (key, value) VALUES ('version', '24');
+             CREATE TABLE cookies (
+                 host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB,
+                 path TEXT, expires_utc INTEGER, is_secure INTEGER,
+                 creation_utc INTEGER, last_access_utc INTEGER, last_update_utc INTEGER
+             );",
+        )
+        .expect("schema");
+        conn.execute(
+            "INSERT INTO cookies VALUES ('.x.com', 'auth_token', '', ?1, '/', 13400000000000000, 1, 13300000000000000, 13300000000000000, 13300000000000000)",
+            rusqlite::params![enc_v10],
+        )
+        .expect("insert auth_token");
+        drop(conn);
+
+        let domain_specs = vec![CookieDomainSpec::new("x.com")];
+
+        // 1. macOS path decrypts v10 using Keychain secret + 1003 PBKDF2 iterations and caches lookup.
+        let mut lookups = 0usize;
+        let mut secret_cache = HashMap::new();
+        let mut merged = BTreeMap::new();
+        let mut best_ua = HashMap::new();
+        let mut report = BrowserCookieImportReport::default();
+        import_chromium_profile(
+            BrowserKind::Chrome,
+            &chrome_root,
+            &default_dir,
+            &cookies_db,
+            &domain_specs,
+            true,
+            &mut |k| {
+                assert_eq!(k, BrowserKind::Chrome);
+                lookups += 1;
+                Ok(Some(
+                    String::from_utf8(keychain_secret.to_vec()).expect("utf8"),
+                ))
+            },
+            &mut secret_cache,
+            &mut merged,
+            &mut best_ua,
+            &mut report,
+        );
+        assert_eq!(lookups, 1);
+        assert_eq!(
+            merged
+                .get(&("x.com".to_string(), "auth_token".to_string()))
+                .map(|(_, e)| e.cookie.value.as_str()),
+            Some("mac_auth_token_value")
+        );
+
+        // 2. Linux v10 path (1 iteration + "peanuts") fails with PKCS#7 error on macOS ciphertext.
+        let linux_err = decrypt_chromium_aes_cbc(b"peanuts", &enc_v10[3..], 1, true);
+        assert!(linux_err.is_err());
+
+        // 3. Mock-keychain fallback ("peanuts" @ 1003 iterations) succeeds when Keychain returns None.
+        let mock_ct = encrypt_test_chromium_aes_cbc(b"peanuts", 1003, &payload);
+        assert_eq!(
+            decrypt_chromium_aes_cbc(b"peanuts", &mock_ct, 1003, true).expect("mock keychain"),
+            "mac_auth_token_value"
+        );
+    }
+
+    #[test]
+    fn safari_binarycookies_parser_discovery_and_malformed_safety() {
+        let sandbox = scry_core::TestSandbox::new("safari_binarycookies");
+        let safari_dir = sandbox.join("Library/Containers/com.apple.Safari/Data/Library/Cookies");
+        std::fs::create_dir_all(&safari_dir).expect("create safari dir");
+        let bin_path = safari_dir.join("Cookies.binarycookies");
+        let bytes = build_synthetic_binarycookies(&[
+            (".x.com", "auth_token", "/", "safari_auth_123", 1_000_000_000.0, true),
+            (".example.org", "ignored", "/", "nope", 1_000_000_000.0, false),
+        ]);
+        std::fs::write(&bin_path, &bytes).expect("write binarycookies");
+
+        // Discovery recognizes Safari directory and direct .binarycookies file.
+        let detected = discover_browser_profiles_in_dirs(std::slice::from_ref(&safari_dir));
+        assert_eq!(detected.len(), 1);
+        assert_eq!(detected[0].kind, BrowserKind::Safari);
+
+        let domain_specs = vec![CookieDomainSpec::new("x.com")];
+        let report =
+            import_cookies_from_browser_dirs(std::slice::from_ref(&safari_dir), &domain_specs);
+        assert_eq!(report.imported_count, 1);
+        assert_eq!(report.batch.entries[0].cookie.name, "auth_token");
+        assert_eq!(report.batch.entries[0].cookie.value, "safari_auth_123");
+        assert!(report.batch.entries[0].cookie.secure);
+        assert_eq!(
+            report.batch.entries[0].cookie.expires_at,
+            Some(1_978_307_200)
+        );
+
+        // macOS root candidates include Safari.
+        let mac_roots =
+            browser_root_candidates_for_os("macos", Some(Path::new("/Users/test")), None, None);
+        assert!(mac_roots.iter().any(|(k, _)| *k == BrowserKind::Safari));
+
+        // Malformed/truncated payloads never panic.
+        assert!(parse_safari_binarycookies(b"").is_err());
+        assert!(parse_safari_binarycookies(b"nope").is_err());
+        assert!(parse_safari_binarycookies(b"cook\x00\x00\x00\x05").is_err());
     }
 }

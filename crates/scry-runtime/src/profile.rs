@@ -590,6 +590,10 @@ pub fn resolve_browser_binary_in_dirs(
 
 /// Resolves the preferred executable name for `kind` on the current process `$PATH`.
 pub fn resolve_browser_binary_on_path(kind: scry_core::BrowserKind) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    if kind == scry_core::BrowserKind::Safari {
+        return Some("open -a Safari %u");
+    }
     let path_var = std::env::var_os("PATH")?;
     let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
     resolve_browser_binary_in_dirs(kind, &dirs)

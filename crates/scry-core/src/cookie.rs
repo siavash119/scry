@@ -20,6 +20,7 @@ pub enum BrowserKind {
     Brave,
     Chromium,
     Vivaldi,
+    Safari,
 }
 
 impl BrowserKind {
@@ -31,6 +32,7 @@ impl BrowserKind {
         Self::Brave,
         Self::Chromium,
         Self::Vivaldi,
+        Self::Safari,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -42,6 +44,7 @@ impl BrowserKind {
             Self::Brave => "brave",
             Self::Chromium => "chromium",
             Self::Vivaldi => "vivaldi",
+            Self::Safari => "safari",
         }
     }
 
@@ -56,6 +59,7 @@ impl BrowserKind {
             "brave" | "brave-browser" | "brave-browser-stable" => Some(Self::Brave),
             "chromium" | "chromium-browser" => Some(Self::Chromium),
             "vivaldi" | "vivaldi-stable" => Some(Self::Vivaldi),
+            "safari" => Some(Self::Safari),
             _ => None,
         }
     }
@@ -69,6 +73,7 @@ impl BrowserKind {
             Self::Brave => "Brave",
             Self::Chromium => "Chromium",
             Self::Vivaldi => "Vivaldi",
+            Self::Safari => "Safari",
         }
     }
 
@@ -81,6 +86,7 @@ impl BrowserKind {
             Self::Brave => &["brave-browser", "brave-browser-stable", "brave"],
             Self::Chromium => &["chromium", "chromium-browser"],
             Self::Vivaldi => &["vivaldi-stable", "vivaldi"],
+            Self::Safari => &[],
         }
     }
 
@@ -89,7 +95,18 @@ impl BrowserKind {
             Self::Chrome | Self::Vivaldi => Some("chrome"),
             Self::Brave => Some("brave"),
             Self::Chromium => Some("chromium"),
-            Self::Firefox | Self::LibreWolf | Self::Zen => None,
+            Self::Firefox | Self::LibreWolf | Self::Zen | Self::Safari => None,
+        }
+    }
+
+    /// macOS Keychain `(service, account)` pair storing Chromium's `v10` Safe Storage password.
+    pub const fn macos_keychain_service_and_account(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Chrome => Some(("Chrome Safe Storage", "Chrome")),
+            Self::Brave => Some(("Brave Safe Storage", "Brave")),
+            Self::Chromium => Some(("Chromium Safe Storage", "Chromium")),
+            Self::Vivaldi => Some(("Vivaldi Safe Storage", "Vivaldi")),
+            Self::Firefox | Self::LibreWolf | Self::Zen | Self::Safari => None,
         }
     }
 }
