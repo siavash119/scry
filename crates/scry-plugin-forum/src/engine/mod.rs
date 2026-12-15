@@ -5,10 +5,7 @@ pub mod xenforo2;
 use std::sync::Arc;
 use std::time::Duration;
 
-use scry_runtime::http::{
-    SandboxRedirectGuard, build_origin_http_client, log_http_error, log_http_request,
-    log_http_response, read_response_bytes_capped,
-};
+use scry_runtime::http::{OriginHttpError, OriginHttpSession};
 use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
 use scry_runtime::SharedCookieStore;
 use url::Url;
@@ -106,10 +103,8 @@ pub struct ProbedForumSite {
 /// Rate-limited, cookie-aware HTTP client shared by all [`ForumEngine`] implementations.
 #[derive(Clone)]
 pub struct ForumClient {
-    http: reqwest::Client,
-    rate_limiter: Arc<EndpointRateLimiter>,
+    session: OriginHttpSession,
     cookies: SharedCookieStore,
-    is_sandboxed: bool,
 }
 
 impl ForumClient {
@@ -118,25 +113,23 @@ impl ForumClient {
         cookies: SharedCookieStore,
         is_sandboxed: bool,
     ) -> Self {
-        let http = build_origin_http_client(
+        let session = OriginHttpSession::new(
+            "forum",
             Some(Duration::from_secs(20)),
-            Some(SandboxRedirectGuard::new(is_sandboxed, 5)),
-        )
-        .unwrap_or_else(|_| reqwest::Client::new());
-        Self {
-            http,
             rate_limiter,
-            cookies,
+            Some(cookies.clone()),
             is_sandboxed,
-        }
+        );
+        Self { session, cookies }
     }
 
     pub fn cookies(&self) -> &SharedCookieStore {
         &self.cookies
     }
 
-    /// Fetches a forum HTML page with rate limiting, optional `SharedCookieStore` injection,
-    /// capped body read, and `401`/`403` / CDN challenge detection.
+    /// Fetches a forum HTML page through [`OriginHttpSession`] with rate limiting,
+    /// per-request imported `User-Agent`, `PrivateTab`-aware cookies, capped body reads,
+    /// and `401`/`403` / CDN challenge detection.
     pub async fn fetch_html(
         &self,
         site_id: &str,
@@ -151,113 +144,40 @@ impl ForumClient {
             .unwrap_or("forum.invalid")
             .to_ascii_lowercase();
 
-        self.rate_limiter.acquire(&host, priority).await;
-
-        let effective_ua = self.cookies.effective_user_agent_for_url(url, is_private);
-        let mut req = self
-            .http
-            .get(url)
-            .header(reqwest::header::USER_AGENT, effective_ua)
-            .header(
-                reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        let resp = match self
+            .session
+            .fetch_html(
+                url,
+                &host,
+                site_id,
+                is_private,
+                priority,
+                MAX_FORUM_HTML_BYTES,
             )
-            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
-            .header("Upgrade-Insecure-Requests", "1")
-            .header("Sec-Fetch-Dest", "document")
-            .header("Sec-Fetch-Mode", "navigate")
-            .header("Sec-Fetch-Site", "none");
-
-        if let Some(cookie_hdr) = self.cookies.cookie_header_for_url(url, is_private, true) {
-            req = req.header(reqwest::header::COOKIE, cookie_hdr);
-        }
-
-        let started = std::time::Instant::now();
-        log_http_request("forum", "GET", url, site_id);
-        let resp = match req.send().await {
+            .await
+        {
             Ok(r) => r,
-            Err(e) => {
-                log_http_error("forum", "GET", url, &e.to_string());
-                return Err(ForumFetchError::Network(format!("{e}")));
+            Err(OriginHttpError::AuthOrChallenge {
+                status,
+                final_url,
+                detail,
+                ..
+            }) => {
+                return Err(ForumFetchError::AuthOrChallengeRequired {
+                    status,
+                    site_id: site_id.to_string(),
+                    url: final_url,
+                    detail,
+                });
             }
+            Err(OriginHttpError::NotFound { message, .. }) => {
+                return Err(ForumFetchError::NotFound(message));
+            }
+            Err(other) => return Err(ForumFetchError::Network(other.to_string())),
         };
 
-        let status = resp.status();
-        let final_url = resp.url().to_string();
-        let set_cookies: Vec<String> = resp
-            .headers()
-            .get_all(reqwest::header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok().map(str::to_string))
-            .collect();
-        if !set_cookies.is_empty() {
-            let mutated = self.cookies.ingest_set_cookie_headers_for_url(
-                &final_url,
-                &set_cookies,
-                status.is_success(),
-                is_private,
-            );
-            if mutated && !is_private {
-                self.cookies.save_nonblocking(self.is_sandboxed);
-            }
-        }
-        let cf_mitigated = resp
-            .headers()
-            .get("cf-mitigated")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let bunny_challenge = resp
-            .headers()
-            .get("cdn-challenge")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let server_hdr = resp
-            .headers()
-            .get(reqwest::header::SERVER)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-
-        log_http_response(
-            "forum",
-            "GET",
-            url,
-            status.as_u16(),
-            started.elapsed().as_millis(),
-            0,
-        );
-
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            let detail = if cf_mitigated.is_some() {
-                "Cloudflare challenge".to_string()
-            } else if bunny_challenge.is_some() || server_hdr.contains("BunnyCDN") {
-                "Bunny Shield challenge".to_string()
-            } else if status.as_u16() == 401 {
-                "Authentication required".to_string()
-            } else {
-                "Access forbidden / CDN WAF gate".to_string()
-            };
-            return Err(ForumFetchError::AuthOrChallengeRequired {
-                status: status.as_u16(),
-                site_id: site_id.to_string(),
-                url: final_url,
-                detail,
-            });
-        }
-        if status.as_u16() == 404 {
-            return Err(ForumFetchError::NotFound(format!("HTTP 404 for {url}")));
-        }
-        if !status.is_success() {
-            return Err(ForumFetchError::Network(format!(
-                "HTTP {} for {url}",
-                status.as_u16()
-            )));
-        }
-
-        let bytes = read_response_bytes_capped(resp, MAX_FORUM_HTML_BYTES, url)
-            .await
-            .map_err(ForumFetchError::Network)?;
-        let html = String::from_utf8_lossy(&bytes).into_owned();
+        let final_url = resp.final_url.clone();
+        let html = resp.text_lossy();
 
         // Detect HTTP 200 CDN challenge interstitials (never solve/bypass; surface AuthRecoveryBanner).
         if is_cdn_challenge_interstitial(&html) {

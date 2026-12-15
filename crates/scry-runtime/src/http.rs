@@ -386,6 +386,449 @@ pub fn log_http_error(plugin: &str, method: &str, url: &str, err: &str) {
     );
 }
 
+/// Accept-header profile for [`OriginHttpSession`] requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginHttpAccept {
+    /// Browser HTML document navigation (`text/html,...` + `Sec-Fetch-*` + `Upgrade-Insecure-Requests`).
+    Html,
+    /// Structured JSON API request (`application/json`).
+    Json,
+    /// Explicit custom `Accept` header value (e.g. RSS/Atom/JSON Feed or image formats).
+    Custom(&'static str),
+}
+
+/// Request specification executed by [`OriginHttpSession::get`].
+#[derive(Debug, Clone)]
+pub struct OriginHttpRequest<'a> {
+    pub url: &'a str,
+    pub bucket: &'a str,
+    pub context: &'a str,
+    pub accept: OriginHttpAccept,
+    pub priority: crate::rate_limiter::RequestPriority,
+    pub is_private: bool,
+    pub max_bytes: usize,
+    pub allow_account_cookies_in_private: bool,
+    pub user_agent_override: Option<&'a str>,
+    pub extra_headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
+}
+
+impl<'a> OriginHttpRequest<'a> {
+    pub fn new(url: &'a str, bucket: &'a str, context: &'a str, max_bytes: usize) -> Self {
+        Self {
+            url,
+            bucket,
+            context,
+            accept: OriginHttpAccept::Html,
+            priority: crate::rate_limiter::RequestPriority::Interactive,
+            is_private: false,
+            max_bytes,
+            allow_account_cookies_in_private: true,
+            user_agent_override: None,
+            extra_headers: Vec::new(),
+        }
+    }
+
+    pub fn accept(mut self, accept: OriginHttpAccept) -> Self {
+        self.accept = accept;
+        self
+    }
+
+    pub fn priority(mut self, priority: crate::rate_limiter::RequestPriority) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn is_private(mut self, is_private: bool) -> Self {
+        self.is_private = is_private;
+        self
+    }
+
+    pub fn allow_account_cookies_in_private(mut self, allow: bool) -> Self {
+        self.allow_account_cookies_in_private = allow;
+        self
+    }
+
+    pub fn user_agent_override(mut self, ua: Option<&'a str>) -> Self {
+        self.user_agent_override = ua;
+        self
+    }
+
+    pub fn with_header(
+        mut self,
+        name: reqwest::header::HeaderName,
+        value: reqwest::header::HeaderValue,
+    ) -> Self {
+        self.extra_headers.push((name, value));
+        self
+    }
+}
+
+/// Capped HTTP response returned by [`OriginHttpSession`].
+#[derive(Debug, Clone)]
+pub struct OriginHttpResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub content_type: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+impl OriginHttpResponse {
+    pub fn text_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+}
+
+/// Typed error returned by [`OriginHttpSession`], distinguishing sandbox blocks, CDN/auth
+/// challenges, rate-limit backoffs, 404s, and transport failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OriginHttpError {
+    SandboxBlocked(String),
+    AuthOrChallenge {
+        status: u16,
+        final_url: String,
+        detail: String,
+        is_challenge: bool,
+    },
+    RateLimited {
+        status: u16,
+        retry_after_secs: u64,
+        message: String,
+    },
+    NotFound {
+        url: String,
+        message: String,
+    },
+    HttpStatus {
+        status: u16,
+        final_url: String,
+        message: String,
+    },
+    Network(String),
+}
+
+impl std::fmt::Display for OriginHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SandboxBlocked(m)
+            | Self::RateLimited { message: m, .. }
+            | Self::NotFound { message: m, .. }
+            | Self::HttpStatus { message: m, .. }
+            | Self::Network(m) => write!(f, "{m}"),
+            Self::AuthOrChallenge {
+                status,
+                final_url,
+                detail,
+                ..
+            } => write!(f, "HTTP {status} ({detail}) for {final_url}"),
+        }
+    }
+}
+
+/// Deep HTTP execution module bundling `reqwest::Client` (HTTP/1.1 title-case headers),
+/// [`EndpointRateLimiter`], optional [`crate::SharedCookieStore`], and [`SandboxRedirectGuard`].
+///
+/// Every request executed through [`OriginHttpSession`] automatically enforces:
+/// 1. Sandbox loopback guard
+/// 2. `EndpointRateLimiter` bucket pacing
+/// 3. Per-request imported browser `User-Agent` matching (`effective_user_agent_for_url`)
+/// 4. `PrivateTab`-aware `Cookie` header injection
+/// 5. Browser navigation headers (`Upgrade-Insecure-Requests`, `Sec-Fetch-*` for HTML)
+/// 6. Structured HTTP request/response tracing
+/// 7. Response `Set-Cookie` ingestion (ephemeral overlay in `PrivateTab`, non-blocking save otherwise)
+/// 8. `429`/`503` backoff recording, CDN `401`/`403` challenge classification, and capped body reads
+#[derive(Clone)]
+pub struct OriginHttpSession {
+    plugin_id: &'static str,
+    http: reqwest::Client,
+    rate_limiter: std::sync::Arc<EndpointRateLimiter>,
+    cookies: Option<crate::SharedCookieStore>,
+    sandbox_guard: SandboxRedirectGuard,
+}
+
+impl OriginHttpSession {
+    pub fn new(
+        plugin_id: &'static str,
+        timeout: Option<Duration>,
+        rate_limiter: std::sync::Arc<EndpointRateLimiter>,
+        cookies: Option<crate::SharedCookieStore>,
+        is_sandboxed: bool,
+    ) -> Self {
+        let sandbox_guard = SandboxRedirectGuard::new(is_sandboxed, 5);
+        let http = build_origin_http_client(timeout, Some(sandbox_guard.clone()))
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            plugin_id,
+            http,
+            rate_limiter,
+            cookies,
+            sandbox_guard,
+        }
+    }
+
+    pub fn set_sandboxed(&self, sandboxed: bool) {
+        self.sandbox_guard.set_sandboxed(sandboxed);
+    }
+
+    pub fn is_sandboxed(&self) -> bool {
+        self.sandbox_guard.is_sandboxed()
+    }
+
+    pub fn rate_limiter(&self) -> &std::sync::Arc<EndpointRateLimiter> {
+        &self.rate_limiter
+    }
+
+    pub fn cookies(&self) -> Option<&crate::SharedCookieStore> {
+        self.cookies.as_ref()
+    }
+
+    pub fn raw_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub async fn fetch_html(
+        &self,
+        url: &str,
+        bucket: &str,
+        context: &str,
+        is_private: bool,
+        priority: crate::rate_limiter::RequestPriority,
+        max_bytes: usize,
+    ) -> Result<OriginHttpResponse, OriginHttpError> {
+        self.get(
+            OriginHttpRequest::new(url, bucket, context, max_bytes)
+                .accept(OriginHttpAccept::Html)
+                .is_private(is_private)
+                .priority(priority),
+        )
+        .await
+    }
+
+    pub async fn fetch_json(
+        &self,
+        url: &str,
+        bucket: &str,
+        context: &str,
+        is_private: bool,
+        priority: crate::rate_limiter::RequestPriority,
+        max_bytes: usize,
+    ) -> Result<OriginHttpResponse, OriginHttpError> {
+        self.get(
+            OriginHttpRequest::new(url, bucket, context, max_bytes)
+                .accept(OriginHttpAccept::Json)
+                .is_private(is_private)
+                .priority(priority),
+        )
+        .await
+    }
+
+    pub async fn get(
+        &self,
+        req_spec: OriginHttpRequest<'_>,
+    ) -> Result<OriginHttpResponse, OriginHttpError> {
+        if self.sandbox_guard.is_sandboxed() && !is_loopback_url(req_spec.url) {
+            return Err(OriginHttpError::SandboxBlocked(format!(
+                "Outbound {} request to '{}' blocked in sandboxed mode",
+                self.plugin_id, req_spec.url
+            )));
+        }
+
+        self.rate_limiter
+            .acquire(req_spec.bucket, req_spec.priority)
+            .await;
+
+        let effective_ua = if let Some(explicit) = req_spec.user_agent_override {
+            explicit.to_string()
+        } else if let Some(ref cookies) = self.cookies {
+            cookies.effective_user_agent_for_url(req_spec.url, req_spec.is_private)
+        } else {
+            scry_core::DEFAULT_SHELL_USER_AGENT.to_string()
+        };
+
+        let accept_hdr = match req_spec.accept {
+            OriginHttpAccept::Html => {
+                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+            }
+            OriginHttpAccept::Json => "application/json, text/plain;q=0.9, */*;q=0.5",
+            OriginHttpAccept::Custom(v) => v,
+        };
+
+        let mut req = self
+            .http
+            .get(req_spec.url)
+            .header(reqwest::header::USER_AGENT, effective_ua)
+            .header(reqwest::header::ACCEPT, accept_hdr)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
+
+        if matches!(req_spec.accept, OriginHttpAccept::Html) {
+            req = req
+                .header("Upgrade-Insecure-Requests", "1")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "none");
+        }
+
+        if let Some(ref cookies) = self.cookies
+            && let Some(cookie_hdr) = cookies.cookie_header_for_url(
+                req_spec.url,
+                req_spec.is_private,
+                req_spec.allow_account_cookies_in_private,
+            )
+        {
+            req = req.header(reqwest::header::COOKIE, cookie_hdr);
+        }
+
+        for (k, v) in req_spec.extra_headers {
+            req = req.header(k, v);
+        }
+
+        let started = std::time::Instant::now();
+        log_http_request(self.plugin_id, "GET", req_spec.url, req_spec.context);
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                log_http_error(self.plugin_id, "GET", req_spec.url, &e.to_string());
+                return Err(OriginHttpError::Network(format!("{e}")));
+            }
+        };
+
+        let status = resp.status();
+        let status_u16 = status.as_u16();
+        let final_url = resp.url().to_string();
+
+        if let Some(ref cookies) = self.cookies {
+            let set_cookies: Vec<String> = resp
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(str::to_string))
+                .collect();
+            if !set_cookies.is_empty() {
+                let mutated = cookies.ingest_set_cookie_headers_for_url(
+                    &final_url,
+                    &set_cookies,
+                    status.is_success(),
+                    req_spec.is_private,
+                );
+                if mutated && !req_spec.is_private {
+                    cookies.save_nonblocking(self.sandbox_guard.is_sandboxed());
+                }
+            }
+        }
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let etag = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let last_modified = resp
+            .headers()
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let retry_after_hdr = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let cf_mitigated = resp
+            .headers()
+            .get("cf-mitigated")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bunny_challenge = resp
+            .headers()
+            .get("cdn-challenge")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let server_hdr = resp
+            .headers()
+            .get(reqwest::header::SERVER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
+        log_http_response(
+            self.plugin_id,
+            "GET",
+            req_spec.url,
+            status_u16,
+            started.elapsed().as_millis(),
+            0,
+        );
+
+        if status_u16 == 429 || status_u16 == 503 {
+            let applied = apply_rate_limit_backoff(
+                &self.rate_limiter,
+                req_spec.bucket,
+                status_u16,
+                retry_after_hdr.as_deref(),
+                None,
+            );
+            let secs = applied.map(|d| d.as_secs().max(1)).unwrap_or(10);
+            return Err(OriginHttpError::RateLimited {
+                status: status_u16,
+                retry_after_secs: secs,
+                message: format!("HTTP {status_u16} rate-limited (retry after {secs}s)"),
+            });
+        }
+
+        if status_u16 == 401 || status_u16 == 403 {
+            let is_cf = cf_mitigated.is_some();
+            let is_bunny = bunny_challenge.is_some() || server_hdr.contains("BunnyCDN");
+            let detail = if is_cf {
+                "Cloudflare challenge".to_string()
+            } else if is_bunny {
+                "Bunny Shield challenge".to_string()
+            } else if status_u16 == 401 {
+                "Authentication required".to_string()
+            } else {
+                "Access forbidden / CDN WAF gate".to_string()
+            };
+            return Err(OriginHttpError::AuthOrChallenge {
+                status: status_u16,
+                final_url,
+                detail,
+                is_challenge: is_cf || is_bunny || status_u16 == 403,
+            });
+        }
+
+        if status_u16 == 404 {
+            return Err(OriginHttpError::NotFound {
+                url: req_spec.url.to_string(),
+                message: format!("HTTP 404 for {}", req_spec.url),
+            });
+        }
+
+        if !status.is_success() {
+            return Err(OriginHttpError::HttpStatus {
+                status: status_u16,
+                final_url,
+                message: format!("HTTP {status_u16} for {}", req_spec.url),
+            });
+        }
+
+        let bytes = read_response_bytes_capped(resp, req_spec.max_bytes, req_spec.url)
+            .await
+            .map_err(OriginHttpError::Network)?;
+
+        Ok(OriginHttpResponse {
+            status: status_u16,
+            final_url,
+            content_type,
+            etag,
+            last_modified,
+            bytes,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
