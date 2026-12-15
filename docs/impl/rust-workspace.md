@@ -1,4 +1,4 @@
-# Rust 13-Crate Workspace & Core Traits
+# Rust 14-Crate Workspace & Core Traits
 
 For portable architecture, profiles, and plugin lifecycle contracts, see [`docs/spec/01-architecture-and-profiles.md`](../spec/01-architecture-and-profiles.md).
 
@@ -18,7 +18,8 @@ For portable architecture, profiles, and plugin lifecycle contracts, see [`docs/
 | `scry-plugin-reddit` | `crates/scry-plugin-reddit/` | Feature-gated (`default = ["iced"]`, optional `egui`): `RedditCore` (`RedditStore`, `reddit_store.sqlite`) + `RedditIcedView` / `RedditEguiView`. |
 | `scry-plugin-rss` | `crates/scry-plugin-rss/` | Feature-gated (`default = ["iced"]`, optional `egui`): `RssCore` (`feed-rs`, `RssStore`, `rss_store.sqlite`) + `RssIcedView` / `RssEguiView`. |
 | `scry-plugin-hn` | `crates/scry-plugin-hn/` | Feature-gated (`default = ["iced"]`, optional `egui`): `HnCore` (Firebase `v0` + Algolia HN API, `HnStore`, `hn_store.sqlite`) + `HnIcedView` / `HnEguiView`. |
-| `scry` (root) | `Cargo.toml`, `src/main.rs` | Multi-plugin launcher (`default = ["iced", "chan", "x", "reddit", "rss", "hn"]`, optional `notes`/`egui`/`egui-glow`) using `ShellProfile::multi_plugin("scry", "scry")`. |
+| `scry-plugin-forum` | `crates/scry-plugin-forum/` | Feature-gated (`default = ["iced"]`, optional `egui`): `ForumCore` (pluggable `ForumEngine` starting with `XenForo2Engine`, `ForumSiteRegistry`, `ForumStore`, `forum_store.sqlite`) + `ForumIcedView` / `ForumEguiView`. |
+| `scry` (root) | `Cargo.toml`, `src/main.rs` | Multi-plugin launcher (`default = ["iced", "chan", "x", "reddit", "rss", "hn", "forum"]`, optional `notes`/`egui`/`egui-glow`) using `ShellProfile::multi_plugin("scry", "scry")`. |
 | `scry-chan` | `crates/scry-chan/` | Standalone single-plugin launcher (`default = ["iced"]`, optional `egui`/`egui-glow`) via `scry_runtime::launch_standalone!`. |
 | `scry-x` | `crates/scry-x/` | Standalone single-plugin launcher (`default = ["iced"]`, optional `egui`/`egui-glow`) via `scry_runtime::launch_standalone!`. |
 

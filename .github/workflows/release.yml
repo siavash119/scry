@@ -152,7 +152,7 @@ jobs:
       - name: Build scry release binary
         shell: bash
         run: |
-          cargo build --locked --release -p scry --no-default-features --features "${{ matrix.frontend }},chan,x,reddit,rss,hn"
+          cargo build --locked --release -p scry --no-default-features --features "${{ matrix.frontend }},chan,x,reddit,rss,hn,forum"
 
       - name: Package release archive
         shell: bash

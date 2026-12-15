@@ -224,10 +224,11 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
         "crates/scry-plugin-reddit/src",
         "crates/scry-plugin-rss/src",
         "crates/scry-plugin-hn/src",
+        "crates/scry-plugin-forum/src",
         "crates/scry-chan/src",
         "crates/scry-x/src",
     ];
-    assert_eq!(package_src_dirs.len(), 13);
+    assert_eq!(package_src_dirs.len(), 14);
 
     let root_toml =
         std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
@@ -243,6 +244,7 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
         "\"crates/scry-plugin-reddit\"",
         "\"crates/scry-plugin-rss\"",
         "\"crates/scry-plugin-hn\"",
+        "\"crates/scry-plugin-forum\"",
         "\"crates/scry-chan\"",
         "\"crates/scry-x\"",
     ] {
@@ -464,6 +466,11 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
             "crates/scry-plugin-hn",
             &["crates/scry-plugin-hn/src/iced_view"],
             &["crates/scry-plugin-hn/src/egui_view"],
+        ),
+        (
+            "crates/scry-plugin-forum",
+            &["crates/scry-plugin-forum/src/iced_view"],
+            &["crates/scry-plugin-forum/src/egui_view"],
         ),
     ];
     for &(pkg_dir, iced_views, egui_views) in plugin_specs {
@@ -865,8 +872,8 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         );
     }
 
-    // Verify all 6 built-in plugins have dedicated spec files indexed in README.md.
-    for plugin_id in ["chan", "x", "reddit", "rss", "hn", "notes"] {
+    // Verify all 7 built-in plugins have dedicated spec files indexed in README.md.
+    for plugin_id in ["chan", "x", "reddit", "rss", "hn", "forum", "notes"] {
         let has_plugin_doc = spec_files.iter().any(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
@@ -932,6 +939,10 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "toggle_scratchpad",
         // Hacker News (1 — shares toggle_thread_mode, cycle_sort, load_more_listing)
         "open_external_url",
+        // Forums (3)
+        "forum_next_page",
+        "forum_prev_page",
+        "forum_archive_all_pages",
     ];
     for action_id in plugin_specific_action_ids {
         assert!(
