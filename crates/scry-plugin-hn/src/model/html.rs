@@ -19,6 +19,8 @@ pub enum HnLinkTarget {
     User(String),
     /// Jump to an in-thread comment by numeric ID (`^ parent` / `^^ root`).
     JumpToComment(u64),
+    /// Toggle inline nested replies for a comment path in `Flat` mode (`N replies` pill).
+    ToggleFlatReplies(Vec<u64>),
     /// Open an external or cross-plugin URL (Scry-routed first, else external browser).
     ExternalUrl(String),
 }

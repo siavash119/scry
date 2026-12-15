@@ -6,8 +6,7 @@ use std::hash::{Hash, Hasher};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use scry_core::{
     CardWidthMode, ListingViewMode, NESTED_CARD_RAIL_INDENT_PX, TabId, TabViewCache,
-    TimestampDisplayMode, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
-    compute_nested_card_outer_width,
+    TimestampDisplayMode, VIRTUAL_STREAM_SENTINEL_START,
 };
 use scry_egui::{
     AppPalette, CardSlotRects, CustomColorsExt, EguiViewContext, EguiVirtualStreamState,
@@ -64,6 +63,7 @@ impl HnEguiView {
         core.settings.max_comment_indent_depth.hash(&mut h);
         sess.filter_query.hash(&mut h);
         sess.collapsed_comments.len().hash(&mut h);
+        sess.flat_expanded_replies_hash().hash(&mut h);
         sess.revealed_stubs.len().hash(&mut h);
         sess.selected_only_filter.hash(&mut h);
         sess.stream.selection.len().hash(&mut h);
@@ -117,15 +117,7 @@ fn render_egui_hn_card(
     emit: &mut dyn FnMut(HnMessage),
 ) {
     let indent_px = (f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX).min(160.0);
-    let avail_w = child_nested_avail_width(stream_avail_w, indent_px);
-    let outer_w = compute_nested_card_outer_width(
-        spec.width_mode,
-        spec.max_width_px as f32,
-        avail_w,
-        avail_w,
-        0.0,
-        0.0,
-    );
+    let outer_w = spec.outer_width_px(stream_avail_w, font_scale);
 
     ui.horizontal(|ui| {
         if indent_px > 0.0 {

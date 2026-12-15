@@ -8,7 +8,7 @@ use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
 use scry_core::{
     CardPadding, CardWidthMode, ListingViewMode, NESTED_CARD_RAIL_INDENT_PX, TabId,
-    TimestampDisplayMode, child_nested_avail_width, compute_nested_card_outer_width,
+    TimestampDisplayMode,
 };
 use scry_iced::{
     AppPalette, CoreUpdateContext, CustomColorsExt, IntoRegisteredPlugin, KeyedVirtualColumn,
@@ -74,6 +74,7 @@ impl HnIcedView {
         core.settings.max_comment_indent_depth.hash(&mut h);
         sess.filter_query.hash(&mut h);
         sess.collapsed_comments.len().hash(&mut h);
+        sess.flat_expanded_replies_hash().hash(&mut h);
         sess.revealed_stubs.len().hash(&mut h);
         sess.selected_only_filter.hash(&mut h);
         sess.stream.selection.len().hash(&mut h);
@@ -119,6 +120,10 @@ fn tone_color(tone: HnCardTone, p: &AppPalette) -> iced::Color {
     }
 }
 
+fn hn_card_outer_width(spec: &HnCardSpec, stream_avail_w: f32, font_scale: f32) -> f32 {
+    spec.outer_width_px(stream_avail_w, font_scale)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_hn_card<'a>(
     spec: &HnCardSpec,
@@ -133,15 +138,7 @@ fn render_hn_card<'a>(
     hint_mode: Option<&scry_core::HintModeState>,
 ) -> Element<'a, ViewEvent<HnMessage, HnIcedViewMsg>> {
     let indent_px = (f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX).min(160.0);
-    let avail_w = child_nested_avail_width(stream_avail_w, indent_px);
-    let outer_w = compute_nested_card_outer_width(
-        spec.width_mode,
-        spec.max_width_px as f32,
-        avail_w,
-        avail_w,
-        0.0,
-        0.0,
-    );
+    let outer_w = hn_card_outer_width(spec, stream_avail_w, font_scale);
     let card_width = match spec.width_mode {
         CardWidthMode::Expand => Length::Fill,
         CardWidthMode::Fixed | CardWidthMode::Tight => Length::Fixed(outer_w),
@@ -324,8 +321,14 @@ fn render_hn_card<'a>(
             .boxed();
     }
     if indent_px > 0.0 {
+        let row_width = match spec.width_mode {
+            CardWidthMode::Expand => Length::Fill,
+            CardWidthMode::Fixed | CardWidthMode::Tight => {
+                Length::Fixed((outer_w + indent_px).min(stream_avail_w))
+            }
+        };
         row![Space::new().width(Length::Fixed(indent_px)), card_el]
-            .width(Length::Fill)
+            .width(row_width)
             .boxed()
     } else {
         card_el
@@ -669,7 +672,15 @@ impl PluginView<HnCore> for HnIcedView {
                     viewport_height_override: Some(vp_h),
                 },
                 |idx| card_specs[idx].stream_key,
-                |_idx, _exact| (stream_avail_w, 110.0),
+                |idx, _exact| {
+                    let w = card_specs.get(idx).map_or(stream_avail_w, |s| {
+                        let indent_px =
+                            (f32::from(s.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX).min(160.0);
+                        (hn_card_outer_width(s, stream_avail_w, font_scale) + indent_px)
+                            .min(stream_avail_w)
+                    });
+                    (w, 110.0)
+                },
                 |idx, _| {
                     let spec = &card_specs[idx];
                     let is_focused = sess.stream.focused_idx == idx;

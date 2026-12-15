@@ -82,6 +82,7 @@ pub struct HnTabSession {
     pub last_refreshed_unix: Option<u64>,
     pub is_archived: bool,
     pub collapsed_comments: HashSet<u64>,
+    pub flat_expanded_replies: HashSet<Vec<u64>>,
     pub revealed_stubs: HashSet<String>,
     pub filter_query: String,
     pub stream: VirtualStream<String>,
@@ -119,6 +120,7 @@ impl HnTabSession {
             last_refreshed_unix: None,
             is_archived: false,
             collapsed_comments: HashSet::new(),
+            flat_expanded_replies: HashSet::new(),
             revealed_stubs: HashSet::new(),
             filter_query: String::new(),
             stream: VirtualStream::default(),
@@ -129,6 +131,172 @@ impl HnTabSession {
             screenshot_status: None,
             screenshot_in_progress: false,
         }
+    }
+
+    pub const MAX_FLAT_INLINE_NESTED_DEPTH: usize = 10;
+
+    pub fn flat_card_key_for_path(path: &[u64]) -> String {
+        if path.len() <= 1 {
+            format!("comment:{}", path.first().copied().unwrap_or(0))
+        } else {
+            let parts: Vec<String> = path.iter().map(u64::to_string).collect();
+            format!("flat:{}", parts.join(":"))
+        }
+    }
+
+    pub fn flat_expanded_replies_hash(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.flat_expanded_replies.len().hash(&mut h);
+        let xor: u64 = self.flat_expanded_replies.iter().fold(0u64, |acc, path| {
+            let mut ph = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut ph);
+            acc ^ ph.finish()
+        });
+        xor.hash(&mut h);
+        h.finish()
+    }
+
+    fn flat_children_by_parent(
+        &self,
+        settings: &HnSettings,
+    ) -> HashMap<u64, Vec<HnFlatCommentRow>> {
+        let Some(ref tree) = self.thread else {
+            return HashMap::new();
+        };
+        let rows = tree.project_rows(
+            true,
+            self.thread_sort,
+            settings.hide_dead_comments,
+            &HashSet::new(),
+            settings.max_comment_indent_depth,
+        );
+        let mut map: HashMap<u64, Vec<HnFlatCommentRow>> = HashMap::new();
+        for row in rows {
+            if let Some(pid) = row.parent_comment_id {
+                let hidden = settings
+                    .filter_rules
+                    .iter()
+                    .any(|r| r.matches_comment(&row.comment) && r.action == HnFilterAction::Hide);
+                if !hidden {
+                    map.entry(pid).or_default().push(row);
+                }
+            }
+        }
+        map
+    }
+
+    pub fn toggle_flat_replies_at_path(&mut self, path: Vec<u64>, settings: &HnSettings) -> bool {
+        if path.is_empty() || path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+            return false;
+        }
+        if self.flat_expanded_replies.remove(&path) {
+            self.flat_expanded_replies
+                .retain(|p| !(p.len() > path.len() && p.starts_with(&path)));
+            return false;
+        }
+        let Some(&leaf_id) = path.last() else {
+            return false;
+        };
+        let children_map = self.flat_children_by_parent(settings);
+        if children_map.get(&leaf_id).is_none_or(Vec::is_empty) {
+            return false;
+        }
+        self.flat_expanded_replies.insert(path);
+        true
+    }
+
+    pub fn toggle_all_flat_replies(&mut self, settings: &HnSettings) -> bool {
+        if !self.flat_expanded_replies.is_empty() {
+            self.flat_expanded_replies.clear();
+            return false;
+        }
+        let children_map = self.flat_children_by_parent(settings);
+        let mut expanded_any = false;
+        for &parent_id in children_map.keys() {
+            if self.flat_expanded_replies.insert(vec![parent_id]) {
+                expanded_any = true;
+            }
+        }
+        expanded_any
+    }
+
+    pub fn expand_full_flat_subtree_at_path(
+        &mut self,
+        start_path: Vec<u64>,
+        settings: &HnSettings,
+    ) -> usize {
+        if start_path.is_empty() || start_path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+            return 0;
+        }
+        let children_map = self.flat_children_by_parent(settings);
+        let mut queue = std::collections::VecDeque::new();
+        let mut seen_comment_ids: HashSet<u64> = HashSet::new();
+        queue.push_back(start_path);
+        let mut newly_added_nodes = 0usize;
+        while let Some(path) = queue.pop_front() {
+            if newly_added_nodes >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
+                break;
+            }
+            if path.len() >= Self::MAX_FLAT_INLINE_NESTED_DEPTH {
+                continue;
+            }
+            let Some(&leaf_id) = path.last() else {
+                continue;
+            };
+            let Some(kids) = children_map.get(&leaf_id) else {
+                continue;
+            };
+            if kids.is_empty() {
+                continue;
+            }
+            let was_new_parent = self.flat_expanded_replies.insert(path.clone());
+            for child in kids {
+                if newly_added_nodes >= scry_core::DEFAULT_MAX_FULL_SUBTREE_EXPANSION_NODES {
+                    break;
+                }
+                if path.contains(&child.comment.id) {
+                    continue;
+                }
+                if was_new_parent && seen_comment_ids.insert(child.comment.id) {
+                    newly_added_nodes = newly_added_nodes.saturating_add(1);
+                }
+                let mut child_path = path.clone();
+                child_path.push(child.comment.id);
+                queue.push_back(child_path);
+            }
+        }
+        newly_added_nodes
+    }
+
+    /// Uncollapses `root_comment_id` and all of its descendant comments in `Threaded` mode
+    /// without disturbing collapsed state on unrelated branches.
+    pub fn expand_threaded_subtree(&mut self, root_comment_id: u64) -> bool {
+        let Some(ref tree) = self.thread else {
+            return false;
+        };
+        fn collect_subtree_ids(
+            nodes: &[crate::model::HnCommentNode],
+            target: u64,
+            inside: bool,
+            out: &mut Vec<u64>,
+        ) {
+            for node in nodes {
+                let now_inside = inside || node.comment.id == target;
+                if now_inside {
+                    out.push(node.comment.id);
+                }
+                collect_subtree_ids(&node.children, target, now_inside, out);
+            }
+        }
+        let mut ids = Vec::new();
+        collect_subtree_ids(&tree.roots, root_comment_id, false, &mut ids);
+        let mut changed = false;
+        for id in ids {
+            if self.collapsed_comments.remove(&id) {
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn effective_thread_view_mode(&self, settings: &HnSettings) -> HnThreadViewMode {
@@ -175,6 +343,73 @@ impl HnTabSession {
                 &self.collapsed_comments,
                 settings.max_comment_indent_depth,
             );
+            let flat_children = if flat_mode && !self.flat_expanded_replies.is_empty() {
+                self.flat_children_by_parent(settings)
+            } else {
+                HashMap::new()
+            };
+
+            #[allow(clippy::too_many_arguments)]
+            fn emit_inline_nested_replies(
+                sess: &HnTabSession,
+                parent_path: &[u64],
+                story_author: &str,
+                flat_children: &HashMap<u64, Vec<HnFlatCommentRow>>,
+                settings: &HnSettings,
+                global_layout: CardLayoutSettings,
+                ts_mode: TimestampDisplayMode,
+                out: &mut Vec<(u64, HnCardSpec)>,
+            ) {
+                if parent_path.len() >= HnTabSession::MAX_FLAT_INLINE_NESTED_DEPTH {
+                    return;
+                }
+                let Some(&parent_id) = parent_path.last() else {
+                    return;
+                };
+                let Some(kids) = flat_children.get(&parent_id) else {
+                    return;
+                };
+                for child_row in kids {
+                    if parent_path.contains(&child_row.comment.id) {
+                        continue;
+                    }
+                    let mut child_path = parent_path.to_vec();
+                    child_path.push(child_row.comment.id);
+                    let card_key = HnTabSession::flat_card_key_for_path(&child_path);
+                    let is_stub = settings.filter_rules.iter().any(|r| {
+                        r.matches_comment(&child_row.comment)
+                            && r.action == HnFilterAction::CollapseStub
+                    }) && !sess.revealed_stubs.contains(&card_key);
+                    let mut nested_row = child_row.clone();
+                    nested_row.visual_depth =
+                        (parent_path.len() as u16).min(settings.max_comment_indent_depth);
+                    let is_expanded = sess.flat_expanded_replies.contains(&child_path);
+                    let spec = project_comment_card(
+                        &nested_row,
+                        story_author,
+                        is_stub,
+                        child_path.clone(),
+                        is_expanded,
+                        settings,
+                        global_layout,
+                        ts_mode,
+                    );
+                    out.push((spec.stream_key, spec));
+                    if is_expanded && !is_stub {
+                        emit_inline_nested_replies(
+                            sess,
+                            &child_path,
+                            story_author,
+                            flat_children,
+                            settings,
+                            global_layout,
+                            ts_mode,
+                            out,
+                        );
+                    }
+                }
+            }
+
             for row in &rows {
                 let mut filtered_action: Option<HnFilterAction> = None;
                 for rule in &settings.filter_rules {
@@ -196,15 +431,35 @@ impl HnTabSession {
                         continue;
                     }
                 }
+                let flat_path = if flat_mode {
+                    vec![row.comment.id]
+                } else {
+                    Vec::new()
+                };
+                let is_flat_expanded = flat_mode && self.flat_expanded_replies.contains(&flat_path);
                 let spec = project_comment_card(
                     row,
                     &tree.story.author,
                     is_stub,
+                    flat_path.clone(),
+                    is_flat_expanded,
                     settings,
                     global_layout,
                     ts_mode,
                 );
                 cards.push((spec.stream_key, spec));
+                if is_flat_expanded && !is_stub && !row.is_collapsed {
+                    emit_inline_nested_replies(
+                        self,
+                        &flat_path,
+                        &tree.story.author,
+                        &flat_children,
+                        settings,
+                        global_layout,
+                        ts_mode,
+                        &mut cards,
+                    );
+                }
             }
         } else if let Some(ref page) = self.listing {
             if let Some(ref profile) = page.user_profile {
@@ -358,6 +613,10 @@ pub enum HnMessage {
     ToggleCommentCollapse {
         tab_id: TabId,
         comment_id: u64,
+    },
+    ToggleFlatReplies {
+        tab_id: TabId,
+        path: Vec<u64>,
     },
     CollapseAllComments(TabId),
     ExpandAllComments(TabId),
@@ -1095,6 +1354,36 @@ impl PluginCore for HnCore {
                     sess.collapsed_comments.insert(comment_id);
                 }
             }
+            HnMessage::ToggleFlatReplies { tab_id, path } => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !sess.selected_only_filter
+                {
+                    let expanded = sess.toggle_flat_replies_at_path(path.clone(), &self.settings);
+                    let target_key = hn_card_stream_key(&HnTabSession::flat_card_key_for_path(&path));
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    if let Some(idx) = cards.iter().position(|(k, _)| *k == target_key) {
+                        sess.stream.focused_idx = idx;
+                    }
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::AlignItem {
+                            item_key: target_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: if expanded {
+                                ScrollAlignMode::ExpandedCard
+                            } else {
+                                ScrollAlignMode::CollapsedCard
+                            },
+                        },
+                    });
+                }
+            }
             HnMessage::CollapseAllComments(tab_id) => {
                 if let Some(sess) = state.tab_mut(tab_id)
                     && !sess.selected_only_filter
@@ -1151,6 +1440,13 @@ impl PluginCore for HnCore {
                     }
                     HnLinkTarget::JumpToComment(cid) => {
                         self.jump_to_comment_in_tab(tab_id, cid, &mut state, &mut out);
+                    }
+                    HnLinkTarget::ToggleFlatReplies(path) => {
+                        return self.update(
+                            ctx,
+                            state,
+                            HnMessage::ToggleFlatReplies { tab_id, path },
+                        );
                     }
                     HnLinkTarget::ExternalUrl(url) => {
                         let mode = if force_external {
@@ -1774,6 +2070,7 @@ impl PluginCore for HnCore {
                                 None,
                             ));
                         }
+                        HnLinkTarget::ToggleFlatReplies(_) => {}
                     }
                     link_idx += 1;
                 }

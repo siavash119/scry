@@ -534,3 +534,168 @@ async fn private_tab_never_writes_sqlite_and_archived_only_skips_rolling_cache()
 
     server.abort();
 }
+
+#[tokio::test]
+async fn flat_mode_inline_reply_nesting_c_shift_c_l_h_and_jump_to_nested() {
+    let (fb_url, ag_url, server) = spawn_mock_hn_servers().await;
+    let sandbox = TestSandbox::new("hn_flat_inline_nesting");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let ctx = profile.plugin_context("hn");
+    let mut core = HnCore::with_base_urls(&fb_url, &ag_url);
+    let mut tabs = scry_core::PluginTabStore::default();
+    let _ = core.init(&ctx, HnSettings::default(), &mut tabs);
+
+    let mut ws = scry_runtime::ShellWorkspace::new();
+    let route = HnRoute::Item { id: 1001 };
+    let plugin_route =
+        scry_runtime::PluginRoute::from_typed("hn", core.route_meta(&route), &route)
+            .expect("encode route");
+    let mut tree_tabs = scry_core::TabTree::new();
+    let tab_id = tree_tabs.add_tab(
+        None,
+        "HN #1001".to_string(),
+        scry_core::ShellTabKind::View(plugin_route),
+    );
+    let _ = ws.open_window(
+        scry_runtime::RuntimeWindowId(1),
+        tree_tabs,
+        scry_core::WindowGeometry::default(),
+        true,
+    );
+
+    let thread = core
+        .client
+        .fetch_thread(1001, "scry-test/0.1")
+        .await
+        .expect("fetch thread");
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.route = route.clone();
+    sess.thread = Some(thread);
+    sess.stream.focused_idx = 1; // Focus comment #2001 (alice, has child #2002 bob)
+
+    let mut media = scry_runtime::MediaStore::default();
+    let dispatch_key = |core: &mut HnCore,
+                        tabs: &mut scry_core::PluginTabStore<HnTabSession>,
+                        media: &mut scry_runtime::MediaStore,
+                        action_id: &str| {
+        let topo = scry_runtime::PluginTopology::new(&ws, "hn", Some(tab_id), &[]);
+        let state = scry_runtime::PluginStateRef {
+            tabs,
+            topology: topo,
+            media,
+        };
+        core.on_event(
+            scry_runtime::PluginUpdateContext {
+                active_tab: Some(tab_id),
+                is_private: false,
+                ..Default::default()
+            },
+            state,
+            scry_runtime::PluginEvent::KeybindAction(action_id.to_string()),
+        )
+    };
+
+    // Initially in Flat mode: 3 cards (story #1001, alice #2001, bob #2002)
+    let before = tabs.get(tab_id).expect("tab").project_cards(
+        &core.settings,
+        core.global_card_layout,
+        TimestampDisplayMode::Relative,
+    );
+    assert_eq!(before.len(), 3);
+
+    // `c` (`toggle_post_nesting`) on #2001 expands bob (#2002) inline nested underneath #2001!
+    let _ = dispatch_key(&mut core, &mut tabs, &mut media, "toggle_post_nesting");
+    let after_c = tabs.get(tab_id).expect("tab").project_cards(
+        &core.settings,
+        core.global_card_layout,
+        TimestampDisplayMode::Relative,
+    );
+    assert_eq!(after_c.len(), 4);
+    assert!(after_c[2].1.is_inline_nested);
+    assert_eq!(after_c[2].1.nesting_depth, 1);
+    assert_eq!(after_c[2].1.comment_id, Some(2002));
+
+    // `l` (`stream_nest_child`) steps focus into the inline-nested child (#2002 at index 2)
+    let _ = dispatch_key(&mut core, &mut tabs, &mut media, "stream_nest_child");
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 2);
+
+    // `h` (`stream_nest_parent`) steps focus back to parent (#2001 at index 1)
+    let _ = dispatch_key(&mut core, &mut tabs, &mut media, "stream_nest_parent");
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 1);
+
+    // `l` again then `C` (`toggle_root_nesting`) collapses the root branch & returns focus to #2001
+    let _ = dispatch_key(&mut core, &mut tabs, &mut media, "stream_nest_child");
+    let _ = dispatch_key(&mut core, &mut tabs, &mut media, "toggle_root_nesting");
+    let after_shift_c = tabs.get(tab_id).expect("tab").project_cards(
+        &core.settings,
+        core.global_card_layout,
+        TimestampDisplayMode::Relative,
+    );
+    assert_eq!(after_shift_c.len(), 3);
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 1);
+
+    // `L` (`stream_nest_expand_subtree`) expands the local subtree, `J` steps to nested #2002,
+    // `T` (`jump_to_nested_post`) jumps to #2002's canonical flat position (index 3),
+    // and `CloseNested` (`close_nested`) closes the inline branch when focused inside it.
+    let _ = dispatch_key(&mut core, &mut tabs, &mut media, "stream_nest_expand_subtree");
+    let after_l = tabs.get(tab_id).expect("tab").project_cards(
+        &core.settings,
+        core.global_card_layout,
+        TimestampDisplayMode::Relative,
+    );
+    assert_eq!(after_l.len(), 4);
+
+    let _ = dispatch_key(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::SharedStreamAction::NextNested.as_action_id(),
+    );
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 2);
+
+    let _ = dispatch_key(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::SharedStreamAction::JumpToNestedPost.as_action_id(),
+    );
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 3);
+
+    // Jump back to nested #2002 (index 2), verify `H` (`NestRoot`) returns to #2001 (index 1),
+    // then re-enter nested #2002 and close via `CloseNested`.
+    let _ = dispatch_key(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::SharedStreamAction::PrevNested.as_action_id(),
+    );
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 2);
+    let _ = dispatch_key(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::SharedStreamAction::NestRoot.as_action_id(),
+    );
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 1);
+    let _ = dispatch_key(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::SharedStreamAction::NestChild.as_action_id(),
+    );
+    let _ = dispatch_key(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::SharedStreamAction::CloseNested.as_action_id(),
+    );
+    assert_eq!(tabs.get(tab_id).expect("tab").stream.focused_idx, 1);
+    let after_close = tabs.get(tab_id).expect("tab").project_cards(
+        &core.settings,
+        core.global_card_layout,
+        TimestampDisplayMode::Relative,
+    );
+    assert_eq!(after_close.len(), 3);
+
+    server.abort();
+}

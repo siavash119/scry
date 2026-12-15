@@ -95,6 +95,9 @@ pub struct HnCardSpec {
     pub stream_key: u64,
     pub story_id: Option<u64>,
     pub comment_id: Option<u64>,
+    pub root_comment_id: Option<u64>,
+    pub flat_path: Vec<u64>,
+    pub is_inline_nested: bool,
     pub title: Option<String>,
     pub header_chips: Vec<HnHeaderChip>,
     pub body_spans: Vec<RichTextSpan<HnLinkTarget>>,
@@ -107,6 +110,89 @@ pub struct HnCardSpec {
     pub width_mode: CardWidthMode,
     pub max_width_px: u32,
     pub external_url: Option<String>,
+}
+
+impl HnCardSpec {
+    /// Computes the outer card width for this card in `Expand`, `Fixed`, or `Tight` mode,
+    /// accounting for its visual nesting indentation.
+    pub fn outer_width_px(&self, stream_avail_w: f32, font_scale: f32) -> f32 {
+        let indent_px =
+            (f32::from(self.nesting_depth) * scry_core::NESTED_CARD_RAIL_INDENT_PX).min(160.0);
+        let avail_w = scry_core::child_nested_avail_width(stream_avail_w, indent_px);
+        let own_tight_w = if self.width_mode == CardWidthMode::Tight {
+            self.tight_width_px(avail_w, font_scale)
+        } else {
+            0.0
+        };
+        scry_core::compute_nested_card_outer_width(
+            self.width_mode,
+            self.max_width_px as f32,
+            avail_w,
+            own_tight_w,
+            0.0,
+            0.0,
+        )
+    }
+
+    /// Estimates a tight outer card width in logical pixels from header chips, longest body line,
+    /// and footer pills, capped at `max_width_px` (when non-zero) and `avail_w`.
+    pub fn tight_width_px(&self, avail_w: f32, font_scale: f32) -> f32 {
+        let scale = font_scale.max(0.5);
+        let max_w = self.max_width_px as f32;
+        let cap = if max_w > 0.0 {
+            max_w.max(260.0).min(avail_w.max(260.0))
+        } else {
+            avail_w.max(260.0)
+        };
+
+        let mut natural_w: f32 = 260.0;
+
+        if !self.header_chips.is_empty() {
+            let hdr_w: f32 = self
+                .header_chips
+                .iter()
+                .map(|c| {
+                    let cw = (if c.bold { 7.8 } else { 7.2 }) * scale;
+                    c.text.chars().count() as f32 * cw + 12.0
+                })
+                .sum::<f32>()
+                + 36.0;
+            natural_w = natural_w.max(hdr_w);
+        }
+
+        if !self.body_spans.is_empty() {
+            let mut cur_line_w = 0.0_f32;
+            let mut max_line_w = 0.0_f32;
+            for span in &self.body_spans {
+                let cw = match span.style {
+                    RichTextStyle::InlineCode | RichTextStyle::BlockCode => 8.2 * scale,
+                    _ if span.bold => 8.0 * scale,
+                    _ => 7.4 * scale,
+                };
+                for (i, seg) in span.text.split('\n').enumerate() {
+                    if i > 0 {
+                        max_line_w = max_line_w.max(cur_line_w);
+                        cur_line_w = 0.0;
+                    }
+                    cur_line_w += seg.chars().count() as f32 * cw;
+                }
+            }
+            max_line_w = max_line_w.max(cur_line_w);
+            natural_w = natural_w.max(max_line_w + 36.0);
+        }
+
+        if !self.footer_pills.is_empty() && !self.is_collapsed {
+            let ftr_w: f32 = self
+                .footer_pills
+                .iter()
+                .map(|p| p.label.chars().count() as f32 * (7.0 * scale) + 14.0)
+                .sum::<f32>()
+                + 32.0;
+            natural_w = natural_w.max(ftr_w);
+        }
+
+        natural_w.min(cap).max(260.0_f32.min(avail_w.max(120.0)))
+    }
 }
 
 /// Projects an [`HnStory`] into a stream [`HnCardSpec`] for listings or thread root.
@@ -129,6 +215,9 @@ pub fn project_story_card(
             stream_key,
             story_id: Some(story.id),
             comment_id: None,
+            root_comment_id: None,
+            flat_path: Vec::new(),
+            is_inline_nested: false,
             title: None,
             header_chips: vec![HnHeaderChip {
                 text: format!("[Filtered story #{} — click to reveal]", story.id),
@@ -213,11 +302,9 @@ pub fn project_story_card(
             }
         }
     } else {
-        // Listing card: title opens discussion, external URL pill opens article.
-        let mut title_span = RichTextSpan::link(&story.title, HnLinkTarget::Item(story.id));
-        title_span.style = RichTextStyle::Plain;
-        title_span.bold = false;
-        body_spans.push(title_span);
+        // Listing card: topic text renders in normal primary color (card click opens discussion);
+        // external URL renders below in link accent color.
+        body_spans.push(RichTextSpan::plain(&story.title));
         if let Some(ext) = story.external_url() {
             body_spans.push(RichTextSpan::plain("\n"));
             body_spans.push(RichTextSpan::link(
@@ -261,6 +348,9 @@ pub fn project_story_card(
         stream_key,
         story_id: Some(story.id),
         comment_id: None,
+        root_comment_id: None,
+        flat_path: Vec::new(),
+        is_inline_nested: false,
         title: Some(story.title.clone()),
         header_chips,
         body_spans,
@@ -322,6 +412,9 @@ pub fn project_user_profile_card(
         stream_key,
         story_id: None,
         comment_id: None,
+        root_comment_id: None,
+        flat_path: Vec::new(),
+        is_inline_nested: false,
         title: Some(profile.id.clone()),
         header_chips,
         body_spans,
@@ -342,18 +435,27 @@ pub fn project_user_profile_card(
 }
 
 /// Projects an [`HnFlatCommentRow`] into a stream [`HnCardSpec`].
+#[allow(clippy::too_many_arguments)]
 pub fn project_comment_card(
     row: &HnFlatCommentRow,
     story_author: &str,
     is_filtered_stub: bool,
+    flat_path: Vec<u64>,
+    flat_replies_expanded: bool,
     settings: &HnSettings,
     global_layout: CardLayoutSettings,
     ts_mode: TimestampDisplayMode,
 ) -> HnCardSpec {
     let layout = settings.effective_card_layout(global_layout);
-    let key = format!("comment:{}", row.comment.id);
+    let is_inline_nested = flat_path.len() > 1;
+    let key = if flat_path.len() > 1 {
+        crate::core::HnTabSession::flat_card_key_for_path(&flat_path)
+    } else {
+        format!("comment:{}", row.comment.id)
+    };
     let stream_key = crate::core::hn_card_stream_key(&key);
     let is_op = !story_author.is_empty() && row.comment.author == story_author;
+    let root_comment_id = row.root_comment_id.or(Some(row.comment.id));
 
     if is_filtered_stub {
         return HnCardSpec {
@@ -361,6 +463,9 @@ pub fn project_comment_card(
             stream_key,
             story_id: None,
             comment_id: Some(row.comment.id),
+            root_comment_id,
+            flat_path,
+            is_inline_nested,
             title: None,
             header_chips: vec![HnHeaderChip {
                 text: format!(
@@ -454,15 +559,33 @@ pub fn project_comment_card(
 
     let mut footer_pills = Vec::new();
     if !row.child_ids.is_empty() {
-        footer_pills.push(HnFooterPill {
-            label: if row.child_ids.len() == 1 {
-                "1 reply".to_string()
+        let count_str = if row.child_ids.len() == 1 {
+            "1 reply".to_string()
+        } else {
+            format!("{} replies", row.child_ids.len())
+        };
+        if !flat_path.is_empty() {
+            let label = if flat_replies_expanded {
+                format!("▼ {count_str}")
             } else {
-                format!("{} replies", row.child_ids.len())
-            },
-            tone: HnCardTone::Muted,
-            link: None,
-        });
+                format!("▸ {count_str}")
+            };
+            footer_pills.push(HnFooterPill {
+                label,
+                tone: if flat_replies_expanded {
+                    HnCardTone::Accent
+                } else {
+                    HnCardTone::Secondary
+                },
+                link: Some(HnLinkTarget::ToggleFlatReplies(flat_path.clone())),
+            });
+        } else {
+            footer_pills.push(HnFooterPill {
+                label: count_str,
+                tone: HnCardTone::Muted,
+                link: None,
+            });
+        }
     }
 
     HnCardSpec {
@@ -470,6 +593,9 @@ pub fn project_comment_card(
         stream_key,
         story_id: None,
         comment_id: Some(row.comment.id),
+        root_comment_id,
+        flat_path,
+        is_inline_nested,
         title: None,
         header_chips,
         body_spans,
@@ -540,5 +666,106 @@ pub fn project_story_catalog_tile(
         is_selected,
         is_sticky: false,
         hint_id: Some(format!("cat:{item_key}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::comment::{HnComment, HnFlatCommentRow};
+
+    #[test]
+    fn tight_width_shrinks_short_comments_and_topic_uses_plain_color() {
+        let mut settings = HnSettings::default();
+        let layout = CardLayoutSettings {
+            card_width_mode: CardWidthMode::Tight,
+            max_card_width: 820,
+            ..Default::default()
+        };
+
+        let story = HnStory {
+            id: 101,
+            title: "Show HN: Scry".to_string(),
+            author: "op".to_string(),
+            score: 42,
+            descendants: 5,
+            created_utc: 1700000000,
+            url: Some("https://example.com/scry".to_string()),
+            domain: Some("example.com".to_string()),
+            text_html: None,
+            item_type: "story".to_string(),
+            dead: false,
+            deleted: false,
+            kids: Vec::new(),
+        };
+        let story_card = project_story_card(
+            &story,
+            Some(1),
+            false,
+            false,
+            &settings,
+            layout,
+            TimestampDisplayMode::Relative,
+        );
+        assert_eq!(story_card.body_spans[0].style, RichTextStyle::Plain);
+        assert!(story_card.body_spans[0].link.is_none());
+        assert!(
+            story_card
+                .body_spans
+                .iter()
+                .any(|s| s.style == RichTextStyle::Accent && s.link.is_some())
+        );
+
+        let short_row = HnFlatCommentRow {
+            comment: HnComment {
+                id: 201,
+                parent_id: 101,
+                author: "a".to_string(),
+                created_utc: 1700000100,
+                text_html: "Nice!".to_string(),
+                dead: false,
+                deleted: false,
+                depth: 0,
+            },
+            visual_depth: 0,
+            parent_comment_id: None,
+            parent_author: None,
+            root_comment_id: None,
+            descendant_count: 0,
+            is_collapsed: false,
+            child_ids: Vec::new(),
+        };
+        let short_card = project_comment_card(
+            &short_row,
+            "op",
+            false,
+            vec![201],
+            false,
+            &settings,
+            layout,
+            TimestampDisplayMode::Relative,
+        );
+        let short_w = short_card.tight_width_px(1200.0, 1.0);
+        assert!(
+            short_w < 500.0,
+            "Short comment in Tight mode should shrink-wrap, got {short_w}"
+        );
+
+        let mut long_row = short_row;
+        long_row.comment.text_html = "word ".repeat(80);
+        let long_card = project_comment_card(
+            &long_row,
+            "op",
+            false,
+            vec![201],
+            false,
+            &settings,
+            layout,
+            TimestampDisplayMode::Relative,
+        );
+        let long_w = long_card.tight_width_px(1200.0, 1.0);
+        assert!((long_w - 820.0).abs() < 1.0, "Long comment should cap at max_width_px");
+
+        settings.hide_dead_comments = true;
     }
 }
