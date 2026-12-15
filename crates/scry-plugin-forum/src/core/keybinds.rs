@@ -3,15 +3,17 @@
 use std::collections::HashSet;
 
 use scry_core::{
-    CardMediaTileKind, CatalogGridDir, KeybindScope, ListingViewMode, MediaKey, PluginKeybindSpec,
+    CardMediaTileKind, KeybindScope, ListingViewMode, MediaKey, PluginKeybindSpec,
     ScreenshotCaptureScope, SharedStreamAction, TimestampDisplayMode,
 };
 use scry_runtime::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext,
 };
 use scry_runtime::{
-    MediaLightboxItem, MediaLightboxRequest, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
-    StreamScreenshotIntent, StreamScrollerKind,
+    CatalogNavContext, CatalogNavOutcome, LinearNavContext, MediaLightboxItem,
+    MediaLightboxRequest, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamNavOutcome,
+    StreamScreenshotIntent, StreamScrollerKind, dispatch_catalog_action,
+    dispatch_linear_stream_action,
 };
 
 use super::{ForumCore, ForumMessage, ForumTabSession};
@@ -83,126 +85,37 @@ impl ForumCore {
                 &empty,
             );
             let has_more = sess.has_more_listing();
-            let total = tiles.len().saturating_add(usize::from(has_more));
-            let grid_nav_2d = sess
-                .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
-                .is_2d();
-            let raw_vp_w = if sess.stream.viewport_width >= 200.0 {
-                sess.stream.viewport_width
-            } else {
-                ctx.window_size.width
-            };
-            let cols = if raw_vp_w >= 200.0 {
-                let grid_w = (raw_vp_w - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
-                    .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
-                scry_core::compute_uniform_grid_columns(
-                    grid_w,
-                    scry_core::CATALOG_CARD_OUTER_WIDTH,
-                    scry_core::GRID_CARD_GAP,
-                )
-            } else {
-                sess.catalog_cols.max(1)
-            };
-            let step_grid = |dir: CatalogGridDir,
-                             sess: &mut ForumTabSession,
-                             outcome: &mut PluginOutcome<ForumRoute, ForumMessage>| {
-                if total == 0 {
-                    return;
+            let tile_keys: Vec<u64> = tiles.iter().map(|(_, t)| t.item_key).collect();
+            let default_nav_mode = self
+                .settings
+                .effective_card_layout(self.global_card_layout)
+                .catalog_navigation_mode;
+            match dispatch_catalog_action(
+                &mut sess.stream,
+                &mut sess.load_more_focused,
+                &mut sess.listing_view_mode_override,
+                &mut sess.catalog_navigation_mode_override,
+                action,
+                CatalogNavContext {
+                    tab_id,
+                    item_keys: &tile_keys,
+                    has_more,
+                    window_width: ctx.window_size.width,
+                    default_nav_mode,
+                    fallback_cols: sess.catalog_cols,
+                    count,
+                },
+            ) {
+                CatalogNavOutcome::Handled(intent) => {
+                    if let Some(i) = intent {
+                        outcome.scroll_intents.push(i);
+                    }
+                    return outcome;
                 }
-                let cur = if sess.load_more_focused && has_more {
-                    tiles.len()
-                } else {
-                    sess.stream.focused_idx.min(tiles.len().saturating_sub(1))
-                };
-                let next = scry_core::step_catalog_grid(cur, total, cols, dir, grid_nav_2d, step);
-                sess.load_more_focused = has_more && next == tiles.len();
-                if !sess.load_more_focused {
-                    sess.stream.focused_idx = next;
-                }
-                if sess.load_more_focused {
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::SnapBottom,
-                    });
-                } else if let Some((_, tile)) = tiles.get(sess.stream.focused_idx) {
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::AlignItem {
-                            item_key: tile.item_key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::FocusStep {
-                                is_down: matches!(
-                                    dir,
-                                    CatalogGridDir::Down | CatalogGridDir::Right
-                                ),
-                            },
-                        },
-                    });
-                }
-            };
+                CatalogNavOutcome::Unhandled => {}
+            }
 
             match action {
-                SharedStreamAction::Next => step_grid(CatalogGridDir::Down, sess, &mut outcome),
-                SharedStreamAction::Prev => step_grid(CatalogGridDir::Up, sess, &mut outcome),
-                SharedStreamAction::NestParent if grid_nav_2d => {
-                    step_grid(CatalogGridDir::Left, sess, &mut outcome)
-                }
-                SharedStreamAction::NestChild if grid_nav_2d => {
-                    step_grid(CatalogGridDir::Right, sess, &mut outcome)
-                }
-                SharedStreamAction::ToggleCatalogNavigationMode => {
-                    let next = sess
-                        .effective_catalog_navigation_mode(&self.settings, self.global_card_layout)
-                        .toggle();
-                    sess.catalog_navigation_mode_override = Some(next);
-                }
-                SharedStreamAction::Top if total > 0 => {
-                    sess.stream.focused_idx = 0;
-                    sess.load_more_focused = false;
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::SnapTop,
-                    });
-                }
-                SharedStreamAction::Bottom if total > 0 => {
-                    sess.load_more_focused = has_more;
-                    sess.stream.focused_idx = tiles.len().saturating_sub(1);
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::SnapBottom,
-                    });
-                }
-                SharedStreamAction::ScrollDown | SharedStreamAction::PageDown => {
-                    let vp_h = sess.stream.viewport_height.max(240.0);
-                    let delta = if action == SharedStreamAction::PageDown {
-                        scry_core::stream_page_scroll_delta(vp_h) * (step as f32)
-                    } else {
-                        120.0 * (step as f32)
-                    };
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::ScrollBy(delta),
-                    });
-                }
-                SharedStreamAction::ScrollUp | SharedStreamAction::PageUp => {
-                    let vp_h = sess.stream.viewport_height.max(240.0);
-                    let delta = if action == SharedStreamAction::PageUp {
-                        scry_core::stream_page_scroll_delta(vp_h) * (step as f32)
-                    } else {
-                        120.0 * (step as f32)
-                    };
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::ScrollBy(-delta),
-                    });
-                }
                 SharedStreamAction::Activate
                 | SharedStreamAction::OpenBackground
                 | SharedStreamAction::OpenPrivate
@@ -231,10 +144,6 @@ impl ForumCore {
                             mode,
                         });
                     }
-                }
-                SharedStreamAction::ToggleCatalog => {
-                    sess.listing_view_mode_override = Some(ListingViewMode::Stream);
-                    sess.load_more_focused = false;
                 }
                 SharedStreamAction::Refresh => {
                     let route = sess.route.clone();
@@ -271,147 +180,52 @@ impl ForumCore {
             TimestampDisplayMode::Relative,
         );
         let len = cards.len();
+        let card_keys: Vec<u64> = cards.iter().map(|(k, _)| *k).collect();
+
+        if matches!(
+            action,
+            SharedStreamAction::Next
+                | SharedStreamAction::Prev
+                | SharedStreamAction::ScrollDown
+                | SharedStreamAction::PageDown
+                | SharedStreamAction::ScrollUp
+                | SharedStreamAction::PageUp
+                | SharedStreamAction::Top
+                | SharedStreamAction::Bottom
+                | SharedStreamAction::AlignTop
+                | SharedStreamAction::AlignBottom
+                | SharedStreamAction::JumpBack
+                | SharedStreamAction::JumpForward
+        ) {
+            match dispatch_linear_stream_action(
+                &mut sess.stream,
+                Some(&mut sess.jump_list),
+                Some(&mut sess.load_more_focused),
+                action,
+                LinearNavContext {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    item_keys: &card_keys,
+                    count,
+                    line_scroll_px: 120.0,
+                    allow_selection: false,
+                },
+            ) {
+                StreamNavOutcome::Handled(intent) => {
+                    if let Some(i) = intent {
+                        outcome.scroll_intents.push(i);
+                    }
+                    return outcome;
+                }
+                StreamNavOutcome::Screenshot(intent) => {
+                    outcome.stream_screenshot_intents.push(intent);
+                    return outcome;
+                }
+                StreamNavOutcome::Unhandled => {}
+            }
+        }
 
         match action {
-            SharedStreamAction::Next if len > 0 => {
-                sess.stream.focused_idx = sess
-                    .stream
-                    .focused_idx
-                    .saturating_add(step)
-                    .min(len.saturating_sub(1));
-                if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::AlignItem {
-                            item_key: *key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::FocusStep { is_down: true },
-                        },
-                    });
-                }
-            }
-            SharedStreamAction::Prev if len > 0 => {
-                sess.stream.focused_idx = sess.stream.focused_idx.saturating_sub(step);
-                if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::AlignItem {
-                            item_key: *key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::FocusStep { is_down: false },
-                        },
-                    });
-                }
-            }
-            SharedStreamAction::ScrollDown | SharedStreamAction::PageDown => {
-                let vp_h = sess.stream.viewport_height.max(240.0);
-                let delta = if action == SharedStreamAction::PageDown {
-                    scry_core::stream_page_scroll_delta(vp_h) * (step as f32)
-                } else {
-                    120.0 * (step as f32)
-                };
-                outcome.scroll_intents.push(ScrollIntent {
-                    tab_id,
-                    scroller: StreamScrollerKind::Primary,
-                    op: ScrollOp::ScrollBy(delta),
-                });
-            }
-            SharedStreamAction::ScrollUp | SharedStreamAction::PageUp => {
-                let vp_h = sess.stream.viewport_height.max(240.0);
-                let delta = if action == SharedStreamAction::PageUp {
-                    scry_core::stream_page_scroll_delta(vp_h) * (step as f32)
-                } else {
-                    120.0 * (step as f32)
-                };
-                outcome.scroll_intents.push(ScrollIntent {
-                    tab_id,
-                    scroller: StreamScrollerKind::Primary,
-                    op: ScrollOp::ScrollBy(-delta),
-                });
-            }
-            SharedStreamAction::Top if len > 0 => {
-                if let Some(n) = count {
-                    let target_idx = (n.saturating_sub(1) as usize).min(len.saturating_sub(1));
-                    sess.stream.focused_idx = target_idx;
-                    if let Some((key, _)) = cards.get(target_idx) {
-                        outcome.scroll_intents.push(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Primary,
-                            op: ScrollOp::AlignItem {
-                                item_key: *key,
-                                sub_path: None,
-                                slot: ScrollSlot::Card,
-                                mode: ScrollAlignMode::AlignEdge { align_top: true },
-                            },
-                        });
-                    }
-                } else {
-                    sess.stream.focused_idx = 0;
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::SnapTop,
-                    });
-                }
-            }
-            SharedStreamAction::Bottom if len > 0 => {
-                if let Some(n) = count {
-                    let target_idx = (n.saturating_sub(1) as usize).min(len.saturating_sub(1));
-                    sess.stream.focused_idx = target_idx;
-                    if let Some((key, _)) = cards.get(target_idx) {
-                        outcome.scroll_intents.push(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Primary,
-                            op: ScrollOp::AlignItem {
-                                item_key: *key,
-                                sub_path: None,
-                                slot: ScrollSlot::Card,
-                                mode: ScrollAlignMode::AlignEdge { align_top: true },
-                            },
-                        });
-                    }
-                } else {
-                    sess.stream.focused_idx = len.saturating_sub(1);
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::SnapBottom,
-                    });
-                }
-            }
-            SharedStreamAction::AlignTop if len > 0 => {
-                if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::AlignItem {
-                            item_key: *key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::AlignEdge { align_top: true },
-                        },
-                    });
-                }
-            }
-            SharedStreamAction::AlignBottom if len > 0 => {
-                if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::AlignItem {
-                            item_key: *key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::AlignEdge { align_top: false },
-                        },
-                    });
-                }
-            }
-            SharedStreamAction::Activate
             | SharedStreamAction::OpenBackground
             | SharedStreamAction::OpenPrivate
             | SharedStreamAction::OpenPrivateBackground

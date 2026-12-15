@@ -23,6 +23,7 @@ pub mod settings_controller;
 pub mod settings_spec;
 pub mod shell_core;
 pub mod sqlite;
+pub mod stream_nav;
 pub mod text_matcher;
 pub mod timestamp;
 pub mod unified_feed_spec;
@@ -80,7 +81,14 @@ pub use host_effects::{
     ScreenshotRenderJob, evict_closed_tab_private_media, settings_picker_dialog_spec,
     settings_picker_followup_action,
 };
-pub use http::{SandboxRedirectDecision, SandboxRedirectGuard, is_loopback_url};
+pub use http::{
+    OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpResponse, OriginHttpSession,
+    SandboxRedirectDecision, SandboxRedirectGuard, is_loopback_url,
+};
+pub use stream_nav::{
+    CatalogNavContext, CatalogNavOutcome, LinearNavContext, StreamNavOutcome,
+    compute_live_catalog_columns, dispatch_catalog_action, dispatch_linear_stream_action,
+};
 pub use agent_bridge::{
     ARCHIVE_EXPLORER_EMPTY_ALL, ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH,
     ARCHIVE_EXPLORER_EMPTY_FILTERED, ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,

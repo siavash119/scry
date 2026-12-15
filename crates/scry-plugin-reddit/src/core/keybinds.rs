@@ -1234,13 +1234,10 @@ impl RedditCore {
                                         if total_tiles == 0 {
                                             return None;
                                         }
-                                        let vp_w = (sess.stream.viewport_width
-                                            - 2.0 * scry_core::GRID_VIEWPORT_PADDING)
-                                            .max(scry_core::CATALOG_CARD_OUTER_WIDTH);
-                                        let cols = scry_core::compute_uniform_grid_columns(
-                                            vp_w,
-                                            scry_core::CATALOG_CARD_OUTER_WIDTH,
-                                            scry_core::GRID_CARD_GAP,
+                                        let cols = scry_runtime::compute_live_catalog_columns(
+                                            sess.stream.viewport_width,
+                                            ctx.window_size.width,
+                                            1,
                                         );
                                         let cur = sess.stream.focused_idx.min(total_tiles - 1);
                                         let next = scry_core::step_catalog_grid(

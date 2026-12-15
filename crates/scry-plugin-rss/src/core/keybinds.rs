@@ -1,13 +1,10 @@
 //! Keybind dispatch (`PluginEvent::KeybindAction`) for [`super::RssCore`].
 
-use scry_core::{
-    CardMediaTileKind, MediaKey, NavAction, NestedStreamCommand, NestedStreamOutcome,
-    ScreenshotCaptureScope, SharedStreamAction, StreamCommand,
-};
+use scry_core::{CardMediaTileKind, MediaKey, NavAction, SharedStreamAction};
 use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
 use scry_runtime::{
     ClipboardPayload, LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest,
-    StreamScreenshotIntent, StreamScrollerKind, nested_stream_outcome_to_scroll_intent,
+    StreamScrollerKind,
     open_local_folder, sanitize_saved_media_filename,
 };
 
@@ -399,66 +396,44 @@ impl RssCore {
                     return PluginOutcome::none().with_open_lightbox(req);
                 }
             }
-            SharedStreamAction::ScreenshotSelected => {
-                return PluginOutcome::none().with_stream_screenshot(
-                    StreamScreenshotIntent::Capture {
-                        tab_id,
-                        scope: ScreenshotCaptureScope::SelectedOrFocused,
-                    },
-                );
-            }
-            SharedStreamAction::ScreenshotStream => {
-                return PluginOutcome::none().with_stream_screenshot(
-                    StreamScreenshotIntent::Capture {
-                        tab_id,
-                        scope: ScreenshotCaptureScope::FullStream,
-                    },
-                );
-            }
-            SharedStreamAction::ScreenshotSaveAs => {
-                return PluginOutcome::none()
-                    .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id });
-            }
             other => {
-                if let Some(NestedStreamCommand::Stream(cmd)) = other.as_nested_stream_command()
-                    && let Some(sess) = state.tab_mut(tab_id)
-                {
-                    if matches!(
-                        cmd,
-                        StreamCommand::ToggleSelection
-                            | StreamCommand::ClearSelection
-                            | StreamCommand::ToggleSelectedOnly
-                    ) && matches!(sess.route, RssRoute::Article { .. })
-                    {
-                        return out;
-                    }
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let allow_selection = !matches!(sess.route, RssRoute::Article { .. });
                     let visible = sess.visible_entry_indices();
                     let keys: Vec<u64> = visible
                         .iter()
                         .filter_map(|&idx| sess.entries.get(idx).map(|e| e.key))
                         .collect();
-                    let res: NestedStreamOutcome<String> = sess
-                        .stream
-                        .execute_command_with_count(cmd, count, &keys, 80.0)
-                        .into();
-                    let new_vis = sess.visible_entry_indices();
-                    if new_vis.is_empty() {
-                        sess.stream.focused_idx = 0;
-                    } else {
-                        sess.stream.focused_idx = sess.stream.focused_idx.min(new_vis.len() - 1);
-                    }
-                    let new_keys: Vec<u64> = new_vis
-                        .iter()
-                        .filter_map(|&idx| sess.entries.get(idx).map(|e| e.key))
-                        .collect();
-                    if let Some(intent) = nested_stream_outcome_to_scroll_intent(
-                        tab_id,
-                        StreamScrollerKind::Primary,
-                        &res,
-                        |idx| new_keys.get(idx).copied(),
-                        |_| None,
+                    match scry_runtime::dispatch_linear_stream_action(
+                        &mut sess.stream,
+                        None,
+                        None,
+                        other,
+                        scry_runtime::LinearNavContext {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            item_keys: &keys,
+                            count,
+                            line_scroll_px: 80.0,
+                            allow_selection,
+                        },
                     ) {
-                        out.scroll_intents.push(intent);
+                        scry_runtime::StreamNavOutcome::Handled(intent) => {
+                            let new_vis = sess.visible_entry_indices();
+                            if new_vis.is_empty() {
+                                sess.stream.focused_idx = 0;
+                            } else {
+                                sess.stream.focused_idx =
+                                    sess.stream.focused_idx.min(new_vis.len() - 1);
+                            }
+                            if let Some(i) = intent {
+                                out.scroll_intents.push(i);
+                            }
+                        }
+                        scry_runtime::StreamNavOutcome::Screenshot(intent) => {
+                            return PluginOutcome::none().with_stream_screenshot(intent);
+                        }
+                        scry_runtime::StreamNavOutcome::Unhandled => {}
                     }
                 }
             }
