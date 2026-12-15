@@ -888,8 +888,8 @@ fn render_projected_nested_replies(
 
     let p = *env.palette;
     let scale = env.font_scale.clamp(0.5, 3.0);
-    let s_body = (11.0 * scale).round();
-    let s_meta = (10.0 * scale).round();
+    let s_body = (13.0 * scale).round();
+    let s_meta = (12.0 * scale).round();
     let (badge_font, badge_h_pad) = post_badge_metrics(scale);
     let for_screenshot = env.for_screenshot;
     let empty_you_map: HashMap<u64, String> = HashMap::new();
@@ -1009,7 +1009,6 @@ fn render_projected_nested_replies(
                     let resp = {
                         let msg_cell_ref = &msg_cell;
                         let mut card = UniversalCard::new(child_idx, &p)
-                            .compact(true)
                             .padding(padding)
                             .outer_width(explicit_outer_w)
                             .font_scale(scale)
@@ -1209,7 +1208,6 @@ fn render_projected_nested_replies(
                         let slot_cell_ref = &slot_cell;
 
                         let mut card = UniversalCard::new(child_idx, &p)
-                            .compact(true)
                             .padding(padding)
                             .outer_width(explicit_outer_w)
                             .font_scale(scale)
@@ -1284,7 +1282,7 @@ fn render_projected_nested_replies(
                             card = card.push_sub_header(move |ui| {
                                 ui.label(
                                     RichText::new(finfo_owned)
-                                        .size((10.0 * scale).round())
+                                        .size((11.0 * scale).round())
                                         .color(p.text_muted),
                                 );
                             });
@@ -1343,7 +1341,7 @@ fn render_projected_nested_replies(
                                     replies_slice,
                                     &path_for_pills,
                                     child_you_map,
-                                    (10.0 * scale).round(),
+                                    (11.0 * scale).round(),
                                     &p,
                                     for_screenshot,
                                     env.hint_mode,
@@ -1379,7 +1377,7 @@ fn render_projected_nested_replies(
                                     env.session.dirty_all_epoch(),
                                     search_hl,
                                     &path_for_com,
-                                    11.0,
+                                    13.0,
                                     scale,
                                     &p,
                                     !for_screenshot,
