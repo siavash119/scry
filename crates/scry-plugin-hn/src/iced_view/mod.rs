@@ -7,21 +7,25 @@ use std::sync::{Arc, RwLock};
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
 use scry_core::{
-    CardPadding, CardWidthMode, ListingViewMode, NESTED_CARD_RAIL_INDENT_PX, TabId,
-    TimestampDisplayMode,
+    CardPadding, CardWidthMode, ListingViewMode, NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree,
+    TabId, TimestampDisplayMode, child_nested_avail_width, compute_nested_card_outer_width,
+    nested_card_rail_overhead,
 };
 use scry_iced::{
     AppPalette, CoreUpdateContext, CustomColorsExt, IntoRegisteredPlugin, KeyedVirtualColumn,
     MeasuredLayoutCache, OffscreenScreenshotRenderer, PageLayout, PluginSnapshot, PluginStateRef,
     PluginView, PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, RwLockTabViewCache,
     StreamScrollFilter, Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec,
-    card_padding_to_iced, compute_stream_geometry_key, mount_virtual_stream_slice,
-    render_element_to_rendered_screenshot, render_rich_text_spans, should_emit_stream_scroll,
-    toolbar_button, toolbar_toggle_button, wrap_screenshot_card_column,
+    card_padding_to_iced, compute_stream_geometry_key, compute_universal_card_width,
+    mount_virtual_stream_slice, render_element_to_rendered_screenshot, render_rich_text_spans,
+    should_emit_stream_scroll, toolbar_button, toolbar_toggle_button, wrap_screenshot_card_column,
 };
 use scry_runtime::ScrollIntent;
 
-use crate::core::card_spec::{HnCardSpec, HnCardTone};
+use crate::core::card_spec::{
+    HnCardSpec, HnCardTone, HnNestedCardNode, NESTED_CARD_PADDING, ROOT_CARD_PADDING,
+    build_hn_nested_tree, resolve_hn_nested_tree_widths,
+};
 use crate::core::{HnCore, HnMessage, HnScreenshotJob, HnTabSession};
 use crate::model::html::HnLinkTarget;
 use crate::model::route::{HnFeedKind, HnRoute, HnSearchSort, HnThreadSort};
@@ -90,13 +94,6 @@ impl HnIcedView {
     }
 }
 
-const ROOT_CARD_PADDING: CardPadding = CardPadding {
-    top: 10.0,
-    right: 12.0,
-    bottom: 10.0,
-    left: 12.0,
-};
-
 pub fn hn_scroller_id(tab_id: TabId) -> Id {
     Id::from(format!("hn_stream_scroller_{tab_id}"))
 }
@@ -120,25 +117,75 @@ fn tone_color(tone: HnCardTone, p: &AppPalette) -> iced::Color {
     }
 }
 
-fn hn_card_outer_width(spec: &HnCardSpec, stream_avail_w: f32, font_scale: f32) -> f32 {
-    spec.outer_width_px(stream_avail_w, font_scale)
+fn iced_hn_tight_width(
+    spec: &HnCardSpec,
+    padding: CardPadding,
+    avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let u_spec = spec.to_universal_card_spec(font_scale, padding, for_screenshot);
+    compute_universal_card_width(&u_spec, avail_w.max(160.0), spec.max_width_px as f32)
+}
+
+fn iced_hn_card_outer_width(
+    spec: &HnCardSpec,
+    padding: CardPadding,
+    avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
+        iced_hn_tight_width(spec, padding, avail_w, font_scale, for_screenshot)
+    } else {
+        0.0
+    };
+    compute_nested_card_outer_width(
+        spec.width_mode,
+        spec.max_width_px as f32,
+        avail_w.max(160.0),
+        own_tight_w,
+        0.0,
+        0.0,
+    )
+}
+
+fn resolve_iced_hn_nested_widths(
+    root: &HnNestedCardNode,
+    stream_avail_w: f32,
+    max_visual_depth: u16,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> NestedCardWidthTree {
+    let root_rail_overhead =
+        nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let nested_rail_overhead =
+        nested_card_rail_overhead(NESTED_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    resolve_hn_nested_tree_widths(
+        root,
+        stream_avail_w,
+        max_visual_depth,
+        root_rail_overhead,
+        nested_rail_overhead,
+        &|spec, pad, avail| iced_hn_tight_width(spec, pad, avail, font_scale, for_screenshot),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_hn_card<'a>(
+fn build_hn_universal_card<'a>(
     spec: &HnCardSpec,
     tab_id: TabId,
     card_idx: usize,
     is_focused: bool,
-    is_selected: bool,
-    stream_avail_w: f32,
+    outer_w: f32,
+    padding: CardPadding,
+    bg_override: Option<iced::Color>,
+    semantic_border: Option<(iced::Color, f32)>,
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
     hint_mode: Option<&scry_core::HintModeState>,
-) -> Element<'a, ViewEvent<HnMessage, HnIcedViewMsg>> {
-    let indent_px = (f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX).min(160.0);
-    let outer_w = hn_card_outer_width(spec, stream_avail_w, font_scale);
+) -> UniversalCard<'a, ViewEvent<HnMessage, HnIcedViewMsg>> {
     let card_width = match spec.width_mode {
         CardWidthMode::Expand => Length::Fill,
         CardWidthMode::Fixed | CardWidthMode::Tight => Length::Fixed(outer_w),
@@ -147,12 +194,15 @@ fn render_hn_card<'a>(
     let mut card = UniversalCard::new(card_idx, p)
         .id(hn_card_id(tab_id, spec.stream_key))
         .width(card_width)
-        .padding(card_padding_to_iced(ROOT_CARD_PADDING))
+        .padding(card_padding_to_iced(padding))
         .font_scale(font_scale)
         .focused(is_focused)
         .for_screenshot(for_screenshot);
-    if is_selected {
-        card = card.semantic_border(Some((p.accent, 2.0)));
+    if let Some(bg) = bg_override {
+        card = card.background_override(Some(bg));
+    }
+    if let Some(border) = semantic_border {
+        card = card.semantic_border(Some(border));
     }
 
     for chip in &spec.header_chips {
@@ -298,6 +348,45 @@ fn render_hn_card<'a>(
         card = card.footer(footer_row.boxed());
     }
 
+    card
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_hn_card<'a>(
+    spec: &HnCardSpec,
+    tab_id: TabId,
+    card_idx: usize,
+    is_focused: bool,
+    is_selected: bool,
+    stream_avail_w: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    hint_mode: Option<&scry_core::HintModeState>,
+) -> Element<'a, ViewEvent<HnMessage, HnIcedViewMsg>> {
+    let outer_w = iced_hn_card_outer_width(
+        spec,
+        ROOT_CARD_PADDING,
+        stream_avail_w,
+        font_scale,
+        for_screenshot,
+    );
+    let semantic_border = (is_selected && !for_screenshot).then_some((p.accent, 2.0));
+    let card = build_hn_universal_card(
+        spec,
+        tab_id,
+        card_idx,
+        is_focused,
+        outer_w,
+        ROOT_CARD_PADDING,
+        None,
+        semantic_border,
+        font_scale,
+        for_screenshot,
+        p,
+        hint_mode,
+    );
+
     let mut card_el = card.into_element();
     if !for_screenshot
         && spec.is_story_card
@@ -320,18 +409,140 @@ fn render_hn_card<'a>(
             }))
             .boxed();
     }
-    if indent_px > 0.0 {
-        let row_width = match spec.width_mode {
-            CardWidthMode::Expand => Length::Fill,
-            CardWidthMode::Fixed | CardWidthMode::Tight => {
-                Length::Fixed((outer_w + indent_px).min(stream_avail_w))
-            }
-        };
-        row![Space::new().width(Length::Fixed(indent_px)), card_el]
-            .width(row_width)
-            .boxed()
+    card_el
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_hn_nested_node<'a>(
+    node: &HnNestedCardNode,
+    width_tree: Option<&NestedCardWidthTree>,
+    tab_id: TabId,
+    focused_idx: Option<usize>,
+    selected_keys: Option<&scry_core::StreamSelection>,
+    visual_depth: u16,
+    max_visual_depth: u16,
+    avail_width: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+    hint_mode: Option<&scry_core::HintModeState>,
+) -> Element<'a, ViewEvent<HnMessage, HnIcedViewMsg>> {
+    let computed_tree = if width_tree.is_none() {
+        Some(resolve_iced_hn_nested_widths(
+            node,
+            avail_width,
+            max_visual_depth.saturating_sub(visual_depth),
+            font_scale,
+            for_screenshot,
+        ))
     } else {
-        card_el
+        None
+    };
+    let active_tree = width_tree.or(computed_tree.as_ref());
+
+    let is_nested = visual_depth > 0;
+    let padding = if is_nested {
+        NESTED_CARD_PADDING
+    } else {
+        ROOT_CARD_PADDING
+    };
+    let outer_w = active_tree.map_or_else(
+        || iced_hn_card_outer_width(&node.spec, padding, avail_width, font_scale, for_screenshot),
+        |t| t.outer_width,
+    );
+    let bg_override = if !is_nested {
+        None
+    } else if visual_depth.is_multiple_of(2) {
+        Some(p.bg_input_alt)
+    } else {
+        Some(p.bg_input)
+    };
+    let is_focused = !for_screenshot && focused_idx == Some(node.card_idx);
+    let is_selected = !for_screenshot
+        && selected_keys.is_some_and(|sel| sel.contains(node.spec.stream_key));
+    let depth_border_col = match node.raw_depth % 4 {
+        1 => p.accent,
+        2 => p.accent_orange,
+        3 => p.accent_green,
+        _ => p.border_subtle,
+    };
+    let semantic_border = if is_selected {
+        Some((p.accent, 2.0))
+    } else if is_nested {
+        Some((depth_border_col, 1.0))
+    } else {
+        None
+    };
+
+    let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
+    let can_indent_children = visual_depth < max_visual_depth;
+
+    let mut card = build_hn_universal_card(
+        &node.spec,
+        tab_id,
+        node.card_idx,
+        is_focused,
+        outer_w,
+        padding,
+        bg_override,
+        semantic_border,
+        font_scale,
+        for_screenshot,
+        p,
+        hint_mode,
+    );
+
+    let mut flattened_siblings: Vec<&HnNestedCardNode> = Vec::new();
+    if !node.children.is_empty() {
+        if can_indent_children {
+            let child_avail = child_nested_avail_width(avail_width, rail_overhead);
+            for (child_idx, child) in node.children.iter().enumerate() {
+                let child_is_focused = !for_screenshot && focused_idx == Some(child.card_idx);
+                let child_wt = active_tree.and_then(|t| t.children.get(child_idx));
+                let child_el = render_hn_nested_node(
+                    child,
+                    child_wt,
+                    tab_id,
+                    focused_idx,
+                    selected_keys,
+                    visual_depth.saturating_add(1),
+                    max_visual_depth,
+                    child_avail,
+                    font_scale,
+                    for_screenshot,
+                    p,
+                    hint_mode,
+                );
+                card = card.push_nested_child(child_el, Length::Fill, child_is_focused);
+            }
+        } else {
+            flattened_siblings.extend(node.children.iter());
+        }
+    }
+
+    let self_el = card.into_element();
+    if flattened_siblings.is_empty() {
+        self_el
+    } else {
+        let mut flat_col: iced::widget::Column<Element<'a, ViewEvent<HnMessage, HnIcedViewMsg>>> =
+            column![self_el].spacing(6).width(Length::Fill);
+        for child in flattened_siblings {
+            flat_col = flat_col.push(render_hn_nested_node(
+                child,
+                None,
+                tab_id,
+                focused_idx,
+                selected_keys,
+                visual_depth,
+                max_visual_depth,
+                avail_width,
+                font_scale,
+                for_screenshot,
+                p,
+                hint_mode,
+            ));
+        }
+        flat_col.boxed()
     }
 }
 
@@ -636,74 +847,196 @@ impl PluginView<HnCore> for HnIcedView {
             );
         }
 
-        let cards = sess.project_cards(
-            &core.settings,
-            core.global_card_layout,
-            ctx.timestamp_display_mode,
-        );
-        if cards.is_empty() && !sess.is_loading {
-            list_col = list_col.push(
-                text("No Hacker News items loaded yet. Click Refresh to fetch.")
-                    .size(scaled_pt(13.0, font_scale))
-                    .color(p.text_muted)
-                    .boxed(),
+        if sess.thread.is_some() {
+            let (root_story, roots) = sess.project_thread_tree(
+                &core.settings,
+                core.global_card_layout,
+                ctx.timestamp_display_mode,
             );
-        } else if !cards.is_empty() {
-            let total_items = cards.len();
-            let focused_vis_idx = Some(sess.stream.focused_idx.min(total_items - 1));
-            let card_specs: Vec<HnCardSpec> = cards.into_iter().map(|(_, s)| s).collect();
-
-            let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
-                .spacing(8.0)
-                .padding(0.0)
-                .cache_item_layouts(false);
-
-            mount_virtual_stream_slice(
-                &mut vcol,
-                VirtualSliceMountSpec {
-                    stream: &sess.stream,
-                    cache: &measured_cache,
-                    geometry_key,
-                    len: total_items,
-                    focused_vis_idx,
-                    spacing: 8.0,
-                    unvirtualized: total_items <= 20,
-                    skip_premeasure_below_threshold: false,
-                    viewport_height_override: Some(vp_h),
-                },
-                |idx| card_specs[idx].stream_key,
-                |idx, _exact| {
-                    let w = card_specs.get(idx).map_or(stream_avail_w, |s| {
-                        let indent_px =
-                            (f32::from(s.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX).min(160.0);
-                        (hn_card_outer_width(s, stream_avail_w, font_scale) + indent_px)
-                            .min(stream_avail_w)
-                    });
-                    (w, 110.0)
-                },
-                |idx, _| {
-                    let spec = &card_specs[idx];
-                    let is_focused = sess.stream.focused_idx == idx;
-                    let is_selected = sess.stream.selection.contains(spec.stream_key);
-                    render_hn_card(
-                        spec,
-                        tab_id,
-                        idx,
-                        is_focused,
-                        is_selected,
-                        stream_avail_w,
-                        font_scale,
-                        false,
-                        &p,
-                        ctx.hint_mode,
-                    )
-                },
-            );
-            list_col = list_col.push(vcol.into_element());
-
-            if route.is_listing() && sess.has_more_listing() {
+            let has_root_story = usize::from(root_story.is_some());
+            let total_items = has_root_story + roots.len();
+            if total_items == 0 && !sess.is_loading {
                 list_col = list_col.push(
-                    toolbar_button(
+                    text("No Hacker News items loaded yet. Click Refresh to fetch.")
+                        .size(scaled_pt(13.0, font_scale))
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else if total_items > 0 {
+                let max_visual_depth = core.settings.max_comment_indent_depth;
+                let focused_idx = sess.stream.focused_idx;
+                let focused_vis_idx = if has_root_story == 1 && focused_idx == 0 {
+                    Some(0)
+                } else if !roots.is_empty() {
+                    let pos = roots
+                        .partition_point(|r| r.card_idx <= focused_idx)
+                        .saturating_sub(1);
+                    Some((has_root_story + pos).min(total_items - 1))
+                } else {
+                    Some(0)
+                };
+
+                let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+                    .spacing(8.0)
+                    .padding(0.0)
+                    .cache_item_layouts(false);
+
+                mount_virtual_stream_slice(
+                    &mut vcol,
+                    VirtualSliceMountSpec {
+                        stream: &sess.stream,
+                        cache: &measured_cache,
+                        geometry_key,
+                        len: total_items,
+                        focused_vis_idx,
+                        spacing: 8.0,
+                        unvirtualized: total_items <= 20,
+                        skip_premeasure_below_threshold: false,
+                        viewport_height_override: Some(vp_h),
+                    },
+                    |idx| {
+                        if has_root_story == 1 && idx == 0 {
+                            root_story.as_ref().map_or(0, |(_, s)| s.stream_key)
+                        } else {
+                            roots[idx - has_root_story].item_key
+                        }
+                    },
+                    |idx, _exact| {
+                        if has_root_story == 1 && idx == 0 {
+                            let w = root_story.as_ref().map_or(stream_avail_w, |(_, s)| {
+                                iced_hn_card_outer_width(
+                                    s,
+                                    ROOT_CARD_PADDING,
+                                    stream_avail_w,
+                                    font_scale,
+                                    false,
+                                )
+                            });
+                            (w, 120.0)
+                        } else {
+                            let node = &roots[idx - has_root_story];
+                            let wt = resolve_iced_hn_nested_widths(
+                                node,
+                                stream_avail_w,
+                                max_visual_depth,
+                                font_scale,
+                                false,
+                            );
+                            (wt.outer_width, 110.0)
+                        }
+                    },
+                    |idx, _| {
+                        if has_root_story == 1 && idx == 0 {
+                            if let Some((card_idx, ref spec)) = root_story {
+                                let is_focused = sess.stream.focused_idx == card_idx;
+                                let is_selected = sess.stream.selection.contains(spec.stream_key);
+                                render_hn_card(
+                                    spec,
+                                    tab_id,
+                                    card_idx,
+                                    is_focused,
+                                    is_selected,
+                                    stream_avail_w,
+                                    font_scale,
+                                    false,
+                                    &p,
+                                    ctx.hint_mode,
+                                )
+                            } else {
+                                Space::new().height(0).boxed()
+                            }
+                        } else {
+                            let node = &roots[idx - has_root_story];
+                            render_hn_nested_node(
+                                node,
+                                None,
+                                tab_id,
+                                Some(sess.stream.focused_idx),
+                                Some(&sess.stream.selection),
+                                0,
+                                max_visual_depth,
+                                stream_avail_w,
+                                font_scale,
+                                false,
+                                &p,
+                                ctx.hint_mode,
+                            )
+                        }
+                    },
+                );
+                list_col = list_col.push(vcol.into_element());
+            }
+        } else {
+            let cards = sess.project_cards(
+                &core.settings,
+                core.global_card_layout,
+                ctx.timestamp_display_mode,
+            );
+            if cards.is_empty() && !sess.is_loading {
+                list_col = list_col.push(
+                    text("No Hacker News items loaded yet. Click Refresh to fetch.")
+                        .size(scaled_pt(13.0, font_scale))
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else if !cards.is_empty() {
+                let total_items = cards.len();
+                let focused_vis_idx = Some(sess.stream.focused_idx.min(total_items - 1));
+                let card_specs: Vec<HnCardSpec> = cards.into_iter().map(|(_, s)| s).collect();
+
+                let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+                    .spacing(8.0)
+                    .padding(0.0)
+                    .cache_item_layouts(false);
+
+                mount_virtual_stream_slice(
+                    &mut vcol,
+                    VirtualSliceMountSpec {
+                        stream: &sess.stream,
+                        cache: &measured_cache,
+                        geometry_key,
+                        len: total_items,
+                        focused_vis_idx,
+                        spacing: 8.0,
+                        unvirtualized: total_items <= 20,
+                        skip_premeasure_below_threshold: false,
+                        viewport_height_override: Some(vp_h),
+                    },
+                    |idx| card_specs[idx].stream_key,
+                    |idx, _exact| {
+                        let w = card_specs.get(idx).map_or(stream_avail_w, |s| {
+                            iced_hn_card_outer_width(
+                                s,
+                                ROOT_CARD_PADDING,
+                                stream_avail_w,
+                                font_scale,
+                                false,
+                            )
+                        });
+                        (w, 110.0)
+                    },
+                    |idx, _| {
+                        let spec = &card_specs[idx];
+                        let is_focused = sess.stream.focused_idx == idx;
+                        let is_selected = sess.stream.selection.contains(spec.stream_key);
+                        render_hn_card(
+                            spec,
+                            tab_id,
+                            idx,
+                            is_focused,
+                            is_selected,
+                            stream_avail_w,
+                            font_scale,
+                            false,
+                            &p,
+                            ctx.hint_mode,
+                        )
+                    },
+                );
+                list_col = list_col.push(vcol.into_element());
+
+                if route.is_listing() && sess.has_more_listing() {
+                    list_col = list_col.push(toolbar_button(
                         if sess.is_loading_more {
                             "Loading more..."
                         } else {
@@ -711,8 +1044,8 @@ impl PluginView<HnCore> for HnIcedView {
                         },
                         &p,
                         ViewEvent::Core(HnMessage::LoadMoreListing(tab_id)),
-                    ),
-                );
+                    ));
+                }
             }
         }
 
@@ -753,15 +1086,40 @@ impl PluginView<HnCore> for HnIcedView {
 pub fn render_hn_screenshot_job(job: &HnScreenshotJob) -> Result<RenderedScreenshot, String> {
     let p = job.effective_theme.to_palette();
     let stream_avail_w = (job.render_width - 32.0).max(240.0);
+    let keyed_cards: Vec<(u64, HnCardSpec)> = job
+        .captured_cards
+        .iter()
+        .cloned()
+        .map(|s| (s.stream_key, s))
+        .collect();
+    let (root_story, roots) = build_hn_nested_tree(keyed_cards);
+    let max_visual_depth = job.settings.max_comment_indent_depth;
+
     let mut cards: Vec<Element<'_, ViewEvent<HnMessage, HnIcedViewMsg>>> =
-        Vec::with_capacity(job.captured_cards.len());
-    for (idx, spec) in job.captured_cards.iter().enumerate() {
+        Vec::with_capacity(usize::from(root_story.is_some()) + roots.len());
+    if let Some((idx, ref spec)) = root_story {
         cards.push(render_hn_card(
             spec,
             job.tab_id,
             idx,
             false,
             false,
+            stream_avail_w,
+            job.font_scale,
+            true,
+            &p,
+            None,
+        ));
+    }
+    for node in &roots {
+        cards.push(render_hn_nested_node(
+            node,
+            None,
+            job.tab_id,
+            None,
+            None,
+            0,
+            max_visual_depth,
             stream_avail_w,
             job.font_scale,
             true,
