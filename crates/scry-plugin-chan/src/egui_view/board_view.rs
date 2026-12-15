@@ -440,7 +440,7 @@ pub fn ui_board_view(
                             let r_spec = build_post_universal_card_spec(PostCardSpecParams {
                                 post: reply,
                                 font_scale: scale,
-                                is_compact: true,
+                                is_compact: false,
                                 padding: reply_padding,
                                 number_prefix: "↳ #",
                                 has_number_button: true,
@@ -1037,8 +1037,8 @@ fn render_board_preview_reply(
 ) -> (CardSlotRects, Vec<egui::Rect>) {
     let p = ctx.palette;
     let scale = scry_core::post_font_scale(ctx.post_font_size);
-    let s_body = (11.0 * scale).round();
-    let s_meta = (10.0 * scale).round();
+    let s_body = (13.0 * scale).round();
+    let s_meta = (12.0 * scale).round();
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
     let timestamp_display_mode = ctx.timestamp_display_mode;
@@ -1121,7 +1121,7 @@ fn render_board_preview_reply(
                 let spec = build_post_universal_card_spec(PostCardSpecParams {
                     post: reply,
                     font_scale: scale,
-                    is_compact: true,
+                    is_compact: false,
                     padding,
                     number_prefix: "↳ #",
                     has_number_button: true,
@@ -1167,7 +1167,6 @@ fn render_board_preview_reply(
             let msg_ref = &msg_cell;
             let mut card = UniversalCard::new(0, &p)
                 .id(egui_nested_post_card_id(tab_id, &reply_card_path))
-                .compact(true)
                 .padding(padding)
                 .outer_width(explicit_outer_w)
                 .font_scale(scale)
@@ -1251,7 +1250,7 @@ fn render_board_preview_reply(
                 card = card.push_sub_header(move |ui| {
                     ui.label(
                         RichText::new(finfo)
-                            .size((10.0 * scale).round())
+                            .size((11.0 * scale).round())
                             .color(p.text_muted),
                     );
                 });
@@ -1288,7 +1287,7 @@ fn render_board_preview_reply(
                         session.dirty_all_epoch(),
                         session.active_highlight_matcher(),
                         &path_for_com,
-                        11.0,
+                        13.0,
                         scale,
                         &p,
                         true,

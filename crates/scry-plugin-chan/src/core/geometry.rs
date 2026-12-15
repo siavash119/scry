@@ -1173,7 +1173,7 @@ pub fn build_projected_nested_post_spec<'a>(
     let spec = build_post_universal_card_spec(PostCardSpecParams {
         post: node.post,
         font_scale: scale,
-        is_compact: true,
+        is_compact: false,
         padding,
         number_prefix: &node.number_prefix,
         has_number_button: !for_screenshot,
@@ -1197,7 +1197,7 @@ pub fn build_projected_nested_post_spec<'a>(
         ),
         has_delete_bar: false,
         media,
-        show_subject_when_compact: true,
+        show_subject_when_compact: false,
         replies_count: node.replies.len(),
         sample_reply_label,
         clean_comment: node.clean_comment,

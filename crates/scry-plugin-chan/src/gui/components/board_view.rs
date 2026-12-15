@@ -612,7 +612,7 @@ impl BoardView {
         let reply_spec = build_post_universal_card_spec(PostCardSpecParams {
             post: reply,
             font_scale: ctx.font_scale,
-            is_compact: true,
+            is_compact: false,
             padding: CardPadding {
                 top: 6.0,
                 right: 8.0,
@@ -707,7 +707,7 @@ impl BoardView {
                 com,
                 &reply_path,
                 reply.no,
-                11.0,
+                13.0,
                 |path, post_no, event| {
                     ViewEvent::View(ChanViewMessage::BoardCommentBodyEvent {
                         path,
@@ -722,7 +722,6 @@ impl BoardView {
             .flag_from_ctx(ctx)
             .id(crate::gui::components::thread_view::post_path_card_id(&reply_card_path))
             .card_width(reply_card_len)
-            .compact(true)
             .focused(is_reply_focused)
             .font_scale(ctx.font_scale)
             .number_prefix("↳ #")

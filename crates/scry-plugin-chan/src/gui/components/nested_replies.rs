@@ -281,7 +281,7 @@ fn render_projected_nested_nodes<'a>(
                         info.replies.clone(),
                         &child_path,
                         p.bg_card,
-                        10.0,
+                        11.0,
                         palette,
                         child_you_map,
                         (!for_screenshot).then_some(ctx.hint_mode).flatten(),
@@ -307,7 +307,7 @@ fn render_projected_nested_nodes<'a>(
                         com,
                         &child_path,
                         info.comment_cache_key,
-                        11.0,
+                        13.0,
                         child_you_map,
                     )
                 });
@@ -409,7 +409,7 @@ fn render_projected_nested_nodes<'a>(
                 };
                 let nested_file_info_el = info.unavailable_file_info.as_ref().map(|f_str| {
                     text(f_str.clone())
-                        .size((10.0 * scale).round())
+                        .size((11.0 * scale).round())
                         .color(p.text_muted)
                         .boxed()
                 });
@@ -434,8 +434,6 @@ fn render_projected_nested_nodes<'a>(
                     .flag_from_ctx(ctx)
                     .id(post_path_card_id(&child_path))
                     .body_id(post_body_path_card_id(&child_path))
-                    .compact(true)
-                    .show_subject_when_compact(true)
                     .for_screenshot(for_screenshot)
                     .padding(8)
                     .card_width(nested_card_len)
