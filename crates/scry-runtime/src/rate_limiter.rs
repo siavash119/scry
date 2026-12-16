@@ -179,54 +179,10 @@ pub fn parse_rate_limit_headers<'a>(
 }
 
 fn parse_http_date_epoch_secs(raw: &str) -> Option<u64> {
-    // IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
-    let parts: Vec<&str> = raw.split_whitespace().collect();
-    if parts.len() != 6 || parts[5] != "GMT" {
-        return None;
-    }
-    let day = parts[1].parse::<u32>().ok()?;
-    if !(1..=31).contains(&day) {
-        return None;
-    }
-    let month: u32 = match parts[2] {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let year = parts[3].parse::<i64>().ok()?;
-    if year < 1970 {
-        return None;
-    }
-    let mut hms = parts[4].split(':');
-    let hour = hms.next()?.parse::<u64>().ok()?;
-    let min = hms.next()?.parse::<u64>().ok()?;
-    let sec = hms.next()?.parse::<u64>().ok()?;
-    if hms.next().is_some() || hour > 23 || min > 59 || sec > 60 {
-        return None;
-    }
-
-    // Civil-from-days inverse (Howard Hinnant algorithm)
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let mp = if month > 2 { month - 3 } else { month + 9 } as u64;
-    let doy = (153 * mp + 2) / 5 + u64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days_since_epoch = era * 146_097 + (doe as i64) - 719_468;
-    if days_since_epoch < 0 {
-        return None;
-    }
-    Some((days_since_epoch as u64) * 86_400 + hour * 3600 + min * 60 + sec)
+    let dt = httpdate::parse_http_date(raw.trim()).ok()?;
+    dt.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 fn max_instant_opt(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {

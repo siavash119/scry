@@ -17,6 +17,7 @@ pub enum BrowserKind {
     LibreWolf,
     Zen,
     Chrome,
+    Edge,
     Brave,
     Chromium,
     Vivaldi,
@@ -29,6 +30,7 @@ impl BrowserKind {
         Self::LibreWolf,
         Self::Zen,
         Self::Chrome,
+        Self::Edge,
         Self::Brave,
         Self::Chromium,
         Self::Vivaldi,
@@ -41,6 +43,7 @@ impl BrowserKind {
             Self::LibreWolf => "librewolf",
             Self::Zen => "zen",
             Self::Chrome => "chrome",
+            Self::Edge => "edge",
             Self::Brave => "brave",
             Self::Chromium => "chromium",
             Self::Vivaldi => "vivaldi",
@@ -56,6 +59,9 @@ impl BrowserKind {
             "chrome" | "google-chrome" | "google_chrome" | "google-chrome-stable" => {
                 Some(Self::Chrome)
             }
+            "edge" | "msedge" | "microsoft-edge" | "microsoft_edge" | "microsoft-edge-stable" => {
+                Some(Self::Edge)
+            }
             "brave" | "brave-browser" | "brave-browser-stable" => Some(Self::Brave),
             "chromium" | "chromium-browser" => Some(Self::Chromium),
             "vivaldi" | "vivaldi-stable" => Some(Self::Vivaldi),
@@ -70,6 +76,7 @@ impl BrowserKind {
             Self::LibreWolf => "LibreWolf",
             Self::Zen => "Zen",
             Self::Chrome => "Google Chrome",
+            Self::Edge => "Microsoft Edge",
             Self::Brave => "Brave",
             Self::Chromium => "Chromium",
             Self::Vivaldi => "Vivaldi",
@@ -83,6 +90,7 @@ impl BrowserKind {
             Self::LibreWolf => &["librewolf"],
             Self::Zen => &["zen-browser", "zen"],
             Self::Chrome => &["google-chrome-stable", "google-chrome", "chrome"],
+            Self::Edge => &["microsoft-edge-stable", "microsoft-edge", "msedge"],
             Self::Brave => &["brave-browser", "brave-browser-stable", "brave"],
             Self::Chromium => &["chromium", "chromium-browser"],
             Self::Vivaldi => &["vivaldi-stable", "vivaldi"],
@@ -91,11 +99,21 @@ impl BrowserKind {
     }
 
     pub const fn secret_tool_application(self) -> Option<&'static str> {
+        match self.secret_tool_applications() {
+            [first, ..] => Some(first),
+            [] => None,
+        }
+    }
+
+    /// Ordered Linux Secret Service / KWallet application labels to query for this Chromium browser.
+    pub const fn secret_tool_applications(self) -> &'static [&'static str] {
         match self {
-            Self::Chrome | Self::Vivaldi => Some("chrome"),
-            Self::Brave => Some("brave"),
-            Self::Chromium => Some("chromium"),
-            Self::Firefox | Self::LibreWolf | Self::Zen | Self::Safari => None,
+            Self::Chrome => &["chrome"],
+            Self::Edge => &["edge", "microsoft-edge", "chrome"],
+            Self::Brave => &["brave"],
+            Self::Chromium => &["chromium"],
+            Self::Vivaldi => &["vivaldi", "chrome"],
+            Self::Firefox | Self::LibreWolf | Self::Zen | Self::Safari => &[],
         }
     }
 
@@ -103,6 +121,7 @@ impl BrowserKind {
     pub const fn macos_keychain_service_and_account(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Chrome => Some(("Chrome Safe Storage", "Chrome")),
+            Self::Edge => Some(("Microsoft Edge Safe Storage", "Microsoft Edge")),
             Self::Brave => Some(("Brave Safe Storage", "Brave")),
             Self::Chromium => Some(("Chromium Safe Storage", "Chromium")),
             Self::Vivaldi => Some(("Vivaldi Safe Storage", "Vivaldi")),
@@ -570,6 +589,19 @@ impl CookieImportBatch {
             warnings: self.warnings.clone(),
         }
     }
+}
+
+/// Structured RFC 6265 `Set-Cookie` record parsed at the runtime seam (via the `cookie` crate)
+/// and ingested into [`CookieStore::ingest_parsed_set_cookies_for_url`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSetCookie {
+    pub name: String,
+    pub value: String,
+    pub domain: Option<String>,
+    pub path: Option<String>,
+    pub secure: bool,
+    pub max_age: Option<i64>,
+    pub expires_unix: Option<u64>,
 }
 
 /// Per-plugin origin-scoped cookie and `User-Agent` store with ephemeral `PrivateTab` overlay.
@@ -1074,17 +1106,17 @@ impl CookieStore {
             .unwrap_or_else(|| fallback_ua.to_string())
     }
 
-    /// Ingests HTTP response `Set-Cookie` headers for `url`.
+    /// Ingests pre-parsed RFC 6265 `Set-Cookie` records for `url`.
     ///
     /// - `cf_clearance` and `Account` cookies are ONLY updated or deleted when `is_successful == true` (`2xx`),
     ///   never overwritten by `403`/`503` challenge responses.
     /// - Rolling gateway cookies (`__cf_bm`, `_tcs`, `_cfuvid`) update even on non-`2xx` responses.
     /// - When `is_private == true`, mutations write exclusively to `self.private_overlay` and this
     ///   method returns `false` (indicating persisted `origins` did not change).
-    pub fn ingest_set_cookie_headers_for_url(
+    pub fn ingest_parsed_set_cookies_for_url(
         &mut self,
         url: &str,
-        set_cookies: &[String],
+        parsed_cookies: &[ParsedSetCookie],
         is_successful: bool,
         is_private: bool,
         now_unix: u64,
@@ -1095,63 +1127,26 @@ impl CookieStore {
         };
         let mut persisted_mutated = false;
 
-        for raw_sc in set_cookies {
-            let mut segments = raw_sc.split(';');
-            let Some(first_seg) = segments.next() else {
-                continue;
-            };
-            let Some((raw_name, raw_val)) = first_seg.split_once('=') else {
-                continue;
-            };
-            let name = raw_name.trim();
+        for pc in parsed_cookies {
+            let name = pc.name.trim();
             if name.is_empty() {
                 continue;
             }
             if !is_successful && !is_rolling_cookie_name(name) {
                 continue;
             }
-            let val = raw_val.trim();
+            let val = pc.value.trim();
 
-            let mut attr_domain: Option<String> = None;
-            let mut attr_path: Option<String> = None;
-            let mut secure = false;
-            let mut max_age: Option<i64> = None;
-            let mut expires_http: Option<u64> = None;
-
-            for seg in segments {
-                let s = seg.trim();
-                if s.is_empty() {
-                    continue;
-                }
-                if let Some((ak, av)) = s.split_once('=') {
-                    let k = ak.trim().to_ascii_lowercase();
-                    let v = av.trim().trim_matches('"');
-                    match k.as_str() {
-                        "domain" => {
-                            let norm = normalize_cookie_domain(v);
-                            if !norm.is_empty() {
-                                attr_domain = Some(norm);
-                            }
-                        }
-                        "path" => {
-                            if v.starts_with('/') {
-                                attr_path = Some(v.to_string());
-                            }
-                        }
-                        "max-age" => {
-                            if let Ok(parsed) = v.parse::<i64>() {
-                                max_age = Some(parsed);
-                            }
-                        }
-                        "expires" => {
-                            expires_http = parse_http_date_unix(v);
-                        }
-                        _ => {}
-                    }
-                } else if s.eq_ignore_ascii_case("secure") {
-                    secure = true;
-                }
-            }
+            let attr_domain = pc
+                .domain
+                .as_deref()
+                .map(normalize_cookie_domain)
+                .filter(|d| !d.is_empty());
+            let attr_path = pc
+                .path
+                .as_deref()
+                .filter(|p| p.starts_with('/'))
+                .map(str::to_string);
 
             let (mut cookie_domain, mut host_only) = if let Some(dom) = attr_domain {
                 // RFC 6265 §5.3 step 6: reject Set-Cookie whose Domain attribute does not domain-match request host.
@@ -1180,14 +1175,14 @@ impl CookieStore {
                 continue;
             }
 
-            let expires_at: Option<u64> = if let Some(ma) = max_age {
+            let expires_at: Option<u64> = if let Some(ma) = pc.max_age {
                 if ma <= 0 {
                     Some(0)
                 } else {
                     Some(now_unix.saturating_add(ma as u64))
                 }
             } else {
-                expires_http
+                pc.expires_unix
             };
 
             let is_deletion = val.is_empty()
@@ -1209,7 +1204,7 @@ impl CookieStore {
                             domain: cookie_domain,
                             host_only,
                             path: cookie_path,
-                            secure,
+                            secure: pc.secure,
                             expires_at: Some(0),
                             class: resolved_class,
                             class_overridden: resolved_override,
@@ -1224,7 +1219,7 @@ impl CookieStore {
                             domain: cookie_domain,
                             host_only,
                             path: cookie_path,
-                            secure,
+                            secure: pc.secure,
                             expires_at,
                             class: resolved_class,
                             class_overridden: resolved_override,
@@ -1244,7 +1239,7 @@ impl CookieStore {
                     domain: cookie_domain,
                     host_only,
                     path: cookie_path,
-                    secure,
+                    secure: pc.secure,
                     expires_at,
                     class: resolved_class,
                     class_overridden: resolved_override,
@@ -1261,6 +1256,73 @@ impl CookieStore {
         }
 
         persisted_mutated
+    }
+
+    pub fn ingest_set_cookie_headers_for_url(
+        &mut self,
+        url: &str,
+        set_cookies: &[String],
+        is_successful: bool,
+        is_private: bool,
+        now_unix: u64,
+        domain_specs: &[CookieDomainSpec],
+    ) -> bool {
+        let mut parsed = Vec::with_capacity(set_cookies.len());
+        for raw_sc in set_cookies {
+            let mut segments = raw_sc.split(';');
+            let Some(first_seg) = segments.next() else {
+                continue;
+            };
+            let Some((raw_name, raw_val)) = first_seg.split_once('=') else {
+                continue;
+            };
+            let name = raw_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let mut domain: Option<String> = None;
+            let mut path: Option<String> = None;
+            let mut secure = false;
+            let mut max_age: Option<i64> = None;
+            let mut expires_unix: Option<u64> = None;
+
+            for seg in segments {
+                let s = seg.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if let Some((ak, av)) = s.split_once('=') {
+                    let k = ak.trim().to_ascii_lowercase();
+                    let v = av.trim().trim_matches('"');
+                    match k.as_str() {
+                        "domain" => domain = Some(v.to_string()),
+                        "path" => path = Some(v.to_string()),
+                        "max-age" => max_age = v.parse::<i64>().ok(),
+                        "expires" => expires_unix = parse_http_date_unix(v),
+                        _ => {}
+                    }
+                } else if s.eq_ignore_ascii_case("secure") {
+                    secure = true;
+                }
+            }
+            parsed.push(ParsedSetCookie {
+                name: name.to_string(),
+                value: raw_val.trim().to_string(),
+                domain,
+                path,
+                secure,
+                max_age,
+                expires_unix,
+            });
+        }
+        self.ingest_parsed_set_cookies_for_url(
+            url,
+            &parsed,
+            is_successful,
+            is_private,
+            now_unix,
+            domain_specs,
+        )
     }
 
     fn resolve_existing_or_default_class(

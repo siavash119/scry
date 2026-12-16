@@ -10,7 +10,7 @@ For portable filesystem layouts, `0600`/`0700` permission contracts, and IPC wir
 - **Mesa EGL Multi-Thread Guard:** Headless `wgpu` offscreen screenshot passes (`scry-egui`) serialize via `HEADLESS_WGPU_LOCK` to avoid Mesa EGL context races across parallel worker/test threads.
 - **Unix Domain IPC Socket:** Bound at `<XDG_RUNTIME_DIR | /tmp>/<app_id>/<app_id>-<toolkit_id>.sock` with `0o600` mode (`crates/scry-runtime/src/ipc.rs`).
 - **Ephemeral Private Media Staging:** Uses `<XDG_RUNTIME_DIR | /dev/shm | temp_dir>/scry-ephemeral-media-<pid>/` (`0o700`) so private `yt-dlp`/external-player temp files prefer RAM-backed `tmpfs` and are wiped on `AllPrivateClosed`.
-- **Chromium Cookie Decryption:** Reads `v10`/`v11` PBKDF2-AES-128-CBC keys via system keyring / `"peanuts"` fallback and strips DB `v24` 32-byte SHA-256 host-digest prefixes.
+- **Chromium Cookie Decryption:** Reads `v10`/`v11` PBKDF2-AES-128-CBC (`cbc`) keys via `secret-tool` (with KDE `kwallet-query` fallback) / `"peanuts"` fallback and strips DB `v24` 32-byte SHA-256 host-digest prefixes.
 
 ---
 
@@ -18,7 +18,7 @@ For portable filesystem layouts, `0600`/`0700` permission contracts, and IPC wir
 
 - **Standard Directories:** Resolved via `dirs::{config_dir, data_local_dir, cache_dir}` (`~/Library/Application Support/<app_id>` and `~/Library/Caches/<app_id>`), bypassed cleanly when `--profile-dir` / `ShellProfile::sandboxed` is active.
 - **Unix IPC & Permissions:** Uses the same `0o600` Unix domain socket and `write_atomic_0600` sibling-temp rename semantics as Linux.
-- **Browser Cookie Import:** Supports macOS Firefox/LibreWolf/Zen `cookies.sqlite`, Chromium `Cookies` (lazy per-browser macOS Keychain lookup via `/usr/bin/security find-generic-password` with 1003 PBKDF2 iterations + `"peanuts"` mock-keychain fallback), and Safari `Cookies.binarycookies` (with an actionable macOS TCC Full Disk Access diagnostic on `EPERM`/`EACCES`).
+- **Browser Cookie Import:** Supports macOS Firefox/LibreWolf/Zen `cookies.sqlite` (including parent `profiles.ini` discovery), Chromium `Cookies` (Chrome, Edge, Brave, Chromium, Vivaldi via native `security-framework` Keychain lookup with 1003 PBKDF2 iterations + `"peanuts"` mock-keychain fallback), and Safari `Cookies.binarycookies` (with an actionable macOS TCC Full Disk Access diagnostic on `EPERM`/`EACCES`).
 
 ---
 
@@ -26,7 +26,7 @@ For portable filesystem layouts, `0600`/`0700` permission contracts, and IPC wir
 
 - **Single-Instance & RPC IPC (Named Pipes):** Maps `<socket_path>` deterministically via `windows_pipe_name_for_socket_path` to `\\.\pipe\scry-<stem>-<16hex>`, created with `first_pipe_instance(true)` and `reject_remote_clients(true)` (`tokio::net::windows::named_pipe::ServerOptions`), with 5× `20ms` client retries on `ERROR_PIPE_BUSY`.
 - **Clipboard (`arboard`):** Cross-platform PNG and text clipboard writes in CLI and GUI modes route through `arboard` with sandbox-mode suppression during automated tests.
-- **Browser Cookie Import:** Copies live browser SQLite files (+ `-wal`/`-shm`) to a temporary working directory before reading so running browsers on Windows never fail with file-sharing lock errors.
+- **Browser Cookie Import:** Copies live browser SQLite files (+ `-wal`/`-shm`) to a temporary working directory before reading so running browsers on Windows never fail with file-sharing lock errors; supports Gecko (`Firefox`, `LibreWolf`, `Zen` with `profiles.ini` root discovery) and Chromium `v10`/`v11` (`Chrome`, `Edge`, `Brave`, `Chromium`, `Vivaldi` via `windows-sys` DPAPI `CryptUnprotectData` + `aes-gcm` AES-256-GCM), emitting an actionable diagnostic on Chrome 127+ `v20` App-Bound Encryption without process injection.
 
 ---
 
