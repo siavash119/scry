@@ -609,6 +609,11 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     media_ctx: Option<(&'a MediaCache, &PluginViewContext<'a>)>,
 ) -> UniversalCard<'a, M> {
     let palette = *p;
+    let pill_bg = if bg_override.is_none() && card_idx % 2 == 1 {
+        palette.bg_card
+    } else {
+        palette.bg_card_alt
+    };
     let card_width = if spec.width_mode == CardWidthMode::Expand {
         Length::Fill
     } else {
@@ -861,15 +866,26 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     mrow = mrow.push(
                         button(lbl)
                             .padding([3, 7])
-                            .style(move |_, _| button::Style {
-                                background: Some(iced::Background::Color(palette.bg_surface)),
-                                text_color: col,
-                                border: iced::Border {
-                                    color: palette.border_subtle,
-                                    width: 1.0,
-                                    radius: 4.0.into(),
-                                },
-                                ..Default::default()
+                            .style(move |_, status| {
+                                let hovered = matches!(status, button::Status::Hovered);
+                                button::Style {
+                                    background: Some(iced::Background::Color(if hovered {
+                                        palette.bg_card_hover
+                                    } else {
+                                        pill_bg
+                                    })),
+                                    text_color: col,
+                                    border: iced::Border {
+                                        color: if hovered {
+                                            palette.accent
+                                        } else {
+                                            palette.border_subtle
+                                        },
+                                        width: 1.0,
+                                        radius: 4.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
                             })
                             .on_press(msg.clone())
                             .boxed(),
@@ -891,15 +907,26 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     erow = erow.push(
                         button(lbl)
                             .padding([3, 7])
-                            .style(move |_, _| button::Style {
-                                background: Some(iced::Background::Color(palette.bg_surface)),
-                                text_color: palette.accent,
-                                border: iced::Border {
-                                    color: palette.border_subtle,
-                                    width: 1.0,
-                                    radius: 4.0.into(),
-                                },
-                                ..Default::default()
+                            .style(move |_, status| {
+                                let hovered = matches!(status, button::Status::Hovered);
+                                button::Style {
+                                    background: Some(iced::Background::Color(if hovered {
+                                        palette.bg_card_hover
+                                    } else {
+                                        pill_bg
+                                    })),
+                                    text_color: palette.accent,
+                                    border: iced::Border {
+                                        color: if hovered {
+                                            palette.accent
+                                        } else {
+                                            palette.border_subtle
+                                        },
+                                        width: 1.0,
+                                        radius: 4.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
                             })
                             .on_press(msg.clone())
                             .boxed(),
@@ -983,11 +1010,15 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                                 background: Some(iced::Background::Color(if hovered {
                                     palette.bg_card_hover
                                 } else {
-                                    palette.bg_surface
+                                    pill_bg
                                 })),
                                 text_color: col,
                                 border: iced::Border {
-                                    color: palette.border_subtle,
+                                    color: if hovered {
+                                        palette.accent
+                                    } else {
+                                        palette.border_subtle
+                                    },
                                     width: 1.0,
                                     radius: 4.0.into(),
                                 },

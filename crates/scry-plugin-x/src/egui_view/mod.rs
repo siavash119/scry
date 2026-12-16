@@ -1034,9 +1034,11 @@ fn egui_reply_to_chip(
     ui: &mut egui::Ui,
     handle: &str,
     is_open: bool,
+    is_alt_card: bool,
     scale: f32,
     p: &AppPalette,
 ) -> egui::Response {
+    let rest_bg = if is_alt_card { p.bg_card } else { p.bg_card_alt };
     let lbl = if is_open {
         format!("↩ @{handle} ▾")
     } else {
@@ -1047,12 +1049,12 @@ fn egui_reply_to_chip(
         &lbl,
         (11.0 * scale).round(),
         Vec2::new(6.0, 2.0),
-        p.bg_input,
+        rest_bg,
         p.bg_card_hover,
         if is_open { p.accent } else { p.border_subtle },
         p.accent,
-        if is_open { p.accent_hover } else { p.accent },
-        p.accent_hover,
+        if is_open { p.accent } else { p.text_secondary },
+        p.accent,
     )
 }
 
@@ -1065,10 +1067,12 @@ fn render_egui_reply_pills_row(
     backlinks: &[XReplyBacklink],
     unloaded_replies: u64,
     tab: &XTabSession,
+    is_alt_card: bool,
     scale: f32,
     p: &AppPalette,
     row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
 ) {
+    let rest_bg = if is_alt_card { p.bg_card } else { p.bg_card_alt };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
         if backlinks.is_empty() {
@@ -1084,7 +1088,7 @@ fn render_egui_reply_pills_row(
                     &lbl,
                     (11.0 * scale).round(),
                     Vec2::new(6.0, 2.0),
-                    p.bg_input,
+                    rest_bg,
                     p.bg_card_hover,
                     p.border_subtle,
                     p.accent,
@@ -1116,7 +1120,7 @@ fn render_egui_reply_pills_row(
                 &lbl,
                 (11.0 * scale).round(),
                 Vec2::new(6.0, 2.0),
-                if is_open { p.bg_input } else { p.bg_card_alt },
+                rest_bg,
                 p.bg_card_hover,
                 if is_open { p.accent } else { p.border_subtle },
                 p.accent,
@@ -1152,7 +1156,7 @@ fn render_egui_reply_pills_row(
                 &more_lbl,
                 (11.0 * scale).round(),
                 Vec2::new(6.0, 2.0),
-                p.bg_input,
+                rest_bg,
                 p.bg_card_hover,
                 p.border_subtle,
                 p.accent,
@@ -1445,8 +1449,9 @@ fn render_egui_post_card(
         {
             let is_open = tab.is_nested_open(root_path, parent_sid);
             let row_emits_ref = &row_emits;
+            let is_alt_card = !idx.is_multiple_of(2);
             card = card.push_sub_header(move |ui| {
-                let btn = egui_reply_to_chip(ui, &r_handle_cl, is_open, scale, p);
+                let btn = egui_reply_to_chip(ui, &r_handle_cl, is_open, is_alt_card, scale, p);
                 note_inner_response_consumption(ui.ctx(), &btn);
                 if btn.clicked() {
                     row_emits_ref
@@ -1484,6 +1489,7 @@ fn render_egui_post_card(
     if !backlinks.is_empty() || unloaded_replies > 0 {
         let row_emits_ref = &row_emits;
         let origin_sid = post.status_id;
+        let is_alt_card = !idx.is_multiple_of(2);
         card = card.pills_row(move |ui| {
             render_egui_reply_pills_row(
                 ui,
@@ -1493,6 +1499,7 @@ fn render_egui_post_card(
                 &backlinks,
                 unloaded_replies,
                 tab,
+                is_alt_card,
                 scale,
                 p,
                 row_emits_ref,
@@ -1994,8 +2001,10 @@ fn render_egui_nested_nodes_with_widths(
                         {
                             let is_open = tab.is_nested_open(path_copy, parent_sid);
                             let inner_ref = &inner_emits;
+                            let is_alt_card = !depth.is_multiple_of(2);
                             card = card.push_sub_header(move |ui| {
-                                let btn = egui_reply_to_chip(ui, &r_cl, is_open, scale, p);
+                                let btn =
+                                    egui_reply_to_chip(ui, &r_cl, is_open, is_alt_card, scale, p);
                                 note_inner_response_consumption(ui.ctx(), &btn);
                                 if btn.clicked() {
                                     inner_ref.borrow_mut().push(XMessage::ToggleNestedTarget {
@@ -2024,6 +2033,7 @@ fn render_egui_nested_nodes_with_widths(
                             let inner_ref = &inner_emits;
                             let bl_slice = node.backlinks.as_slice();
                             let origin_sid = post.status_id;
+                            let is_alt_card = !depth.is_multiple_of(2);
                             card = card.pills_row(move |ui| {
                                 render_egui_reply_pills_row(
                                     ui,
@@ -2033,6 +2043,7 @@ fn render_egui_nested_nodes_with_widths(
                                     bl_slice,
                                     unloaded_replies,
                                     tab,
+                                    is_alt_card,
                                     scale,
                                     p,
                                     inner_ref,

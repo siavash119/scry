@@ -561,6 +561,7 @@ fn show_egui_standard_body<M: Clone>(
     ui: &mut egui::Ui,
     spec: &StreamCardSpec<M>,
     prefix: &str,
+    pill_bg: egui::Color32,
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
@@ -836,7 +837,7 @@ fn show_egui_standard_body<M: Clone>(
                     if ui
                         .add(
                             egui::Button::new(rt)
-                                .fill(p.bg_surface)
+                                .fill(pill_bg)
                                 .stroke(Stroke::new(1.0, p.border_subtle)),
                         )
                         .clicked()
@@ -861,7 +862,7 @@ fn show_egui_standard_body<M: Clone>(
                     if ui
                         .add(
                             egui::Button::new(rt)
-                                .fill(p.bg_surface)
+                                .fill(pill_bg)
                                 .stroke(Stroke::new(1.0, p.border_subtle)),
                         )
                         .clicked()
@@ -896,9 +897,11 @@ fn show_egui_hint_badge(ui: &mut egui::Ui, label: &str, p: &AppPalette) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_egui_standard_footer<M: Clone>(
     ui: &mut egui::Ui,
     spec: &StreamCardSpec<M>,
+    pill_bg: egui::Color32,
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
@@ -924,7 +927,7 @@ fn show_egui_standard_footer<M: Clone>(
                 if ui
                     .add(
                         egui::Button::new(rt)
-                            .fill(p.bg_surface)
+                            .fill(pill_bg)
                             .stroke(Stroke::new(1.0, p.border_subtle)),
                     )
                     .clicked()
@@ -1036,6 +1039,11 @@ fn render_egui_standard_nested_node<M: Clone>(
         || spec.quoted_card.is_some()
         || !spec.media_pills.is_empty()
         || !spec.embeds.is_empty();
+    let pill_bg = if bg_override.is_none() && !node.card_idx.is_multiple_of(2) {
+        p.bg_card
+    } else {
+        p.bg_card_alt
+    };
     if has_body {
         card = card.body(move |ui| {
             let mut push = |m: M| {
@@ -1047,6 +1055,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 ui,
                 spec,
                 prefix,
+                pill_bg,
                 font_scale,
                 for_screenshot,
                 p,
@@ -1114,7 +1123,16 @@ fn render_egui_standard_nested_node<M: Clone>(
                     q.push(m);
                 }
             };
-            show_egui_standard_footer(ui, spec, font_scale, for_screenshot, p, hint_mode, &mut push);
+            show_egui_standard_footer(
+                ui,
+                spec,
+                pill_bg,
+                font_scale,
+                for_screenshot,
+                p,
+                hint_mode,
+                &mut push,
+            );
         });
     }
 
