@@ -91,11 +91,7 @@ pub fn show_media_lightbox(
                 ui.set_max_size(vec2(inner_w, inner_h));
 
                 // Top bar: lay out fixed right-side controls first so long titles never clip them.
-                let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-                let status_opt = state
-                    .status
-                    .as_ref()
-                    .filter(|s| !s.text.trim().is_empty());
+                let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
                 ui.allocate_ui_with_layout(
                     vec2(inner_w, TOP_BAR_HEIGHT),
                     Layout::right_to_left(Align::Center),
@@ -243,13 +239,9 @@ pub fn show_media_lightbox(
                 ui.separator();
                 ui.add_space(6.0);
 
-                // Main media stage (reserving room for optional bottom status bar).
-                let status_reserve = if status_opt.is_some() { 32.0 } else { 0.0 };
+                // Main media stage (full height — status pill floats as a zero-shift overlay).
                 let avail_stage = ui.available_size();
-                let stage_size = vec2(
-                    avail_stage.x.max(1.0),
-                    (avail_stage.y - status_reserve).max(1.0),
-                );
+                let stage_size = vec2(avail_stage.x.max(1.0), avail_stage.y.max(1.0));
                 let Some(item) = current_item else {
                     ui.allocate_ui_with_layout(
                         stage_size,
@@ -262,22 +254,6 @@ pub fn show_media_lightbox(
                             );
                         },
                     );
-                    if let Some(status) = status_opt {
-                        ui.add_space(6.0);
-                        let fg = status_pill_color(status.tone, palette);
-                        Frame::NONE
-                            .fill(palette.bg_card)
-                            .stroke(Stroke::new(1.0, palette.border_subtle))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(8, 4))
-                            .show(ui, |s_ui| {
-                                s_ui.set_min_width(s_ui.available_width());
-                                s_ui.add(
-                                    Label::new(RichText::new(&status.text).size(small_pt).color(fg))
-                                        .truncate(),
-                                );
-                            });
-                    }
                     return;
                 };
 
@@ -324,24 +300,36 @@ pub fn show_media_lightbox(
                         show_image_stage(ui, stage_size, state, item, media, palette);
                     }
                 }
-                if let Some(status) = status_opt {
-                    ui.add_space(6.0);
-                    let fg = status_pill_color(status.tone, palette);
-                    Frame::NONE
-                        .fill(palette.bg_card)
-                        .stroke(Stroke::new(1.0, palette.border_subtle))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(8, 4))
-                        .show(ui, |s_ui| {
-                            s_ui.set_min_width(s_ui.available_width());
-                            s_ui.add(
-                                Label::new(RichText::new(&status.text).size(small_pt).color(fg))
-                                    .truncate(),
-                            );
-                        });
-                }
             });
         });
+
+    if let Some(status) = state
+        .status
+        .as_ref()
+        .filter(|s| !s.text.trim().is_empty())
+    {
+        let fg = status_pill_color(status.tone, palette);
+        egui::Area::new(Id::unique("scry_media_lightbox_status_pill"))
+            .order(Order::Tooltip)
+            .interactable(false)
+            .fade_in(false)
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0))
+            .show(ctx, |ui| {
+                let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+                Frame::NONE
+                    .fill(palette.bg_card)
+                    .stroke(Stroke::new(1.0, palette.border_color))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 6))
+                    .show(ui, |s_ui| {
+                        s_ui.set_max_width(540.0);
+                        s_ui.add(
+                            Label::new(RichText::new(&status.text).size(small_pt).color(fg))
+                                .truncate(),
+                        );
+                    });
+            });
+    }
 
     action
 }
@@ -723,5 +711,98 @@ mod tests {
         out_video.textures_delta.clear();
         assert!(video_action.is_none());
         assert!(!out_video.shapes.is_empty());
+    }
+
+    #[test]
+    fn test_media_lightbox_status_pill_causes_zero_image_zoom_shift() {
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        let media = MediaStore::new();
+        let mut png_bytes = Vec::new();
+        let img = image::RgbaImage::from_pixel(1600, 1200, image::Rgba([80, 160, 220, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode png");
+        let img_key = MediaKey::ephemeral("lightbox_zero_shift/full.png");
+        if let MediaKey::Ephemeral(ref k) = img_key {
+            media
+                .private_bytes()
+                .write()
+                .expect("write private_bytes")
+                .insert(k.clone(), Arc::from(png_bytes));
+        }
+        let item = MediaLightboxItem {
+            media_key: img_key,
+            fallback_thumbnail: None,
+            kind: CardMediaTileKind::Image,
+            title: "Sample".to_string(),
+            subtitle: "1600x1200".to_string(),
+            suggested_filename: "sample.png".to_string(),
+            external_url: None,
+            natural_dims: Some((1600, 1200)),
+            original_fetcher: None,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let extract_textured_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<egui::Rect> {
+            shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+        };
+
+        let with_status = MediaLightboxState {
+            is_open: true,
+            window_id: None,
+            items: vec![item],
+            index: 0,
+            zoom: MediaLightboxZoom::Fit,
+            is_private: false,
+            status: Some(scry_runtime::LightboxStatus {
+                text: "Loading full image...".to_string(),
+                tone: LightboxStatusTone::Info,
+            }),
+            ..Default::default()
+        };
+        let without_status = MediaLightboxState {
+            status: None,
+            ..with_status.clone()
+        };
+
+        // Prime texture loader + measure with status pill active.
+        let mut rect_with = None;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = show_media_lightbox(ui.ctx(), &with_status, &media, &DARK_PALETTE);
+                },
+            );
+            out.textures_delta.clear();
+            rect_with = extract_textured_rect(&out.shapes);
+        }
+        let mut out_without = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_media_lightbox(ui.ctx(), &without_status, &media, &DARK_PALETTE);
+            },
+        );
+        out_without.textures_delta.clear();
+        let rect_without = extract_textured_rect(&out_without.shapes);
+        assert_eq!(
+            rect_with, rect_without,
+            "Floating lightbox status pill must not shift or resize Fit-mode image geometry"
+        );
     }
 }

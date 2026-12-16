@@ -86,21 +86,30 @@ pub fn view_media_lightbox_with_modifiers<'a>(
         raw_viewport
     };
 
-    let mut layout_col = column![top_bar, viewport]
+    let layout_col = column![top_bar, viewport]
         .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill);
-
-    if let Some(status) = state.status.as_ref().filter(|s| !s.text.trim().is_empty()) {
-        layout_col = layout_col.push(opaque(build_status_bar(status, &p)).boxed());
-    }
 
     let foreground = container(layout_col)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed();
 
-    Stack::with_children(vec![backdrop, foreground])
+    let mut layers = vec![backdrop, foreground];
+    if let Some(status) = state.status.as_ref().filter(|s| !s.text.trim().is_empty()) {
+        layers.push(
+            container(opaque(build_status_bar(status, &p)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Bottom)
+                .padding(16)
+                .boxed(),
+        );
+    }
+
+    Stack::with_children(layers)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
@@ -440,21 +449,34 @@ fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Ele
         LightboxStatusTone::Success => p.accent_green,
     };
 
+    let status_w = (crate::universal_card::measure_exact_text_size(
+        status.text.as_str(),
+        12.0,
+        480.0,
+    )
+    .width
+        + 12.0)
+        .clamp(64.0, 492.0);
     container(
         text(status.text.as_str())
             .size(12)
             .wrapping(Wrapping::WordOrGlyph)
             .color(fg),
     )
-    .width(Length::Fill)
-    .padding([6, 14])
+    .width(Length::Fixed(status_w))
+    .padding([6, 12])
     .align_x(Horizontal::Center)
     .style(move |_theme| container::Style {
-        background: Some(p.bg_surface.into()),
+        background: Some(p.bg_card.into()),
         border: Border {
-            color: p.border_subtle,
+            color: p.border_color,
             width: 1.0,
-            radius: 0.0.into(),
+            radius: 8.0.into(),
+        },
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+            offset: iced::Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
         },
         ..Default::default()
     })
