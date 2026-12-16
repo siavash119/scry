@@ -19,7 +19,6 @@ pub use scry_core::{
 };
 use crate::model::tab::{ChanRoute, TabKind};
 
-/// 2D direction for [`TabSession::navigate_catalog_grid`] in `CatalogNavigationMode::VimGrid`.
 mod actions;
 mod filtering;
 mod navigation;

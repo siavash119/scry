@@ -4295,8 +4295,10 @@ impl ChanClient {
                 self.site.lynxchan_reply_thread_url()
             };
             let stored_cap = self.read_stored_cookie_for_site("captchaid");
-            let (content_type, body_bytes) =
-                super::lynxchan::build_lynxchan_multipart_post_body(post_req, stored_cap.as_deref())?;
+            let form = super::lynxchan::build_lynxchan_multipart_post_form(
+                post_req,
+                stored_cap.as_deref(),
+            )?;
 
             return match &self.transport {
                 HttpTransport::Fixture => {
@@ -4347,10 +4349,9 @@ impl ChanClient {
                         .header("User-Agent", eff_ua)
                         .header("Accept", "application/json, text/plain, */*")
                         .header("Accept-Language", "en-US,en;q=0.9")
-                        .header("Content-Type", content_type)
                         .header("Origin", self.site.site_origin_url())
                         .header("Referer", self.site.board_referer_url(&post_req.board))
-                        .body(body_bytes);
+                        .multipart(form);
                     if let Some(ref cookies) = eff_cookies
                         && !cookies.trim().is_empty()
                     {
