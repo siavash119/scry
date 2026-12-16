@@ -3,7 +3,7 @@ use scry_egui::{
     AppPalette, AuthRecoveryBanner, EguiPanelMeta, PluginSnapshot,
     focus_and_select_all_text_edit, note_inner_response_consumption,
 };
-use scry_runtime::{FocusTarget, MediaStore, PluginInputRole};
+use scry_plugin_sdk::{FocusTarget, MediaStore, PluginInputRole};
 use egui::{CornerRadius, Frame, Id, Margin, RichText, Stroke, TextEdit};
 
 use crate::core::card_spec::{format_compact_count, post_has_playable_video_or_gif};

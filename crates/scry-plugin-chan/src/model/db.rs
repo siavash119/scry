@@ -147,7 +147,7 @@ pub struct ArchiveDatabase {
 impl ArchiveDatabase {
     /// Opens an existing SQLite database at the specified file path or creates it.
     pub fn open(db_path: &Path) -> SqlResult<Self> {
-        let conn = scry_runtime::open_sqlite_rw(db_path).map_err(|msg| {
+        let conn = scry_plugin_sdk::open_sqlite_rw(db_path).map_err(|msg| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
                 Some(msg),

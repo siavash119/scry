@@ -16,13 +16,13 @@ use scry_core::{
     NavAction, PluginKeybindSpec, PluginTabStore, ScreenshotCaptureScope,
     ScreenshotFilenameContext, TabId, ThreadArchiveState, TimestampDisplayMode, VirtualStream,
 };
-use scry_runtime::cookies::SharedCookieStore;
-use scry_runtime::plugin::{
+use scry_plugin_sdk::cookies::SharedCookieStore;
+use scry_plugin_sdk::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent,
     PluginHeaderContext, PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask,
     PluginUpdateContext, PreparedStreamScreenshot, SearchStatus,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, MediaBytesFetcher, PluginContext,
     PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, SavedMediaExportRequest,
     ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec,
@@ -1511,7 +1511,7 @@ pub enum RedditMessage {
     ToggleListingViewMode(TabId),
     ToggleMediaOnly(TabId),
     SetDefaultListingViewMode(scry_core::ListingViewMode),
-    CardLayoutSettings(scry_runtime::CardLayoutSettingsAction),
+    CardLayoutSettings(scry_plugin_sdk::CardLayoutSettingsAction),
     OpenSubmissionThread {
         tab_id: TabId,
         route: RedditRoute,
@@ -1784,13 +1784,13 @@ impl RedditCore {
 
     pub(crate) fn prune_evicted_downloaded_media(
         sess: &mut RedditTabSession,
-        media: &scry_runtime::MediaStore,
+        media: &scry_plugin_sdk::MediaStore,
     ) {
-        scry_runtime::media_hydration::prune_evicted_media_keys(&mut sess.downloaded_media, media);
+        scry_plugin_sdk::media_hydration::prune_evicted_media_keys(&mut sess.downloaded_media, media);
     }
 
     fn seed_disk_media_for_url(&self, is_private: bool, sess: &mut RedditTabSession, url: &str) {
-        scry_runtime::media_hydration::seed_persisted_disk_media_urls(
+        scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
             is_private,
             [url],
             |u| self.store.media_path_for_url(u),
@@ -1836,7 +1836,7 @@ impl RedditCore {
         &self,
         tab_id: TabId,
         sess: &mut RedditTabSession,
-        media: &scry_runtime::MediaStore,
+        media: &scry_plugin_sdk::MediaStore,
         full_url: String,
     ) -> PluginTask<RedditMessage> {
         let resident_key = sess
@@ -1885,7 +1885,7 @@ impl RedditCore {
         &self,
         tab_id: TabId,
         sess: &mut RedditTabSession,
-        media: &scry_runtime::MediaStore,
+        media: &scry_plugin_sdk::MediaStore,
         is_private: bool,
     ) -> PluginTask<RedditMessage> {
         Self::prune_evicted_downloaded_media(sess, media);
@@ -2908,7 +2908,7 @@ impl PluginCore for RedditCore {
                     });
                 }
                 RedditLinkTarget::ExternalVideo(url) => {
-                    let player = scry_runtime::ExternalMediaPlayer::new();
+                    let player = scry_plugin_sdk::ExternalMediaPlayer::new();
                     let _ = player.play_url(&url, self.is_sandboxed);
                 }
                 RedditLinkTarget::ToggleCollapse(comment_id) => {
@@ -3074,7 +3074,7 @@ impl PluginCore for RedditCore {
                 is_video,
             } => {
                 if is_video {
-                    let player = scry_runtime::ExternalMediaPlayer::new();
+                    let player = scry_plugin_sdk::ExternalMediaPlayer::new();
                     let _ = player.play_url(&full_url, self.is_sandboxed);
                 } else if let Some(sess) = state.tabs.get_mut(tab_id) {
                     let cur = sess.stream.media_expansion_mode(item_key, None);
@@ -3183,7 +3183,7 @@ impl PluginCore for RedditCore {
                 out.save_settings = true;
             }
             RedditMessage::CardLayoutSettings(action) => {
-                scry_runtime::apply_plugin_card_layout_policy(
+                scry_plugin_sdk::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
@@ -3256,8 +3256,8 @@ impl PluginCore for RedditCore {
                     .and_then(|s| s.auth_recovery.as_ref().map(|r| r.browser_url.clone()))
                     .or_else(|| state.route(tab_id).map(|r| r.canonical_url()))
                     .unwrap_or_else(|| "https://www.reddit.com/".to_string());
-                if let scry_runtime::AuthRecoveryActionEffect::EmitRequest(req) =
-                    scry_runtime::classify_auth_recovery_action(
+                if let scry_plugin_sdk::AuthRecoveryActionEffect::EmitRequest(req) =
+                    scry_plugin_sdk::classify_auth_recovery_action(
                         Some(tab_id),
                         None,
                         is_priv,
@@ -3272,7 +3272,7 @@ impl PluginCore for RedditCore {
                 }
             }
             RedditMessage::OpenInExternalPlayer(url) => {
-                let player = scry_runtime::ExternalMediaPlayer::new();
+                let player = scry_plugin_sdk::ExternalMediaPlayer::new();
                 if let Err(e) = player.play_url(&url, self.is_sandboxed) {
                     tracing::warn!(target: "scry::reddit", "External player failed for {url}: {e}");
                 }
@@ -3574,7 +3574,7 @@ impl PluginCore for RedditCore {
                 out.save_settings = true;
             }
             RedditMessage::ArchiveSettings(action) => {
-                scry_runtime::apply_plugin_archive_policy(
+                scry_plugin_sdk::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive,
@@ -3718,11 +3718,11 @@ impl PluginCore for RedditCore {
         &self,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
         tab_id: TabId,
-    ) -> Option<(scry_runtime::StreamScrollerKind, f32)> {
+    ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
         state
             .tab(tab_id)
             .filter(|s| s.stream.scroll_y > 0.0)
-            .map(|s| (scry_runtime::StreamScrollerKind::Primary, s.stream.scroll_y))
+            .map(|s| (scry_plugin_sdk::StreamScrollerKind::Primary, s.stream.scroll_y))
     }
 
     fn tab_refresh_wave(
@@ -3816,7 +3816,7 @@ impl PluginCore for RedditCore {
             }
             PluginEvent::AuthRecoveryResolved(res) => {
                 let mut retry_tid: Option<(TabId, bool)> = None;
-                let _ = scry_runtime::apply_auth_recovery_resolved(
+                let _ = scry_plugin_sdk::apply_auth_recovery_resolved(
                     &res,
                     state.tabs,
                     |tid| state.topology.is_tab_private(tid),
@@ -4164,7 +4164,7 @@ impl PluginCore for RedditCore {
         })
     }
 
-    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
+    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_plugin_sdk::PluginAgentOps>> {
         Some(std::sync::Arc::new(agent_bridge::RedditAgentOps::new(
             self.client.base_url(),
             self.settings.clone(),
@@ -4176,9 +4176,9 @@ impl PluginCore for RedditCore {
         tab_id: TabId,
         _route: &Self::Route,
         _is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let mut out = Vec::new();
         if let Some(sess) = snap.tab(tab_id) {
             if let Some(ref tree) = sess.thread {
@@ -4190,14 +4190,14 @@ impl PluginCore for RedditCore {
                     let key = reddit_card_stream_key(&format!("sub:{}", sub.id));
                     let author = format!("u/{}", sub.author);
                     if let Some(m) = matcher.first_match_range(&sub.title) {
-                        out.push(scry_runtime::OpenTabMatch {
+                        out.push(scry_plugin_sdk::OpenTabMatch {
                             item_key: key,
                             author,
                             snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
                             score: 110,
                         });
                     } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
-                        out.push(scry_runtime::OpenTabMatch {
+                        out.push(scry_plugin_sdk::OpenTabMatch {
                             item_key: key,
                             author,
                             snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
@@ -4206,7 +4206,7 @@ impl PluginCore for RedditCore {
                     } else if matcher.first_match_range(&sub.author).is_some()
                         || matcher.first_match_range(&author).is_some()
                     {
-                        out.push(scry_runtime::OpenTabMatch {
+                        out.push(scry_plugin_sdk::OpenTabMatch {
                             item_key: key,
                             author,
                             snippet: scry_core::build_search_snippet(&sub.title, None, 140),
@@ -4229,7 +4229,7 @@ impl PluginCore for RedditCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Option<
         std::pin::Pin<
-            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+            Box<dyn std::future::Future<Output = Vec<scry_plugin_sdk::OpenTabMatch>> + Send>,
         >,
     > {
         if is_private {
@@ -4250,7 +4250,7 @@ impl PluginCore for RedditCore {
                 let Ok(Some(rec)) = store.load_thread(&submission_id) else {
                     return Vec::new();
                 };
-                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
                 let mut out = Vec::new();
                 match_reddit_thread_for_open_tab(&rec.tree, -5, &matcher, &mut out);
                 out
@@ -4354,7 +4354,7 @@ impl PluginCore for RedditCore {
         kind: scry_core::HintActivationKind,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        let update_ctx = scry_runtime::PluginUpdateContext {
+        let update_ctx = scry_plugin_sdk::PluginUpdateContext {
             active_tab: Some(tab_id),
             is_private,
             current_window: None,
@@ -4412,21 +4412,21 @@ impl PluginCore for RedditCore {
 fn match_reddit_thread_for_open_tab(
     tree: &crate::model::comment::RedditCommentTree,
     score_delta: i32,
-    matcher: &scry_runtime::CompiledTextMatcher,
-    out: &mut Vec<scry_runtime::OpenTabMatch>,
+    matcher: &scry_plugin_sdk::CompiledTextMatcher,
+    out: &mut Vec<scry_plugin_sdk::OpenTabMatch>,
 ) {
     let sub = &tree.submission;
     let sub_key = reddit_card_stream_key(&format!("sub:{}", sub.id));
     let sub_author = format!("u/{}", sub.author);
     if let Some(m) = matcher.first_match_range(&sub.title) {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: sub_key,
             author: sub_author,
             snippet: scry_core::build_search_snippet(&sub.title, Some(m.0), 140),
             score: 120 + score_delta,
         });
     } else if let Some(m) = matcher.first_match_range(&sub.selftext) {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: sub_key,
             author: sub_author,
             snippet: scry_core::build_search_snippet(&sub.selftext, Some(m.0), 140),
@@ -4435,7 +4435,7 @@ fn match_reddit_thread_for_open_tab(
     } else if matcher.first_match_range(&sub.author).is_some()
         || matcher.first_match_range(&sub_author).is_some()
     {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: sub_key,
             author: sub_author,
             snippet: scry_core::build_search_snippet(&sub.title, None, 140),
@@ -4446,7 +4446,7 @@ fn match_reddit_thread_for_open_tab(
         if let crate::model::comment::FlatCommentEntry::Comment { comment: c, .. } = entry {
             let c_author = format!("u/{}", c.author);
             if let Some(m) = matcher.first_match_range(&c.body) {
-                out.push(scry_runtime::OpenTabMatch {
+                out.push(scry_plugin_sdk::OpenTabMatch {
                     item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
                     author: c_author,
                     snippet: scry_core::build_search_snippet(&c.body, Some(m.0), 140),
@@ -4455,7 +4455,7 @@ fn match_reddit_thread_for_open_tab(
             } else if matcher.first_match_range(&c.author).is_some()
                 || matcher.first_match_range(&c_author).is_some()
             {
-                out.push(scry_runtime::OpenTabMatch {
+                out.push(scry_plugin_sdk::OpenTabMatch {
                     item_key: reddit_card_stream_key(&format!("c:{}", c.id)),
                     author: c_author,
                     snippet: scry_core::build_search_snippet(&c.body, None, 140),

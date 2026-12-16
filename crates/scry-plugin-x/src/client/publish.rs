@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use scry_core::AuthRecoveryKind;
-use scry_runtime::RequestPriority;
+use scry_plugin_sdk::RequestPriority;
 use serde_json::Value;
 
 use crate::client::conversation::parse_graphql_tweet_node;

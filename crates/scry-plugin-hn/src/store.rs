@@ -1,10 +1,10 @@
 //! Two-tier SQLite [`HnStore`] (`RollingCache` + eviction-exempt `ThreadArchive`) stored in
-//! `hn_store.sqlite`, backed by [`scry_runtime::DocumentStore`].
+//! `hn_store.sqlite`, backed by [`scry_plugin_sdk::DocumentStore`].
 
 use std::path::{Path, PathBuf};
 
 use scry_core::ArchiveSettings;
-use scry_runtime::{AgentArchiveEntry, AgentSearchHit, DocumentStore, DocumentWrite};
+use scry_plugin_sdk::{AgentArchiveEntry, AgentSearchHit, DocumentStore, DocumentWrite};
 use serde::{Deserialize, Serialize};
 
 use crate::model::comment::HnCommentTree;

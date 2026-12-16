@@ -14,7 +14,7 @@ use scry_iced::{
     RegisteredPluginBundle, RenderedScreenshot, StandardIcedCallbacks, StandardIcedView, ViewEvent,
     standard_card_id, standard_scroller_id,
 };
-use scry_runtime::ScrollIntent;
+use scry_plugin_sdk::ScrollIntent;
 
 use crate::core::page_spec::project_hn_page_spec;
 use crate::core::{HnCore, HnMessage, HnScreenshotJob, HnTabSession};
@@ -148,7 +148,7 @@ impl PluginView<HnCore> for HnIcedView {
 pub fn render_hn_screenshot_job(job: &HnScreenshotJob) -> Result<RenderedScreenshot, String> {
     scry_iced::render_standard_screenshot_job(
         &job.to_standard_screenshot_job(),
-        &scry_runtime::SharedPrivateBytes::default(),
+        &scry_plugin_sdk::SharedPrivateBytes::default(),
     )
 }
 

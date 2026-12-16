@@ -21,7 +21,7 @@ use scry_core::{
     STREAM_ACTION_PREV, STREAM_ACTION_REPLY_POST, STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOP,
     TabId,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     CrossUrlMode, PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
     PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot,
     PluginStateRef, PluginTask, PluginUpdateContext, ScrollAlignMode, ScrollIntent, ScrollOp,
@@ -295,7 +295,7 @@ impl NotesCore {
     }
 
     pub fn matching_indices_for_slug(&self, slug: &str, is_private: bool, query: &str) -> Vec<usize> {
-        let matcher = scry_runtime::CompiledTextMatcher::compile_search(query);
+        let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(query);
         if matcher.is_empty() || slug.is_empty() {
             return Vec::new();
         }
@@ -727,7 +727,7 @@ impl PluginCore for NotesCore {
                             && let Some(route) = state.route(tid)
                         {
                             out.clipboard_write =
-                                Some(scry_runtime::ClipboardPayload::Text(format!(
+                                Some(scry_plugin_sdk::ClipboardPayload::Text(format!(
                                     "note:{}",
                                     route.slug
                                 )));
@@ -1036,7 +1036,7 @@ impl PluginCore for NotesCore {
             .is_some_and(|rest| !rest.trim_matches('/').is_empty())
     }
 
-    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
+    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_plugin_sdk::PluginAgentOps>> {
         Some(std::sync::Arc::new(NotesAgentOps))
     }
 
@@ -1045,22 +1045,22 @@ impl PluginCore for NotesCore {
         _tab_id: TabId,
         route: &Self::Route,
         is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let Some(doc) = self.get_note(&route.slug, is_private) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         if let Some(m) = matcher.first_match_range(&doc.title) {
-            out.push(scry_runtime::OpenTabMatch {
+            out.push(scry_plugin_sdk::OpenTabMatch {
                 item_key: 0,
                 author: doc.author.clone(),
                 snippet: scry_core::build_search_snippet(&doc.title, Some(m.0), 140),
                 score: 120,
             });
         } else if let Some(m) = matcher.first_match_range(&doc.author) {
-            out.push(scry_runtime::OpenTabMatch {
+            out.push(scry_plugin_sdk::OpenTabMatch {
                 item_key: 0,
                 author: doc.author.clone(),
                 snippet: scry_core::build_search_snippet(
@@ -1073,7 +1073,7 @@ impl PluginCore for NotesCore {
         }
         for (idx, para) in doc.paragraphs.iter().enumerate() {
             if let Some(m) = matcher.first_match_range(para) {
-                out.push(scry_runtime::OpenTabMatch {
+                out.push(scry_plugin_sdk::OpenTabMatch {
                     item_key: idx as u64,
                     author: doc.author.clone(),
                     snippet: scry_core::build_search_snippet(para, Some(m.0), 140),
@@ -1133,13 +1133,13 @@ impl PluginCore for NotesCore {
 
 struct NotesAgentOps;
 
-impl scry_runtime::PluginAgentOps for NotesAgentOps {
+impl scry_plugin_sdk::PluginAgentOps for NotesAgentOps {
     fn agent_fetch(
         &self,
         ctx: &PluginContext,
         url: &str,
-        opts: &scry_runtime::AgentFetchOptions,
-    ) -> Result<scry_runtime::AgentDocument, String> {
+        opts: &scry_plugin_sdk::AgentFetchOptions,
+    ) -> Result<scry_plugin_sdk::AgentDocument, String> {
         let trimmed = url.trim();
         let slug = trimmed
             .strip_prefix("note:")
@@ -1156,11 +1156,11 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
             .cloned()
             .ok_or_else(|| format!("Note '{slug}' not found"))?;
 
-        let posts: Vec<scry_runtime::AgentPost> = doc
+        let posts: Vec<scry_plugin_sdk::AgentPost> = doc
             .paragraphs
             .iter()
             .enumerate()
-            .map(|(idx, para)| scry_runtime::AgentPost {
+            .map(|(idx, para)| scry_plugin_sdk::AgentPost {
                 id: format!("{slug}#{idx}"),
                 parent_id: None,
                 reply_to_ids: Vec::new(),
@@ -1180,7 +1180,7 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
             })
             .collect();
         let (total_items, items) = opts.apply_to_posts(posts);
-        Ok(scry_runtime::AgentDocument {
+        Ok(scry_plugin_sdk::AgentDocument {
             plugin_id: NOTES_PLUGIN_ID.to_string(),
             route_kind: "note".to_string(),
             url: format!("note:{slug}"),
@@ -1197,14 +1197,14 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
     fn agent_search(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::AgentSearchOptions,
-    ) -> Result<Vec<scry_runtime::AgentSearchHit>, String> {
+        opts: &scry_plugin_sdk::AgentSearchOptions,
+    ) -> Result<Vec<scry_plugin_sdk::AgentSearchHit>, String> {
         if !opts.scope.includes_archive() {
             return Ok(Vec::new());
         }
         let mut scratch = NotesCore::new();
         scratch.load_notes_from_disk(&ctx.plugin_data_dir);
-        let matcher = scry_runtime::CompiledTextMatcher::compile_search(&opts.query);
+        let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(&opts.query);
         let mut hits = Vec::new();
         for doc in scratch.notes.values() {
             let matching_para = doc
@@ -1219,7 +1219,7 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
                     .cloned()
                     .or_else(|| doc.paragraphs.first().cloned())
                     .unwrap_or_default();
-                hits.push(scry_runtime::AgentSearchHit {
+                hits.push(scry_plugin_sdk::AgentSearchHit {
                     plugin_id: NOTES_PLUGIN_ID.to_string(),
                     source: "archive".to_string(),
                     url: format!("note:{}", doc.slug),
@@ -1241,16 +1241,16 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::PluginArchiveScanOptions,
-    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        opts: &scry_plugin_sdk::PluginArchiveScanOptions,
+    ) -> Result<Vec<scry_plugin_sdk::AgentArchiveEntry>, String> {
         let mut scratch = NotesCore::new();
         scratch.load_notes_from_disk(&ctx.plugin_data_dir);
         let matcher = opts
             .query
             .as_deref()
             .filter(|q| !q.trim().is_empty())
-            .map(scry_runtime::CompiledTextMatcher::compile_search);
-        let mut entries: Vec<scry_runtime::AgentArchiveEntry> = scratch
+            .map(scry_plugin_sdk::CompiledTextMatcher::compile_search);
+        let mut entries: Vec<scry_plugin_sdk::AgentArchiveEntry> = scratch
             .notes
             .values()
             .filter(|doc| {
@@ -1260,7 +1260,7 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
                         || doc.paragraphs.iter().any(|p| m.is_match(p))
                 })
             })
-            .map(|doc| scry_runtime::AgentArchiveEntry {
+            .map(|doc| scry_plugin_sdk::AgentArchiveEntry {
                 plugin_id: NOTES_PLUGIN_ID.to_string(),
                 site: "notes".to_string(),
                 container: "workspace".to_string(),

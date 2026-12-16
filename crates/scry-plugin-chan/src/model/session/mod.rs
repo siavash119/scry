@@ -48,7 +48,7 @@ pub struct TabSession {
     last_interactively_expanded_media: Option<(NestedReplyPath, usize)>,
     unread_count: usize,
     in_page_search_query: String,
-    in_page_search_matcher: scry_runtime::CompiledTextMatcher,
+    in_page_search_matcher: scry_plugin_sdk::CompiledTextMatcher,
     in_page_search_highlight: bool,
     pending_scroll_target: Option<u64>,
     pending_scroll_target_seq: u64,
@@ -97,7 +97,7 @@ impl Default for TabSession {
             last_interactively_expanded_media: None,
             unread_count: 0,
             in_page_search_query: String::new(),
-            in_page_search_matcher: scry_runtime::CompiledTextMatcher::empty(),
+            in_page_search_matcher: scry_plugin_sdk::CompiledTextMatcher::empty(),
             in_page_search_highlight: false,
             pending_scroll_target: None,
             pending_scroll_target_seq: 0,
@@ -297,7 +297,7 @@ impl TabSession {
         &self.in_page_search_query
     }
 
-    pub fn in_page_search_matcher(&self) -> &scry_runtime::CompiledTextMatcher {
+    pub fn in_page_search_matcher(&self) -> &scry_plugin_sdk::CompiledTextMatcher {
         &self.in_page_search_matcher
     }
 
@@ -305,7 +305,7 @@ impl TabSession {
         self.in_page_search_highlight
     }
 
-    pub fn active_highlight_matcher(&self) -> Option<(&str, &scry_runtime::CompiledTextMatcher)> {
+    pub fn active_highlight_matcher(&self) -> Option<(&str, &scry_plugin_sdk::CompiledTextMatcher)> {
         let q = self.in_page_search_query.trim();
         (self.in_page_search_highlight && !q.is_empty() && !self.in_page_search_matcher.is_empty())
             .then_some((q, &self.in_page_search_matcher))
@@ -762,7 +762,7 @@ impl TabSession {
 
     pub fn set_in_page_search_query(&mut self, query: String) {
         if self.in_page_search_query != query {
-            self.in_page_search_matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+            self.in_page_search_matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
             self.in_page_search_query = query;
             if self.in_page_search_highlight {
                 self.invalidate_all_layouts();
@@ -1101,15 +1101,15 @@ impl TabSession {
         Some(affected)
     }
 
-    /// Converts a [`scry_core::StreamScrollTarget`] into a toolkit-free [`scry_runtime::ScrollOp`]
+    /// Converts a [`scry_core::StreamScrollTarget`] into a toolkit-free [`scry_plugin_sdk::ScrollOp`]
     /// honoring this tab's active `view_mode` and `tab_kind`.
     pub fn scroll_target_to_op(
         &self,
         tab_kind: &TabKind,
         target: &scry_core::StreamScrollTarget<NestedReplyPath>,
-    ) -> scry_runtime::ScrollOp {
+    ) -> scry_plugin_sdk::ScrollOp {
         use scry_core::StreamScrollTarget;
-        use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+        use scry_plugin_sdk::{ScrollAlignMode, ScrollOp, ScrollSlot};
         match target {
             StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
             StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use scry_core::{CookieClass, CookieDomainSpec, StoredCookie};
-use scry_runtime::SharedCookieStore;
+use scry_plugin_sdk::SharedCookieStore;
 
 use crate::model::api::ExternalArchiveProvider;
 use crate::model::api::endpoint::{ChanSite, DEFAULT_CHAN_COOKIE_DOMAIN, SiteRegistry};
@@ -407,7 +407,7 @@ impl ChanCookieStore {
         dirs: &[PathBuf],
         target_domain: Option<&str>,
         is_private: bool,
-    ) -> scry_runtime::BrowserCookieImportReport {
+    ) -> scry_plugin_sdk::BrowserCookieImportReport {
         let filter_specs = self.domain_specs_for_target(target_domain);
         self.shared
             .import_from_browser_dirs_with_specs(dirs, &filter_specs, is_private)
@@ -420,7 +420,7 @@ impl ChanCookieStore {
         target_domain: Option<&str>,
         is_sandboxed: bool,
         is_private: bool,
-    ) -> scry_runtime::BrowserCookieImportReport {
+    ) -> scry_plugin_sdk::BrowserCookieImportReport {
         let filter_specs = self.domain_specs_for_target(target_domain);
         self.shared
             .import_from_local_browsers_with_specs(&filter_specs, is_sandboxed, is_private)
@@ -434,9 +434,9 @@ impl ChanCookieStore {
         file_path: &Path,
         target_domain: Option<&str>,
         is_private: bool,
-    ) -> scry_runtime::BrowserCookieImportReport {
+    ) -> scry_plugin_sdk::BrowserCookieImportReport {
         let filter_specs = self.domain_specs_for_target(target_domain);
-        let mut report = scry_runtime::import_cookies_from_sqlite_file(file_path, &filter_specs);
+        let mut report = scry_plugin_sdk::import_cookies_from_sqlite_file(file_path, &filter_specs);
         let filtered = report.batch.filtered_to_specs(&filter_specs);
         report.imported_count = self
             .shared

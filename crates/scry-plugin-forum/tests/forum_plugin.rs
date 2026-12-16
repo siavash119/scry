@@ -20,9 +20,9 @@ use scry_plugin_forum::model::route::ForumRoute;
 use scry_plugin_forum::model::settings::ForumSettings;
 use scry_plugin_forum::model::site::{ForumEngineKind, ForumRoutePrefixes, ForumSite};
 use scry_plugin_forum::store::ForumStore;
-use scry_runtime::plugin::{PluginCore, PluginEvent, PluginStateRef, PluginUpdateContext};
-use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
-use scry_runtime::{AgentFetchOptions, AgentSearchOptions, AgentSearchScope, SharedCookieStore};
+use scry_plugin_sdk::plugin::{PluginCore, PluginEvent, PluginStateRef, PluginUpdateContext};
+use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
+use scry_plugin_sdk::{AgentFetchOptions, AgentSearchOptions, AgentSearchScope, SharedCookieStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -512,13 +512,13 @@ async fn two_tier_sqlite_store_retention_policies_and_private_tab_isolation() {
     // 4. PrivateTab isolation via ForumCore
     let priv_sandbox = TestSandbox::new("forum_private_isolation");
     let mut core = ForumCore::new();
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, priv_sandbox.root());
+    let profile = scry_plugin_sdk::ShellProfile::sandboxed("scry", "scry", false, priv_sandbox.root());
     let ctx = profile.plugin_context("forum");
     let mut settings = ForumSettings::default();
     settings.site_registry.sites.push(site);
     let mut tabs = scry_core::PluginTabStore::default();
     let _ = core.init(&ctx, settings, &mut tabs);
-    let mut ws = scry_runtime::ShellWorkspace::new();
+    let mut ws = scry_plugin_sdk::ShellWorkspace::new();
     let route = ForumRoute::Thread {
         site_id: "mock-xf".into(),
         thread_id: 177502,
@@ -527,7 +527,7 @@ async fn two_tier_sqlite_store_retention_policies_and_private_tab_isolation() {
         focus_post_id: None,
     };
     let plugin_route =
-        scry_runtime::PluginRoute::from_typed("forum", core.route_meta(&route), &route)
+        scry_plugin_sdk::PluginRoute::from_typed("forum", core.route_meta(&route), &route)
             .expect("encode route");
     let mut tree = scry_core::TabTree::new_private_window();
     let tab_id = tree.add_tab(
@@ -536,13 +536,13 @@ async fn two_tier_sqlite_store_retention_policies_and_private_tab_isolation() {
         scry_core::ShellTabKind::View(plugin_route),
     );
     let _ = ws.open_window(
-        scry_runtime::RuntimeWindowId(1),
+        scry_plugin_sdk::RuntimeWindowId(1),
         tree,
         scry_core::WindowGeometry::default(),
         true,
     );
-    let mut media = scry_runtime::MediaStore::default();
-    let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+    let mut media = scry_plugin_sdk::MediaStore::default();
+    let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: topo,
@@ -578,7 +578,7 @@ async fn agent_bridge_and_dual_frontend_offscreen_screenshots() {
     let mut settings = ForumSettings::default();
     settings.site_registry.sites.push(site.clone());
 
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let profile = scry_plugin_sdk::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
     let ctx = profile.plugin_context("forum");
     std::fs::create_dir_all(ctx.config_file.parent().expect("parent")).expect("mkdir");
     std::fs::write(
@@ -796,18 +796,18 @@ fn idless_subforums_path_post_permalinks_and_op_badge_on_page_2() {
 #[test]
 fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     let sandbox = TestSandbox::new("forum_probe_search_keybinds");
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let profile = scry_plugin_sdk::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
     let ctx = profile.plugin_context("forum");
     let mut core = ForumCore::new();
     let mut tabs = scry_core::PluginTabStore::default();
     let _ = core.init(&ctx, ForumSettings::default(), &mut tabs);
     let initial_site_count = core.settings.site_registry.sites.len();
 
-    let mut ws = scry_runtime::ShellWorkspace::new();
+    let mut ws = scry_plugin_sdk::ShellWorkspace::new();
     let probe_route = ForumRoute::ProbeUrl {
         raw_url: "https://secret-audio.example/community/".to_string(),
     };
-    let pr = scry_runtime::PluginRoute::from_typed(
+    let pr = scry_plugin_sdk::PluginRoute::from_typed(
         "forum",
         core.route_meta(&probe_route),
         &probe_route,
@@ -816,7 +816,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     let mut tree = scry_core::TabTree::new_private_window();
     let tab_id = tree.add_tab(None, "Private Probe".into(), scry_core::ShellTabKind::View(pr));
     let _ = ws.open_window(
-        scry_runtime::RuntimeWindowId(1),
+        scry_plugin_sdk::RuntimeWindowId(1),
         tree,
         scry_core::WindowGeometry::default(),
         true,
@@ -860,7 +860,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
       </article>
     </body></html>"##;
 
-    let mut media = scry_runtime::MediaStore::default();
+    let mut media = scry_plugin_sdk::MediaStore::default();
     let uctx = PluginUpdateContext {
         active_tab: Some(tab_id),
         is_private: true,
@@ -870,7 +870,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     };
 
     // 1. PrivateTab ProbeCompleted must NOT persist to site_registry or set save_settings
-    let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+    let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
     let out = core.update(
         uctx,
         PluginStateRef {
@@ -899,7 +899,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     );
 
     // 2. In-page `/` search populates search_status and steps across matches
-    let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+    let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
     let _ = core.on_event(
         uctx,
         PluginStateRef {
@@ -912,9 +912,9 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
             query: "brass".to_string(),
         },
     );
-    let snap = scry_runtime::plugin::PluginSnapshot {
+    let snap = scry_plugin_sdk::plugin::PluginSnapshot {
         tabs: &tabs,
-        topology: scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]),
+        topology: scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]),
         media: &media,
     };
     let status = core.search_status(tab_id, "brass", snap);
@@ -922,7 +922,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     assert_eq!(status.current_match_idx, Some(0));
 
     // 3. Keybind `OpenLightbox` on focused OP (with image) emits MediaLightboxRequest
-    let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+    let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
     let lb_out = core.on_event(
         uctx,
         PluginStateRef {
@@ -938,7 +938,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     );
 
     // 4. Expand replies on post 10, step into child (`l`), then `NextNested` (`J`) to sibling 12
-    let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+    let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
     let _ = core.on_event(
         uctx,
         PluginStateRef {
@@ -950,7 +950,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
     );
     assert_eq!(tabs.get(tab_id).expect("sess").stream.focused_idx, 1);
 
-    let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+    let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
     let _ = core.on_event(
         uctx,
         PluginStateRef {
@@ -1089,7 +1089,7 @@ async fn cloudflare_clearance_sends_matching_imported_user_agent_and_cf_cookies(
 #[test]
 fn catalog_grid_navigation_supports_linear_jk_and_vim_grid_hjkl_with_toggle() {
     let sandbox = TestSandbox::new("forum_catalog_nav");
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let profile = scry_plugin_sdk::ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
     let ctx = profile.plugin_context("forum");
     let mut core = ForumCore::new();
     let mut tabs = scry_core::PluginTabStore::default();
@@ -1101,13 +1101,13 @@ fn catalog_grid_navigation_supports_linear_jk_and_vim_grid_hjkl_with_toggle() {
         slug: "sample-talk".to_string(),
         page: 1,
     };
-    let pr = scry_runtime::PluginRoute::from_typed("forum", core.route_meta(&route), &route)
+    let pr = scry_plugin_sdk::PluginRoute::from_typed("forum", core.route_meta(&route), &route)
         .expect("encode");
-    let mut ws = scry_runtime::ShellWorkspace::new();
+    let mut ws = scry_plugin_sdk::ShellWorkspace::new();
     let mut tree = scry_core::TabTree::new();
     let tab_id = tree.add_tab(None, "Sample Talk".into(), scry_core::ShellTabKind::View(pr));
     let _ = ws.open_window(
-        scry_runtime::RuntimeWindowId(1),
+        scry_plugin_sdk::RuntimeWindowId(1),
         tree,
         scry_core::WindowGeometry::default(),
         false,
@@ -1148,7 +1148,7 @@ fn catalog_grid_navigation_supports_linear_jk_and_vim_grid_hjkl_with_toggle() {
     });
     tabs.insert(tab_id, sess, false);
 
-    let mut media = scry_runtime::MediaStore::default();
+    let mut media = scry_plugin_sdk::MediaStore::default();
     let uctx = PluginUpdateContext {
         active_tab: Some(tab_id),
         is_private: false,
@@ -1158,7 +1158,7 @@ fn catalog_grid_navigation_supports_linear_jk_and_vim_grid_hjkl_with_toggle() {
     };
 
     let mut dispatch_focus = |action: scry_core::SharedStreamAction| -> usize {
-        let topo = scry_runtime::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
+        let topo = scry_plugin_sdk::PluginTopology::new(&ws, "forum", Some(tab_id), &[]);
         let _ = core.on_event(
             uctx,
             PluginStateRef {

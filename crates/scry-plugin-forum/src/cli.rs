@@ -7,8 +7,8 @@ use scry_core::{
     CardLayoutSettings, CardWidthMode, PluginCliSubcommand, ScreenshotCaptureScope,
     TimestampDisplayMode,
 };
-use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
-use scry_runtime::{
+use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
+use scry_plugin_sdk::{
     CliScreenshotCapabilities, PluginContext, SharedCookieStore, clamp_cli_screenshot_width,
 };
 
@@ -51,7 +51,7 @@ pub fn prepare_forum_cli_screenshot(
     ctx: &PluginContext,
     args: &[String],
 ) -> Result<PreparedForumCliScreenshot, String> {
-    let parsed = scry_runtime::parse_cli_screenshot_args(
+    let parsed = scry_plugin_sdk::parse_cli_screenshot_args(
         args,
         "scry forum screenshot",
         FORUM_CLI_SUBCOMMAND_SPECS[0].args_synopsis,
@@ -62,7 +62,7 @@ pub fn prepare_forum_cli_screenshot(
 
 pub fn prepare_forum_cli_screenshot_from_args(
     ctx: &PluginContext,
-    parsed: &scry_runtime::CliScreenshotArgs,
+    parsed: &scry_plugin_sdk::CliScreenshotArgs,
 ) -> Result<PreparedForumCliScreenshot, String> {
     let mut settings: ForumSettings = std::fs::read_to_string(&ctx.config_file)
         .ok()

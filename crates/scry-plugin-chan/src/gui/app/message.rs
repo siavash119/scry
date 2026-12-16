@@ -1,6 +1,6 @@
 use scry_core::MediaKey;
 use scry_iced::{ExpandedMediaPlacement, ViewEvent, WidgetPlacement};
-use scry_runtime::{ClipboardPayload, GifAnimation};
+use scry_plugin_sdk::{ClipboardPayload, GifAnimation};
 use iced::widget::Id;
 
 use crate::core::{

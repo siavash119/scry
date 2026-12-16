@@ -12,8 +12,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use scry_runtime::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
-use scry_runtime::rate_limiter::{
+use scry_plugin_sdk::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
+use scry_plugin_sdk::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
 use serde_json::Value;

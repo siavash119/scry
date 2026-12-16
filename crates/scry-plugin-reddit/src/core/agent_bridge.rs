@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use scry_runtime::cookies::SharedCookieStore;
-use scry_runtime::{
+use scry_plugin_sdk::cookies::SharedCookieStore;
+use scry_plugin_sdk::{
     AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
     PluginAgentOps, PluginContext, sha256_hex, write_saved_media_to_path, write_saved_media_unique,
@@ -70,7 +70,7 @@ impl PluginAgentOps for RedditAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::PluginArchiveScanOptions,
+        opts: &scry_plugin_sdk::PluginArchiveScanOptions,
     ) -> Result<Vec<AgentArchiveEntry>, String> {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);
@@ -384,12 +384,12 @@ impl PluginAgentOps for RedditAgentOps {
                 comment_id: None,
                 sort: Some(RedditCommentSort::Best),
             };
-            scry_runtime::run_agent_async_blocking(async move {
+            scry_plugin_sdk::run_agent_async_blocking(async move {
                 client.fetch_thread(&fetch_route, &ua, false, false).await
             })?
             .map_err(|e| format!("Failed to fetch Reddit thread '{submission_id}': {e:?}"))?
         };
-        let now_unix = scry_runtime::current_unix_timestamp() as i64;
+        let now_unix = scry_plugin_sdk::current_unix_timestamp() as i64;
         store.save_thread(
             &tree,
             scry_core::ArchiveSettings::default(),

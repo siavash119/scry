@@ -4,7 +4,7 @@ use scry_core::{
     AuthRecoveryState, FeedItem, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, MediaKey,
     TabBadge, TabId,
 };
-use scry_runtime::{PluginSnapshot, PluginStateRef};
+use scry_plugin_sdk::{PluginSnapshot, PluginStateRef};
 
 use crate::core::card_spec::{
     attachment_tile_kind, format_compact_count, is_renderable_inline_orig_key,
@@ -527,7 +527,7 @@ impl XCore {
 mod tests {
     use super::*;
     use scry_core::{PluginTabStore, RefreshWave, TabId};
-    use scry_runtime::{MediaStore, PluginStateRef, PluginTopology, ShellWorkspace};
+    use scry_plugin_sdk::{MediaStore, PluginStateRef, PluginTopology, ShellWorkspace};
 
     #[test]
     fn merged_container_refresh_waves_separate_manual_and_staggered_background_children() {

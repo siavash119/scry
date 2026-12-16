@@ -15,7 +15,7 @@ use scry_iced::{
     RenderedScreenshot, SharedPrivateBytes, StandardIcedCallbacks, StandardIcedView, ViewEvent,
     standard_card_id, standard_scroller_id,
 };
-use scry_runtime::ScrollIntent;
+use scry_plugin_sdk::ScrollIntent;
 
 use crate::core::page_spec::project_reddit_page_spec;
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};

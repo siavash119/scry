@@ -5,7 +5,7 @@ use scry_core::{
     CardWidthMode, MediaExpansionMode, MediaKey, PluginCliSubcommand, ScreenshotCaptureScope,
     ScreenshotFilenameContext, ScreenshotStorageMode,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     CliScreenshotArgs, CliScreenshotCapabilities, CookieCliTarget, EndpointRateLimiter,
     IMPORT_COOKIES_SYNOPSIS, MediaStore, PluginContext, RequestPriority, SharedPrivateBytes,
     UnifiedImportCookiesArgs, clamp_cli_screenshot_width, cli_invocation_prefix,

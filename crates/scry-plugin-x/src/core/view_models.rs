@@ -5,7 +5,7 @@
 //! and privacy checks live in one place and are testable under `--no-default-features`.
 
 use scry_core::TabId;
-use scry_runtime::PluginSnapshot;
+use scry_plugin_sdk::PluginSnapshot;
 
 use crate::core::card_spec::format_compact_count;
 use crate::core::{XCore, XTabSession};
@@ -207,11 +207,11 @@ mod tests {
         assert!(private_reply.can_reset_target);
         assert!(private_reply.chip_label.contains("rustlang"));
 
-        let mut ws = scry_runtime::ShellWorkspace::new();
+        let mut ws = scry_plugin_sdk::ShellWorkspace::new();
         let mut pub_tree = scry_core::TabTree::new();
         let pub_id = pub_tree.add_tab(None, "Home".to_string(), scry_core::ShellTabKind::Blank);
         let _ = ws.open_window(
-            scry_runtime::RuntimeWindowId(1),
+            scry_plugin_sdk::RuntimeWindowId(1),
             pub_tree,
             scry_core::WindowGeometry::default(),
             true,
@@ -224,20 +224,20 @@ mod tests {
             scry_core::ShellTabKind::Blank,
         );
         let _ = ws.open_window(
-            scry_runtime::RuntimeWindowId(2),
+            scry_plugin_sdk::RuntimeWindowId(2),
             priv_tree,
             scry_core::WindowGeometry::default(),
             false,
         );
         let priv_id = ws
-            .window(scry_runtime::RuntimeWindowId(2))
+            .window(scry_plugin_sdk::RuntimeWindowId(2))
             .and_then(|w| w.tab_tree().get_active_tab())
             .map(|t| t.id)
             .expect("private tab remapped");
         let store = scry_core::PluginTabStore::<XTabSession>::new();
-        let snap = scry_runtime::PluginSnapshot {
+        let snap = scry_plugin_sdk::PluginSnapshot {
             tabs: &store,
-            topology: scry_runtime::PluginTopology::<XRoute>::new(&ws, "x", Some(pub_id), &[]),
+            topology: scry_plugin_sdk::PluginTopology::<XRoute>::new(&ws, "x", Some(pub_id), &[]),
             media: &(),
         };
         assert!(!is_x_panel_private(Some(pub_id), &snap));

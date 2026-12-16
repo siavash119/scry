@@ -27,7 +27,7 @@ pub const CHAN_CLI_SUBCOMMAND_SPECS: &[scry_core::PluginCliSubcommand] = &[
     },
     scry_core::PluginCliSubcommand {
         name: "import-cookies",
-        args_synopsis: scry_runtime::IMPORT_COOKIES_SYNOPSIS,
+        args_synopsis: scry_plugin_sdk::IMPORT_COOKIES_SYNOPSIS,
         summary: "Import Cloudflare clearance or account cookies into cookies.json",
     },
     scry_core::PluginCliSubcommand {
@@ -83,7 +83,7 @@ pub enum CliCommand {
         clipboard: bool,
     },
     ImportCookies {
-        args: scry_runtime::UnifiedImportCookiesArgs,
+        args: scry_plugin_sdk::UnifiedImportCookiesArgs,
     },
     Rescan { rebuild: bool },
     Help,
@@ -165,8 +165,8 @@ pub struct ScreenshotSummary {
     pub output_path: PathBuf,
 }
 
-pub const CHAN_SCREENSHOT_CAPABILITIES: scry_runtime::CliScreenshotCapabilities =
-    scry_runtime::CliScreenshotCapabilities {
+pub const CHAN_SCREENSHOT_CAPABILITIES: scry_plugin_sdk::CliScreenshotCapabilities =
+    scry_plugin_sdk::CliScreenshotCapabilities {
         supports_expand_images: true,
         supports_mode: true,
     };
@@ -213,7 +213,7 @@ pub fn extract_chan_global_cli_flags(
     })
 }
 
-/// Parses `--posts` ID strings produced by [`scry_runtime::parse_cli_screenshot_args_or_help`]
+/// Parses `--posts` ID strings produced by [`scry_plugin_sdk::parse_cli_screenshot_args_or_help`]
 /// into numeric chan post numbers (allowing an optional leading `#`).
 pub fn parse_chan_screenshot_posts(raw_posts: &[String]) -> Result<Vec<u64>, String> {
     let mut out = Vec::with_capacity(raw_posts.len());
@@ -232,7 +232,7 @@ pub fn parse_chan_screenshot_posts(raw_posts: &[String]) -> Result<Vec<u64>, Str
     Ok(out)
 }
 
-/// Parses an optional `--mode` value from [`scry_runtime::CliScreenshotArgs`] into [`ThreadViewMode`].
+/// Parses an optional `--mode` value from [`scry_plugin_sdk::CliScreenshotArgs`] into [`ThreadViewMode`].
 pub fn parse_chan_screenshot_mode(raw_mode: Option<&str>) -> Result<ThreadViewMode, String> {
     let Some(raw) = raw_mode else {
         return Ok(ThreadViewMode::All);
@@ -289,7 +289,7 @@ impl CliArgs {
         let mut positional = Vec::new();
 
         // Check for leading `--private` flags before a subcommand so `screenshot -p <POSTS>`
-        // still forwards `-p` to `scry_runtime::parse_cli_screenshot_args_or_help`.
+        // still forwards `-p` to `scry_plugin_sdk::parse_cli_screenshot_args_or_help`.
         let mut sub_start = 0usize;
         while sub_start < without_global_paths.len() {
             match without_global_paths[sub_start].as_str() {
@@ -311,20 +311,20 @@ impl CliArgs {
 
         let sub_tokens = &without_global_paths[sub_start..];
         if sub_tokens.first().map(String::as_str) == Some("screenshot") {
-            let outcome = scry_runtime::parse_cli_screenshot_args_or_help(
+            let outcome = scry_plugin_sdk::parse_cli_screenshot_args_or_help(
                 &sub_tokens[1..],
                 cmd_prefix,
                 "<TARGET>",
                 CHAN_SCREENSHOT_CAPABILITIES,
             )?;
             return match outcome {
-                scry_runtime::CliScreenshotParseOutcome::Help(_) => Ok(CliArgs {
+                scry_plugin_sdk::CliScreenshotParseOutcome::Help(_) => Ok(CliArgs {
                     command: Some(CliCommand::Help),
                     config_file,
                     directory,
                     private,
                 }),
-                scry_runtime::CliScreenshotParseOutcome::Parsed(shot) => {
+                scry_plugin_sdk::CliScreenshotParseOutcome::Parsed(shot) => {
                     let posts = parse_chan_screenshot_posts(&shot.posts)?;
                     let mode = parse_chan_screenshot_mode(shot.mode.as_deref())?;
                     Ok(CliArgs {
@@ -346,7 +346,7 @@ impl CliArgs {
         }
 
         // Pre-scan remaining global options (`-h`/`--help`, `-p`/`--private`) so `import-cookies`
-        // can delegate its subcommand flags directly to `scry_runtime::parse_import_cookies_cli_args`.
+        // can delegate its subcommand flags directly to `scry_plugin_sdk::parse_import_cookies_cli_args`.
         let mut filtered_tokens: Vec<String> = Vec::with_capacity(sub_tokens.len());
         for arg in sub_tokens {
             if arg == "-h" || arg == "--help" || arg == "help" {
@@ -364,7 +364,7 @@ impl CliArgs {
         }
 
         if filtered_tokens.first().map(String::as_str) == Some("import-cookies") {
-            let parsed = scry_runtime::parse_import_cookies_cli_args(&filtered_tokens[1..], true)?;
+            let parsed = scry_plugin_sdk::parse_import_cookies_cli_args(&filtered_tokens[1..], true)?;
             if parsed.help_requested {
                 return Ok(CliArgs {
                     command: Some(CliCommand::Help),
@@ -446,7 +446,7 @@ pub fn format_help_for(cmd_prefix: &str, is_standalone: bool) -> String {
     } else {
         ""
     };
-    let import_synopsis = scry_runtime::IMPORT_COOKIES_SYNOPSIS;
+    let import_synopsis = scry_plugin_sdk::IMPORT_COOKIES_SYNOPSIS;
     format!(
         "{header}\n\n\
 USAGE:\n\
@@ -574,12 +574,12 @@ pub fn run_cli_import_cookies(
         &settings.site_registry,
         &settings.external_archives,
     );
-    let target = scry_runtime::CookieCliTarget {
+    let target = scry_plugin_sdk::CookieCliTarget {
         plugin_id: crate::CHAN_PLUGIN_ID.to_string(),
         store: cookies.shared().clone(),
         domain_specs: cookies.domain_specs_for_target(None),
     };
-    let summary = scry_runtime::execute_import_cookies_cli_on_targets(
+    let summary = scry_plugin_sdk::execute_import_cookies_cli_on_targets(
         &unified_args,
         &opts.cookie_import_source,
         opts.is_sandboxed,

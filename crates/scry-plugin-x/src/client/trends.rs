@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use scry_runtime::PluginContext;
+use scry_plugin_sdk::PluginContext;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -179,7 +179,7 @@ pub async fn fetch_available_trend_locations(
     fetch_available_trend_locations_with_priority(
         client,
         data_dir,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
     )
     .await
@@ -188,7 +188,7 @@ pub async fn fetch_available_trend_locations(
 pub async fn fetch_available_trend_locations_with_priority(
     client: &XClient,
     data_dir: Option<&Path>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
 ) -> Result<Vec<TrendLocation>, XClientError> {
     let now = now_unix_secs();
@@ -292,14 +292,14 @@ pub async fn fetch_place_trends(
     client: &XClient,
     woeid: u32,
 ) -> Result<TimelinePage, XClientError> {
-    fetch_place_trends_with_priority(client, woeid, scry_runtime::RequestPriority::Interactive)
+    fetch_place_trends_with_priority(client, woeid, scry_plugin_sdk::RequestPriority::Interactive)
         .await
 }
 
 pub async fn fetch_place_trends_with_priority(
     client: &XClient,
     woeid: u32,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
 ) -> Result<TimelinePage, XClientError> {
     if let Some(kind) = client.tripped_recovery_kind() {
         return Err(XClientError::CircuitBreakerHalted { kind });
@@ -373,7 +373,7 @@ pub async fn fetch_regional_trends_with_locations(
         client,
         woeid,
         data_dir,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
     )
     .await
@@ -383,7 +383,7 @@ pub async fn fetch_regional_trends_with_locations_with_priority(
     client: &XClient,
     woeid: u32,
     data_dir: Option<&Path>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
 ) -> Result<TrendsFetchOutcome, XClientError> {
     let locations =
@@ -448,7 +448,7 @@ pub async fn fetch_explore_category_timeline(
         client,
         category,
         cursor,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -459,7 +459,7 @@ pub async fn fetch_explore_category_timeline_with_priority(
     client: &XClient,
     category: ExploreCategory,
     cursor: Option<&str>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -558,7 +558,7 @@ pub fn execute_trends_cli_command(
         endpoints.clone(),
         cookie_store,
         ops,
-        scry_runtime::EndpointRateLimiter::default(),
+        scry_plugin_sdk::EndpointRateLimiter::default(),
     );
 
     rt.block_on(async move {

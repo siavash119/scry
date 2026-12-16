@@ -325,8 +325,21 @@ impl ShellProfile {
     /// Loads `shell.json` (including relocated custom config/data directory overrides) and resolves
     /// `plugin_id`'s effective [`ShellSettings`] / [`scry_core::PluginThemeOverride`] palette.
     pub fn load_resolved_plugin_context(&self, plugin_id: &str) -> PluginContext {
-        let settings = crate::settings_controller::SettingsController::load(self.clone());
-        settings.profile().plugin_context_for(plugin_id, &settings)
+        let mut resolved = self.clone();
+        let mut settings = std::fs::read_to_string(resolved.bootstrap_shell_settings_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ShellSettings>(&raw).ok())
+            .unwrap_or_default();
+        resolved.apply_shell_path_overrides(&settings);
+        let relocated = resolved.shell_settings_path();
+        if relocated != resolved.bootstrap_shell_settings_path()
+            && let Ok(raw) = std::fs::read_to_string(&relocated)
+            && let Ok(rel_settings) = serde_json::from_str::<ShellSettings>(&raw)
+        {
+            settings = rel_settings;
+            resolved.apply_shell_path_overrides(&settings);
+        }
+        resolved.plugin_context_for(plugin_id, &settings)
     }
 
     #[allow(clippy::too_many_arguments)]

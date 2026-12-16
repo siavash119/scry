@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use scry_runtime::{
+use scry_plugin_sdk::{
     AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, CompiledTextMatcher,
     PluginContext, sanitize_saved_media_filename, sha256_hex, verify_attachment_payload,
@@ -75,7 +75,7 @@ where
     F: std::future::Future<Output = Result<T, String>> + Send + 'static,
     T: Send + 'static,
 {
-    scry_runtime::run_agent_async_blocking(fut)?
+    scry_plugin_sdk::run_agent_async_blocking(fut)?
 }
 
 fn truncate_snippet(raw: &str, max_chars: usize) -> String {
@@ -284,7 +284,7 @@ fn catalog_thread_to_agent_post(
 /// Implements `PluginAgentOps::agent_list_archives` for `ChanCore`.
 pub(crate) fn agent_list_archives(
     ctx: &PluginContext,
-    opts: &scry_runtime::PluginArchiveScanOptions,
+    opts: &scry_plugin_sdk::PluginArchiveScanOptions,
 ) -> Result<Vec<AgentArchiveEntry>, String> {
     let settings = load_agent_settings(ctx);
     let store = build_archive_store(&settings, settings.site_registry.default_site.clone());
@@ -868,7 +868,7 @@ pub(crate) fn agent_archive_thread(
         url: url.to_string(),
         title: format!("/{}/{}", summary.board, summary.thread_no),
         author: None,
-        timestamp_unix: scry_runtime::current_unix_timestamp() as i64,
+        timestamp_unix: scry_plugin_sdk::current_unix_timestamp() as i64,
         replies_count: summary.post_count.saturating_sub(1) as u64,
         is_full_media_archived: true,
         folder_path: Some(summary.archive_dir),
@@ -913,7 +913,7 @@ pub(crate) fn rescan_archive(ctx: &PluginContext, clean_rebuild: bool) -> Result
 #[cfg(test)]
 mod tests {
     use scry_core::TestSandbox;
-    use scry_runtime::{
+    use scry_plugin_sdk::{
         AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
         PluginCore, ShellProfile,
     };
@@ -929,7 +929,7 @@ mod tests {
         b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
     ];
 
-    fn seed_archived_chan_sandbox(name: &str) -> (TestSandbox, scry_runtime::PluginContext) {
+    fn seed_archived_chan_sandbox(name: &str) -> (TestSandbox, scry_plugin_sdk::PluginContext) {
         let sandbox = TestSandbox::new(name);
         let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let ctx = profile.plugin_context("chan");
@@ -1028,7 +1028,7 @@ mod tests {
 
         // All archives
         let all = ops
-            .agent_list_archives(&ctx, &scry_runtime::PluginArchiveScanOptions::default())
+            .agent_list_archives(&ctx, &scry_plugin_sdk::PluginArchiveScanOptions::default())
             .expect("list all archives");
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].plugin_id, "chan");
@@ -1045,7 +1045,7 @@ mod tests {
         let full_only = ops
             .agent_list_archives(
                 &ctx,
-                &scry_runtime::PluginArchiveScanOptions {
+                &scry_plugin_sdk::PluginArchiveScanOptions {
                     full_media_only: true,
                     ..Default::default()
                 },
@@ -1058,7 +1058,7 @@ mod tests {
         let queried = ops
             .agent_list_archives(
                 &ctx,
-                &scry_runtime::PluginArchiveScanOptions {
+                &scry_plugin_sdk::PluginArchiveScanOptions {
                     query: Some("handheld".to_string()),
                     ..Default::default()
                 },
@@ -1072,7 +1072,7 @@ mod tests {
         let capped = ops
             .agent_list_archives(
                 &ctx,
-                &scry_runtime::PluginArchiveScanOptions {
+                &scry_plugin_sdk::PluginArchiveScanOptions {
                     max_rows: 1,
                     ..Default::default()
                 },
@@ -1224,7 +1224,7 @@ mod tests {
         assert!(res.saved_path.starts_with(&ctx.saved_media_dir));
         assert!(res.saved_path.exists());
         assert_eq!(res.bytes, MINIMAL_VALID_PNG.len());
-        assert_eq!(res.sha256, scry_runtime::sha256_hex(MINIMAL_VALID_PNG));
+        assert_eq!(res.sha256, scry_plugin_sdk::sha256_hex(MINIMAL_VALID_PNG));
         assert_eq!(
             std::fs::read(&res.saved_path).expect("read saved media"),
             MINIMAL_VALID_PNG

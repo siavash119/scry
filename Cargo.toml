@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/scry-core",
+    "crates/scry-plugin-sdk",
     "crates/scry-runtime",
     "crates/scry-iced",
     "crates/scry-egui",
@@ -26,6 +27,7 @@ readme = "README.md"
 
 [workspace.dependencies]
 scry-core = { path = "crates/scry-core" }
+scry-plugin-sdk = { path = "crates/scry-plugin-sdk" }
 scry-runtime = { path = "crates/scry-runtime" }
 scry-iced = { path = "crates/scry-iced" }
 scry-egui = { path = "crates/scry-egui" }

@@ -24,7 +24,7 @@ use scry_iced::{
     toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
     wrap_screenshot_card_column,
 };
-use scry_runtime::{CompiledTextMatcher, PluginUpdateContext, ScrollIntent};
+use scry_plugin_sdk::{CompiledTextMatcher, PluginUpdateContext, ScrollIntent};
 use iced::widget::{
     Id, Space, button, column, container, image, rich_text, row, scrollable, span, text,
     text_editor, text_input,
@@ -2623,8 +2623,8 @@ impl PluginView<XCore> for XIcedView {
             self.scroll_prefs,
             |tid, _| x_scroller_id(tid),
             |tid, item_key, sub_path, slot| match slot {
-                slot @ (scry_runtime::ScrollSlot::Media
-                | scry_runtime::ScrollSlot::MediaAttachment(_)) => {
+                slot @ (scry_plugin_sdk::ScrollSlot::Media
+                | scry_plugin_sdk::ScrollSlot::MediaAttachment(_)) => {
                     let slot_idx = slot.media_attachment_index();
                     let tile = if slot_idx > 0 {
                         slot_idx
@@ -2640,14 +2640,14 @@ impl PluginView<XCore> for XIcedView {
                         stream_media_tile_id(item_key, tile)
                     }
                 }
-                scry_runtime::ScrollSlot::Body => {
+                scry_plugin_sdk::ScrollSlot::Body => {
                     if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
                         x_nested_body_id(tid, p)
                     } else {
                         x_card_body_id(tid, item_key)
                     }
                 }
-                scry_runtime::ScrollSlot::Card => {
+                scry_plugin_sdk::ScrollSlot::Card => {
                     if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
                         x_nested_card_id(tid, p)
                     } else {

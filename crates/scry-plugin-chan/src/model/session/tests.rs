@@ -156,7 +156,7 @@ fn test_tab_session_view_mode_jump_and_copy_resolution() {
 
 #[test]
 fn test_tab_session_navigation_nesting_and_search_stepping() {
-    use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+    use scry_plugin_sdk::{ScrollAlignMode, ScrollOp, ScrollSlot};
 
     let mut session = TabSession::with_thread(sample_thread());
     session.set_unread_counts(3, 0);
@@ -877,7 +877,7 @@ fn test_merge_background_you_posts_preserves_live_toggle_marks_unmarks_submissio
 
 #[test]
 fn test_session_revisions_dirty_posts_ring_buffer_and_session_transitions() {
-    use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+    use scry_plugin_sdk::{ScrollAlignMode, ScrollOp, ScrollSlot};
 
     let mut session = TabSession::default();
     assert_eq!(session.revisions(), SessionRevisions::default());
@@ -974,7 +974,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         .unwrap();
 
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
+        scry_plugin_sdk::format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
         None
     );
 
@@ -984,7 +984,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         .single()
         .unwrap();
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(
+        scry_plugin_sdk::format_last_refreshed_pill_at(
             Some(same_day.timestamp()),
             scry_core::TimestampDisplayMode::SystemTime,
             now_local,
@@ -993,7 +993,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         Some("Refreshed 09:05")
     );
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(
+        scry_plugin_sdk::format_last_refreshed_pill_at(
             Some(same_day.timestamp()),
             scry_core::TimestampDisplayMode::Relative,
             now_local,
@@ -1002,7 +1002,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         Some("Refreshed 5h ago")
     );
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(
+        scry_plugin_sdk::format_last_refreshed_pill_at(
             Some(same_day.timestamp()),
             scry_core::TimestampDisplayMode::RelativeRecent,
             now_local,
@@ -1017,7 +1017,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         .single()
         .unwrap();
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(
+        scry_plugin_sdk::format_last_refreshed_pill_at(
             Some(same_year.timestamp()),
             scry_core::TimestampDisplayMode::SystemTime,
             now_local,
@@ -1026,7 +1026,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         Some("Refreshed Mar 04 18:42")
     );
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(
+        scry_plugin_sdk::format_last_refreshed_pill_at(
             Some(same_year.timestamp()),
             scry_core::TimestampDisplayMode::RelativeRecent,
             now_local,
@@ -1041,7 +1041,7 @@ fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
         .single()
         .unwrap();
     assert_eq!(
-        scry_runtime::format_last_refreshed_pill_at(
+        scry_plugin_sdk::format_last_refreshed_pill_at(
             Some(earlier_year.timestamp()),
             scry_core::TimestampDisplayMode::SystemTime,
             now_local,
@@ -1372,9 +1372,9 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 1);
     assert!(matches!(
         tr_r1.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem {
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
             item_key: 200,
-            mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: true },
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: true },
             ..
         })
     ));
@@ -1382,7 +1382,7 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 2);
     assert!(matches!(
         tr_r2.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem { item_key: 300, .. })
+        Some(scry_plugin_sdk::ScrollOp::AlignItem { item_key: 300, .. })
     ));
     let tr_r3 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
     assert_eq!(session.focused_idx(), 2);
@@ -1393,9 +1393,9 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 5);
     assert!(matches!(
         tr_d1.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem {
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
             item_key: 600,
-            mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: true },
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: true },
             ..
         })
     ));
@@ -1403,9 +1403,9 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 6);
     assert!(matches!(
         tr_d2.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem {
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
             item_key: 700,
-            mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: true },
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: true },
             ..
         })
     ));
@@ -1413,7 +1413,7 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 6);
     assert!(matches!(
         tr_d3.scroll,
-        Some(scry_runtime::ScrollOp::SnapBottom)
+        Some(scry_plugin_sdk::ScrollOp::SnapBottom)
     ));
 
     // `k` moves up one row (6 -> 3, item_key=400 -> 0, item_key=100) and SnapStart at row 0
@@ -1421,9 +1421,9 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 3);
     assert!(matches!(
         tr_u1.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem {
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
             item_key: 400,
-            mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: false },
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: false },
             ..
         })
     ));
@@ -1431,9 +1431,9 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 0);
     assert!(matches!(
         tr_u2.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem {
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
             item_key: 100,
-            mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: false },
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: false },
             ..
         })
     ));
@@ -1441,7 +1441,7 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 0);
     assert!(matches!(
         tr_u3.scroll,
-        Some(scry_runtime::ScrollOp::SnapTop)
+        Some(scry_plugin_sdk::ScrollOp::SnapTop)
     ));
 
     // `h` at col 0 stays at col 0; from col 1 (idx 4, key 500) moves left to col 0 (idx 3, key 400)
@@ -1453,9 +1453,9 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
     assert_eq!(session.focused_idx(), 3);
     assert!(matches!(
         tr_l1.scroll,
-        Some(scry_runtime::ScrollOp::AlignItem {
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
             item_key: 400,
-            mode: scry_runtime::ScrollAlignMode::FocusStep { is_down: false },
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: false },
             ..
         })
     ));

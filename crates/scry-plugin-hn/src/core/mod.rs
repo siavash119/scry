@@ -17,11 +17,11 @@ use scry_core::{
     PluginTabStore, ScreenshotCaptureScope, ScreenshotFilenameContext, StreamJumpEntry, TabBadge,
     TabId, TimestampDisplayMode, VirtualStream,
 };
-use scry_runtime::plugin::{
+use scry_plugin_sdk::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent, PluginOutcome, PluginSnapshot,
     PluginStateRef, PluginTask, PluginUpdateContext, PreparedStreamScreenshot,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsAction, CardLayoutSettingsAction, PluginContext, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SettingsSectionSpec, StreamScreenshotIntent, StreamScrollerKind,
@@ -1599,7 +1599,7 @@ impl PluginCore for HnCore {
                 out.save_settings = true;
             }
             HnMessage::CardLayoutSettings(action) => {
-                scry_runtime::apply_plugin_card_layout_policy(
+                scry_plugin_sdk::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
@@ -1608,11 +1608,11 @@ impl PluginCore for HnCore {
                 );
             }
             HnMessage::ArchiveSettings(action) => {
-                let mut drafts = scry_runtime::ArchiveSettingsDrafts::from_settings(
+                let mut drafts = scry_plugin_sdk::ArchiveSettingsDrafts::from_settings(
                     self.settings
                         .effective_archive_settings(self.global_archive_settings),
                 );
-                scry_runtime::apply_plugin_archive_policy(
+                scry_plugin_sdk::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut drafts,
                     self.global_archive_settings,
@@ -1859,7 +1859,7 @@ impl PluginCore for HnCore {
         })
     }
 
-    fn agent_ops(&self) -> Option<Arc<dyn scry_runtime::PluginAgentOps>> {
+    fn agent_ops(&self) -> Option<Arc<dyn scry_plugin_sdk::PluginAgentOps>> {
         Some(Arc::new(agent_bridge::HnAgentOps::new(
             self.client.firebase_base_url(),
             self.client.algolia_base_url(),
@@ -1872,9 +1872,9 @@ impl PluginCore for HnCore {
         tab_id: TabId,
         _route: &Self::Route,
         _is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let mut out = Vec::new();
         let Some(sess) = snap.tab(tab_id) else {
             return out;
@@ -1882,7 +1882,7 @@ impl PluginCore for HnCore {
         if let Some(ref tree) = sess.thread {
             let root_key = hn_card_stream_key(&format!("story:{}", tree.story.id));
             if let Some(m) = matcher.first_match_range(&tree.story.title) {
-                out.push(scry_runtime::OpenTabMatch {
+                out.push(scry_plugin_sdk::OpenTabMatch {
                     item_key: root_key,
                     author: tree.story.author.clone(),
                     snippet: scry_core::build_search_snippet(&tree.story.title, Some(m.0), 140),
@@ -1899,7 +1899,7 @@ impl PluginCore for HnCore {
             for row in rows {
                 let plain = hn_html_to_plain_text(&row.comment.text_html);
                 if let Some(m) = matcher.first_match_range(&plain) {
-                    out.push(scry_runtime::OpenTabMatch {
+                    out.push(scry_plugin_sdk::OpenTabMatch {
                         item_key: hn_card_stream_key(&format!("comment:{}", row.comment.id)),
                         author: row.comment.author.clone(),
                         snippet: scry_core::build_search_snippet(&plain, Some(m.0), 140),
@@ -1911,14 +1911,14 @@ impl PluginCore for HnCore {
             for story in &page.stories {
                 let key = hn_card_stream_key(&format!("story:{}", story.id));
                 if let Some(m) = matcher.first_match_range(&story.title) {
-                    out.push(scry_runtime::OpenTabMatch {
+                    out.push(scry_plugin_sdk::OpenTabMatch {
                         item_key: key,
                         author: story.author.clone(),
                         snippet: scry_core::build_search_snippet(&story.title, Some(m.0), 140),
                         score: 110,
                     });
                 } else if matcher.first_match_range(&story.author).is_some() {
-                    out.push(scry_runtime::OpenTabMatch {
+                    out.push(scry_plugin_sdk::OpenTabMatch {
                         item_key: key,
                         author: story.author.clone(),
                         snippet: scry_core::build_search_snippet(&story.title, None, 140),

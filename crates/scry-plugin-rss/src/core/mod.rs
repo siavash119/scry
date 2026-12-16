@@ -17,12 +17,12 @@ use scry_core::{
     PluginKeybindSpec, PluginTabStore, RetentionPolicy, ScreenshotCaptureScope,
     ScreenshotFilenameContext, TabId, ThreadArchiveState, VirtualStream,
 };
-use scry_runtime::plugin::{
+use scry_plugin_sdk::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginAgentOps, PluginCore, PluginEvent, PluginHeaderContext,
     PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
     PreparedStreamScreenshot, SearchStatus,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, FileDialogRequest, PluginContext,
     PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, ScrollAlignMode, ScrollIntent,
     ScrollOp, ScrollSlot, SettingsSectionSpec, SettingsStatus, StreamScrollerKind,
@@ -443,7 +443,7 @@ pub enum RssMessage {
     StepAutoRefreshMinutes(i32),
     SetAutoRefreshMinutes(u32),
     ArchiveSettings(ArchiveSettingsAction),
-    CardLayoutSettings(scry_runtime::CardLayoutSettingsAction),
+    CardLayoutSettings(scry_plugin_sdk::CardLayoutSettingsAction),
     RequestImportOpmlDialog,
     RequestExportOpmlDialog,
     ImportOpmlFromPath(Option<PathBuf>),
@@ -587,7 +587,7 @@ impl RssCore {
         sess: &mut RssTabSession,
         entries: &[RssEntry],
     ) {
-        scry_runtime::media_hydration::seed_persisted_disk_media_urls(
+        scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
             is_private,
             entries.iter().filter_map(|e| e.media_url.as_deref()),
             |u| self.store.media_path_for_url(u),
@@ -1624,7 +1624,7 @@ impl PluginCore for RssCore {
                 out.save_settings = true;
             }
             RssMessage::ArchiveSettings(action) => {
-                if scry_runtime::apply_plugin_archive_policy(
+                if scry_plugin_sdk::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive,
@@ -1635,7 +1635,7 @@ impl PluginCore for RssCore {
                 }
             }
             RssMessage::CardLayoutSettings(action) => {
-                scry_runtime::apply_plugin_card_layout_policy(
+                scry_plugin_sdk::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
@@ -1739,7 +1739,7 @@ impl PluginCore for RssCore {
                             let subs = store.list_subscriptions()?;
                             let count = subs.len();
                             let xml = export_opml(&subs);
-                            scry_runtime::verified_io::write_atomic_0600(&path, xml.as_bytes())
+                            scry_plugin_sdk::verified_io::write_atomic_0600(&path, xml.as_bytes())
                                 .map_err(|e| {
                                     format!("Failed to write OPML {}: {e}", path.display())
                                 })?;
@@ -1804,11 +1804,11 @@ impl PluginCore for RssCore {
         &self,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
         tab_id: TabId,
-    ) -> Option<(scry_runtime::StreamScrollerKind, f32)> {
+    ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
         state
             .tab(tab_id)
             .filter(|s| s.stream.scroll_y > 0.0)
-            .map(|s| (scry_runtime::StreamScrollerKind::Primary, s.stream.scroll_y))
+            .map(|s| (scry_plugin_sdk::StreamScrollerKind::Primary, s.stream.scroll_y))
     }
 
     fn tab_refresh_wave(
@@ -2267,9 +2267,9 @@ impl PluginCore for RssCore {
         tab_id: TabId,
         _route: &Self::Route,
         _is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let Some(sess) = snap.tab(tab_id) else {
             return Vec::new();
         };
@@ -2287,7 +2287,7 @@ impl PluginCore for RssCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Option<
         std::pin::Pin<
-            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+            Box<dyn std::future::Future<Output = Vec<scry_plugin_sdk::OpenTabMatch>> + Send>,
         >,
     > {
         if is_private {
@@ -2307,7 +2307,7 @@ impl PluginCore for RssCore {
                 let Ok(Some((_feed, entries))) = store.load_feed_and_entries(&feed_url) else {
                     return Vec::new();
                 };
-                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
                 let mut out = Vec::new();
                 match_rss_entries_for_open_tab(&entries, -5, &matcher, &mut out);
                 out
@@ -2428,34 +2428,34 @@ impl PluginCore for RssCore {
 fn match_rss_entries_for_open_tab(
     entries: &[crate::model::RssEntry],
     score_delta: i32,
-    matcher: &scry_runtime::CompiledTextMatcher,
-    out: &mut Vec<scry_runtime::OpenTabMatch>,
+    matcher: &scry_plugin_sdk::CompiledTextMatcher,
+    out: &mut Vec<scry_plugin_sdk::OpenTabMatch>,
 ) {
     for entry in entries {
         let author = entry.author.clone().unwrap_or_default();
         if let Some(m) = matcher.first_match_range(&entry.title) {
-            out.push(scry_runtime::OpenTabMatch {
+            out.push(scry_plugin_sdk::OpenTabMatch {
                 item_key: entry.key,
                 author,
                 snippet: scry_core::build_search_snippet(&entry.title, Some(m.0), 140),
                 score: 110 + score_delta,
             });
         } else if let Some(m) = matcher.first_match_range(&entry.summary) {
-            out.push(scry_runtime::OpenTabMatch {
+            out.push(scry_plugin_sdk::OpenTabMatch {
                 item_key: entry.key,
                 author,
                 snippet: scry_core::build_search_snippet(&entry.summary, Some(m.0), 140),
                 score: 95 + score_delta,
             });
         } else if let Some(m) = matcher.first_match_range(&entry.content_text) {
-            out.push(scry_runtime::OpenTabMatch {
+            out.push(scry_plugin_sdk::OpenTabMatch {
                 item_key: entry.key,
                 author,
                 snippet: scry_core::build_search_snippet(&entry.content_text, Some(m.0), 140),
                 score: 90 + score_delta,
             });
         } else if !author.is_empty() && matcher.first_match_range(&author).is_some() {
-            out.push(scry_runtime::OpenTabMatch {
+            out.push(scry_plugin_sdk::OpenTabMatch {
                 item_key: entry.key,
                 author,
                 snippet: scry_core::build_search_snippet(&entry.title, None, 140),

@@ -178,7 +178,7 @@ impl XCore {
                             Some(fetcher),
                         )
                     } else if att.kind == XMediaKind::Gif
-                        && scry_runtime::media::is_ffmpeg_available()
+                        && scry_plugin_sdk::media::is_ffmpeg_available()
                         && let Some(mp4_url) =
                             att.video_mp4_url.as_deref().filter(|u| !u.trim().is_empty())
                     {
@@ -198,7 +198,7 @@ impl XCore {
                                     .await
                                     .ok_or_else(|| "Failed to fetch GIF MP4".to_string())?;
                                 tokio::task::spawn_blocking(move || {
-                                    scry_runtime::media::transcode_mp4_to_gif_bytes(
+                                    scry_plugin_sdk::media::transcode_mp4_to_gif_bytes(
                                         &mp4_bytes,
                                         allow_temp,
                                     )
@@ -355,7 +355,7 @@ impl XCore {
     }
 
     pub(super) fn sync_attachment_expansion_residency(
-        media: &scry_runtime::MediaStore,
+        media: &scry_plugin_sdk::MediaStore,
         tab_id: TabId,
         existing_orig_key: Option<&MediaKey>,
         is_expanded: bool,
@@ -381,7 +381,7 @@ impl XCore {
     ) -> PluginTask<XMessage> {
         // Prune disk keys whose rolling-cache files were evicted while the tab remained open
         // (e.g., across in-tab `SwitchHomeMode` / `SwitchUserProfileTab` route switches).
-        scry_runtime::media_hydration::prune_missing_disk_media_keys(&mut tab.media_thumbs);
+        scry_plugin_sdk::media_hydration::prune_missing_disk_media_keys(&mut tab.media_thumbs);
         let mut atts = Vec::new();
         for post in tab.collect_all_posts() {
             for att in &post.media {
@@ -441,11 +441,11 @@ impl XCore {
             let Some(tab) = state.tab_mut(tab_id) else {
                 return PluginTask::none();
             };
-            scry_runtime::media_hydration::prune_evicted_media_keys(
+            scry_plugin_sdk::media_hydration::prune_evicted_media_keys(
                 &mut tab.media_thumbs,
                 &media_ref,
             );
-            scry_runtime::media_hydration::prune_evicted_media_keys(
+            scry_plugin_sdk::media_hydration::prune_evicted_media_keys(
                 &mut tab.media_origs,
                 &media_ref,
             );

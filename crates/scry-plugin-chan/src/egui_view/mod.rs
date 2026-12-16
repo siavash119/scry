@@ -20,7 +20,7 @@ use scry_egui::{
     RegisteredPluginBundle, ScrollIntent, focus_and_select_all_text_edit,
     set_active_private_rendering_tab, unfocus_all, unimplemented_route_placeholder,
 };
-use scry_runtime::{FocusTarget, MediaStore, PluginCore, PluginInputRole};
+use scry_plugin_sdk::{FocusTarget, MediaStore, PluginCore, PluginInputRole};
 use egui::{Id, Ui};
 
 use crate::core::screenshot::ChanScreenshotJob;

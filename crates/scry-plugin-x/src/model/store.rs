@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scry_core::MediaKey;
-use scry_runtime::rolling_cache::{RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions};
-use scry_runtime::{AgentArchiveEntry, AgentSearchHit, RequestPriority};
+use scry_plugin_sdk::rolling_cache::{RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions};
+use scry_plugin_sdk::{AgentArchiveEntry, AgentSearchHit, RequestPriority};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::client::conversation::{fetch_conversation_thread, fetch_expand_reply_cursor};
@@ -85,7 +85,7 @@ impl TierPaths {
     }
 
     fn open_rw(&self) -> Result<Connection, String> {
-        let conn = scry_runtime::open_sqlite_rw(&self.db_path)?;
+        let conn = scry_plugin_sdk::open_sqlite_rw(&self.db_path)?;
         XStore::init_schema(&conn)?;
         Ok(conn)
     }
@@ -168,15 +168,15 @@ fn sanitize_ext(ext: &str) -> String {
 }
 
 pub fn verify_image_bytes(bytes: &[u8]) -> Option<&'static str> {
-    let fmt = scry_runtime::verify_media_payload(bytes, None).ok()?;
+    let fmt = scry_plugin_sdk::verify_media_payload(bytes, None).ok()?;
     fmt.is_raster_or_vector_image()
         .then(|| fmt.bare_extension())
 }
 
 pub fn verify_mp4_bytes(bytes: &[u8]) -> bool {
     matches!(
-        scry_runtime::verify_media_payload(bytes, None),
-        Ok(scry_runtime::SniffedMediaFormat::Mp4 | scry_runtime::SniffedMediaFormat::Webm)
+        scry_plugin_sdk::verify_media_payload(bytes, None),
+        Ok(scry_plugin_sdk::SniffedMediaFormat::Mp4 | scry_plugin_sdk::SniffedMediaFormat::Webm)
     )
 }
 
@@ -386,7 +386,7 @@ pub async fn archive_thread_and_all_media(
 }
 
 fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    scry_runtime::write_atomic_0600(target, bytes)
+    scry_plugin_sdk::write_atomic_0600(target, bytes)
 }
 
 fn merge_post_preserving_pinned_deleted(archived: &XPost, incoming: &XPost) -> XPost {

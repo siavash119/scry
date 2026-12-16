@@ -5,7 +5,7 @@
 //! `--no-default-features`.
 
 use scry_core::{CardPadding, CardWidthMode, TimestampDisplayMode};
-use scry_runtime::format_post_timestamp;
+use scry_plugin_sdk::format_post_timestamp;
 
 use crate::model::RssEntry;
 

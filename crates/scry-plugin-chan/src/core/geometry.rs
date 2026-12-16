@@ -519,7 +519,7 @@ pub fn format_chan_post_timestamp(
     mode: scry_core::TimestampDisplayMode,
 ) -> Option<String> {
     let unix_secs = i64::try_from(post.time).unwrap_or(0);
-    let formatted = scry_runtime::format_post_timestamp(unix_secs, mode, post.now.as_deref());
+    let formatted = scry_plugin_sdk::format_post_timestamp(unix_secs, mode, post.now.as_deref());
     (!formatted.is_empty()).then_some(formatted)
 }
 
@@ -2392,7 +2392,7 @@ mod tests {
             now: Some("11/14/23(Tue)17:13:20".to_string()),
             ..Post::default()
         };
-        let expected_sys = scry_runtime::format_post_timestamp(
+        let expected_sys = scry_plugin_sdk::format_post_timestamp(
             1_700_000_000,
             scry_core::TimestampDisplayMode::SystemTime,
             timed_post.now.as_deref(),

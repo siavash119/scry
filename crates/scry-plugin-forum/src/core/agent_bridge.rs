@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use scry_core::ArchiveSettings;
-use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
-use scry_runtime::{
+use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
+use scry_plugin_sdk::{
     AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentPost, AgentSaveMediaResult,
     AgentSearchHit, AgentSearchOptions, PluginAgentOps, PluginContext, SharedCookieStore,
 };
@@ -73,7 +73,7 @@ impl PluginAgentOps for ForumAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::PluginArchiveScanOptions,
+        opts: &scry_plugin_sdk::PluginArchiveScanOptions,
     ) -> Result<Vec<AgentArchiveEntry>, String> {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);

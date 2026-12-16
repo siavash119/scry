@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use scry_core::{MediaKey, TabId};
-use scry_runtime::{PluginTask, RequestPriority, sanitize_saved_media_filename};
+use scry_plugin_sdk::{PluginTask, RequestPriority, sanitize_saved_media_filename};
 
 use crate::model::post::{ConversationThreadData, XMediaAttachment, XMediaKind, XPost};
 use crate::model::store::{
@@ -330,7 +330,7 @@ impl XCore {
                 };
                 let allow_temp = !is_private;
                 let gif_res = tokio::task::spawn_blocking(move || {
-                    scry_runtime::media::transcode_mp4_to_gif_bytes(&mp4_bytes, allow_temp)
+                    scry_plugin_sdk::media::transcode_mp4_to_gif_bytes(&mp4_bytes, allow_temp)
                 })
                 .await;
                 let bytes = match gif_res {
@@ -541,7 +541,7 @@ impl XCore {
                         let mid = att.media_id.clone();
                         let vurl = mp4_url.clone();
                         let transcode_gif = att.kind == XMediaKind::Gif
-                            && scry_runtime::media::is_ffmpeg_available();
+                            && scry_plugin_sdk::media::is_ffmpeg_available();
                         tasks.push(PluginTask::future(async move {
                             let Some((bytes, suffix)) =
                                 fetch_verified_mp4_bytes(&client, &vurl, priority).await
@@ -551,7 +551,7 @@ impl XCore {
                             let (bytes, suffix) = if transcode_gif {
                                 let mp4_for_transcode = bytes.clone();
                                 match tokio::task::spawn_blocking(move || {
-                                    scry_runtime::media::transcode_mp4_to_gif_bytes(
+                                    scry_plugin_sdk::media::transcode_mp4_to_gif_bytes(
                                         &mp4_for_transcode,
                                         true,
                                     )

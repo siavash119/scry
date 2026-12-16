@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
-use scry_runtime::CompiledTextMatcher;
+use scry_plugin_sdk::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
 
 use super::post::XPost;

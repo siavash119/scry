@@ -10,7 +10,7 @@ use scry_egui::{
     EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
     RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
 };
-use scry_runtime::{ScrollIntent, SharedPrivateBytes};
+use scry_plugin_sdk::{ScrollIntent, SharedPrivateBytes};
 
 use crate::core::page_spec::project_rss_page_spec;
 use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};

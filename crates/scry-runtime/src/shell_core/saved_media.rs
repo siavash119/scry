@@ -6,7 +6,6 @@
 //! and `MediaLightbox`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use scry_core::{MediaKey, TabId};
@@ -18,57 +17,7 @@ use crate::router::RuntimeRouter;
 use crate::settings_controller::{SettingsPickerKind, SettingsPluginHost};
 use crate::shell_core::{HostEffects, ShellAction, ShellCore};
 
-type MediaBytesFetchFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static>>;
-type MediaBytesFetchFn = dyn Fn() -> MediaBytesFetchFuture + Send + Sync;
-
-/// Boxed async fetcher supplied by a plugin to download and verify full-resolution original
-/// media bytes on demand (reusing the plugin's own `CookieStore`, `User-Agent`, and
-/// `EndpointRateLimiter`) for both `MediaLightbox` and `SavedMedia` exports.
-#[derive(Clone)]
-pub struct MediaBytesFetcher(Arc<MediaBytesFetchFn>);
-
-impl MediaBytesFetcher {
-    pub fn new<F, Fut>(f: F) -> Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static,
-    {
-        Self(Arc::new(move || Box::pin(f())))
-    }
-
-    pub fn fetch(&self) -> MediaBytesFetchFuture {
-        (self.0)()
-    }
-}
-
-impl std::fmt::Debug for MediaBytesFetcher {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MediaBytesFetcher(..)")
-    }
-}
-
-impl PartialEq for MediaBytesFetcher {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for MediaBytesFetcher {}
-
-/// Declarative `SavedMedia` export request emitted by any `PluginCore` (`PluginOutcome::with_saved_media_export`)
-/// or `MediaLightbox` into [`ShellCore`].
-#[derive(Debug, Clone)]
-pub struct SavedMediaExportRequest {
-    pub tab_id: Option<TabId>,
-    pub cached_key: Option<MediaKey>,
-    pub fallback_key: Option<MediaKey>,
-    pub disk_candidates: Vec<PathBuf>,
-    pub remote_fetcher: Option<MediaBytesFetcher>,
-    pub suggested_filename: String,
-    pub save_as: bool,
-    pub from_lightbox: bool,
-}
+pub use scry_plugin_sdk::media_requests::{MediaBytesFetcher, SavedMediaExportRequest};
 
 enum SavedMediaDest {
     UniqueInDir { save_dir: PathBuf, filename: String },

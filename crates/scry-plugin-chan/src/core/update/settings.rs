@@ -1,5 +1,5 @@
 use scry_core::PluginTabStore;
-use scry_runtime::{
+use scry_plugin_sdk::{
     CrossUrlMode, CrossUrlRequest, FileDialogRequest, FileDialogSpec, PluginTask, SettingsStatus,
     open_local_folder,
 };
@@ -263,8 +263,8 @@ impl ChanCore {
             }
             SettingsMessage::PasteDomainCookiesFromClipboard { domain } => {
                 out.clipboard_reads
-                    .push(scry_runtime::ClipboardReadRequest::new(
-                        scry_runtime::ClipboardReadKind::Text,
+                    .push(scry_plugin_sdk::ClipboardReadRequest::new(
+                        scry_plugin_sdk::ClipboardReadKind::Text,
                         move |data| Message::SettingsDomainClipboardRead {
                             domain: domain.clone(),
                             text: data.text,
@@ -307,7 +307,7 @@ impl ChanCore {
                 PluginTask::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            scry_runtime::import_from_local_browsers(&target_specs, false)
+                            scry_plugin_sdk::import_from_local_browsers(&target_specs, false)
                         })
                         .await
                         .unwrap_or_default()

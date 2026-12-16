@@ -11,7 +11,7 @@ use scry_egui::{
     AppPalette, RenderedRichTextInspection, RichTextInteraction, build_rich_text_layout_job,
     show_selectable_rich_text,
 };
-use scry_runtime::CompiledTextMatcher;
+use scry_plugin_sdk::CompiledTextMatcher;
 
 use crate::egui_view::state::RichCommentCache;
 pub use crate::model::api::post::{

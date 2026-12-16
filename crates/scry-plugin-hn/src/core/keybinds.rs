@@ -4,8 +4,8 @@ use scry_core::{
     ListingViewMode, NavAction, ScreenshotCaptureScope, SharedStreamAction, StreamJumpEntry, TabId,
     TimestampDisplayMode,
 };
-use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
-use scry_runtime::{
+use scry_plugin_sdk::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
+use scry_plugin_sdk::{
     CatalogNavContext, CatalogNavOutcome, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     StreamScreenshotIntent, StreamScrollerKind, dispatch_catalog_action,
 };

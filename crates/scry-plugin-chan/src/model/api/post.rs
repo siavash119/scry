@@ -3412,7 +3412,7 @@ pub fn format_math_tags_plain(clean: &str) -> String {
         match seg {
             MathSplitSegment::Plain(p) => out.push_str(p),
             MathSplitSegment::Math { raw, is_display } => {
-                let fmt = scry_runtime::format_latex_to_unicode(raw, is_display);
+                let fmt = scry_plugin_sdk::format_latex_to_unicode(raw, is_display);
                 out.push_str(&fmt.text);
             }
         }
@@ -3431,11 +3431,11 @@ pub fn build_comment_rich_spans(
 }
 
 /// Like [`build_comment_rich_spans`], with optional `math_tags` (`[math]` / `[eqn]`) formatting
-/// and an optional [`scry_runtime::CompiledTextMatcher`] evaluated against the **rendered** span text
+/// and an optional [`scry_plugin_sdk::CompiledTextMatcher`] evaluated against the **rendered** span text
 /// so in-page search highlights align accurately even when LaTeX macros shorten into Unicode.
 pub fn build_comment_rich_spans_with_matcher(
     annotated_clean: &str,
-    matcher: Option<&scry_runtime::CompiledTextMatcher>,
+    matcher: Option<&scry_plugin_sdk::CompiledTextMatcher>,
     enable_math_tags: bool,
 ) -> Vec<scry_core::RichTextSpan<QuoteTarget>> {
     let spans = build_comment_rich_spans_with_math(annotated_clean, &[], enable_math_tags);
@@ -3509,7 +3509,7 @@ pub fn build_comment_rich_spans_with_math(
                                     }
                                     MathSplitSegment::Math { raw, is_display } => {
                                         let fmt =
-                                            scry_runtime::format_latex_to_unicode(raw, is_display);
+                                            scry_plugin_sdk::format_latex_to_unicode(raw, is_display);
                                         if !fmt.text.is_empty() {
                                             spans.push(RichTextSpan::math(
                                                 fmt.text,
@@ -3618,7 +3618,7 @@ pub fn build_comment_rich_spans_with_math(
                     push_lines_into(chunk, &mut in_multiline_code, &mut spans);
                 }
                 if let Some(raw) = body_rem.get(..rel_close) {
-                    let fmt = scry_runtime::format_latex_to_unicode(raw, true);
+                    let fmt = scry_plugin_sdk::format_latex_to_unicode(raw, true);
                     if !fmt.text.is_empty() {
                         spans.push(RichTextSpan::math(fmt.text, true, fmt.boxed));
                     }
@@ -4218,7 +4218,7 @@ mod tests {
         }));
 
         // In-page search highlights rendered Unicode math text.
-        let matcher = scry_runtime::CompiledTextMatcher::compile_search("∃!");
+        let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search("∃!");
         let searched = build_comment_rich_spans_with_matcher(
             "Check [eqn]\\exists! v \\in \\omega[/eqn]",
             Some(&matcher),

@@ -15,7 +15,7 @@ use scry_iced::{
     MediaCache, PluginCore, PluginEvent, PluginInputRole, PluginSnapshot, PluginStateRef,
     PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle, ViewEvent,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     CrossUrlMode, CrossUrlRequest, PluginTopology, RenderedScreenshot as RuntimeRenderedScreenshot,
     ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind,
 };
@@ -773,7 +773,7 @@ impl ChanIcedView {
     ) -> PluginViewUpdateResult<ChanCore, ChanViewMessage> {
         let topology = state.topology;
         let out = {
-            let core_state = scry_runtime::PluginStateRef {
+            let core_state = scry_plugin_sdk::PluginStateRef {
                 tabs: state.tabs,
                 topology,
                 media: state.media.store_mut(),
@@ -1715,7 +1715,7 @@ mod tests {
             let (core, tabs, ws) = shell
                 .plugin_with_tabs_and_workspace_mut::<ChanCore>(CHAN_PLUGIN_ID)
                 .expect("chan core+tabs");
-            let topo = scry_runtime::PluginTopology::new(
+            let topo = scry_plugin_sdk::PluginTopology::new(
                 ws,
                 CHAN_PLUGIN_ID,
                 Some(thread_tid),

@@ -41,16 +41,16 @@ pub(super) fn format_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap_or("")
 }
 
-/// Pre-compiled search filter backed by [`scry_runtime::CompiledTextMatcher`] avoiding per-post
+/// Pre-compiled search filter backed by [`scry_plugin_sdk::CompiledTextMatcher`] avoiding per-post
 /// regex compilation and heap allocations across 10,000+ post streams.
 pub(crate) struct CompiledSearchFilter {
-    pub(super) matcher: scry_runtime::CompiledTextMatcher,
+    pub(super) matcher: scry_plugin_sdk::CompiledTextMatcher,
 }
 
 impl CompiledSearchFilter {
     pub fn new(pattern: &str) -> Self {
         Self {
-            matcher: scry_runtime::CompiledTextMatcher::compile_search(pattern),
+            matcher: scry_plugin_sdk::CompiledTextMatcher::compile_search(pattern),
         }
     }
 

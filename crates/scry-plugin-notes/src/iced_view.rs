@@ -5,7 +5,7 @@ use scry_iced::{
     Toolbar, ViewEvent, execute_scroll_intents_with_scroll_prefs, text_input_style, toolbar_button,
     toolbar_button_style, toolbar_pill,
 };
-use scry_runtime::{PluginUpdateContext, ScrollIntent};
+use scry_plugin_sdk::{PluginUpdateContext, ScrollIntent};
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
 
@@ -126,9 +126,9 @@ impl PluginView<NotesCore> for NotesIcedView {
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
         let search_matcher = if highlight_on {
-            scry_runtime::CompiledTextMatcher::compile_search(query)
+            scry_plugin_sdk::CompiledTextMatcher::compile_search(query)
         } else {
-            scry_runtime::CompiledTextMatcher::empty()
+            scry_plugin_sdk::CompiledTextMatcher::empty()
         };
         let matches = core.matching_indices_for_slug(&route.slug, ctx.is_private, query);
         let current_match = snap

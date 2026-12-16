@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use scry_runtime::CompiledTextMatcher;
+use scry_plugin_sdk::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::post::Post;

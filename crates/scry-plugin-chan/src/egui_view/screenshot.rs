@@ -7,7 +7,7 @@ use scry_egui::{
     CustomColorsExt, OffscreenRenderOptions, apply_palette_to_style, install_scry_image_loaders,
     render_egui_offscreen_with_options,
 };
-use scry_runtime::{MediaStore, SharedPrivateBytes};
+use scry_plugin_sdk::{MediaStore, SharedPrivateBytes};
 
 use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
 use crate::egui_view::thread_view::render_posts_unvirtualized;
@@ -89,7 +89,7 @@ pub fn inspect_screenshot_rendered_texts(job: &ChanScreenshotJob) -> Vec<String>
 pub fn render_chan_screenshot_job_with_private_bytes(
     job: &ChanScreenshotJob,
     fallback_private_bytes: Option<&SharedPrivateBytes>,
-) -> Result<scry_runtime::RenderedScreenshot, String> {
+) -> Result<scry_plugin_sdk::RenderedScreenshot, String> {
     if !matches!(
         job.tab_kind,
         TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
@@ -123,7 +123,7 @@ pub fn render_chan_screenshot_job_with_private_bytes(
 /// Called by `ChanEguiView::render_screenshot` when no external fallback byte map is needed.
 pub fn render_chan_screenshot_job(
     job: &ChanScreenshotJob,
-) -> Result<scry_runtime::RenderedScreenshot, String> {
+) -> Result<scry_plugin_sdk::RenderedScreenshot, String> {
     render_chan_screenshot_job_with_private_bytes(job, None)
 }
 

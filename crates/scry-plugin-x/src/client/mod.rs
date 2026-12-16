@@ -11,8 +11,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use scry_core::{AuthRecoveryKind, AuthRecoveryState};
-use scry_runtime::http::SandboxRedirectGuard;
-use scry_runtime::{EndpointRateLimiter, RequestPriority};
+use scry_plugin_sdk::http::SandboxRedirectGuard;
+use scry_plugin_sdk::{EndpointRateLimiter, RequestPriority};
 
 use crate::model::cookie_store::XCookieStore;
 use crate::model::route::ExploreCategory;
@@ -144,7 +144,7 @@ impl XClient {
         limiter: EndpointRateLimiter,
     ) -> Self {
         let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
-        let http = scry_runtime::http::build_origin_http_client(
+        let http = scry_plugin_sdk::http::build_origin_http_client(
             Some(Duration::from_secs(20)),
             Some(sandbox_guard.clone()),
         )

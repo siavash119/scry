@@ -1757,7 +1757,7 @@ impl TabSession {
         list
     }
 
-    pub fn compile_in_page_search(&self) -> Option<&scry_runtime::CompiledTextMatcher> {
+    pub fn compile_in_page_search(&self) -> Option<&scry_plugin_sdk::CompiledTextMatcher> {
         (!self.in_page_search_matcher.is_empty()).then_some(&self.in_page_search_matcher)
     }
 

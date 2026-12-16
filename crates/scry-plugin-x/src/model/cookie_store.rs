@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use scry_core::{CookieDomainSpec, CookieImportBatch};
-use scry_runtime::{BrowserCookieImportReport, SharedCookieStore, current_unix_timestamp};
+use scry_plugin_sdk::{BrowserCookieImportReport, SharedCookieStore, current_unix_timestamp};
 
 use crate::client::XEndpoints;
 

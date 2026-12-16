@@ -8,7 +8,7 @@ use scry_core::StreamPostLayoutCheck;
 use scry_egui::{
     CachedRichText, EguiScrollSurface, EguiVirtualStreamState, RichTextCache, RichTextCacheKey,
 };
-use scry_runtime::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind};
+use scry_plugin_sdk::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind};
 
 use crate::model::api::post::QuoteTarget;
 use crate::model::session::{DirtyPosts, NestedReplyPath, SessionRevisions};

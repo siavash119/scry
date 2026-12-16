@@ -5484,6 +5484,7 @@ dependencies = [
  "scry-egui",
  "scry-iced",
  "scry-plugin-notes",
+ "scry-plugin-sdk",
  "scry-runtime",
  "serde",
  "serde_json",
@@ -5505,7 +5506,7 @@ dependencies = [
  "scry-core",
  "scry-egui",
  "scry-iced",
- "scry-runtime",
+ "scry-plugin-sdk",
  "serde",
  "serde_json",
  "tokio",
@@ -5527,6 +5528,7 @@ dependencies = [
  "scry-core",
  "scry-egui",
  "scry-iced",
+ "scry-plugin-sdk",
  "scry-runtime",
  "serde",
  "serde_json",
@@ -5544,6 +5546,7 @@ dependencies = [
  "scry-core",
  "scry-egui",
  "scry-iced",
+ "scry-plugin-sdk",
  "scry-runtime",
  "serde",
  "serde_json",
@@ -5563,6 +5566,7 @@ dependencies = [
  "scry-core",
  "scry-egui",
  "scry-iced",
+ "scry-plugin-sdk",
  "scry-runtime",
  "serde",
  "serde_json",
@@ -5588,6 +5592,7 @@ dependencies = [
  "scry-core",
  "scry-egui",
  "scry-iced",
+ "scry-plugin-sdk",
  "scry-runtime",
  "serde",
  "serde_json",
@@ -5598,35 +5603,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "scry-plugin-x"
-version = "2026.12.0"
-dependencies = [
- "base64",
- "chrono",
- "egui 0.38.1",
- "egui_virtual_list",
- "iced",
- "image",
- "percent-encoding",
- "regex",
- "reqwest",
- "rusqlite",
- "scraper",
- "scry-core",
- "scry-egui",
- "scry-iced",
- "scry-runtime",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
-name = "scry-runtime"
+name = "scry-plugin-sdk"
 version = "2026.12.0"
 dependencies = [
  "aes",
@@ -5656,6 +5633,55 @@ dependencies = [
  "tracing-subscriber",
  "unicodeit",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "scry-plugin-x"
+version = "2026.12.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "egui 0.38.1",
+ "egui_virtual_list",
+ "iced",
+ "image",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "scraper",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-plugin-sdk",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "scry-runtime"
+version = "2026.12.0"
+dependencies = [
+ "chrono",
+ "dirs",
+ "image",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "scry-core",
+ "scry-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

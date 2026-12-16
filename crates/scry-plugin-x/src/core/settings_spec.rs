@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scry_core::ListingViewMode;
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsCardConfig, FileDialogRequest, PluginSettingsSection, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
     SettingsPathRowData, SettingsSectionSpec, SettingsTone, build_archive_settings_card,
@@ -508,8 +508,8 @@ impl XCore {
                             XMessage::ToggleHidePostsBeforeOp,
                         ),
                 ];
-                reading_controls.extend(scry_runtime::build_card_layout_controls(
-                    &scry_runtime::CardLayoutSettingsCardConfig {
+                reading_controls.extend(scry_plugin_sdk::build_card_layout_controls(
+                    &scry_plugin_sdk::CardLayoutSettingsCardConfig {
                         id_prefix: "x".to_string(),
                         title: "Conversation & Card Display".to_string(),
                         subtitle: String::new(),

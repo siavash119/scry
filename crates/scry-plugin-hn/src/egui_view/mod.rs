@@ -10,7 +10,7 @@ use scry_egui::{
     EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
     RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
 };
-use scry_runtime::{ScrollIntent, SharedPrivateBytes};
+use scry_plugin_sdk::{ScrollIntent, SharedPrivateBytes};
 
 use crate::core::page_spec::project_hn_page_spec;
 use crate::core::{HnCore, HnMessage, HnScreenshotJob, HnTabSession};
@@ -64,7 +64,7 @@ impl PluginView<HnCore> for HnEguiView {
         core: &HnCore,
         tab_id: TabId,
         route: &HnRoute,
-        snap: PluginSnapshot<'_, HnRoute, HnTabSession, scry_runtime::MediaStore>,
+        snap: PluginSnapshot<'_, HnRoute, HnTabSession, scry_plugin_sdk::MediaStore>,
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(HnMessage),
     ) {

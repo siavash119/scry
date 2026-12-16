@@ -4,7 +4,7 @@ use scry_core::{
     InlineNestedAdapter, NavAction, NestedPath, NestedStreamCommand, ScreenshotCaptureScope,
     SharedStreamAction, StreamCommand, TabId, clamp_stream_item_key,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     ClipboardPayload, CrossUrlMode, PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext,
     ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScreenshotIntent,
     StreamScrollerKind, nested_stream_outcome_to_scroll_intent, open_local_folder,

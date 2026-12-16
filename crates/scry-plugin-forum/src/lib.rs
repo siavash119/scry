@@ -30,18 +30,18 @@ pub use egui_view::ForumEguiView;
 
 /// Toolkit-routed CLI `scry forum screenshot <URL>` executor.
 pub(crate) fn execute_forum_cli_screenshot_only(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     args: &[String],
 ) -> Result<(), i32> {
     #[cfg(not(all(feature = "iced", feature = "egui")))]
     type RenderFn = fn(
         &cli::PreparedForumCliScreenshot,
-    ) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+    ) -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String>;
 
     #[cfg(feature = "iced")]
     let render_iced = Some(|prepared: &cli::PreparedForumCliScreenshot| {
         let rendered = iced_view::render_forum_screenshot_job(&prepared.job)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -55,7 +55,7 @@ pub(crate) fn execute_forum_cli_screenshot_only(
     #[cfg(feature = "egui")]
     let render_egui = Some(|prepared: &cli::PreparedForumCliScreenshot| {
         let rendered = egui_view::render_forum_screenshot_job(&prepared.job)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -66,7 +66,7 @@ pub(crate) fn execute_forum_cli_screenshot_only(
     #[cfg(not(feature = "egui"))]
     let render_egui: Option<RenderFn> = None;
 
-    scry_runtime::run_cli_screenshot_with_renderers(
+    scry_plugin_sdk::run_cli_screenshot_with_renderers(
         ctx,
         args,
         "<URL>",

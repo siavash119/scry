@@ -6,7 +6,7 @@ use scry_core::{
     CardLayoutSettings, CardWidthMode, PluginCliSubcommand, ScreenshotCaptureScope,
     TimestampDisplayMode,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     CliScreenshotArgs, CliScreenshotCapabilities, PluginContext, clamp_cli_screenshot_width,
 };
 

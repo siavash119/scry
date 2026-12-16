@@ -5,8 +5,8 @@ use scry_core::{
     NestedStreamOutcome, ScreenshotCaptureScope, SharedStreamAction, StreamCommand,
     TimestampDisplayMode,
 };
-use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
-use scry_runtime::{
+use scry_plugin_sdk::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
+use scry_plugin_sdk::{
     LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest, ScrollAlignMode,
     ScrollIntent, ScrollOp, ScrollSlot, StreamScreenshotIntent, StreamScrollerKind,
     nested_stream_outcome_to_scroll_intent, open_local_folder,
@@ -380,7 +380,7 @@ impl RedditCore {
             }
             SharedStreamAction::FocusFilter => {
                 return PluginOutcome::none()
-                    .with_focus_target(scry_runtime::FocusTarget::FilterPostsInput(tab_id));
+                    .with_focus_target(scry_plugin_sdk::FocusTarget::FilterPostsInput(tab_id));
             }
             SharedStreamAction::OpenInBrowser => {
                 let url_opt = state.tab(tab_id).map(|sess| sess.route.canonical_url());
@@ -424,7 +424,7 @@ impl RedditCore {
                     )
                 });
                 if let Some(url) = media_url.filter(|u| !u.trim().is_empty()) {
-                    let player = scry_runtime::ExternalMediaPlayer::new();
+                    let player = scry_plugin_sdk::ExternalMediaPlayer::new();
                     let _ = player.play_url(&url, self.is_sandboxed);
                 }
             }
@@ -442,7 +442,7 @@ impl RedditCore {
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 });
                 if let Some(txt) = text_opt {
-                    out.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(txt));
+                    out.clipboard_write = Some(scry_plugin_sdk::ClipboardPayload::Text(txt));
                     out.push_tab_toast(
                         tab_id,
                         scry_core::TabToast::success("Copied text"),
@@ -776,7 +776,7 @@ impl RedditCore {
                     })
                 });
                 if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
-                    out.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                    out.clipboard_write = Some(scry_plugin_sdk::ClipboardPayload::Text(url));
                     out.push_tab_toast(
                         tab_id,
                         scry_core::TabToast::success("Copied URL"),
@@ -805,18 +805,18 @@ impl RedditCore {
                         .and_then(MediaKey::as_disk_path)
                         .filter(|p| p.is_file())
                     {
-                        Some(scry_runtime::ClipboardPayload::Files(vec![
+                        Some(scry_plugin_sdk::ClipboardPayload::Files(vec![
                             path.to_path_buf(),
                         ]))
                     } else if !url.trim().is_empty() {
-                        Some(scry_runtime::ClipboardPayload::Text(url))
+                        Some(scry_plugin_sdk::ClipboardPayload::Text(url))
                     } else {
                         None
                     }
                 });
                 if let Some(payload) = payload_opt {
                     let msg = match &payload {
-                        scry_runtime::ClipboardPayload::Files(_) => "Copied media",
+                        scry_plugin_sdk::ClipboardPayload::Files(_) => "Copied media",
                         _ => "Copied media URL",
                     };
                     out.clipboard_write = Some(payload);
@@ -1253,7 +1253,7 @@ impl RedditCore {
                                         if total_tiles == 0 {
                                             return None;
                                         }
-                                        let cols = scry_runtime::compute_live_catalog_columns(
+                                        let cols = scry_plugin_sdk::compute_live_catalog_columns(
                                             sess.stream.viewport_width,
                                             ctx.window_size.width,
                                             1,

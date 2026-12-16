@@ -25,10 +25,10 @@ pub type ChanPlugin = ChanCore;
 pub const CHAN_CLI_SUBCOMMANDS: &[&str] = cli::CHAN_CLI_SUBCOMMANDS;
 
 /// Capability diagnostic printed when `screenshot` CLI subcommand is invoked in a zero-GUI build.
-pub use scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
+pub use scry_plugin_sdk::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 fn load_fallback_settings_for_context(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     config_file: &Option<std::path::PathBuf>,
 ) -> Result<Option<model::settings::AppSettings>, String> {
     if config_file.is_some() {
@@ -48,7 +48,7 @@ fn load_fallback_settings_for_context(
     Ok(Some(settings))
 }
 
-fn build_cli_execution_options(ctx: &scry_runtime::PluginContext) -> cli::CliExecutionOptions {
+fn build_cli_execution_options(ctx: &scry_plugin_sdk::PluginContext) -> cli::CliExecutionOptions {
     cli::CliExecutionOptions {
         cookie_file: Some(ctx.plugin_data_dir.join("cookies.json")),
         shell_default_user_agent: Some(ctx.default_user_agent.clone()),
@@ -63,7 +63,7 @@ fn build_cli_execution_options(ctx: &scry_runtime::PluginContext) -> cli::CliExe
 /// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories and
 /// effective theme from `ctx` when `--config` or `--directory` are not explicitly passed.
 pub fn execute_cli_with_context(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     subcommand: &str,
     args: &[String],
 ) -> Result<(), i32> {
@@ -101,9 +101,9 @@ pub fn execute_cli_with_context(
         );
         #[cfg(not(all(feature = "iced", feature = "egui")))]
         type ChanScreenshotRenderFn =
-            fn(&PreparedChanScreenshot) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+            fn(&PreparedChanScreenshot) -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String>;
 
-        let prepare = |parsed: &scry_runtime::CliScreenshotArgs| -> Result<PreparedChanScreenshot, String> {
+        let prepare = |parsed: &scry_plugin_sdk::CliScreenshotArgs| -> Result<PreparedChanScreenshot, String> {
             let posts = cli::parse_chan_screenshot_posts(&parsed.posts)?;
             let mode = cli::parse_chan_screenshot_mode(parsed.mode.as_deref())?;
             let cli_args = cli::CliArgs {
@@ -140,7 +140,7 @@ pub fn execute_cli_with_context(
             |(_prep, job, output_path): &PreparedChanScreenshot| {
                 let post_count = job.plan.post_nos.len();
                 let rendered = gui::screenshot::ScreenshotRenderJob::from_core_job(job).execute()?;
-                Ok(scry_runtime::CliScreenshotRenderOutput {
+                Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
                     png_bytes: rendered.png_bytes,
                     width: rendered.width,
                     height: rendered.height,
@@ -157,7 +157,7 @@ pub fn execute_cli_with_context(
             |(_prep, job, output_path): &PreparedChanScreenshot| {
                 let post_count = job.plan.post_nos.len();
                 let raw = egui_view::screenshot::render_chan_screenshot_job(job)?;
-                Ok(scry_runtime::CliScreenshotRenderOutput {
+                Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
                     png_bytes: raw.png_bytes,
                     width: raw.width,
                     height: raw.height,
@@ -169,7 +169,7 @@ pub fn execute_cli_with_context(
         #[cfg(not(feature = "egui"))]
         let render_egui: Option<ChanScreenshotRenderFn> = None;
 
-        return scry_runtime::run_cli_screenshot_with_renderers(
+        return scry_plugin_sdk::run_cli_screenshot_with_renderers(
             ctx,
             &screenshot_args,
             "<TARGET>",
@@ -184,7 +184,7 @@ pub fn execute_cli_with_context(
     full_args.push(subcommand.to_string());
     full_args.extend(args.iter().cloned());
 
-    let cmd_prefix = scry_runtime::cli_invocation_prefix(ctx);
+    let cmd_prefix = scry_plugin_sdk::cli_invocation_prefix(ctx);
 
     let mut cli_args = match cli::CliArgs::parse_with_prefix(full_args, &cmd_prefix) {
         Ok(parsed) => parsed,
@@ -317,7 +317,7 @@ pub fn execute_cli_with_context(
 /// resolved `shell.json` theme/overrides from `profile` when `--config` or `--directory` are not
 /// explicitly passed.
 pub fn execute_plugin_cli(
-    profile: &scry_runtime::ShellProfile,
+    profile: &scry_plugin_sdk::ShellProfile,
     subcommand: &str,
     args: &[String],
 ) -> Result<(), i32> {

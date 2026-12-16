@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use scry_core::PluginTabStore;
-use scry_runtime::{
+use scry_plugin_sdk::{
     ClipboardPayload, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, CrossUrlRequest,
     FileDialogRequest, FocusTarget, PluginInputRole, PluginPanelAction, PluginTask,
 };
@@ -2277,7 +2277,7 @@ impl ChanCore {
                 PluginTask::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            scry_runtime::import_from_local_browsers(&specs, false)
+                            scry_plugin_sdk::import_from_local_browsers(&specs, false)
                         })
                         .await
                         .unwrap_or_default()

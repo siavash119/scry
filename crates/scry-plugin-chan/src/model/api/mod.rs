@@ -29,7 +29,7 @@ pub use external_archive::{
     default_external_archive_providers, extract_domain_from_url, format_board_csv,
     import_4chan_x_archives_json, parse_board_csv, unique_provider_id,
 };
-pub use scry_runtime::RequestPriority;
+pub use scry_plugin_sdk::RequestPriority;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
     annotate_you_quotes, board_has_math_tags, build_comment_rich_spans,

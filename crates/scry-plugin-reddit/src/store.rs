@@ -1,16 +1,16 @@
 //! Two-tier SQLite [`RedditStore`] (`RollingCache` + eviction-exempt `ThreadArchive`) built on
-//! [`scry_runtime::open_sqlite_rw`] and [`scry_core::ArchiveSettings`] / [`scry_core::RetentionPolicy`].
+//! [`scry_plugin_sdk::open_sqlite_rw`] and [`scry_core::ArchiveSettings`] / [`scry_core::RetentionPolicy`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::params;
 use scry_core::{ArchiveSettings, RetentionPolicy};
-use scry_runtime::rolling_cache::{
+use scry_plugin_sdk::rolling_cache::{
     RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions,
 };
-use scry_runtime::verified_io::{verify_media_payload, write_atomic_0600};
-use scry_runtime::{AgentArchiveEntry, AgentSearchHit, open_sqlite_rw};
+use scry_plugin_sdk::verified_io::{verify_media_payload, write_atomic_0600};
+use scry_plugin_sdk::{AgentArchiveEntry, AgentSearchHit, open_sqlite_rw};
 
 use crate::model::comment::RedditCommentTree;
 use crate::model::submission::RedditListingPage;
@@ -115,7 +115,7 @@ impl RedditStore {
     }
 
     fn url_hash_and_filename(url: &str) -> (String, String) {
-        scry_runtime::HashedMediaDir::url_hash_and_filename(url)
+        scry_plugin_sdk::HashedMediaDir::url_hash_and_filename(url)
     }
 
     fn open_rw(&self) -> Result<rusqlite::Connection, String> {

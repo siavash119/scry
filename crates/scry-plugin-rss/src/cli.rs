@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use scry_core::{CardWidthMode, ScreenshotCaptureScope, ScreenshotStorageMode};
-use scry_runtime::{
+use scry_plugin_sdk::{
     CliScreenshotArgs, CliScreenshotCapabilities, PluginContext, SharedPrivateBytes,
     clamp_cli_screenshot_width, cli_invocation_prefix, parse_cli_screenshot_args,
     run_agent_async_blocking,

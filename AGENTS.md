@@ -1,6 +1,6 @@
 # scry (`scry`, `scry-chan`, & `scry-x`) — Agent Context (`AGENTS.md`)
 
-14-crate Rust workspace for **`scry`**, a multi-window Tree Style Tab desktop browser and offline-first archiver supporting pluggable frontends (`iced` `0.15-dev` default; optional `egui` `0.38` via `wgpu`/`glow`) and modular plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `forum`, optional `notes`), plus thin standalone `scry-chan` and `scry-x` binaries. See [`docs/impl/rust-workspace.md`](docs/impl/rust-workspace.md) for the full 14-crate map, Cargo features, and `scry-core` → `scry-runtime` → `scry-{iced,egui}` seam boundaries.
+15-crate Rust workspace for **`scry`**, a multi-window Tree Style Tab desktop browser and offline-first archiver supporting pluggable frontends (`iced` `0.15-dev` default; optional `egui` `0.38` via `wgpu`/`glow`) and modular plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `forum`, optional `notes`), plus thin standalone `scry-chan` and `scry-x` binaries. See [`docs/impl/rust-workspace.md`](docs/impl/rust-workspace.md) for the full 15-crate map, Cargo features, and `scry-core` → `scry-plugin-sdk` → `scry-runtime` → `scry-{iced,egui}` seam boundaries.
 
 ---
 

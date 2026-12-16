@@ -6,8 +6,8 @@ use scry_core::{
     ArchiveSettings, CardWidthMode, MediaExpansionMode, PluginCliSubcommand,
     ScreenshotCaptureScope, ScreenshotStorageMode, TimestampDisplayMode,
 };
-use scry_runtime::cookies::SharedCookieStore;
-use scry_runtime::{
+use scry_plugin_sdk::cookies::SharedCookieStore;
+use scry_plugin_sdk::{
     CliScreenshotArgs, CliScreenshotCapabilities, CookieCliTarget, IMPORT_COOKIES_SYNOPSIS,
     MediaStore, PluginContext, SharedPrivateBytes, UnifiedImportCookiesArgs,
     clamp_cli_screenshot_width, cli_invocation_prefix, execute_import_cookies_cli_on_targets,

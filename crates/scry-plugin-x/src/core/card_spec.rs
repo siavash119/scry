@@ -15,7 +15,7 @@ use crate::model::post::{XMediaKind, XNestedPath, XPost, XStreamItem, XSubKey};
 use crate::model::settings::XSettings;
 
 pub fn format_x_post_timestamp(post: &XPost, mode: TimestampDisplayMode) -> String {
-    scry_runtime::format_post_timestamp(
+    scry_plugin_sdk::format_post_timestamp(
         post.created_at_unix,
         mode,
         Some(&post.created_at_display),
@@ -211,7 +211,7 @@ pub fn attachment_is_inline_expandable(att: &crate::model::post::XMediaAttachmen
         XMediaKind::Image => true,
         XMediaKind::Gif => {
             !att.full_urls.is_empty()
-                || (att.video_mp4_url.is_some() && scry_runtime::media::is_ffmpeg_available())
+                || (att.video_mp4_url.is_some() && scry_plugin_sdk::media::is_ffmpeg_available())
         }
         XMediaKind::Video => false,
     }

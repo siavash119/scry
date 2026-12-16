@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use scry_core::ListingViewMode;
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsCardConfig, CardLayoutSettingsCardConfig, PluginSettingsSection,
     SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
     SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
@@ -356,7 +356,7 @@ impl ForumCore {
                 on_save: None,
                 on_browse: None,
                 browse_dialog: (!self.is_sandboxed).then(|| {
-                    scry_runtime::FileDialogRequest::pick_directory(
+                    scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Forum Data Directory",
                         Some(self.data_dir.clone()),
                         |picked| {

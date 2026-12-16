@@ -1118,8 +1118,8 @@ impl PluginCore for XCore {
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.location_picker_open = !tab.location_picker_open;
                 if tab.location_picker_open {
-                    PluginOutcome::none().with_focus_target(scry_runtime::FocusTarget::PluginInput {
-                        role: scry_runtime::PluginInputRole::Custom("trend_location_filter"),
+                    PluginOutcome::none().with_focus_target(scry_plugin_sdk::FocusTarget::PluginInput {
+                        role: scry_plugin_sdk::PluginInputRole::Custom("trend_location_filter"),
                         select_all: true,
                     })
                 } else {
@@ -1737,7 +1737,7 @@ impl PluginCore for XCore {
             }
             XMessage::CardLayoutSettings(action) => {
                 let mut outcome = PluginOutcome::none();
-                scry_runtime::apply_plugin_card_layout_policy(
+                scry_plugin_sdk::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
@@ -2080,7 +2080,7 @@ impl PluginCore for XCore {
             }
             XMessage::ArchiveSettings(action) => {
                 let mut outcome = PluginOutcome::none();
-                scry_runtime::apply_plugin_archive_policy(
+                scry_plugin_sdk::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive,
@@ -3380,7 +3380,7 @@ impl PluginCore for XCore {
                 self.cookie_store.shared().clear_private_overlay();
                 self.client.clear_guest_token();
                 self.composer.private = XComposerLane::default();
-                scry_runtime::purge_ephemeral_player_files();
+                scry_plugin_sdk::purge_ephemeral_player_files();
                 PluginOutcome::none()
             }
             PluginEvent::ContainerActivated {
@@ -3691,10 +3691,10 @@ impl PluginCore for XCore {
         &self,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
         tab_id: TabId,
-    ) -> Option<(scry_runtime::StreamScrollerKind, f32)> {
+    ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
         let tab = state.tab(tab_id)?;
         (tab.stream.scroll_y > 0.0)
-            .then_some((scry_runtime::StreamScrollerKind::Primary, tab.stream.scroll_y))
+            .then_some((scry_plugin_sdk::StreamScrollerKind::Primary, tab.stream.scroll_y))
     }
 
     fn tab_refresh_wave(
@@ -4087,7 +4087,7 @@ impl PluginCore for XCore {
         )
     }
 
-    fn agent_ops(&self) -> Option<Arc<dyn scry_runtime::PluginAgentOps>> {
+    fn agent_ops(&self) -> Option<Arc<dyn scry_plugin_sdk::PluginAgentOps>> {
         Some(Arc::new(XAgentOps {
             endpoints: self.endpoints.clone(),
         }))
@@ -4098,9 +4098,9 @@ impl PluginCore for XCore {
         tab_id: TabId,
         _route: &Self::Route,
         _is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let mut out = Vec::new();
         if let Some(tab) = snap.tab(tab_id) {
             if let Some(th) = tab.thread() {
@@ -4134,7 +4134,7 @@ impl PluginCore for XCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Option<
         std::pin::Pin<
-            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+            Box<dyn std::future::Future<Output = Vec<scry_plugin_sdk::OpenTabMatch>> + Send>,
         >,
     > {
         if is_private {
@@ -4155,7 +4155,7 @@ impl PluginCore for XCore {
                 let Ok(Some(rec)) = store.load_thread(status_id) else {
                     return Vec::new();
                 };
-                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
                 let mut out = Vec::new();
                 for p in &rec.thread.ancestors {
                     match_x_post_for_open_tab(p, 90, &matcher, &mut out);
@@ -4334,7 +4334,7 @@ impl PluginCore for XCore {
         kind: scry_core::HintActivationKind,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        let update_ctx = scry_runtime::PluginUpdateContext {
+        let update_ctx = scry_plugin_sdk::PluginUpdateContext {
             active_tab: Some(tab_id),
             is_private,
             current_window: None,
@@ -4400,18 +4400,18 @@ impl PluginCore for XCore {
 fn match_x_post_for_open_tab(
     post: &XPost,
     base_score: i32,
-    matcher: &scry_runtime::CompiledTextMatcher,
-    out: &mut Vec<scry_runtime::OpenTabMatch>,
+    matcher: &scry_plugin_sdk::CompiledTextMatcher,
+    out: &mut Vec<scry_plugin_sdk::OpenTabMatch>,
 ) {
     if let Some(m) = matcher.first_match_range(&post.text) {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: scry_core::clamp_stream_item_key(post.status_id),
             author: format!("@{}", post.author.handle),
             snippet: scry_core::build_search_snippet(&post.text, Some(m.0), 140),
             score: base_score,
         });
     } else if matcher.is_match(&post.author.handle) || matcher.is_match(&post.author.name) {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: scry_core::clamp_stream_item_key(post.status_id),
             author: format!("@{}", post.author.handle),
             snippet: scry_core::build_search_snippet(&post.text, None, 140),
@@ -4447,29 +4447,29 @@ struct XAgentOps {
     endpoints: XEndpoints,
 }
 
-impl scry_runtime::PluginAgentOps for XAgentOps {
+impl scry_plugin_sdk::PluginAgentOps for XAgentOps {
     fn agent_fetch(
         &self,
         ctx: &PluginContext,
         url: &str,
-        opts: &scry_runtime::AgentFetchOptions,
-    ) -> Result<scry_runtime::AgentDocument, String> {
+        opts: &scry_plugin_sdk::AgentFetchOptions,
+    ) -> Result<scry_plugin_sdk::AgentDocument, String> {
         agent_bridge::agent_fetch(ctx, &self.endpoints, url, opts)
     }
 
     fn agent_search(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::AgentSearchOptions,
-    ) -> Result<Vec<scry_runtime::AgentSearchHit>, String> {
+        opts: &scry_plugin_sdk::AgentSearchOptions,
+    ) -> Result<Vec<scry_plugin_sdk::AgentSearchHit>, String> {
         agent_bridge::agent_search(ctx, &self.endpoints, opts)
     }
 
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::PluginArchiveScanOptions,
-    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        opts: &scry_plugin_sdk::PluginArchiveScanOptions,
+    ) -> Result<Vec<scry_plugin_sdk::AgentArchiveEntry>, String> {
         agent_bridge::agent_list_archives(ctx, opts)
     }
 
@@ -4480,7 +4480,7 @@ impl scry_runtime::PluginAgentOps for XAgentOps {
         post_id: Option<&str>,
         attachment_idx: usize,
         output: Option<&std::path::Path>,
-    ) -> Result<scry_runtime::AgentSaveMediaResult, String> {
+    ) -> Result<scry_plugin_sdk::AgentSaveMediaResult, String> {
         agent_bridge::agent_save_media(ctx, &self.endpoints, url, post_id, attachment_idx, output)
     }
 
@@ -4488,7 +4488,7 @@ impl scry_runtime::PluginAgentOps for XAgentOps {
         &self,
         ctx: &PluginContext,
         url: &str,
-    ) -> Result<scry_runtime::AgentArchiveEntry, String> {
+    ) -> Result<scry_plugin_sdk::AgentArchiveEntry, String> {
         agent_bridge::agent_archive_thread(ctx, &self.endpoints, url)
     }
 

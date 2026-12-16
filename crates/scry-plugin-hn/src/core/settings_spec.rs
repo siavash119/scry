@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use scry_core::ListingViewMode;
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsCardConfig, PluginSettingsSection, SettingsBadgeSpec, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsPathRowData,
     SettingsSectionSpec, SettingsTone, build_archive_settings_card, format_bytes_human,
@@ -199,8 +199,8 @@ impl HnCore {
             ],
         );
 
-        let layout_controls = scry_runtime::build_card_layout_controls(
-            &scry_runtime::CardLayoutSettingsCardConfig {
+        let layout_controls = scry_plugin_sdk::build_card_layout_controls(
+            &scry_plugin_sdk::CardLayoutSettingsCardConfig {
                 id_prefix: "hn".to_string(),
                 title: "Card & Catalog Layout".to_string(),
                 subtitle: String::new(),
@@ -304,7 +304,7 @@ impl HnCore {
                 on_save: None,
                 on_browse: None,
                 browse_dialog: (!self.is_sandboxed).then(|| {
-                    scry_runtime::FileDialogRequest::pick_directory(
+                    scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Hacker News Data Directory",
                         Some(self.store.root_dir().to_path_buf()),
                         |picked| {

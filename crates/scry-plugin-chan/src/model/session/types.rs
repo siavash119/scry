@@ -255,10 +255,10 @@ pub enum DirtyPosts<'a> {
 }
 
 /// Domain effects produced by a [`TabSession`] state transition: optional toolkit-free
-/// [`scry_runtime::ScrollOp`], updated [`scry_core::TabBadge`], and auto-resolved tab title.
+/// [`scry_plugin_sdk::ScrollOp`], updated [`scry_core::TabBadge`], and auto-resolved tab title.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionTransition {
-    pub scroll: Option<scry_runtime::ScrollOp>,
+    pub scroll: Option<scry_plugin_sdk::ScrollOp>,
     pub badge: Option<scry_core::TabBadge>,
     pub auto_title: Option<String>,
 }
