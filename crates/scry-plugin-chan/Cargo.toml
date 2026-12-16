@@ -23,6 +23,7 @@ egui = { workspace = true, optional = true }
 egui_virtual_list = { workspace = true, optional = true }
 form_urlencoded.workspace = true
 httpdate.workspace = true
+mime_guess2.workspace = true
 percent-encoding.workspace = true
 iced = { workspace = true, optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }

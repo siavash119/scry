@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use scry_core::TestSandbox;
 use scry_plugin_chan::model::api::board::Board;
 use scry_plugin_chan::model::api::post::Post;
-use scry_plugin_chan::model::api::posting::{PostSubmissionRequest, build_multipart_post_body};
+use scry_plugin_chan::model::api::posting::{PostSubmissionRequest, build_multipart_post_form};
 use scry_plugin_chan::model::db::ArchiveDatabase;
 use scry_plugin_chan::model::draft::PostDraft;
 use scry_plugin_chan::model::extra_flags::{
@@ -335,16 +335,39 @@ fn native_board_flags_sorting_multipart_and_extra_flag_interaction() {
         captcha_response: String::new(),
         captcha_pre_solved: false,
     };
-    let (_ct, body_bytes) = build_multipart_post_body(&req_with_flag).expect("multipart");
-    let body_str = String::from_utf8_lossy(&body_bytes);
-    assert!(body_str.contains("name=\"flag\"\r\n\r\nAC\r\n"));
+    let capture_form_body = |req: &PostSubmissionRequest| -> String {
+        let form = build_multipart_post_form(req).expect("multipart");
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        rt.block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let srv = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+                String::from_utf8_lossy(&buf[..n]).into_owned()
+            });
+            let _ = reqwest::Client::new()
+                .post(format!("http://{addr}/post"))
+                .multipart(form)
+                .send()
+                .await
+                .expect("send");
+            srv.await.expect("join")
+        })
+    };
+
+    let body_str = capture_form_body(&req_with_flag);
+    assert!(body_str.contains("name=\"flag\"\r\n\r\nAC\r\n"), "got: {body_str}");
 
     let req_geo = PostSubmissionRequest {
         flag: String::new(),
         ..req_with_flag
     };
-    let (_, body_geo) = build_multipart_post_body(&req_geo).expect("multipart geo");
-    assert!(!String::from_utf8_lossy(&body_geo).contains("name=\"flag\""));
+    let body_geo = capture_form_body(&req_geo);
+    assert!(!body_geo.contains("name=\"flag\""), "got: {body_geo}");
 }
 
 #[test]
