@@ -13,7 +13,7 @@ use scry_iced::{
 };
 
 use crate::gui::components::rich_comment::{
-    build_highlighted_comment_spans, chan_body_highlighter,
+    build_highlighted_comment_spans_with_math, chan_body_highlighter,
 };
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, quick_reply_event};
 use scry_iced::theme::{AppPalette, checkbox_style, text_editor_style, text_input_style};
@@ -940,10 +940,12 @@ impl QuickReplyPanel {
                     .wrapping(Wrapping::WordOrGlyph)
                     .boxed()
             } else {
-                let spans = build_highlighted_comment_spans::<std::convert::Infallible>(
+                let spans = build_highlighted_comment_spans_with_math::<std::convert::Infallible>(
                     &annotated,
+                    &[],
                     p.text_primary,
                     palette,
+                    spec.enable_math_tags,
                 );
                 rich_text(spans)
                     .on_link_click(iced::never)

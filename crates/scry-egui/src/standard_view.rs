@@ -650,6 +650,8 @@ fn show_egui_standard_body<M: Clone>(
                     scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode => {
                         p.text_secondary
                     }
+                    scry_core::RichTextStyle::MathInline
+                    | scry_core::RichTextStyle::MathBlock { .. } => p.text_primary,
                     scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
                 };
                 let display_text = if is_hidden_spoiler {
@@ -663,6 +665,9 @@ fn show_egui_standard_body<M: Clone>(
                 if span.bold {
                     rt = rt.strong();
                 }
+                if matches!(span.style, scry_core::RichTextStyle::MathInline) {
+                    rt = rt.italics();
+                }
                 if span.underline {
                     rt = rt.underline();
                 }
@@ -670,6 +675,12 @@ fn show_egui_standard_body<M: Clone>(
                     rt = rt.background_color(p.bg_surface);
                 } else if span.highlight {
                     rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
+                } else if let scry_core::RichTextStyle::MathBlock { boxed } = span.style {
+                    rt = rt.background_color(if boxed {
+                        p.bg_card_hover
+                    } else {
+                        p.bg_input
+                    });
                 }
                 if matches!(
                     span.style,
@@ -760,6 +771,8 @@ fn show_egui_standard_body<M: Clone>(
                                 | scry_core::RichTextStyle::Danger => p.danger,
                                 scry_core::RichTextStyle::InlineCode
                                 | scry_core::RichTextStyle::BlockCode => p.text_secondary,
+                                scry_core::RichTextStyle::MathInline
+                                | scry_core::RichTextStyle::MathBlock { .. } => p.text_primary,
                             };
                             let display_text = if is_hidden_spoiler {
                                 "[spoiler]"
@@ -772,6 +785,9 @@ fn show_egui_standard_body<M: Clone>(
                             if sp.bold {
                                 rt = rt.strong();
                             }
+                            if matches!(sp.style, scry_core::RichTextStyle::MathInline) {
+                                rt = rt.italics();
+                            }
                             if sp.underline {
                                 rt = rt.underline();
                             }
@@ -779,6 +795,12 @@ fn show_egui_standard_body<M: Clone>(
                                 rt = rt.background_color(p.bg_surface);
                             } else if sp.highlight {
                                 rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
+                            } else if let scry_core::RichTextStyle::MathBlock { boxed } = sp.style {
+                                rt = rt.background_color(if boxed {
+                                    p.bg_card_hover
+                                } else {
+                                    p.bg_input
+                                });
                             }
                             if matches!(
                                 sp.style,

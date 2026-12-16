@@ -71,7 +71,7 @@ All stream plugins project their items into a unified declarative `UniversalCard
      - `"tiled_cpu"`: High-quality CPU Lanczos/box downscaling into GPU tiles (`MAX_ATLAS_TILE_WIDTH = 2048 px`) to prevent shimmering and texture-size overflow on tall infographics.
      - `"direct_gpu"`: Direct GPU texture sampling with trilinear mipmaps.
 4. **Body Region (`RichTextSpan<Link>`):**
-   - Structured inline spans: `Plain`, `Bold`, `Italic`, `Code`, `Spoiler` (revealed on hover/click), `QuoteText` (greentext `>foo`), `QuoteLink` (`>>12345`, `>>>/board/12345`), `Hyperlink`, `Hashtag`, `Mention`, `SearchMatch` (highlighted with `match_highlight`), and `LineBreak`.
+   - Structured inline spans: `Plain`, `Bold`, `Italic`, `Code`, `MathInline` (inline TeX formatted to Unicode at normal body font size with italic emphasis), `MathBlock` (display-mode TeX equation block with tinted surface and optional border when `\boxed{...}`), `Spoiler` (revealed on hover/click), `QuoteText` (greentext `>foo`), `QuoteLink` (`>>12345`, `>>>/board/12345`), `Hyperlink`, `Hashtag`, `Mention`, `SearchMatch` (highlighted with `match_highlight`), and `LineBreak`.
    - Supports selectable text copy and clickable link/quote hit-testing.
 5. **Optional Quote / Crosspost / Repost Embedded Sub-Card:** Renders quoted posts (X quote-tweets, Reddit crossposts) inside a bordered nested box.
 6. **Footer Row & Declarative Badges (`CardBadgeSpec` / `CardActionSpec`):** Backlinks (`>>reply_id`), inline-reply expansion toggle (`c`), declarative tone-aware metadata badges (`CardBadgeSpec`), and declarative icon+label action buttons (`CardActionSpec` with active/tooltip state) for plugin-specific metrics (likes/reposts/replies/score).

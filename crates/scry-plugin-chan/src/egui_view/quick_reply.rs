@@ -18,7 +18,7 @@ use egui::{
 use crate::core::message::QuickReplyMessage;
 use crate::core::update::quick_reply::{QUICK_REPLY_MIN_HEIGHT, QUICK_REPLY_MIN_WIDTH};
 use crate::core::{ChanCore, Message, TabSession};
-use crate::egui_view::rich_comment::build_comment_layout_job;
+use crate::egui_view::rich_comment::build_comment_layout_job_with_math;
 use crate::egui_view::state::{
     CachedEguiCaptchaTaskTextures, CachedEguiCaptchaTextures, ChanEguiTabCache,
 };
@@ -661,6 +661,7 @@ pub(crate) fn render_quick_reply_panel(
                                         &spec.attachments,
                                         is_new_thread,
                                         is_sage,
+                                        spec.enable_math_tags,
                                         session.you_posts(),
                                         &p,
                                     );
@@ -1267,6 +1268,7 @@ fn render_formatted_preview(
     attachments: &[QuickReplyAttachmentSpec],
     is_new_thread: bool,
     is_sage: bool,
+    enable_math_tags: bool,
     you_posts: &std::collections::HashMap<u64, String>,
     p: &AppPalette,
 ) {
@@ -1366,8 +1368,15 @@ fn render_formatted_preview(
             ui.label(RichText::new("(Empty comment)").size(12.0).color(p.text_muted));
         } else {
             let wrap_w = ui.available_width().max(80.0);
-            let (job, _spans) =
-                build_comment_layout_job(&annotated, wrap_w, 12.0, p.text_primary, p);
+            let (job, _spans) = build_comment_layout_job_with_math(
+                &annotated,
+                &[],
+                wrap_w,
+                12.0,
+                p.text_primary,
+                p,
+                enable_math_tags,
+            );
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             ui.add(egui::Label::new(galley).selectable(true));
         }

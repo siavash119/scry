@@ -150,6 +150,7 @@ struct PublicRepoCaches {
     post_to_thread: HashMap<(SiteId, String, u64), u64>,
     negative_cross_posts: HashSet<(SiteId, String, u64)>,
     board_you_posts: HashMap<(SiteId, String), Arc<HashMap<u64, String>>>,
+    boards_by_site: HashMap<SiteId, Vec<crate::model::api::Board>>,
 }
 
 impl PublicRepoCaches {
@@ -567,7 +568,42 @@ impl ChanRepository {
     }
 
     pub async fn fetch_boards(&self) -> Result<BoardsResponse, ApiError> {
-        self.client.fetch_boards(Some(&self.archive)).await
+        let resp = self.client.fetch_boards(Some(&self.archive)).await?;
+        self.public_caches
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .boards_by_site
+            .insert(self.client.site.id.clone(), resp.boards.clone());
+        Ok(resp)
+    }
+
+    /// Zero-syscall check for whether `board_code` has `[math]`/`[eqn]` TeX tags enabled
+    /// (`Board.math_tags == Some(1)`), falling back to `"sci"` when `boards.json` metadata is not
+    /// yet cached in memory (or for private tabs).
+    pub fn board_has_math_tags(&self, is_private: bool, board_code: &str) -> bool {
+        self.board_has_math_tags_for_site(&self.client.site.id, is_private, board_code)
+    }
+
+    /// Site-qualified variant of [`Self::board_has_math_tags`].
+    pub fn board_has_math_tags_for_site(
+        &self,
+        site_id: &SiteId,
+        is_private: bool,
+        board_code: &str,
+    ) -> bool {
+        if is_private {
+            return crate::model::api::board_has_math_tags(board_code, &[]);
+        }
+        let guard = self
+            .public_caches
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let boards = guard
+            .boards_by_site
+            .get(site_id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        crate::model::api::board_has_math_tags(board_code, boards)
     }
 
     pub fn clean_board(board: &str) -> String {
@@ -1089,7 +1125,15 @@ impl ScopedChanRepo {
     }
 
     pub async fn fetch_boards(&self) -> Result<BoardsResponse, ApiError> {
-        self.client.fetch_boards(self.archive_ref()).await
+        let resp = self.client.fetch_boards(self.archive_ref()).await?;
+        if let RepoStorageScope::Public { caches, .. } = &self.storage {
+            caches
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .boards_by_site
+                .insert(self.client.site.id.clone(), resp.boards.clone());
+        }
+        Ok(resp)
     }
 
     pub fn clean_board(board: &str) -> String {

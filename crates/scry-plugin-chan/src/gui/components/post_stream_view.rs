@@ -26,7 +26,7 @@ use crate::gui::components::post_card::{
     build_thread_post_media_items_with_zoom, compute_stream_post_card_geometry,
     post_media_spec_from_metadata, resolve_universal_post_card_width, stream_item_cache_key,
 };
-use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
+use crate::gui::components::rich_comment::{render_selectable_comment_with_you, QuoteAction};
 use crate::gui::components::thread_view::{
     gallery_post_card_id, post_body_card_id, post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
@@ -1089,10 +1089,18 @@ impl PostStreamView {
             },
         );
 
-        let com_element: Option<Element<'a, ChanIcedEvent>> = post
-            .com
-            .as_ref()
-            .map(|com| render_selectable_comment(ctx, com, &current_path, post_key, 13.0));
+        let enable_math_tags = ctx.board_has_math_tags(board_code);
+        let com_element: Option<Element<'a, ChanIcedEvent>> = post.com.as_ref().map(|com| {
+            render_selectable_comment_with_you(
+                ctx,
+                com,
+                &current_path,
+                post_key,
+                13.0,
+                ctx.tab_state.you_posts(),
+                enable_math_tags,
+            )
+        });
 
         let (nested_elements, nested_max_row_w) = Self::render_nested_replies(
             variant.is_container(),

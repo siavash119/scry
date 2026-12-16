@@ -23,7 +23,7 @@ use crate::core::geometry::{
     GRID_VIEWPORT_PADDING, compute_catalog_thread_card_metrics,
 };
 use crate::core::{CatalogMessage, ChanCore, Message, TabSession};
-use crate::egui_view::rich_comment::build_comment_layout_job;
+use crate::egui_view::rich_comment::build_comment_layout_job_with_math;
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
     egui_catalog_card_id, ui_chan_toolbar, ui_toolbar_button, ui_toolbar_filter_input,
@@ -610,9 +610,17 @@ fn render_catalog_card(
             let max_com_rows = CATALOG_MAX_TEASER_ROWS.saturating_sub(sub_rows);
 
             let clean_com = thread.clean_com();
+            let enable_math_tags = repo.board_has_math_tags(is_private, eff_board);
             let com_galley_and_h = (!clean_com.is_empty() && max_com_rows > 0).then(|| {
-                let (mut job, _) =
-                    build_comment_layout_job(clean_com, text_wrap_w, s_com, p.text_secondary, &p);
+                let (mut job, _) = build_comment_layout_job_with_math(
+                    clean_com,
+                    &[],
+                    text_wrap_w,
+                    s_com,
+                    p.text_secondary,
+                    &p,
+                    enable_math_tags,
+                );
                 for sec in &mut job.sections {
                     sec.format.line_height = Some(teaser_row_h);
                 }

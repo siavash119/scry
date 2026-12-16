@@ -14,8 +14,9 @@ use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, post_stream_event};
 pub use crate::model::api::post::{
     CommentSpan, CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle,
-    build_comment_rich_spans, parse_quote_target, tokenize_comment_line, tokenize_comment_spans,
-    tokenize_rich_comment_line, tokenize_rich_line,
+    build_comment_rich_spans, build_comment_rich_spans_with_matcher,
+    build_comment_rich_spans_with_math, contains_math_or_eqn_tag, parse_quote_target,
+    tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
 };
 
 /// Derives the `<pinktext` color from semantic [`AppPalette`] tokens (`danger`, `accent`, `text_primary`).
@@ -113,6 +114,7 @@ pub enum QuoteAction {
 /// clickable text when the buffer lies outside the hydrated window.
 pub fn render_selectable_comment<'a>(
     ctx: ViewContext<'a, '_>,
+    board_code: &str,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
@@ -125,6 +127,7 @@ pub fn render_selectable_comment<'a>(
         post_no,
         base_font_size,
         ctx.tab_state.you_posts(),
+        ctx.board_has_math_tags(board_code),
     )
 }
 
@@ -135,6 +138,7 @@ pub fn render_selectable_comment_with_you<'a>(
     post_no: u64,
     base_font_size: f32,
     you_posts: &std::collections::HashMap<u64, String>,
+    enable_math_tags: bool,
 ) -> Element<'a, ChanIcedEvent> {
     let index = ctx.tab_state.stream_index();
     let resolve_annotated = || {
@@ -152,17 +156,13 @@ pub fn render_selectable_comment_with_you<'a>(
 
     if ctx.hint_mode.is_some_and(|h| h.active) {
         let annotated = resolve_annotated();
-        let match_ranges = ctx
-            .tab_state
-            .active_highlight_matcher()
-            .map(|(_, m)| m.find_ranges(&annotated))
-            .unwrap_or_default();
+        let matcher = ctx.tab_state.active_highlight_matcher().map(|(_, m)| m);
         let scale = ctx.font_scale.clamp(0.5, 3.0);
         let s_body = (base_font_size * scale).round().max(8.0);
         let path_key = crate::core::plugin::chan_hint_path_key(current_path);
         let mut span_idx = 0usize;
         let spans = scry_core::inject_hint_badges_in_spans(
-            build_comment_rich_spans(&annotated, &match_ranges),
+            build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags),
             ctx.hint_mode,
             |_| {
                 let id = format!("chan:span:{path_key}:{span_idx}");
@@ -189,11 +189,10 @@ pub fn render_selectable_comment_with_you<'a>(
 
     if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
         let annotated = resolve_annotated();
-        let match_ranges = matcher.find_ranges(&annotated);
-        if !match_ranges.is_empty() {
+        let spans = build_comment_rich_spans_with_matcher(&annotated, Some(matcher), enable_math_tags);
+        if spans.iter().any(|s| s.highlight) {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
-            let spans = build_comment_rich_spans(&annotated, &match_ranges);
             let path_vec = current_path.to_vec();
             return render_rich_text_spans(
                 &spans,
@@ -212,20 +211,25 @@ pub fn render_selectable_comment_with_you<'a>(
         }
     }
 
-    // Comments with `[spoiler]` / `**spoiler**` route through `render_rich_text_spans` so
-    // spoiler bars render redacted and reveal on pointer hover (matching egui & spec §3).
-    if raw_com.contains("**")
+    // Comments with `[spoiler]` / `**spoiler**` or board-enabled `[math]`/`[eqn]` TeX tags route
+    // through `render_rich_text_spans` so spoilers reveal on hover and math renders formatted.
+    let maybe_spoiler = raw_com.contains("**")
         || raw_com
             .as_bytes()
             .windows(7)
-            .any(|w| w.eq_ignore_ascii_case(b"spoiler"))
-    {
+            .any(|w| w.eq_ignore_ascii_case(b"spoiler"));
+    let maybe_math = enable_math_tags && contains_math_or_eqn_tag(raw_com);
+    if maybe_spoiler || maybe_math {
         let annotated = resolve_annotated();
-        let spans = build_comment_rich_spans(&annotated, &[]);
-        if spans
-            .iter()
-            .any(|s| matches!(s.style, scry_core::RichTextStyle::Spoiler { .. }))
-        {
+        let spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        if spans.iter().any(|s| {
+            matches!(
+                s.style,
+                scry_core::RichTextStyle::Spoiler { .. }
+                    | scry_core::RichTextStyle::MathInline
+                    | scry_core::RichTextStyle::MathBlock { .. }
+            )
+        }) {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
             let path_vec = current_path.to_vec();
@@ -294,25 +298,37 @@ pub fn render_selectable_comment_with_you<'a>(
 /// using scry's [`build_selectable_body`] and [`ChanLineHighlighter`].
 pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
+    board_code: &str,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
     base_font_size: f32,
     on_event: impl Fn(Vec<u64>, u64, SelectableBodyEvent) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
+    let enable_math_tags = ctx.board_has_math_tags(board_code);
     if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
         let clean = crate::model::api::clean_html_comment(raw_com);
-        let match_ranges = matcher.find_ranges(&clean);
-        if !match_ranges.is_empty() {
+        let spans = build_comment_rich_spans_with_matcher(&clean, Some(matcher), enable_math_tags);
+        if spans.iter().any(|s| s.highlight) {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
-            let spans = build_highlighted_comment_spans_with_matches::<std::convert::Infallible>(
-                &clean,
-                &match_ranges,
+            let iced_spans = build_iced_rich_text_spans::<std::convert::Infallible>(
+                &spans
+                    .into_iter()
+                    .map(|sp| scry_core::RichTextSpan {
+                        text: sp.text,
+                        style: sp.style,
+                        link: None,
+                        underline: false,
+                        bold: sp.bold,
+                        highlight: sp.highlight,
+                    })
+                    .collect::<Vec<_>>(),
                 ctx.palette.text_primary,
                 ctx.palette,
+                false,
             );
-            return rich_text(spans)
+            return rich_text(iced_spans)
                 .on_link_click(iced::never)
                 .size(s_body)
                 .color(ctx.palette.text_primary)
@@ -320,6 +336,15 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
                 .selectable(true)
                 .boxed();
         }
+    }
+
+    if enable_math_tags && contains_math_or_eqn_tag(raw_com) {
+        return render_comment_static_with_math(
+            raw_com,
+            ctx.font_scale * (base_font_size / 13.0),
+            ctx.palette,
+            true,
+        );
     }
 
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
@@ -332,10 +357,11 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
             move |event| on_event(path_vec.clone(), post_no, event),
         )
     } else {
-        render_comment_static(
+        render_comment_static_with_math(
             raw_com,
             ctx.font_scale * (base_font_size / 13.0),
             ctx.palette,
+            enable_math_tags,
         )
     }
 }
@@ -348,8 +374,10 @@ pub fn op_comment_container_id(post_no: u64) -> iced::widget::Id {
 /// Renders a selectable static OP comment wrapped in [`scry_iced::CollapsibleContainer`] so comments
 /// exceeding `ctx.op_comment_max_height * scale` are clipped with overflow hidden by default and can
 /// be expanded/collapsed via a toggle button or keyboard command.
+#[allow(clippy::too_many_arguments)]
 pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
+    board_code: &str,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
@@ -359,6 +387,7 @@ pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let comment_el = render_selectable_comment_static(
         ctx,
+        board_code,
         raw_com,
         current_path,
         post_no,
@@ -512,15 +541,32 @@ pub fn build_highlighted_comment_spans<'a, Link: Clone>(
 }
 
 /// Builds syntax-highlighted [`iced::widget::text::Span`] fragments with inline search-match
-/// byte ranges overlaid via [`build_comment_rich_spans`] and [`build_iced_rich_text_spans`].
+/// byte ranges overlaid via [`build_comment_rich_spans_with_math`] and [`build_iced_rich_text_spans`].
 pub fn build_highlighted_comment_spans_with_matches<'a, Link: Clone>(
     clean: &str,
     match_ranges: &[Range<usize>],
     default_text_color: iced::Color,
     palette: &AppPalette,
 ) -> Vec<iced::widget::text::Span<'a, Link>> {
+    build_highlighted_comment_spans_with_math(
+        clean,
+        match_ranges,
+        default_text_color,
+        palette,
+        false,
+    )
+}
+
+/// Like [`build_highlighted_comment_spans_with_matches`], with optional `math_tags` formatting.
+pub fn build_highlighted_comment_spans_with_math<'a, Link: Clone>(
+    clean: &str,
+    match_ranges: &[Range<usize>],
+    default_text_color: iced::Color,
+    palette: &AppPalette,
+    enable_math_tags: bool,
+) -> Vec<iced::widget::text::Span<'a, Link>> {
     let rich_spans: Vec<scry_core::RichTextSpan<Link>> =
-        build_comment_rich_spans(clean, match_ranges)
+        build_comment_rich_spans_with_math(clean, match_ranges, enable_math_tags)
             .into_iter()
             .map(|sp| scry_core::RichTextSpan {
                 text: sp.text,
@@ -541,16 +587,28 @@ pub fn render_comment_static<'a, Message: 'a>(
     font_scale: f32,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
+    render_comment_static_with_math(raw_com, font_scale, palette, false)
+}
+
+/// Like [`render_comment_static`], with optional `math_tags` (`[math]`/`[eqn]`) TeX formatting.
+pub fn render_comment_static_with_math<'a, Message: 'a>(
+    raw_com: &str,
+    font_scale: f32,
+    palette: &AppPalette,
+    enable_math_tags: bool,
+) -> Element<'a, Message> {
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
     let clean = crate::model::api::clean_html_comment(raw_com);
     if clean.is_empty() {
         return Space::new().boxed();
     }
-    let spans = build_highlighted_comment_spans::<std::convert::Infallible>(
+    let spans = build_highlighted_comment_spans_with_math::<std::convert::Infallible>(
         &clean,
+        &[],
         palette.text_primary,
         palette,
+        enable_math_tags,
     );
     rich_text(spans)
         .on_link_click(iced::never)
@@ -890,5 +948,44 @@ mod tests {
                 .any(|sp| sp.text.contains("let x = 42;") && sp.font == Some(iced::Font::MONOSPACE)),
             "Static Iced rich_text spans must render [code] in Font::MONOSPACE"
         );
+    }
+
+    #[test]
+    fn iced_math_spans_render_inline_italic_and_boxed_block_on_math_enabled_boards() {
+        let palette = AppPalette::default();
+        let clean = "Let [math]x \\in \\mathbb{N}[/math] so [eqn]\\boxed{\\mathfrak{N}_{\\Omega} = B(M, M).}[/eqn]";
+
+        let math_spans = build_highlighted_comment_spans_with_math::<std::convert::Infallible>(
+            clean,
+            &[],
+            palette.text_primary,
+            &palette,
+            true,
+        );
+        assert!(
+            math_spans.iter().any(|sp| {
+                sp.text.contains("∈")
+                    && sp.text.contains("ℕ")
+                    && sp.font.is_some_and(|f| f.style == iced::font::Style::Italic)
+            }),
+            "MathInline span must render with italic style in Iced"
+        );
+        assert!(
+            math_spans.iter().any(|sp| {
+                sp.text.contains("𝔑")
+                    && sp.highlight.is_some_and(|h| h.border.width > 0.0)
+            }),
+            "Boxed MathBlock span must render with background and visible border in Iced"
+        );
+
+        let literal_spans = build_highlighted_comment_spans_with_math::<std::convert::Infallible>(
+            clean,
+            &[],
+            palette.text_primary,
+            &palette,
+            false,
+        );
+        let literal_text: String = literal_spans.iter().map(|s| s.text.as_ref()).collect();
+        assert!(literal_text.contains("[math]x \\in \\mathbb{N}[/math]"));
     }
 }

@@ -816,6 +816,7 @@ pub fn ui_board_view(
                         let path_for_com = op_path.clone();
                         let com_id = egui_post_comment_id(tab_id, &path_for_com);
                         let cap_px = body_cap.unwrap_or(f32::INFINITY);
+                        let enable_math_tags = core.repo.board_has_math_tags(is_private, eff_board);
                         card = card.collapsible_body_with_labels(
                             Id::unique(("chan_egui_board_op_body", tab_id, op.no)),
                             cap_px,
@@ -836,6 +837,7 @@ pub fn ui_board_view(
                                     scale,
                                     &p,
                                     true,
+                                    enable_math_tags,
                                 ) && let Ok(mut g) = msg_ref.try_borrow_mut()
                                 {
                                     push_comment_interaction_message(act, &mut g);
@@ -1276,6 +1278,7 @@ fn render_board_preview_reply(
             if let Some(raw_com) = reply.com.as_deref() {
                 let path_for_com = reply_media_path;
                 let com_id = egui_post_comment_id(tab_id, &path_for_com);
+                let enable_math_tags = core.repo.board_has_math_tags(is_private, board_code);
                 card = card.body(move |ui| {
                     if let Some(act) = render_selectable_rich_comment(
                         ui,
@@ -1291,6 +1294,7 @@ fn render_board_preview_reply(
                         scale,
                         &p,
                         true,
+                        enable_math_tags,
                     ) && let Ok(mut g) = msg_ref.try_borrow_mut()
                     {
                         push_comment_interaction_message(act, &mut g);

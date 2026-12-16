@@ -32,8 +32,10 @@ pub use external_archive::{
 pub use scry_runtime::RequestPriority;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
-    annotate_you_quotes, build_comment_rich_spans, clean_html_comment, decode_html_entities,
-    extract_html_quote_targets, merge_thread_posts, quote_target_at_col, sanitize_flag_id,
+    annotate_you_quotes, board_has_math_tags, build_comment_rich_spans,
+    build_comment_rich_spans_with_matcher, build_comment_rich_spans_with_math, clean_html_comment,
+    contains_math_or_eqn_tag, decode_html_entities, extract_html_quote_targets,
+    format_math_tags_plain, merge_thread_posts, quote_target_at_col, sanitize_flag_id,
     sanitize_markup_for_lynxchan, tokenize_comment_line, tokenize_comment_spans,
     tokenize_rich_comment_line, tokenize_rich_line, CommentSpan, CommentToken,
     LynxChanAttachmentSpec, MediaRef, Post, PostAttachment, QuoteLinkTarget, ResolvedQuote,

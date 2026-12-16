@@ -377,3 +377,11 @@ _Avoid_: PageViewModel, PluginRenderTree, ScreenDto
 **StandardPluginView**:
 A generic frontend view adapter that renders any `StreamPageSpec` with full virtualization, per-tab layout caching, strict `PrivateTab` cache eviction, `CatalogGrid`, recursive nested reply rails, font-measured `CardWidthMode::Tight` sizing, and offscreen `StreamScreenshot` rendering.
 _Avoid_: DefaultViewAdapter, GenericPluginRenderer, AutoView
+
+**MathInline**:
+A `RichTextStyle` variant representing an inline TeX mathematical expression (such as `[math]...[/math]`) formatted into Unicode mathematical typography and rendered inline at normal body font size with italic emphasis.
+_Avoid_: InlineTex, InlineFormula
+
+**MathBlock**:
+A `RichTextStyle` variant representing a display-mode TeX equation block (such as `[eqn]...[/eqn]`, with an optional `boxed` indicator for `\boxed{...}`) formatted into multi-line Unicode mathematical typography and rendered on a tinted surface distinct from surrounding prose.
+_Avoid_: EqnBlock, DisplayTex, FormulaBox

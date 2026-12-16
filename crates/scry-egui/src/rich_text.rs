@@ -241,7 +241,19 @@ pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
             RichTextStyle::InlineCode | RichTextStyle::BlockCode => {
                 (mono_font_id.clone(), code_col, palette.bg_input)
             }
+            RichTextStyle::MathInline => (font_id.clone(), default_text_color, Color32::TRANSPARENT),
+            RichTextStyle::MathBlock { boxed } => (
+                font_id.clone(),
+                palette.text_primary,
+                if boxed {
+                    palette.bg_card_hover
+                } else {
+                    palette.bg_input
+                },
+            ),
         };
+
+        let is_italic = matches!(span.style, RichTextStyle::MathInline);
 
         if span.highlight {
             bg = palette.match_highlight;
@@ -262,6 +274,7 @@ pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
                 line_height,
                 color: fg,
                 background: bg,
+                italics: is_italic,
                 underline,
                 ..Default::default()
             },
@@ -351,6 +364,62 @@ struct RichPressState {
     shift_or_multi: bool,
 }
 
+/// Paints a subtle 1px border around `MathBlock { boxed: true }` sections (`\boxed{...}`)
+/// so boxed equations have a visible frame in egui matching iced (both live and in screenshots).
+fn paint_boxed_math_borders(
+    ui: &Ui,
+    galley: &egui::Galley,
+    label_rect: Rect,
+    palette: &AppPalette,
+    spoiler_hovered: bool,
+) {
+    if spoiler_hovered {
+        return;
+    }
+    let text = galley.text();
+    for sec in &galley.job.sections {
+        if sec.format.background != palette.bg_card_hover
+            || sec.format.color != palette.text_primary
+            || sec.byte_range.is_empty()
+        {
+            continue;
+        }
+        let start_b = sec.byte_range.start.0;
+        let end_b = sec.byte_range.end.0;
+        let Some(prefix) = text.get(..start_b) else {
+            continue;
+        };
+        let Some(slice) = text.get(start_b..end_b) else {
+            continue;
+        };
+        let start_char = prefix.chars().count();
+        let len_chars = slice.chars().count();
+        if len_chars == 0 {
+            continue;
+        }
+        let end_char = start_char + len_chars;
+        let r_start = galley.pos_from_cursor(egui::text::CCursor::new(start_char));
+        let r_end = galley.pos_from_cursor(egui::text::CCursor::new(end_char.saturating_sub(1)));
+        let rect = Rect::from_min_max(
+            Pos2::new(
+                label_rect.min.x + r_start.min.x.min(r_end.min.x),
+                label_rect.min.y + r_start.min.y.min(r_end.min.y),
+            ),
+            Pos2::new(
+                label_rect.min.x + r_start.max.x.max(r_end.max.x) + 6.0,
+                label_rect.min.y + r_start.max.y.max(r_end.max.y),
+            ),
+        )
+        .expand2(egui::vec2(2.0, 1.0));
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(3),
+            egui::Stroke::new(1.0, palette.border_color),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_selectable_rich_text<K, Link>(
     ui: &mut Ui,
@@ -427,6 +496,7 @@ where
 
     if for_screenshot {
         let response = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(false));
+        paint_boxed_math_borders(ui, &galley, response.rect, palette, spoiler_hovered);
         if let Some(cid) = inspection_id {
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
@@ -449,6 +519,7 @@ where
             ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true))
         })
         .inner;
+    paint_boxed_math_borders(ui, &galley, response.rect, palette, spoiler_hovered);
     if has_hidden_spoiler {
         ui.ctx()
             .data_mut(|d| d.insert_temp(prev_rect_id, response.rect));

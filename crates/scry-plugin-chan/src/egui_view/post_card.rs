@@ -703,6 +703,7 @@ pub fn render_stream_post_card(
             } else {
                 env.session.active_highlight_matcher()
             };
+            let enable_math_tags = env.repo.board_has_math_tags(env.is_private, board_code);
             card = card.body(move |ui| {
                 if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                     ui,
@@ -719,6 +720,7 @@ pub fn render_stream_post_card(
                     &p,
                     !for_screenshot,
                     env.hint_mode,
+                    enable_math_tags,
                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                 {
                     push_comment_interaction_message(act, &mut g);
@@ -1379,6 +1381,8 @@ fn render_projected_nested_replies(
                             } else {
                                 env.session.active_highlight_matcher()
                             };
+                            let enable_math_tags =
+                                env.repo.board_has_math_tags(env.is_private, child_board);
                             card = card.body(move |ui| {
                                 if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                                     ui,
@@ -1395,6 +1399,7 @@ fn render_projected_nested_replies(
                                     &p,
                                     !for_screenshot,
                                     env.hint_mode,
+                                    enable_math_tags,
                                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                                 {
                                     push_comment_interaction_message(act, &mut g);

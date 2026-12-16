@@ -6401,6 +6401,19 @@ impl TabSession {
             return Vec::new();
         };
 
+        let comment_matches = |eff_board: &str, clean: &str| {
+            if re.is_match(clean) {
+                return true;
+            }
+            if crate::model::api::board_has_math_tags(eff_board, &[])
+                && crate::model::api::contains_math_or_eqn_tag(clean)
+            {
+                let rendered = crate::model::api::format_math_tags_plain(clean);
+                return re.is_match(&rendered);
+            }
+            false
+        };
+
         if let Some(stream) = self.post_stream_with_board(board_code) {
             let vis = self.stream_visibility(board_code, filters);
             let idx_data = self.stream_index();
@@ -6412,16 +6425,21 @@ impl TabSession {
                         return false;
                     };
                     let p = item.post;
+                    let eff_board = if item.board_code.is_empty() {
+                        board_code
+                    } else {
+                        item.board_code
+                    };
                     let mut no_buf = [0u8; 20];
                     let no_str = format_u64_stack(p.no, &mut no_buf);
                     if re.is_match(no_str) {
                         return true;
                     }
                     if let Some(clean) = idx_data.clean_comments.get(&p.no) {
-                        if re.is_match(clean) {
+                        if comment_matches(eff_board, clean) {
                             return true;
                         }
-                    } else if p.clean_com().is_some_and(|c| re.is_match(&c)) {
+                    } else if p.clean_com().is_some_and(|c| comment_matches(eff_board, &c)) {
                         return true;
                     }
                     p.clean_sub().is_some_and(|s| re.is_match(&s))
@@ -6435,16 +6453,19 @@ impl TabSession {
                     if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
                         return false;
                     }
-                    if let Some(op) = thread.op()
-                        && (re.is_match(&op.clean_com().unwrap_or_default())
+                    if let Some(op) = thread.op() {
+                        let eff_board = op.effective_board(board_code);
+                        if comment_matches(eff_board, &op.clean_com().unwrap_or_default())
                             || re.is_match(&op.clean_sub().unwrap_or_default())
                             || re.is_match(&op.clean_name())
-                            || re.is_match(&op.no.to_string()))
-                    {
-                        return true;
+                            || re.is_match(&op.no.to_string())
+                        {
+                            return true;
+                        }
                     }
                     thread.replies().iter().any(|r| {
-                        re.is_match(&r.clean_com().unwrap_or_default())
+                        let eff_board = r.effective_board(board_code);
+                        comment_matches(eff_board, &r.clean_com().unwrap_or_default())
                             || re.is_match(&r.clean_sub().unwrap_or_default())
                             || re.is_match(&r.clean_name())
                             || re.is_match(&r.no.to_string())
@@ -6459,7 +6480,7 @@ impl TabSession {
                         return false;
                     }
                     let no_str = r.thread_no.to_string();
-                    re.is_match(r.comment.as_deref().unwrap_or_default())
+                    comment_matches(&r.board, r.comment.as_deref().unwrap_or_default())
                         || re.is_match(r.subject.as_deref().unwrap_or_default())
                         || re.is_match(r.author.as_deref().unwrap_or_default())
                         || re.is_match(&no_str)
@@ -6471,13 +6492,14 @@ impl TabSession {
             (0..visible.len())
                 .filter(|&i| {
                     let thread = visible[i];
+                    let eff_board = thread.effective_board(board_code);
                     let sub = thread.clean_sub();
                     let com = thread.clean_com();
                     let name = &thread.name;
                     let no_str = thread.no.to_string();
                     let fn_str = thread.filename.as_deref().unwrap_or_default();
                     re.is_match(sub)
-                        || re.is_match(com)
+                        || comment_matches(eff_board, com)
                         || re.is_match(name)
                         || re.is_match(&no_str)
                         || re.is_match(fn_str)

@@ -11,6 +11,7 @@ pub mod document_store;
 pub mod host_effects;
 pub mod http;
 pub mod ipc;
+pub mod math;
 pub mod media;
 pub mod media_hydration;
 pub mod player;
@@ -32,6 +33,7 @@ pub mod unified_feed_spec;
 pub mod verified_io;
 pub mod workspace;
 
+pub use math::{FormattedMath, format_latex_to_unicode};
 pub use archive_settings_ui::{
     ArchiveSettingsAction, ArchiveSettingsCardConfig, ArchiveSettingsDrafts, MAX_ROLLING_AGE_DAYS,
     MAX_ROLLING_SIZE_MIB, apply_global_archive_settings_action,
