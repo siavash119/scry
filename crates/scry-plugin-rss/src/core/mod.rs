@@ -2270,38 +2270,44 @@ impl PluginCore for RssCore {
         let Some(sess) = snap.tab(tab_id) else {
             return Vec::new();
         };
-        let is_article = matches!(route, RssRoute::Article { .. });
-        let indices = sess.visible_entry_indices();
-        if indices.is_empty() {
-            return Vec::new();
-        }
-        let range =
-            scry_core::visible_stream_hint_range(&sess.stream, indices.len(), viewport_height, 150.0);
-
-        let mut out = Vec::new();
-        for &entry_idx in &indices[range] {
-            let Some(entry) = sess.entries.get(entry_idx) else {
-                continue;
-            };
-            if !is_article {
-                out.push(scry_core::HintCandidate::plugin_action(
-                    format!("rss:read:{}", entry.key),
-                    self.id(),
-                    tab_id,
-                    format!("read:{}", entry.key),
-                    entry.link.clone(),
-                ));
-            }
-            if let Some(ref link) = entry.link
-                && !link.trim().is_empty()
-            {
-                out.push(scry_core::HintCandidate::open_url(
-                    format!("rss:link:{}", entry.key),
-                    link.trim(),
-                ));
-            }
-        }
-        out
+        let is_private = snap.is_tab_private(tab_id);
+        let page = crate::core::page_spec::project_rss_page_spec(
+            self,
+            tab_id,
+            route,
+            sess,
+            is_private,
+            false,
+            scry_core::TimestampDisplayMode::Relative,
+        );
+        let plugin_id = self.id();
+        page.collect_visible_hints(
+            &sess.stream,
+            plugin_id,
+            tab_id,
+            _viewport_width,
+            viewport_height,
+            |msg, hint_id, item_key| match msg {
+                RssMessage::OpenArticle { .. } => {
+                    let copy_url = sess
+                        .entries
+                        .iter()
+                        .find(|e| e.key == item_key)
+                        .and_then(|e| e.link.clone());
+                    Some(scry_core::HintCandidate::plugin_action(
+                        hint_id,
+                        plugin_id,
+                        tab_id,
+                        format!("read:{item_key}"),
+                        copy_url,
+                    ))
+                }
+                RssMessage::OpenExternalUrl { url, .. } => {
+                    Some(scry_core::HintCandidate::open_url(hint_id, url.trim()))
+                }
+                _ => None,
+            },
+        )
     }
 
     fn activate_hint_target(

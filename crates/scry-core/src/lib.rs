@@ -106,10 +106,11 @@ pub use scroll_geometry::{
     compute_vertical_scroll_delta, is_span_substantially_visible, resolve_clamped_focus_by_spans,
 };
 pub use stream_page::{
-    STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, StreamCardSpec,
-    StreamCatalogTileItem, StreamChipSpec, StreamEmbedSpec, StreamFooterPillSpec,
-    StreamLoadMoreSpec, StreamMediaGridSpec, StreamMediaPillSpec, StreamMediaTileSpec,
-    StreamPageBody, StreamPageSpec, StreamQuotedCardSpec, StreamTone,
+    STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, STREAM_CATALOG_LOAD_MORE_HINT_ID,
+    StandardScreenshotJob, StreamCardSpec, StreamCatalogTileItem, StreamChipSpec, StreamEmbedSpec,
+    StreamFooterPillSpec, StreamLoadMoreSpec, StreamMediaGridSpec, StreamMediaPillSpec,
+    StreamMediaTileSpec, StreamPageBody, StreamPageSpec, StreamQuotedCardSpec, StreamTone,
+    stream_catalog_tile_hint_id, stream_span_hint_id,
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,

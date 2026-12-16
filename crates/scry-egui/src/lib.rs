@@ -144,6 +144,7 @@ pub use shell::{
 pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id};
 pub use standard_view::{
     StandardEguiCallbacks, StandardEguiView, render_standard_cards_to_screenshot,
+    render_standard_screenshot_job, standard_screenshot_renderer,
 };
 pub use theme::{
     AppPalette, BODY_LINE_HEIGHT_FACTOR, CustomColorsExt, DARK_PALETTE, EguiPalette,

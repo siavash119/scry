@@ -4238,98 +4238,60 @@ impl PluginCore for RedditCore {
         let Some(sess) = snap.tab(tab_id) else {
             return Vec::new();
         };
-        let scroll_y = sess.stream.scroll_y.max(0.0);
-        let vp_h = if sess.stream.viewport_height > 120.0 {
-            sess.stream.viewport_height
-        } else {
-            viewport_height.max(240.0)
-        };
-        let mut out = Vec::new();
-
-        if route.supports_catalog_view()
-            && sess.effective_listing_view_mode(&self.settings) == scry_core::ListingViewMode::Catalog
-        {
-            let empty_matches = HashSet::new();
-            let projected = sess.project_catalog_tiles(
-                &self.settings,
-                TimestampDisplayMode::Relative,
-                &empty_matches,
-            );
-            let range = scry_core::visible_catalog_grid_range(
-                projected.len(),
-                viewport_width,
-                vp_h,
-                scroll_y,
-                1.0,
-            );
-            let end = range.end;
-            for (tile_route, tile) in &projected[range] {
-                let copy_url = Some(tile_route.canonical_url());
-                out.push(scry_core::HintCandidate::plugin_action(
-                    format!("cat:{}", tile.item_key),
-                    self.id(),
-                    tab_id,
-                    format!("cat:{}", tile.item_key),
-                    copy_url,
-                ));
-            }
-            if end >= projected.len()
-                && sess
-                    .listing
-                    .as_ref()
-                    .is_some_and(|p| p.after.is_some())
-            {
-                out.push(scry_core::HintCandidate::plugin_action(
-                    "cat:load_more",
-                    self.id(),
-                    tab_id,
-                    "cat:load_more",
-                    None,
-                ));
-            }
-            return out;
-        }
-
-        let cards = sess.project_cards(&self.settings, TimestampDisplayMode::Relative);
-        if cards.is_empty() {
-            return Vec::new();
-        }
-        let range = scry_core::visible_stream_hint_range(&sess.stream, cards.len(), vp_h, 140.0);
-
-        for (item_key, spec) in &cards[range] {
-            let mut link_idx = 0usize;
-            for span in &spec.body_spans {
-                if let Some(ref link) = span.link {
-                    match link {
-                        crate::RedditLinkTarget::ExternalUrl(u)
-                        | crate::RedditLinkTarget::ExternalVideo(u) => {
-                            out.push(scry_core::HintCandidate::open_url(
-                                format!("reddit:span:{item_key}:{link_idx}"),
-                                u.clone(),
-                            ));
-                        }
-                        crate::RedditLinkTarget::Route(r) => {
-                            out.push(scry_core::HintCandidate::open_url(
-                                format!("reddit:span:{item_key}:{link_idx}"),
-                                r.canonical_url(),
-                            ));
-                        }
-                        crate::RedditLinkTarget::JumpToComment(cid) => {
-                            out.push(scry_core::HintCandidate::plugin_action(
-                                format!("reddit:span:{item_key}:{link_idx}"),
-                                self.id(),
-                                tab_id,
-                                format!("jump:{cid}"),
-                                None,
-                            ));
-                        }
-                        _ => {}
-                    }
-                    link_idx += 1;
+        let is_private = snap.is_tab_private(tab_id);
+        let page = crate::core::page_spec::project_reddit_page_spec(
+            self,
+            tab_id,
+            route,
+            sess,
+            is_private,
+            false,
+            false,
+            TimestampDisplayMode::Relative,
+        );
+        let plugin_id = self.id();
+        page.collect_visible_hints(
+            &sess.stream,
+            plugin_id,
+            tab_id,
+            viewport_width,
+            viewport_height,
+            |msg, hint_id, _item_key| match msg {
+                RedditMessage::OpenSubmissionThread { route: r, .. } => {
+                    Some(scry_core::HintCandidate::plugin_action(
+                        hint_id.clone(),
+                        plugin_id,
+                        tab_id,
+                        hint_id,
+                        Some(r.canonical_url()),
+                    ))
                 }
-            }
-        }
-        out
+                RedditMessage::OpenLink {
+                    target:
+                        crate::RedditLinkTarget::ExternalUrl(u)
+                        | crate::RedditLinkTarget::ExternalVideo(u),
+                    ..
+                } => Some(scry_core::HintCandidate::open_url(hint_id, u.clone())),
+                RedditMessage::OpenLink {
+                    target: crate::RedditLinkTarget::Route(r),
+                    ..
+                } => Some(scry_core::HintCandidate::open_url(
+                    hint_id,
+                    r.canonical_url(),
+                )),
+                RedditMessage::OpenLink {
+                    target: crate::RedditLinkTarget::JumpToComment(cid),
+                    ..
+                } => Some(scry_core::HintCandidate::plugin_action(
+                    hint_id,
+                    plugin_id,
+                    tab_id,
+                    format!("jump:{cid}"),
+                    None,
+                )),
+                _ => None,
+            },
+        )
     }
 
     fn activate_hint_target(
