@@ -3427,8 +3427,10 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         ScreenshotStorageMode::RelativeToArchive
     );
 
-    // Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
-    let _ = app.cmd(ChanCommand::CycleCatalogSort); // marks #5000
+    // Plain 's' (`CycleCatalogSort`) must NOT mark posts in Thread view; `TogglePostSelection` (`Alt+s`) marks #5000.
+    let _ = app.cmd(ChanCommand::CycleCatalogSort);
+    assert!(!app.tab(t_id).is_post_selected(5000));
+    let _ = app.cmd(ChanCommand::TogglePostSelection); // marks #5000
     assert!(app.tab(t_id).is_post_selected(5000));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     assert!(app.tab(t_id).is_post_selected(5002));

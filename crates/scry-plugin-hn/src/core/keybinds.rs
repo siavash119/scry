@@ -279,8 +279,7 @@ impl HnCore {
                 });
             }
             SharedStreamAction::Activate | SharedStreamAction::OpenBackground => {
-                let bg =
-                    matches!(shared, SharedStreamAction::OpenBackground) || ctx.modifiers.alt;
+                let bg = matches!(shared, SharedStreamAction::OpenBackground);
                 if state.tab(tab_id).is_some_and(|s| s.load_more_focused) {
                     return self.update(ctx, state, HnMessage::LoadMoreListing(tab_id));
                 }
@@ -322,7 +321,7 @@ impl HnCore {
                 return self.open_focused_external_url(ctx, state, tab_id);
             }
             SharedStreamAction::ToggleCatalog => {
-                return self.update(ctx, state, HnMessage::ToggleThreadViewMode(tab_id));
+                return self.update(ctx, state, HnMessage::ToggleListingViewMode(tab_id));
             }
             SharedStreamAction::Refresh => {
                 return self.update(ctx, state, HnMessage::RefreshTab(tab_id));

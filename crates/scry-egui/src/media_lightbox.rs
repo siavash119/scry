@@ -322,10 +322,9 @@ pub fn show_media_lightbox(
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |s_ui| {
-                        s_ui.set_max_width(540.0);
+                        s_ui.set_max_width(560.0);
                         s_ui.add(
-                            Label::new(RichText::new(&status.text).size(small_pt).color(fg))
-                                .truncate(),
+                            Label::new(RichText::new(&status.text).size(small_pt).color(fg)).wrap(),
                         );
                     });
             });

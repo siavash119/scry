@@ -628,26 +628,23 @@ impl BrowserShell {
                 "Dismiss",
                 ShellMessage::DismissTabScreenshotStatus(active_id),
             );
-            let toast_label_w = (crate::universal_card::measure_exact_text_size(
+            let toast_text_w = (crate::universal_card::measure_exact_text_size(
                 &toast.message,
                 12.0,
-                460.0,
+                520.0,
             )
             .width
-                + 26.0)
-                .clamp(64.0, 486.0);
+            .ceil()
+                + 4.0)
+                .clamp(24.0, 524.0);
             let toast_pill = container(
                 row![
-                    container(crate::icons::icon_label(
-                        toast.icon,
-                        12.0,
-                        fg,
-                        toast.message.clone(),
-                        12.0,
-                        fg,
-                    ))
-                    .width(Length::Fixed(toast_label_w))
-                    .clip(true),
+                    crate::icons::icon(toast.icon, 12.0, fg),
+                    iced::widget::text(toast.message.clone())
+                        .size(12)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                        .color(fg)
+                        .width(Length::Fixed(toast_text_w)),
                     dismiss_btn,
                 ]
                 .spacing(8)

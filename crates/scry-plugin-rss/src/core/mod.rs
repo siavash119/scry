@@ -994,7 +994,7 @@ impl PluginCore for RssCore {
 
     fn update(
         &mut self,
-        _ctx: PluginUpdateContext,
+        ctx: PluginUpdateContext,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
@@ -1389,6 +1389,19 @@ impl PluginCore for RssCore {
                 {
                     let entries = sess.entries.clone();
                     let store = self.store.clone();
+                    let toast = match effect {
+                        ArchiveToggleEffect::Archive {
+                            download_full_media: true,
+                        } => scry_core::TabToast::success("Archiving feed with full media..."),
+                        ArchiveToggleEffect::Archive {
+                            download_full_media: false,
+                        } => scry_core::TabToast::success("Archived feed"),
+                        ArchiveToggleEffect::DemoteToRolling
+                        | ArchiveToggleEffect::RemoveFromArchive => {
+                            scry_core::TabToast::info("Unarchived feed")
+                        }
+                    };
+                    out.push_tab_toast(tab_id, toast, Some(std::time::Duration::from_secs(2)));
                     match effect {
                         ArchiveToggleEffect::Archive {
                             download_full_media,
@@ -1471,6 +1484,11 @@ impl PluginCore for RssCore {
                     });
                     let media_task = self.spawn_full_media_archive_downloads(tab_id, sess);
                     out.tasks = PluginTask::batch(vec![save_task, media_task]);
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Archiving feed with full media..."),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             RssMessage::ArchiveMediaPersisted {
@@ -1740,13 +1758,25 @@ impl PluginCore for RssCore {
             }
             RssMessage::ExportOpmlToPath(None) => {}
             RssMessage::OpmlExportCompleted(Ok((count, path))) => {
-                out.settings_status = Some(SettingsStatus::Success(format!(
-                    "Exported {count} subscription(s) to {}",
-                    path.display()
-                )));
+                let msg = format!("Exported {count} subscription(s) to {}", path.display());
+                out.settings_status = Some(SettingsStatus::Success(msg.clone()));
+                if let Some(tid) = ctx.active_tab {
+                    out.push_tab_toast(
+                        tid,
+                        scry_core::TabToast::success(msg),
+                        Some(std::time::Duration::from_secs(3)),
+                    );
+                }
             }
             RssMessage::OpmlExportCompleted(Err(e)) => {
-                out.settings_status = Some(SettingsStatus::Error(e));
+                out.settings_status = Some(SettingsStatus::Error(e.clone()));
+                if let Some(tid) = ctx.active_tab {
+                    out.push_tab_toast(
+                        tid,
+                        scry_core::TabToast::error(e),
+                        Some(std::time::Duration::from_secs(3)),
+                    );
+                }
             }
         }
         if !self.pending_open_tab_focus.is_empty() {

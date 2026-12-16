@@ -346,6 +346,7 @@ impl ChanCore {
                 PluginTask::none()
             }
             Message::CopyMediaReady {
+                tab_id,
                 result,
                 clipboard_payload,
                 ..
@@ -358,6 +359,17 @@ impl ChanCore {
                 if let Some(payload) = clipboard_payload {
                     self.last_clipboard_payload = Some(payload.clone());
                     out.clipboard_write = Some(payload);
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied media"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
+                } else {
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::error("Failed to copy media"),
+                        Some(std::time::Duration::from_secs(3)),
+                    );
                 }
                 PluginTask::none()
             }
@@ -958,6 +970,24 @@ impl ChanCore {
                 }
                 match result {
                     Ok(()) => {
+                        if is_archived {
+                            let msg = if trigger_full_media && !is_fully_archived {
+                                "Archiving thread with full media..."
+                            } else {
+                                "Archived thread"
+                            };
+                            out.push_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success(msg),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
+                        } else {
+                            out.push_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::info("Unarchived thread"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
+                        }
                         let (should_dl_full, thread_opt) = {
                             let state = tabs.entry_or_default(tab_id, false);
                             let arch = state.archive_state_mut();

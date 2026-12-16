@@ -11,11 +11,10 @@ use scry_runtime::{
 };
 
 use super::{
-    ACTION_ACTIVATE_QUOTED, ACTION_LOAD_MORE_FOCAL, ACTION_LOAD_MORE_SELECTED, ACTION_MEDIA_TILE_1,
-    ACTION_MEDIA_TILE_2, ACTION_MEDIA_TILE_3, ACTION_MEDIA_TILE_4, ACTION_MEDIA_TILE_NEXT,
-    ACTION_MEDIA_TILE_PREV, ACTION_NEXT_SUBTAB, ACTION_OPEN_EXTERNAL_PLAYER, ACTION_PREV_SUBTAB,
-    ACTION_TOGGLE_HIDE_BEFORE_OP, ACTION_TOGGLE_HIDE_REPOSTS, ACTION_TOGGLE_LOCATION_PICKER,
-    ACTION_TOGGLE_PIN_THREAD, ACTION_TOGGLE_THREAD_MODE, XCore, XMessage, XTabSession, card_spec,
+    ACTION_ACTIVATE_QUOTED, ACTION_LOAD_MORE_FOCAL, ACTION_LOAD_MORE_SELECTED, ACTION_NEXT_SUBTAB,
+    ACTION_PREV_SUBTAB, ACTION_TOGGLE_HIDE_BEFORE_OP, ACTION_TOGGLE_HIDE_REPOSTS,
+    ACTION_TOGGLE_LOCATION_PICKER, ACTION_TOGGLE_THREAD_MODE, XCore, XMessage, XTabSession,
+    card_spec,
     nested_replies,
 };
 use crate::model::post::{XNestedPath, XPost, XStreamItem, XSubKey};
@@ -146,7 +145,6 @@ impl XCore {
     ) -> PluginOutcome<XRoute, XMessage> {
         let settings_snap = self.settings.clone();
         let route_opt = state.route(tab_id).cloned();
-        let mut activate_quoted: Option<(u64, u64, String)> = None;
         let mut open_thread_fallback: Option<(u64, Option<String>)> = None;
         let outcome = if let Some(tab) = state.tab_mut(tab_id) {
             let proj = tab.projection(&settings_snap);
@@ -356,16 +354,7 @@ impl XCore {
                         return PluginOutcome::none();
                     }
                     NestedStreamCommand::NextNested => {
-                        if let Some(XStreamItem::Post { post, .. }) =
-                            items.get(tab.stream.focused_idx)
-                            && let Some(ref qp) = post.quoted_post
-                        {
-                            activate_quoted = Some((
-                                post.status_id,
-                                qp.status_id,
-                                qp.author.handle.clone(),
-                            ));
-                        }
+                        return PluginOutcome::none();
                     }
                     NestedStreamCommand::PrevNested => {
                         tab.stream.sub_focus = None;
@@ -467,18 +456,6 @@ impl XCore {
         };
         if let Some(out) = outcome {
             return out;
-        }
-        if let Some((origin_sid, quoted_sid, q_handle)) = activate_quoted {
-            return self.update(
-                ctx,
-                state,
-                XMessage::ActivateQuotedPost {
-                    tab_id,
-                    origin_status_id: origin_sid,
-                    quoted_status_id: quoted_sid,
-                    quoted_author_handle: q_handle,
-                },
-            );
         }
         if let Some((target_status_id, author_hint)) = open_thread_fallback {
             let hint = author_hint.filter(|h| !h.trim().is_empty() && h != "unknown");
@@ -743,7 +720,13 @@ impl XCore {
                         self.canonical_post_url(&post)
                     };
                     if !text.is_empty() {
-                        return PluginOutcome::none().with_clipboard(ClipboardPayload::Text(text));
+                        return PluginOutcome::none()
+                            .with_clipboard(ClipboardPayload::Text(text))
+                            .with_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Copied text"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                     }
                 } else if let Some(trend_txt) = state.tab(tab_id).and_then(|t| {
                     let items = self.projected_items_for_tab(t);
@@ -753,7 +736,13 @@ impl XCore {
                     }
                 }) && !trend_txt.is_empty()
                 {
-                    return PluginOutcome::none().with_clipboard(ClipboardPayload::Text(trend_txt));
+                    return PluginOutcome::none()
+                        .with_clipboard(ClipboardPayload::Text(trend_txt))
+                        .with_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::success("Copied text"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                 }
                 PluginOutcome::none()
             }
@@ -761,12 +750,24 @@ impl XCore {
                 if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
                     let url = self.canonical_post_url(&post);
                     if !url.is_empty() {
-                        return PluginOutcome::none().with_clipboard(ClipboardPayload::Text(url));
+                        return PluginOutcome::none()
+                            .with_clipboard(ClipboardPayload::Text(url))
+                            .with_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Copied URL"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                     }
                 } else if let Some(route) = state.route(tab_id) {
                     let url = route.canonical_url();
                     if !url.is_empty() {
-                        return PluginOutcome::none().with_clipboard(ClipboardPayload::Text(url));
+                        return PluginOutcome::none()
+                            .with_clipboard(ClipboardPayload::Text(url))
+                            .with_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Copied URL"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                     }
                 }
                 PluginOutcome::none()
@@ -788,7 +789,12 @@ impl XCore {
                     };
                     if !url.is_empty() {
                         return PluginOutcome::none()
-                            .with_clipboard(ClipboardPayload::Text(url.to_string()));
+                            .with_clipboard(ClipboardPayload::Text(url.to_string()))
+                            .with_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Copied media URL"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                     }
                 }
                 PluginOutcome::none()
@@ -1078,70 +1084,11 @@ impl XCore {
     fn handle_x_specific_keybind_action(
         &mut self,
         ctx: PluginUpdateContext,
-        mut state: PluginStateRef<'_, XRoute, XTabSession>,
+        state: PluginStateRef<'_, XRoute, XTabSession>,
         tab_id: TabId,
         action_id: &str,
     ) -> PluginOutcome<XRoute, XMessage> {
         match action_id {
-            ACTION_MEDIA_TILE_1 | ACTION_MEDIA_TILE_2 | ACTION_MEDIA_TILE_3
-            | ACTION_MEDIA_TILE_4 => {
-                let tile_idx: u8 = match action_id {
-                    ACTION_MEDIA_TILE_1 => 0,
-                    ACTION_MEDIA_TILE_2 => 1,
-                    ACTION_MEDIA_TILE_3 => 2,
-                    _ => 3,
-                };
-                if let Some(path) = state.tab(tab_id).and_then(|t| match t.stream.sub_focus {
-                    Some(XSubKey::NestedPost { path, .. }) => Some(path),
-                    _ => None,
-                }) {
-                    return self.handle_nested_media_tile_activation(
-                        tab_id,
-                        path,
-                        tile_idx,
-                        &mut state,
-                    );
-                }
-                let status_opt = state.tab(tab_id).and_then(|t| {
-                    let items = self.projected_items_for_tab(t);
-                    match items.get(t.stream.focused_idx)? {
-                        XStreamItem::Post { post, .. } => Some(post.status_id),
-                        _ => None,
-                    }
-                });
-                if let Some(sid) = status_opt {
-                    return self.handle_media_tile_activation(tab_id, sid, tile_idx, &mut state);
-                }
-                PluginOutcome::none()
-            }
-            ACTION_MEDIA_TILE_PREV => self.handle_shared_stream_action(
-                ctx,
-                state,
-                tab_id,
-                SharedStreamAction::PrevAttachment,
-                None,
-            ),
-            ACTION_MEDIA_TILE_NEXT => self.handle_shared_stream_action(
-                ctx,
-                state,
-                tab_id,
-                SharedStreamAction::NextAttachment,
-                None,
-            ),
-            ACTION_OPEN_EXTERNAL_PLAYER => self.handle_shared_stream_action(
-                ctx,
-                state,
-                tab_id,
-                SharedStreamAction::OpenExternalMedia,
-                None,
-            ),
-            ACTION_TOGGLE_PIN_THREAD => self.handle_shared_stream_action(
-                ctx,
-                state,
-                tab_id,
-                SharedStreamAction::ToggleArchiveThread,
-                None,
-            ),
             ACTION_ACTIVATE_QUOTED => {
                 let quoted_target = self.focused_post_in_tab(&state, tab_id).and_then(|p| {
                     let qp = p.quoted_post.as_ref()?;

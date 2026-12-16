@@ -423,11 +423,11 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
     );
 
     // StreamJumpList: #903 quotes in-stream post #901 (idx 0).
-    // Press 'J' (activate quoted post) -> jumps focus to idx 0 and records #903 in jump_list!
+    // Press 'Alt+q' (activate quoted post) -> jumps focus to idx 0 and records #903 in jump_list!
     // Press 'Ctrl+o' -> jumps back to idx 2 (#903); press 'Ctrl+i' -> jumps forward to idx 0 (#901)!
     press_iced_key(
         &mut shell,
-        KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
+        KeyPressInput::char("q", DomainKeyCode::KeyQ).with_alt(),
         false,
     );
     assert_eq!(
@@ -916,7 +916,7 @@ async fn stream_jump_list_back_and_forward_restore_exact_scroll_y_and_egui_syncs
     );
     press_iced_key(
         &mut shell,
-        KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
+        KeyPressInput::char("q", DomainKeyCode::KeyQ).with_alt(),
         false,
     );
     let _ = shell.send_plugin_message::<XPlugin>(

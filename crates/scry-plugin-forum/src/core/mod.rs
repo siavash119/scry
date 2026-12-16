@@ -1750,6 +1750,11 @@ impl PluginCore for ForumCore {
                         {
                             sess.is_archived = true;
                             mutated = true;
+                            outcome.push_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Archived thread"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                         }
                     } else if self
                         .store()
@@ -1758,6 +1763,11 @@ impl PluginCore for ForumCore {
                     {
                         sess.is_archived = false;
                         mutated = true;
+                        outcome.push_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::info("Unarchived thread"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                     }
                 }
                 if mutated {

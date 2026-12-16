@@ -497,19 +497,22 @@ impl BrowserShell {
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(12, 6))
                         .show(toast_ui, |ui| {
-                            ui.set_max_width(540.0);
+                            ui.set_max_width(560.0);
                             let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
                             ui.horizontal(|row_ui| {
                                 row_ui.spacing_mut().item_spacing.x = 8.0;
                                 crate::icons::egui_icon(row_ui, toast.icon, 12.0, fg);
-                                row_ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(toast.message)
-                                            .size(ctrl_pt)
-                                            .color(fg),
-                                    )
-                                    .truncate(),
-                                );
+                                row_ui.scope(|text_ui| {
+                                    text_ui.set_max_width(500.0);
+                                    text_ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(toast.message)
+                                                .size(ctrl_pt)
+                                                .color(fg),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
                                 if crate::icons::egui_ghost_icon_button(
                                     row_ui,
                                     scry_core::IconId::Xmark,

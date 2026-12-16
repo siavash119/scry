@@ -1854,7 +1854,7 @@ impl ChanCore {
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
-        _out: &mut ChanOutcome,
+        out: &mut ChanOutcome,
         tab_id: TabId,
     ) -> PluginTask<Message> {
         if self.is_tab_private(tabs, topo, tab_id) {
@@ -1876,6 +1876,11 @@ impl ChanCore {
             if !state.archive_state_mut().request_full_media(false) {
                 return PluginTask::none();
             }
+            out.push_tab_toast(
+                tab_id,
+                scry_core::TabToast::success("Archiving thread with full media..."),
+                Some(std::time::Duration::from_secs(2)),
+            );
             Some(thread)
         };
         let Some(thread) = thread_opt else {

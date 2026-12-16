@@ -412,25 +412,10 @@ where
                 let mut child_ctx = self.make_plugin_update_ctx(Some(wid));
                 child_ctx.active_tab = Some(child_tid);
                 child_ctx.is_private = child_priv;
-                let refresh_act = if !self
-                    .router
-                    .as_ref()
-                    .plugin_supports_shared_stream_keybinds(pid)
-                    && self
-                        .router
-                        .as_ref()
-                        .plugin_keybind_specs(pid)
-                        .iter()
-                        .any(|s| s.action_id == "refresh_view")
-                {
-                    "refresh_view"
-                } else {
-                    STREAM_ACTION_REFRESH
-                };
                 fx.merge(self.dispatch_plugin_event_and_record(
                     pid,
                     child_ctx,
-                    PluginEvent::KeybindAction(refresh_act.to_string()),
+                    PluginEvent::KeybindAction(STREAM_ACTION_REFRESH.to_string()),
                 ));
             }
             return fx;
@@ -683,6 +668,11 @@ where
                     let payload = ClipboardPayload::Text(text);
                     self.sandbox_clipboard = Some(payload.clone());
                     fx.clipboard_writes.push(payload);
+                    self.push_tab_toast(
+                        container_id,
+                        scry_core::TabToast::success("Copied text"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             return fx;
@@ -697,6 +687,11 @@ where
                 let payload = ClipboardPayload::Text(item.target_url.trim().to_string());
                 self.sandbox_clipboard = Some(payload.clone());
                 fx.clipboard_writes.push(payload);
+                self.push_tab_toast(
+                    container_id,
+                    scry_core::TabToast::success("Copied URL"),
+                    Some(std::time::Duration::from_secs(2)),
+                );
             }
             return fx;
         }
@@ -720,6 +715,11 @@ where
                         let payload = ClipboardPayload::Files(vec![path.to_path_buf()]);
                         self.sandbox_clipboard = Some(payload.clone());
                         fx.clipboard_writes.push(payload);
+                        self.push_tab_toast(
+                            container_id,
+                            scry_core::TabToast::success("Copied media"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                     } else if let Some(ext_url) = att
                         .external_url
                         .as_deref()
@@ -729,6 +729,11 @@ where
                         let payload = ClipboardPayload::Text(ext_url.to_string());
                         self.sandbox_clipboard = Some(payload.clone());
                         fx.clipboard_writes.push(payload);
+                        self.push_tab_toast(
+                            container_id,
+                            scry_core::TabToast::success("Copied media URL"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                     }
                 }
             }

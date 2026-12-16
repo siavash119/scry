@@ -261,7 +261,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 ### Hacker News (`hn`)
 | Action ID | Scope | Default | Description |
 |---|---|---|---|
-| `toggle_thread_mode` | Tab | `v` | Toggle Flat/Threaded comment view (or Stream/Catalog on listings) |
+| `toggle_thread_mode` | Tab | `v` | Toggle Flat/Threaded comment view |
 | `cycle_sort` | Tab | `s` | Cycle HN thread sort (`HN Order` / `Oldest` / `Newest`) or search sort (`Relevance` / `Date`) |
 | `load_more_listing` | Tab | `m` | Load next 30 HN stories |
 | `open_external_url` | Tab | `O` | Open the focused story's external article URL |
