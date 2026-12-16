@@ -280,7 +280,7 @@ fn render_projected_nested_nodes<'a>(
                     crate::gui::components::rich_comment::render_reply_backlinks_with_hints(
                         info.replies.clone(),
                         &child_path,
-                        p.bg_card,
+                        p.bg_card_alt,
                         11.0,
                         palette,
                         child_you_map,
