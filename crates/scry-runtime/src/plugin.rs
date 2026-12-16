@@ -1796,6 +1796,21 @@ impl<M: 'static> PluginSubscriptions<M> {
 }
 
 /// Toolkit-free declarative side-effect bundle returned by [`PluginCore`] update and lifecycle methods.
+/// Typed per-tab transient notification emitted by a [`PluginCore`] for `ShellCore`'s floating
+/// [`scry_core::TabToast`] overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabToastIntent {
+    pub tab_id: TabId,
+    pub toast: scry_core::TabToast,
+    pub ttl: Option<Duration>,
+}
+
+impl TabToastIntent {
+    pub fn new(tab_id: TabId, toast: scry_core::TabToast, ttl: Option<Duration>) -> Self {
+        Self { tab_id, toast, ttl }
+    }
+}
+
 #[derive(Debug)]
 pub struct PluginOutcome<R, M> {
     pub tasks: PluginTask<M>,
@@ -1808,6 +1823,7 @@ pub struct PluginOutcome<R, M> {
     pub screenshot_requests: Vec<PluginScreenshotRequest<M>>,
     pub stream_screenshot_intents: Vec<StreamScreenshotIntent>,
     pub auth_recovery_requests: Vec<AuthRecoveryRequest>,
+    pub tab_toasts: Vec<TabToastIntent>,
     pub nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub private_nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub cross_url_actions: Vec<CrossUrlRequest>,
@@ -1843,6 +1859,7 @@ impl<R, M> PluginOutcome<R, M> {
             screenshot_requests: Vec::new(),
             stream_screenshot_intents: Vec::new(),
             auth_recovery_requests: Vec::new(),
+            tab_toasts: Vec::new(),
             nav_actions: Vec::new(),
             private_nav_actions: Vec::new(),
             cross_url_actions: Vec::new(),
@@ -1895,6 +1912,7 @@ impl<R, M> PluginOutcome<R, M> {
             .extend(other.stream_screenshot_intents);
         self.auth_recovery_requests
             .extend(other.auth_recovery_requests);
+        self.tab_toasts.extend(other.tab_toasts);
         self.nav_actions.extend(other.nav_actions);
         self.private_nav_actions.extend(other.private_nav_actions);
         self.cross_url_actions.extend(other.cross_url_actions);
@@ -1961,6 +1979,25 @@ impl<R, M> PluginOutcome<R, M> {
     pub fn with_auth_recovery(mut self, req: AuthRecoveryRequest) -> Self {
         self.auth_recovery_requests.push(req);
         self
+    }
+
+    pub fn with_tab_toast(
+        mut self,
+        tab_id: TabId,
+        toast: scry_core::TabToast,
+        ttl: Option<Duration>,
+    ) -> Self {
+        self.tab_toasts.push(TabToastIntent::new(tab_id, toast, ttl));
+        self
+    }
+
+    pub fn push_tab_toast(
+        &mut self,
+        tab_id: TabId,
+        toast: scry_core::TabToast,
+        ttl: Option<Duration>,
+    ) {
+        self.tab_toasts.push(TabToastIntent::new(tab_id, toast, ttl));
     }
 
     pub fn with_nav(mut self, source_tab: Option<TabId>, action: NavAction<R>) -> Self {
@@ -2308,17 +2345,6 @@ pub trait PluginCore: Any + Send + 'static {
         _effective_theme: scry_core::CustomColors,
     ) -> Result<PreparedStreamScreenshot, String> {
         Err(format!("{} does not support stream screenshots", self.name()))
-    }
-
-    /// Notified by `ShellCore` when a centralized stream screenshot begins, finishes, or expires
-    /// on `tab_id` so plugins with inline toolbar status pills stay in sync.
-    fn on_screenshot_status_changed(
-        &mut self,
-        _tabs: &mut PluginTabStore<Self::TabState>,
-        _tab_id: TabId,
-        _status: Option<&str>,
-        _in_progress: bool,
-    ) {
     }
 
     /// Notified by `ShellCore` when a centralized stream screenshot copies an image to the

@@ -343,7 +343,7 @@ A toolkit-agnostic semantic identifier for a UI chrome or action icon backed by 
 _Avoid_: EmojiGlyph, RawIconStr, SvgPathName
 
 **TabToast**:
-A typed, per-tab transient status notification owned by `ShellCore` carrying a semantic tone (`Progress`, `Info`, `Success`, `Warning`, or `Error`), an `IconId`, a concise message, and an optional expiry deadline, rendered uniformly by `BrowserShell` for screenshots, `SavedMedia` exports, and plugin feedback.
+A typed, per-tab transient status notification owned by `ShellCore` carrying a semantic tone (`Progress`, `Info`, `Success`, `Warning`, or `Error`), an `IconId`, a concise message, and an optional expiry deadline, rendered uniformly by `BrowserShell` as a bottom-center floating zero-layout-shift overlay pill (and never duplicated into top toolbars) for screenshots, `SavedMedia` exports, clipboard copy confirmations, and plugin feedback.
 _Avoid_: StatusString, ScreenshotBanner, ToastTuple
 
 **ToolbarSpec**:

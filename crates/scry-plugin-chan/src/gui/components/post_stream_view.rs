@@ -486,10 +486,6 @@ impl PostStreamView {
             toolbar = toolbar.push_left(clear_sel_btn);
         }
 
-        if let Some(status) = ctx.tab_state.screenshot_status() {
-            toolbar = toolbar.push_pill(status.to_string());
-        }
-
         toolbar = toolbar
             .push_right(all_btn)
             .push_right(images_btn)

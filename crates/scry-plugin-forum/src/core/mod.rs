@@ -114,7 +114,6 @@ pub struct ForumTabSession {
     pub stream: VirtualStream<u64>,
     pub jump_list: scry_core::StreamJumpList,
     pub catalog_cols: usize,
-    pub screenshot_status: Option<String>,
 }
 
 impl Default for ForumTabSession {
@@ -161,7 +160,6 @@ impl ForumTabSession {
             stream: VirtualStream::new(),
             jump_list: scry_core::StreamJumpList::default(),
             catalog_cols: 4,
-            screenshot_status: None,
         }
     }
 
@@ -2540,18 +2538,6 @@ impl PluginCore for ForumCore {
             archive_screenshots_dir,
             payload: Box::new(job),
         })
-    }
-
-    fn on_screenshot_status_changed(
-        &mut self,
-        tabs: &mut PluginTabStore<Self::TabState>,
-        tab_id: TabId,
-        status: Option<&str>,
-        _in_progress: bool,
-    ) {
-        if let Some(sess) = tabs.get_mut(tab_id) {
-            sess.screenshot_status = status.map(str::to_string);
-        }
     }
 
     fn agent_ops(&self) -> Option<Arc<dyn scry_runtime::PluginAgentOps>> {

@@ -379,69 +379,6 @@ impl BrowserShell {
                 });
         }
 
-        if let Some(active_id) = self
-            .core
-            .workspace()
-            .window(wid)
-            .and_then(|w| w.active_tab_id())
-            && let Some(toast) = self.core.tab_toast(active_id).cloned()
-        {
-            let fg = match toast.tone {
-                scry_core::TabToastTone::Progress | scry_core::TabToastTone::Info => {
-                    content_p.accent
-                }
-                scry_core::TabToastTone::Success => content_p.accent_green,
-                scry_core::TabToastTone::Warning => content_p.accent_orange,
-                scry_core::TabToastTone::Error => content_p.danger,
-            };
-            let toast_frame = Frame::NONE
-                .fill(content_p.bg_surface)
-                .stroke(Stroke::new(1.0, content_p.border_subtle))
-                .inner_margin(Margin::symmetric(12, 6));
-            let mut dismiss_toast = false;
-            egui::Panel::bottom(egui::Id::unique(("scry_screenshot_toast", wid)))
-                .frame(toast_frame)
-                .show(ui, |toast_ui| {
-                    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(toast_ui);
-                    toast_ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |row_ui| {
-                            if crate::icons::egui_ghost_icon_button(
-                                row_ui,
-                                scry_core::IconId::Xmark,
-                                11.0,
-                                &content_p,
-                                None,
-                                "Dismiss",
-                            )
-                            .clicked()
-                            {
-                                dismiss_toast = true;
-                            }
-                            row_ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |l_ui| {
-                                    crate::icons::egui_icon(l_ui, toast.icon, 12.0, fg);
-                                    l_ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(toast.message)
-                                                .size(ctrl_pt)
-                                                .color(fg),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                });
-            if dismiss_toast {
-                let _ = self.dispatch_shell(ShellAction::DismissTabScreenshotStatus(active_id));
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(250));
-            }
-        }
-
         let mut content_style = (*ctx.global_style()).clone();
         content_style.visuals = palette_to_visuals(&content_p);
         let content_frame = Frame::NONE
@@ -533,6 +470,66 @@ impl BrowserShell {
                 window_id: Some(wid),
                 action,
             });
+        }
+        if let Some(active_id) = self
+            .core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            && let Some(toast) = self.core.tab_toast(active_id).cloned()
+        {
+            let fg = match toast.tone {
+                scry_core::TabToastTone::Progress | scry_core::TabToastTone::Info => {
+                    content_p.accent
+                }
+                scry_core::TabToastTone::Success => content_p.accent_green,
+                scry_core::TabToastTone::Warning => content_p.accent_orange,
+                scry_core::TabToastTone::Error => content_p.danger,
+            };
+            let mut dismiss_toast = false;
+            egui::Area::new(egui::Id::unique(("scry_tab_toast_hud", wid)))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
+                .order(egui::Order::Foreground)
+                .show(&ctx, |toast_ui| {
+                    egui::Frame::new()
+                        .fill(content_p.bg_card)
+                        .stroke(Stroke::new(1.0, content_p.border_color))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(toast_ui, |ui| {
+                            ui.set_max_width(540.0);
+                            let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+                            ui.horizontal(|row_ui| {
+                                row_ui.spacing_mut().item_spacing.x = 8.0;
+                                crate::icons::egui_icon(row_ui, toast.icon, 12.0, fg);
+                                row_ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(toast.message)
+                                            .size(ctrl_pt)
+                                            .color(fg),
+                                    )
+                                    .truncate(),
+                                );
+                                if crate::icons::egui_ghost_icon_button(
+                                    row_ui,
+                                    scry_core::IconId::Xmark,
+                                    11.0,
+                                    &content_p,
+                                    None,
+                                    "Dismiss",
+                                )
+                                .clicked()
+                                {
+                                    dismiss_toast = true;
+                                }
+                            });
+                        });
+                });
+            if dismiss_toast {
+                let _ = self.dispatch_shell(ShellAction::DismissTabScreenshotStatus(active_id));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
         if let Some(count) = self.core.pending_count_prefix() {
             egui::Area::new(egui::Id::unique(("scry_count_prefix_hud", wid)))

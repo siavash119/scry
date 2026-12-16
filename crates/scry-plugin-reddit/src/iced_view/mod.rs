@@ -790,9 +790,6 @@ impl PluginView<RedditCore> for RedditIcedView {
                 ViewEvent::Core(RedditMessage::ScreenshotSelected(tab_id)),
             ));
         }
-        if let Some(ref shot_status) = sess.screenshot_status {
-            tb = tb.push_pill(shot_status.clone());
-        }
 
         match route {
             RedditRoute::Subreddit { sort, time, .. } => {

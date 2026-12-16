@@ -326,6 +326,9 @@ where
                 self.settings.set_status(Some(st));
             }
         }
+        for t_intent in outcome.tab_toasts {
+            self.push_tab_toast(t_intent.tab_id, t_intent.toast, t_intent.ttl);
+        }
         for s_intent in outcome.stream_screenshot_intents {
             match s_intent {
                 StreamScreenshotIntent::Capture { tab_id, scope } => {

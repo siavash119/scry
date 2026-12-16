@@ -181,23 +181,8 @@ where
                 scry_core::TabToast::error(msg.clone())
             };
             self.push_tab_toast(tid, toast, Some(Duration::from_secs(3)));
-            if let Some(pid) = self.plugin_id_for_tab(tid) {
-                self.router
-                    .as_mut()
-                    .notify_plugin_screenshot_status(&pid, tid, Some(&msg), false);
-            }
         }
         HostEffects::none()
-    }
-
-    fn plugin_id_for_tab(&self, tab_id: TabId) -> Option<String> {
-        let wid = self.workspace.window_containing_tab(tab_id)?;
-        let win = self.workspace.window(wid)?;
-        let node = win.tab_tree().nodes.get(&tab_id)?;
-        match &node.kind {
-            scry_core::ShellTabKind::View(route) => Some(route.plugin_id.clone()),
-            _ => None,
-        }
     }
 
     fn spawn_saved_media_write_task(

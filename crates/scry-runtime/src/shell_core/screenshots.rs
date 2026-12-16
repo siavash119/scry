@@ -382,11 +382,6 @@ where
                 let seq = self.next_screenshot_seq;
                 self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
                 let msg = err.to_string();
-                if let Some(pid) = preferred_plugin_id {
-                    self.router
-                        .as_mut()
-                        .notify_plugin_screenshot_status(pid, tab_id, Some(&msg), false);
-                }
                 self.tab_toasts.insert(
                     tab_id,
                     super::TabToastEntry {
@@ -429,11 +424,6 @@ where
                 let seq = self.next_screenshot_seq;
                 self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
                 let msg = err.to_string();
-                if let Some(pid) = preferred_plugin_id {
-                    self.router
-                        .as_mut()
-                        .notify_plugin_screenshot_status(pid, tab_id, Some(&msg), false);
-                }
                 self.tab_toasts.insert(
                     tab_id,
                     super::TabToastEntry {
@@ -475,12 +465,6 @@ where
             } else {
                 "Screenshot outputs are disabled in Settings → Screenshots".to_string()
             };
-            self.router.as_mut().notify_plugin_screenshot_status(
-                &prep.plugin_id,
-                tab_id,
-                Some(&msg),
-                false,
-            );
             self.tab_toasts.insert(
                 tab_id,
                 super::TabToastEntry {
@@ -494,12 +478,6 @@ where
 
         if !self.capabilities.offscreen_capture {
             let msg = "Offscreen screenshot capture disabled by host capabilities".to_string();
-            self.router.as_mut().notify_plugin_screenshot_status(
-                &prep.plugin_id,
-                tab_id,
-                Some(&msg),
-                false,
-            );
             self.tab_toasts.insert(
                 tab_id,
                 super::TabToastEntry {
@@ -522,12 +500,6 @@ where
                 expires_at: None,
                 seq,
             },
-        );
-        self.router.as_mut().notify_plugin_screenshot_status(
-            &prep.plugin_id,
-            tab_id,
-            Some("Capturing screenshot..."),
-            true,
         );
 
         let target_dest = explicit_dest.or_else(|| {
@@ -629,12 +601,6 @@ where
                 .is_some_and(|entry| entry.seq == comp.seq)
             {
                 self.tab_toasts.remove(&comp.tab_id);
-                self.router.as_mut().notify_plugin_screenshot_status(
-                    &comp.plugin_id,
-                    comp.tab_id,
-                    None,
-                    false,
-                );
             }
             return HostEffects::none();
         }
@@ -684,12 +650,6 @@ where
                 };
                 scry_core::TabToast::success(msg)
             };
-            self.router.as_mut().notify_plugin_screenshot_status(
-                &comp.plugin_id,
-                comp.tab_id,
-                Some(&toast.message),
-                false,
-            );
             self.tab_toasts.insert(
                 comp.tab_id,
                 super::TabToastEntry {

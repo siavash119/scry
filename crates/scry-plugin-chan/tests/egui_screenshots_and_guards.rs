@@ -196,9 +196,8 @@ fn test_egui_screenshot_without_wgpu_feature_returns_capability_diagnostic_witho
     );
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(5)));
     let status = shell
-        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
-        .and_then(|t| t.get(tab_id))
-        .and_then(|s| s.screenshot_status())
+        .shell_core()
+        .tab_screenshot_status(tab_id)
         .unwrap_or("");
     assert!(
         status.contains("wgpu"),
@@ -307,12 +306,9 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
     );
 
     assert_eq!(
-        shell
-            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(tab_id))
-            .and_then(|s| s.screenshot_status()),
+        shell.shell_core().tab_screenshot_status(tab_id),
         Some("Capturing screenshot..."),
-        "Triggering screenshot in scry-egui must immediately set in-progress status before worker finishes"
+        "Triggering screenshot in scry-egui must immediately set in-progress TabToast before worker finishes"
     );
     assert!(
         shell.sandbox_clipboard().is_none(),
@@ -543,9 +539,8 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         other => panic!("expected 10x12 RgbaImage in sandbox_clipboard, got {other:?}"),
     }
     let status = shell
-        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
-        .and_then(|t| t.get(tab_id))
-        .and_then(|s| s.screenshot_status())
+        .shell_core()
+        .tab_screenshot_status(tab_id)
         .unwrap_or("");
     assert!(
         status.contains("-p720100.png"),

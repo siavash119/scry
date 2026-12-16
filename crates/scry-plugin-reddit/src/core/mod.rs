@@ -133,8 +133,6 @@ pub struct RedditTabSession {
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
     pub stream: VirtualStream<String>,
-    pub screenshot_status: Option<String>,
-    pub screenshot_in_progress: bool,
 }
 
 struct FlatProjectionCtx<'a> {
@@ -184,8 +182,6 @@ impl RedditTabSession {
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
             stream: VirtualStream::new(),
-            screenshot_status: None,
-            screenshot_in_progress: false,
         }
     }
 
@@ -4114,19 +4110,6 @@ impl PluginCore for RedditCore {
             archive_screenshots_dir,
             payload: Box::new(job),
         })
-    }
-
-    fn on_screenshot_status_changed(
-        &mut self,
-        tabs: &mut PluginTabStore<Self::TabState>,
-        tab_id: TabId,
-        status: Option<&str>,
-        in_progress: bool,
-    ) {
-        if let Some(sess) = tabs.get_mut(tab_id) {
-            sess.screenshot_status = status.map(str::to_string);
-            sess.screenshot_in_progress = in_progress;
-        }
     }
 
     fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {

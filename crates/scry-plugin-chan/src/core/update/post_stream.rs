@@ -1486,6 +1486,13 @@ impl ChanCore {
                         (false, true) => Some("Copied to clipboard".to_string()),
                         (false, false) => None,
                     };
+                    if let Some(ref msg) = status {
+                        out.push_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::success(msg.clone()),
+                            Some(Duration::from_secs(3)),
+                        );
+                    }
                     state.set_screenshot_status(status);
                     status_updated = true;
                 }
@@ -1511,7 +1518,13 @@ impl ChanCore {
                     if let Some(s) = seq {
                         state.set_latest_screenshot_seq(s);
                     }
-                    state.set_screenshot_status(Some(format!("Screenshot failed: {}", err)));
+                    let msg = format!("Screenshot failed: {}", err);
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::error(msg.clone()),
+                        Some(Duration::from_secs(3)),
+                    );
+                    state.set_screenshot_status(Some(msg));
                     status_updated = true;
                 }
             }

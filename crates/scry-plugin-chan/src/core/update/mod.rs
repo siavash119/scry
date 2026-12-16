@@ -150,6 +150,11 @@ impl ChanCore {
                     self.repo.maintenance().invalidate_negative_caches();
                 }
                 if let Err(err) = result {
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::warning(err.to_string()),
+                        Some(Duration::from_secs(4)),
+                    );
                     if let Some(state) = tabs.get_mut(tab_id) {
                         state.set_screenshot_status(Some(format!("⚠ {err}")));
                     }
@@ -186,6 +191,11 @@ impl ChanCore {
             }
             Message::ExtraFlagSubmitResult { tab_id, result } => {
                 if let Err(err) = result {
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::warning(format!("Extra Flag: {err}")),
+                        Some(Duration::from_secs(4)),
+                    );
                     if let Some(state) = tabs.get_mut(tab_id) {
                         state.set_screenshot_status(Some(format!("⚠ Extra Flag: {err}")));
                     }

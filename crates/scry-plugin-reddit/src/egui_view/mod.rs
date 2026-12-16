@@ -972,9 +972,6 @@ impl PluginView<RedditCore> for RedditEguiView {
                 {
                     msgs.push(RedditMessage::RefreshTab(tab_id));
                 }
-                if let Some(ref shot_status) = sess.screenshot_status {
-                    let _ = scry_egui::ui_toolbar_pill(ui, shot_status, &p);
-                }
                 match route {
                     RedditRoute::Subreddit { sort, time, .. } => {
                         for s in RedditListingSort::ALL {

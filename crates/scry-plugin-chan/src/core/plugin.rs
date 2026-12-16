@@ -1648,24 +1648,6 @@ impl PluginCore for ChanCore {
         )
     }
 
-    fn on_screenshot_status_changed(
-        &mut self,
-        tabs: &mut PluginTabStore<Self::TabState>,
-        tab_id: TabId,
-        status: Option<&str>,
-        in_progress: bool,
-    ) {
-        if let Some(st) = tabs.get_mut(tab_id) {
-            if in_progress {
-                if let Some(msg) = status {
-                    st.set_screenshot_in_progress_status(msg.to_string());
-                }
-            } else {
-                st.set_screenshot_status(status.map(str::to_string));
-            }
-        }
-    }
-
     fn on_screenshot_clipboard_written(&mut self, payload: &scry_runtime::ClipboardPayload) {
         self.last_clipboard_payload = Some(payload.clone());
     }

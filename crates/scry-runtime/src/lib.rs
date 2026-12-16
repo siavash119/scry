@@ -139,7 +139,7 @@ pub use plugin::{
     ScreenshotJobTicket, ScreenshotWorkerPool, ScrollAlignMode, ScrollIntent, ScrollOp,
     nested_stream_outcome_to_scroll_intent, stream_scroll_target_to_intent,
     ScrollSlot, SearchMatchStatus, SearchStatus, StreamScreenshotIntent, StreamScrollerKind,
-    TabSearchState, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID, UnifiedFeedScreenshotJob,
+    TabSearchState, TabToastIntent, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID, UnifiedFeedScreenshotJob,
     default_io_worker_threads, screenshot_worker_concurrency,
 };
 pub use profile::{

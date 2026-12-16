@@ -3364,13 +3364,9 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
              };
              let _ = app.cmd(cmd);
              assert_eq!(
-                 app.tab(tab_id).screenshot_status(),
+                 app.shell.shell_core().tab_screenshot_status(tab_id),
                  Some("Capturing screenshot..."),
-                 "Triggering screenshot must immediately set non-blocking in-progress status"
-             );
-             assert!(
-                 app.tab(tab_id).screenshot_status_set_at().is_none(),
-                 "In-progress status must not start expiration timer before completion"
+                 "Triggering screenshot must immediately set non-blocking in-progress TabToast"
              );
              let filename = job.plan.filename.clone();
              let copy_to_clipboard = job.copy_to_clipboard;
@@ -8442,13 +8438,9 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
         false,
     );
     assert_eq!(
-        app.tab(t_id).screenshot_status(),
+        app.shell.shell_core().tab_screenshot_status(t_id),
         Some("Capturing screenshot..."),
-        "Pressing Shift+S in scry-iced must immediately set in-progress status before worker completion drains"
-    );
-    assert!(
-        app.tab(t_id).screenshot_status_set_at().is_none(),
-        "In-progress status must not start expiration timer before completion"
+        "Pressing Shift+P in scry-iced must immediately set in-progress TabToast before worker completion drains"
     );
     assert!(
         app.last_clipboard_content().is_none(),
@@ -8462,12 +8454,16 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
     );
     assert_eq!(app.pending_screenshot_count(), 0);
 
-    let status = app.tab(t_id).screenshot_status().unwrap_or_default().to_string();
+    let status = app
+        .shell
+        .shell_core()
+        .tab_screenshot_status(t_id)
+        .unwrap_or_default()
+        .to_string();
     assert!(
         status.starts_with("Saved & Copied ("),
-        "Tab screenshot_status must update to Saved & Copied after drain, got {status:?}"
+        "Tab TabToast must update to Saved & Copied after drain, got {status:?}"
     );
-    assert!(app.tab(t_id).screenshot_status_set_at().is_some());
     assert!(matches!(
         app.last_clipboard_content(),
         Some(iced::clipboard::Content::Image(_))
@@ -8681,9 +8677,8 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         other => panic!("expected 14x16 Image in last_clipboard_content, got {other:?}"),
     }
     let status = shell
-        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-        .and_then(|t| t.get(tid))
-        .and_then(|s| s.screenshot_status())
+        .shell_core()
+        .tab_screenshot_status(tid)
         .unwrap_or("");
     assert!(
         status.contains("-p940200.png"),

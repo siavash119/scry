@@ -92,8 +92,6 @@ pub struct HnTabSession {
     pub catalog_scroll_y: f32,
     pub load_more_focused: bool,
     pub selected_only_filter: bool,
-    pub screenshot_status: Option<String>,
-    pub screenshot_in_progress: bool,
 }
 
 impl Default for HnTabSession {
@@ -131,8 +129,6 @@ impl HnTabSession {
             catalog_scroll_y: 0.0,
             load_more_focused: false,
             selected_only_filter: false,
-            screenshot_status: None,
-            screenshot_in_progress: false,
         }
     }
 
@@ -1822,19 +1818,6 @@ impl PluginCore for HnCore {
             archive_screenshots_dir,
             payload: Box::new(job),
         })
-    }
-
-    fn on_screenshot_status_changed(
-        &mut self,
-        tabs: &mut PluginTabStore<Self::TabState>,
-        tab_id: TabId,
-        status: Option<&str>,
-        in_progress: bool,
-    ) {
-        if let Some(sess) = tabs.get_mut(tab_id) {
-            sess.screenshot_status = status.map(str::to_string);
-            sess.screenshot_in_progress = in_progress;
-        }
     }
 
     fn agent_ops(&self) -> Option<Arc<dyn scry_runtime::PluginAgentOps>> {

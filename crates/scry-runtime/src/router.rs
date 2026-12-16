@@ -884,12 +884,6 @@ trait ErasedPluginCore: Send + 'static {
         render_width_override: Option<u32>,
         effective_theme: scry_core::CustomColors,
     ) -> Result<PreparedStreamScreenshot, String>;
-    fn on_screenshot_status_changed_erased(
-        &mut self,
-        tab_id: TabId,
-        status: Option<&str>,
-        in_progress: bool,
-    );
     fn on_screenshot_clipboard_written_erased(&mut self, payload: &ClipboardPayload);
 }
 
@@ -1016,6 +1010,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
                 .collect(),
             stream_screenshot_intents: outcome.stream_screenshot_intents,
             auth_recovery_requests: outcome.auth_recovery_requests,
+            tab_toasts: outcome.tab_toasts,
             nav_actions,
             private_nav_actions,
             cross_url_actions: outcome.cross_url_actions,
@@ -1712,16 +1707,6 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
             render_width_override,
             effective_theme,
         )
-    }
-
-    fn on_screenshot_status_changed_erased(
-        &mut self,
-        tab_id: TabId,
-        status: Option<&str>,
-        in_progress: bool,
-    ) {
-        self.core
-            .on_screenshot_status_changed(&mut self.tabs, tab_id, status, in_progress);
     }
 
     fn on_screenshot_clipboard_written_erased(&mut self, payload: &ClipboardPayload) {
@@ -4394,24 +4379,6 @@ impl RuntimeRouter {
             );
         }
         all
-    }
-
-    pub fn notify_plugin_screenshot_status(
-        &mut self,
-        plugin_id: &str,
-        tab_id: TabId,
-        status: Option<&str>,
-        in_progress: bool,
-    ) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.plugin.id() == plugin_id)
-        {
-            entry
-                .plugin
-                .on_screenshot_status_changed_erased(tab_id, status, in_progress);
-        }
     }
 
     pub fn notify_plugin_screenshot_clipboard(
