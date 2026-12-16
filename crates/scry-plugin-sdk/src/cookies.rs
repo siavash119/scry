@@ -1150,7 +1150,7 @@ where
                 if roots.is_empty() {
                     let mut rep = BrowserCookieImportReport::default();
                     rep.diagnostics.push(
-                        "No supported local Firefox/LibreWolf/Zen, Chrome/Brave/Chromium/Vivaldi, or Safari profiles found."
+                        "No supported local Firefox/LibreWolf/Zen, Chrome/Edge/Brave/Chromium/Vivaldi, or Safari profiles found."
                             .to_string(),
                     );
                     return rep;
@@ -1276,7 +1276,7 @@ pub fn import_from_local_browsers(
     if roots.is_empty() {
         let mut rep = BrowserCookieImportReport::default();
         rep.diagnostics.push(
-            "No supported local Firefox/LibreWolf/Zen, Chrome/Brave/Chromium/Vivaldi, or Safari profiles found."
+            "No supported local Firefox/LibreWolf/Zen, Chrome/Edge/Brave/Chromium/Vivaldi, or Safari profiles found."
                 .to_string(),
         );
         return rep;
@@ -2708,7 +2708,7 @@ fn import_chromium_profile<F>(
             }
         } else if enc_val.starts_with(b"v20") {
             report.push_diagnostic_unique(format!(
-                "{} uses Chrome 127+ App-Bound Encryption (v20) which cannot be read externally without process injection. Use Firefox / LibreWolf / Zen, or click Paste Cookies (DevTools → Copy as cURL).",
+                "{} uses Chrome 127+ App-Bound Encryption (v20) which cannot be read externally without process injection. Use Firefox / LibreWolf / Zen, or import via Cookie-Editor, Paste Cookies (DevTools → Copy as cURL), or a cookies file.",
                 kind.display_name()
             ));
             continue;
@@ -2957,7 +2957,9 @@ fn load_windows_chromium_dpapi_key(cookies_db: &Path) -> Result<Option<[u8; 32]>
 #[cfg(target_os = "windows")]
 fn windows_dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
 
     let Ok(cb_data) = u32::try_from(blob.len()) else {
         return Err("DPAPI blob exceeds u32 length".to_string());
@@ -2971,7 +2973,8 @@ fn windows_dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
         pbData: std::ptr::null_mut(),
     };
     // SAFETY: `in_blob` points to valid `blob` bytes for the duration of `CryptUnprotectData`,
-    // and `out_blob.pbData` is freed with `LocalFree` immediately after copying.
+    // `CRYPTPROTECT_UI_FORBIDDEN` suppresses modal OS prompts, and `out_blob.pbData` is freed
+    // via `LocalFree` whenever non-null.
     let ok = unsafe {
         CryptUnprotectData(
             &mut in_blob,
@@ -2979,25 +2982,25 @@ fn windows_dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            0,
+            CRYPTPROTECT_UI_FORBIDDEN,
             &mut out_blob,
         )
     };
     if ok == 0 {
         return Err("CryptUnprotectData failed".to_string());
     }
-    let out = if out_blob.pbData.is_null() || out_blob.cbData == 0 {
-        Vec::new()
-    } else {
+    let out = if !out_blob.pbData.is_null() && out_blob.cbData > 0 {
         // SAFETY: `CryptUnprotectData` succeeded and allocated `cbData` bytes at `pbData`.
-        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
-        let v = slice.to_vec();
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec()
+    } else {
+        Vec::new()
+    };
+    if !out_blob.pbData.is_null() {
         // SAFETY: `pbData` was allocated by `CryptUnprotectData` and must be freed via `LocalFree`.
         unsafe {
             LocalFree(out_blob.pbData as *mut core::ffi::c_void);
         }
-        v
-    };
+    }
     Ok(out)
 }
 
@@ -3033,20 +3036,30 @@ fn lookup_os_chromium_safe_storage_password(kind: BrowserKind) -> Result<Option<
             }
         }
         // Fallback for KDE Plasma / KWallet desktops when `secret-tool` is unavailable or empty.
-        if let Some((service, _)) = kind.macos_keychain_service_and_account()
-            && let Ok(output) = std::process::Command::new("kwallet-query")
-                .args(["-f", "Chrome Keys", "-r", service, "kdewallet"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .output()
-            && output.status.success()
-        {
-            let secret = String::from_utf8_lossy(&output.stdout)
-                .trim_end_matches(['\r', '\n'])
-                .to_string();
-            if !secret.is_empty() {
-                return Ok(Some(secret));
+        if let Some((service, _)) = kind.macos_keychain_service_and_account() {
+            let kwallet_folders: &[&str] = match kind {
+                BrowserKind::Brave => &["Brave Keys", "Chrome Keys"],
+                BrowserKind::Edge => &["Microsoft Edge Keys", "Chrome Keys"],
+                BrowserKind::Vivaldi => &["Vivaldi Keys", "Chrome Keys"],
+                BrowserKind::Chromium => &["Chromium Keys", "Chrome Keys"],
+                _ => &["Chrome Keys"],
+            };
+            for &folder in kwallet_folders {
+                if let Ok(output) = std::process::Command::new("kwallet-query")
+                    .args(["-f", folder, "-r", service, "kdewallet"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    && output.status.success()
+                {
+                    let secret = String::from_utf8_lossy(&output.stdout)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    if !secret.is_empty() {
+                        return Ok(Some(secret));
+                    }
+                }
             }
         }
         if let Some(err) = last_err {

@@ -1159,67 +1159,41 @@ pub(crate) fn parse_lynxchan_form_status(
     )))
 }
 
-fn mime_for_extension(ext: &str) -> &'static str {
-    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "ogg" => "audio/ogg",
-        "webm" => "video/webm",
-        "mp4" => "video/mp4",
-        "txt" => "text/plain",
-        "pdf" => "application/pdf",
-        _ => "application/octet-stream",
-    }
-}
-
-/// Builds a `multipart/form-data` body for LynxChan `POST /newThread.js?json=1` or `POST /replyThread.js?json=1`.
-pub(crate) fn build_lynxchan_multipart_post_body(
+/// Builds a `multipart/form-data` form for LynxChan `POST /newThread.js?json=1` or `POST /replyThread.js?json=1`.
+pub(crate) fn build_lynxchan_multipart_post_form(
     req: &PostSubmissionRequest,
     stored_captcha_id: Option<&str>,
-) -> Result<(String, Vec<u8>), PostWriteError> {
+) -> Result<reqwest::multipart::Form, PostWriteError> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(123456789);
-    let boundary = format!("----scryLynxPostBoundary{nanos:x}");
-    let mut body = Vec::with_capacity(4096);
-
-    let mut push_field = |name: &str, val: &str| {
-        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        body.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
-        );
-        body.extend_from_slice(val.as_bytes());
-        body.extend_from_slice(b"\r\n");
-    };
+    let mut form = reqwest::multipart::Form::new();
 
     let clean_board = req.board.trim().trim_matches('/');
-    push_field("boardUri", clean_board);
+    form = form.text("boardUri", clean_board.to_string());
     if req.resto > 0 {
-        push_field("threadId", &req.resto.to_string());
+        form = form.text("threadId", req.resto.to_string());
     }
-    push_field("message", &req.comment);
+    form = form.text("message", req.comment.clone());
     if req.resto == 0 || !req.subject.trim().is_empty() {
-        push_field("subject", req.subject.trim());
+        form = form.text("subject", req.subject.trim().to_string());
     }
     if !req.name.trim().is_empty() {
-        push_field("name", req.name.trim());
+        form = form.text("name", req.name.trim().to_string());
     }
     if !req.options.trim().is_empty() {
-        push_field("email", req.options.trim());
+        form = form.text("email", req.options.trim().to_string());
     }
     let capped_pwd = SiteCapabilities::lynx_chan().cap_deletion_password(&req.password);
     if !capped_pwd.is_empty() {
-        push_field("password", &capped_pwd);
+        form = form.text("password", capped_pwd);
     }
     if req.spoiler {
-        push_field("spoiler", "true");
+        form = form.text("spoiler", "true");
     }
     if req.sage {
-        push_field("sage", "true");
+        form = form.text("sage", "true");
     }
 
     let captcha_val = if req.captcha_pre_solved {
@@ -1238,7 +1212,7 @@ pub(crate) fn build_lynxchan_multipart_post_body(
         (!r.is_empty()).then_some(r)
     };
     if let Some(cap) = captcha_val {
-        push_field("captcha", cap);
+        form = form.text("captcha", cap.to_string());
     }
 
     for (idx, att) in req.effective_attachments().into_iter().enumerate() {
@@ -1252,16 +1226,11 @@ pub(crate) fn build_lynxchan_multipart_post_body(
                 } else {
                     filename.replace('"', "_")
                 };
-                body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-                body.extend_from_slice(
-                    format!(
-                        "Content-Disposition: form-data; name=\"files\"; filename=\"{clean_fn}\"\r\n"
-                    )
-                    .as_bytes(),
-                );
-                body.extend_from_slice(b"Content-Type: image/png\r\n\r\n");
-                body.extend_from_slice(&png_bytes);
-                body.extend_from_slice(b"\r\n");
+                let part = reqwest::multipart::Part::bytes(png_bytes)
+                    .file_name(clean_fn)
+                    .mime_str("image/png")
+                    .map_err(|e| PostWriteError::Message(format!("Invalid attachment MIME: {e}")))?;
+                form = form.part("files", part);
             }
             DraftAttachmentSource::DiskFile(path) => {
                 let file_bytes = std::fs::read(&path).map_err(|e| {
@@ -1275,7 +1244,10 @@ pub(crate) fn build_lynxchan_multipart_post_body(
                     .and_then(|e| e.to_str())
                     .unwrap_or("bin")
                     .to_ascii_lowercase();
-                let mime = mime_for_extension(&ext);
+                let mime = mime_guess2::from_ext(&ext)
+                    .first_or_octet_stream()
+                    .essence_str()
+                    .to_string();
                 let clean_fn = if req.randomize_filename {
                     format!("{nanos}_{idx}.{ext}")
                 } else {
@@ -1284,22 +1256,16 @@ pub(crate) fn build_lynxchan_multipart_post_body(
                         .unwrap_or("upload.bin")
                         .replace('"', "_")
                 };
-                body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-                body.extend_from_slice(
-                    format!(
-                        "Content-Disposition: form-data; name=\"files\"; filename=\"{clean_fn}\"\r\n"
-                    )
-                    .as_bytes(),
-                );
-                body.extend_from_slice(format!("Content-Type: {mime}\r\n\r\n").as_bytes());
-                body.extend_from_slice(&file_bytes);
-                body.extend_from_slice(b"\r\n");
+                let part = reqwest::multipart::Part::bytes(file_bytes)
+                    .file_name(clean_fn)
+                    .mime_str(&mime)
+                    .map_err(|e| PostWriteError::Message(format!("Invalid attachment MIME: {e}")))?;
+                form = form.part("files", part);
             }
         }
     }
 
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    Ok((format!("multipart/form-data; boundary={boundary}"), body))
+    Ok(form)
 }
 
 /// Parses `{ "status": "ok", "data": <threadId|postId> }` from LynxChan `newThread.js` / `replyThread.js`.
