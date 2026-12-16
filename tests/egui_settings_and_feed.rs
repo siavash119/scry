@@ -2060,4 +2060,77 @@ fn test_egui_floating_tab_toast_causes_zero_layout_shift() {
     );
 }
 
+#[test]
+fn test_egui_open_background_existing_tab_triggers_sidebar_tab_blink() {
+    let sandbox = TestSandbox::new("egui_bg_existing_tab_blink");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
+    let router = ViewRouter::new().with_plugin(NotesPlugin::new());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // Open two notes tabs; stay focused on the first while the second is open in the background.
+    shell.submit_url("note:alpha");
+    let alpha_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("alpha tab");
+    shell.dispatch_shell(scry_runtime::ShellAction::CrossUrl(
+        scry_runtime::CrossUrlRequest {
+            source_tab: Some(alpha_tid),
+            url: "notes://beta".to_string(),
+            mode: scry_runtime::CrossUrlMode::OpenChildBackground,
+        },
+    ));
+    let beta_tid = shell
+        .focused_tree()
+        .expect("tree")
+        .nodes
+        .keys()
+        .copied()
+        .find(|&id| id != alpha_tid)
+        .expect("beta tab created");
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(alpha_tid),
+        "Background open must keep alpha_tid focused"
+    );
+    assert!(
+        shell.tab_blink().is_none(),
+        "Initial background open must not blink"
+    );
+
+    // Opening the already-open background tab again must blink `beta_tid` without stealing focus.
+    shell.dispatch_shell(scry_runtime::ShellAction::CrossUrl(
+        scry_runtime::CrossUrlRequest {
+            source_tab: Some(alpha_tid),
+            url: "notes://beta".to_string(),
+            mode: scry_runtime::CrossUrlMode::OpenBackground,
+        },
+    ));
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(alpha_tid),
+        "Re-opening existing background tab must keep alpha_tid focused"
+    );
+    assert_eq!(
+        shell.tab_blink().map(|b| b.tab_id),
+        Some(beta_tid),
+        "Re-opening existing background tab must trigger TabBlinkState on beta_tid"
+    );
+
+    // Headless sidebar frame paints cleanly with the blink active and schedules repaint.
+    let out = shell.run_headless_frame(&ctx, raw());
+    assert!(!out.shapes.is_empty());
+    assert!(
+        shell.tab_blink().is_some_and(|b| b.is_lit_for(beta_tid)),
+        "TabBlinkState must be lit immediately on first phase"
+    );
+}
+
 }
