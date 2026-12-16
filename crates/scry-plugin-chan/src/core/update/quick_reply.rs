@@ -184,6 +184,11 @@ impl ChanCore {
             has_pass,
             Instant::now(),
         );
+        spec.enable_math_tags = self.repo.board_has_math_tags_for_site(
+            &chan_site.id,
+            is_priv,
+            &board_code_for_flags,
+        );
         if chan_site.id.as_str() == crate::model::api::FOUR_CHAN_SITE_ID {
             spec.board_flag_options = self.board_flag_options_for(&board_code_for_flags).to_vec();
             if !spec.board_flag_options.is_empty() {

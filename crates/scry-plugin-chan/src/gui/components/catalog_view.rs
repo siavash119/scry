@@ -15,7 +15,7 @@ use crate::core::geometry::{
     GRID_CARD_GAP, GRID_VIEWPORT_PADDING, compute_catalog_thread_card_metrics,
 };
 use crate::gui::app::state::CatalogSort;
-use crate::gui::components::rich_comment::build_highlighted_comment_spans;
+use crate::gui::components::rich_comment::build_highlighted_comment_spans_with_math;
 use crate::gui::components::ViewContext;
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage};
 use crate::model::api::catalog::CatalogThread;
@@ -362,10 +362,12 @@ impl CatalogView {
             );
         }
         if !clean_com.is_empty() && rem_com_h > 0.0 {
-            let spans = build_highlighted_comment_spans::<std::convert::Infallible>(
+            let spans = build_highlighted_comment_spans_with_math::<std::convert::Infallible>(
                 clean_com,
+                &[],
                 p.text_secondary,
                 palette,
+                ctx.board_has_math_tags(eff_board),
             );
             teaser_children.push(
                 container(

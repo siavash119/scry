@@ -16,7 +16,8 @@ use scry_runtime::CompiledTextMatcher;
 use crate::egui_view::state::RichCommentCache;
 pub use crate::model::api::post::{
     CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle, annotate_you_quotes,
-    build_comment_rich_spans, clean_html_comment, tokenize_comment_spans,
+    build_comment_rich_spans, build_comment_rich_spans_with_matcher,
+    build_comment_rich_spans_with_math, clean_html_comment, tokenize_comment_spans,
     tokenize_rich_comment_line, tokenize_rich_line,
 };
 
@@ -73,7 +74,29 @@ pub fn build_comment_layout_job_with_matches(
     default_text_color: Color32,
     palette: &AppPalette,
 ) -> (LayoutJob, Vec<(Range<usize>, QuoteTarget)>) {
-    let spans = build_comment_rich_spans(annotated_clean, match_ranges);
+    build_comment_layout_job_with_math(
+        annotated_clean,
+        match_ranges,
+        wrap_width,
+        font_size,
+        default_text_color,
+        palette,
+        false,
+    )
+}
+
+/// Like [`build_comment_layout_job_with_matches`], with optional `math_tags` (`[math]`/`[eqn]`)
+/// TeX formatting enabled.
+pub fn build_comment_layout_job_with_math(
+    annotated_clean: &str,
+    match_ranges: &[Range<usize>],
+    wrap_width: f32,
+    font_size: f32,
+    default_text_color: Color32,
+    palette: &AppPalette,
+    enable_math_tags: bool,
+) -> (LayoutJob, Vec<(Range<usize>, QuoteTarget)>) {
+    let spans = build_comment_rich_spans_with_math(annotated_clean, match_ranges, enable_math_tags);
     build_rich_text_layout_job(&spans, wrap_width, font_size, default_text_color, palette)
 }
 
@@ -118,6 +141,7 @@ pub fn render_selectable_rich_comment(
     font_scale: f32,
     palette: &AppPalette,
     interactive_quotes: bool,
+    enable_math_tags: bool,
 ) -> Option<CommentSpanInteraction> {
     render_selectable_rich_comment_hinted(
         ui,
@@ -134,6 +158,7 @@ pub fn render_selectable_rich_comment(
         palette,
         interactive_quotes,
         None,
+        enable_math_tags,
     )
 }
 
@@ -153,6 +178,7 @@ pub fn render_selectable_rich_comment_hinted(
     palette: &AppPalette,
     interactive_quotes: bool,
     hint_mode: Option<&scry_core::HintModeState>,
+    enable_math_tags: bool,
 ) -> Option<CommentSpanInteraction> {
     let scale = font_scale.clamp(0.5, 3.0);
     let font_size = (base_font_size * scale).round().max(9.0);
@@ -162,6 +188,7 @@ pub fn render_selectable_rich_comment_hinted(
     let mut sig_h = std::collections::hash_map::DefaultHasher::new();
     you_posts_sig.hash(&mut sig_h);
     clear_epoch.hash(&mut sig_h);
+    enable_math_tags.hash(&mut sig_h);
     if let Some((q, _)) = search_highlight {
         1u8.hash(&mut sig_h);
         q.hash(&mut sig_h);
@@ -207,14 +234,13 @@ pub fn render_selectable_rich_comment_hinted(
             } else {
                 annotate_you_quotes(&base_clean, you_posts)
             };
-            let match_ranges = search_highlight
-                .map(|(_, m)| m.find_ranges(&annotated))
-                .unwrap_or_default();
+            let matcher = search_highlight.map(|(_, m)| m);
+            let spans = build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
             if interactive_quotes && hint_mode.is_some_and(|h| h.active) {
                 let path_key = crate::core::plugin::chan_hint_path_key(current_path);
                 let mut span_idx = 0usize;
                 let spans = scry_core::inject_hint_badges_in_spans(
-                    build_comment_rich_spans(&annotated, &match_ranges),
+                    spans,
                     hint_mode,
                     |_| {
                         let id = format!("chan:span:{path_key}:{span_idx}");
@@ -230,9 +256,8 @@ pub fn render_selectable_rich_comment_hinted(
                     palette,
                 )
             } else {
-                build_comment_layout_job_with_matches(
-                    &annotated,
-                    &match_ranges,
+                scry_egui::build_rich_text_layout_job(
+                    &spans,
                     wrap_w,
                     eff_font_size,
                     palette.text_primary,
@@ -255,5 +280,48 @@ pub fn render_selectable_rich_comment_hinted(
                 target,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egui_math_layout_job_renders_inline_italic_and_block_surface() {
+        let palette = AppPalette::default();
+        let clean = "Let [math]x \\in \\mathbb{N}[/math] so [eqn]\\boxed{\\mathfrak{N}_{\\Omega} = B(M, M).}[/eqn]";
+
+        let (job, _) = build_comment_layout_job_with_math(
+            clean,
+            &[],
+            600.0,
+            13.0,
+            palette.text_primary,
+            &palette,
+            true,
+        );
+        assert!(job.text.contains("∈") && job.text.contains("ℕ"));
+        assert!(job.text.contains("𝔑") && job.text.contains("B(M, M)."));
+        assert!(!job.text.contains("[math]") && !job.text.contains("[eqn]"));
+        assert!(
+            job.sections.iter().any(|s| s.format.italics),
+            "MathInline section must set italics in egui LayoutJob"
+        );
+        assert!(
+            job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT),
+            "MathBlock section must set a tinted background in egui LayoutJob"
+        );
+
+        let (literal_job, _) = build_comment_layout_job_with_math(
+            clean,
+            &[],
+            600.0,
+            13.0,
+            palette.text_primary,
+            &palette,
+            false,
+        );
+        assert!(literal_job.text.contains("[math]x \\in \\mathbb{N}[/math]"));
     }
 }

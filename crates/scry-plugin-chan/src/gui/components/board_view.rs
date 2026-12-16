@@ -452,6 +452,7 @@ impl BoardView {
                         op.com.as_ref().map(|com| {
                             render_collapsible_op_comment(
                                 ctx,
+                                eff_board,
                                 com,
                                 &op_path,
                                 op.no,
@@ -704,6 +705,7 @@ impl BoardView {
         let reply_comment = reply.com.as_ref().map(|com| {
             render_selectable_comment_static(
                 ctx,
+                board_code,
                 com,
                 &reply_path,
                 reply.no,

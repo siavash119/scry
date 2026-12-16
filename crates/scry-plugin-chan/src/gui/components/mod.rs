@@ -68,6 +68,11 @@ impl<'a, 'h> ViewContext<'a, 'h> {
         }
     }
 
+    /// Returns `true` when `board_code` has `[math]`/`[eqn]` TeX tags enabled.
+    pub fn board_has_math_tags(&self, board_code: &str) -> bool {
+        self.repo.board_has_math_tags(self.is_private, board_code)
+    }
+
     /// Resolves a pre-fetched country flag image handle without side-effecting downloads.
     pub fn resolve_flag_handle(&self, country_code: &str) -> Option<iced::widget::image::Handle> {
         let f_ref = crate::model::api::post::MediaRef::flag(

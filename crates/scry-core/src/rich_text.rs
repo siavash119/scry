@@ -33,6 +33,10 @@ pub enum RichTextStyle {
     BlockCode,
     /// Spoiler text span (`revealed: false` conceals or dims text; `revealed: true` shows revealed text).
     Spoiler { revealed: bool },
+    /// Inline formatted mathematical expression (`[math]...[/math]`).
+    MathInline,
+    /// Display/block formatted mathematical equation (`[eqn]...[/eqn]`, optionally `\boxed{...}`).
+    MathBlock { boxed: bool },
 }
 
 /// Domain-neutral rich text span carrying styled text, an optional typed interactive `Link` target,
@@ -97,6 +101,18 @@ impl<Link> RichTextSpan<Link> {
                 RichTextStyle::BlockCode
             } else {
                 RichTextStyle::InlineCode
+            },
+        )
+    }
+
+    /// Creates a math span (`MathInline` or `MathBlock { boxed }`).
+    pub fn math(text: impl Into<String>, is_block: bool, boxed: bool) -> Self {
+        Self::styled(
+            text,
+            if is_block {
+                RichTextStyle::MathBlock { boxed }
+            } else {
+                RichTextStyle::MathInline
             },
         )
     }

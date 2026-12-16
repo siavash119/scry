@@ -3270,6 +3270,156 @@ pub fn tokenize_rich_line<'a>(line: &'a str) -> Vec<RichCommentSpan<'a>> {
     tokenize_rich_comment_line(line, &mut in_code)
 }
 
+/// Returns `true` when `board_code` has 4chan/LynxChan TeX `[math]`/`[eqn]` tags enabled
+/// (`Board.math_tags == Some(1)`), falling back to `"sci"` when `boards` metadata is not yet cached.
+pub fn board_has_math_tags(board_code: &str, boards: &[crate::model::api::Board]) -> bool {
+    let trimmed = board_code.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let check_single = |code: &str| {
+        if let Some(info) = boards
+            .iter()
+            .find(|b| b.board.trim_matches('/').eq_ignore_ascii_case(code))
+        {
+            return info.math_tags == Some(1);
+        }
+        code.eq_ignore_ascii_case("sci")
+    };
+    if trimmed.contains('+') {
+        trimmed
+            .split('+')
+            .map(|s| s.trim().trim_matches('/'))
+            .filter(|s| !s.is_empty())
+            .any(check_single)
+    } else {
+        check_single(trimmed)
+    }
+}
+
+/// Fast check for whether `text` contains a `[math]` or `[eqn]` opening tag (ASCII case-insensitive).
+pub fn contains_math_or_eqn_tag(text: &str) -> bool {
+    find_ascii_ci(text, "[math]").is_some() || find_ascii_ci(text, "[eqn]").is_some()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MathSplitSegment<'a> {
+    Plain(&'a str),
+    Math { raw: &'a str, is_display: bool },
+}
+
+/// Splits `text` into plain segments and closed `[math]...[/math]` / `[eqn]...[/eqn]` tags,
+/// skipping any tags inside `[code]...[/code]` blocks and leaving unclosed tags literal.
+fn split_math_segments(text: &str, respect_code_blocks: bool) -> Vec<MathSplitSegment<'_>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+    let len = text.len();
+
+    while i < len {
+        if !text.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
+        let Some(rem) = text.get(i..) else {
+            break;
+        };
+
+        // Skip `[code]...[/code]` regions verbatim so TeX inside code blocks stays literal.
+        if respect_code_blocks
+            && rem
+                .get(..6)
+                .is_some_and(|p| p.eq_ignore_ascii_case("[code]"))
+            && let Some(body_rem) = rem.get(6..)
+        {
+            if let Some(rel_close) = find_ascii_ci(body_rem, "[/code]") {
+                i = i + 6 + rel_close + 7;
+                continue;
+            }
+            // Unclosed `[code]` runs to end of text.
+            break;
+        }
+
+        // `[math]...[/math]`
+        if rem
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("[math]"))
+            && let Some(body_rem) = rem.get(6..)
+            && let Some(rel_close) = find_ascii_ci(body_rem, "[/math]")
+        {
+            if plain_start < i
+                && let Some(p) = text.get(plain_start..i)
+                && !p.is_empty()
+            {
+                out.push(MathSplitSegment::Plain(p));
+            }
+            if let Some(raw) = body_rem.get(..rel_close) {
+                out.push(MathSplitSegment::Math {
+                    raw,
+                    is_display: false,
+                });
+            }
+            i = i + 6 + rel_close + 7;
+            plain_start = i;
+            continue;
+        }
+
+        // `[eqn]...[/eqn]`
+        if rem
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("[eqn]"))
+            && let Some(body_rem) = rem.get(5..)
+            && let Some(rel_close) = find_ascii_ci(body_rem, "[/eqn]")
+        {
+            if plain_start < i
+                && let Some(p) = text.get(plain_start..i)
+                && !p.is_empty()
+            {
+                out.push(MathSplitSegment::Plain(p));
+            }
+            if let Some(raw) = body_rem.get(..rel_close) {
+                out.push(MathSplitSegment::Math {
+                    raw,
+                    is_display: true,
+                });
+            }
+            i = i + 5 + rel_close + 6;
+            plain_start = i;
+            continue;
+        }
+
+        let step = rem.chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+
+    if plain_start < len
+        && let Some(tail) = text.get(plain_start..len)
+        && !tail.is_empty()
+    {
+        out.push(MathSplitSegment::Plain(tail));
+    }
+    out
+}
+
+/// Replaces closed `[math]...[/math]` and `[eqn]...[/eqn]` tags (outside `[code]...[/code]`)
+/// with their Unicode-formatted representation for catalog tiles, board previews, and search.
+pub fn format_math_tags_plain(clean: &str) -> String {
+    if !contains_math_or_eqn_tag(clean) {
+        return clean.to_string();
+    }
+    let mut out = String::with_capacity(clean.len());
+    for seg in split_math_segments(clean, true) {
+        match seg {
+            MathSplitSegment::Plain(p) => out.push_str(p),
+            MathSplitSegment::Math { raw, is_display } => {
+                let fmt = scry_runtime::format_latex_to_unicode(raw, is_display);
+                out.push_str(&fmt.text);
+            }
+        }
+    }
+    out
+}
+
 /// Converts an HTML-cleaned (and optionally `(You)`-annotated) imageboard comment into domain-neutral
 /// [`scry_core::RichTextSpan<QuoteTarget>`]s, overlaying optional UTF-8 byte `match_ranges` cleanly
 /// across syntax, quote, and URL boundaries.
@@ -3277,59 +3427,216 @@ pub fn build_comment_rich_spans(
     annotated_clean: &str,
     match_ranges: &[std::ops::Range<usize>],
 ) -> Vec<scry_core::RichTextSpan<QuoteTarget>> {
+    build_comment_rich_spans_with_math(annotated_clean, match_ranges, false)
+}
+
+/// Like [`build_comment_rich_spans`], with optional `math_tags` (`[math]` / `[eqn]`) formatting
+/// and an optional [`scry_runtime::CompiledTextMatcher`] evaluated against the **rendered** span text
+/// so in-page search highlights align accurately even when LaTeX macros shorten into Unicode.
+pub fn build_comment_rich_spans_with_matcher(
+    annotated_clean: &str,
+    matcher: Option<&scry_runtime::CompiledTextMatcher>,
+    enable_math_tags: bool,
+) -> Vec<scry_core::RichTextSpan<QuoteTarget>> {
+    let spans = build_comment_rich_spans_with_math(annotated_clean, &[], enable_math_tags);
+    let Some(m) = matcher else {
+        return spans;
+    };
+    let rendered_full: String = spans.iter().map(|s| s.text.as_str()).collect();
+    let ranges = m.find_ranges(&rendered_full);
+    if ranges.is_empty() {
+        spans
+    } else {
+        scry_core::split_spans_with_match_ranges(spans, &ranges)
+    }
+}
+
+/// Converts an HTML-cleaned comment into [`scry_core::RichTextSpan<QuoteTarget>`]s, optionally
+/// parsing `[math]...[/math]` (`MathInline`) and `[eqn]...[/eqn]` (`MathBlock`) when `enable_math_tags`
+/// is `true`.
+pub fn build_comment_rich_spans_with_math(
+    annotated_clean: &str,
+    match_ranges: &[std::ops::Range<usize>],
+    enable_math_tags: bool,
+) -> Vec<scry_core::RichTextSpan<QuoteTarget>> {
     use scry_core::{RichTextSpan, RichTextStyle, split_spans_with_match_ranges};
 
+    let parse_math = enable_math_tags && contains_math_or_eqn_tag(annotated_clean);
     let mut spans: Vec<RichTextSpan<QuoteTarget>> = Vec::new();
     let mut in_multiline_code = false;
 
-    for (line_idx, line) in annotated_clean.split('\n').enumerate() {
-        if line_idx > 0 {
-            spans.push(RichTextSpan::plain("\n"));
-        }
-        if line.is_empty() {
-            continue;
-        }
-        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
-            match rspan.token {
-                CommentToken::Text(txt) => {
-                    if !txt.is_empty() {
-                        let style = match rspan.style {
-                            RichCommentStyle::Normal => RichTextStyle::Plain,
-                            RichCommentStyle::Greentext => RichTextStyle::Quote,
-                            RichCommentStyle::Pinktext => RichTextStyle::PinkQuote,
-                            RichCommentStyle::Redtext => RichTextStyle::Danger,
-                            RichCommentStyle::Spoiler => RichTextStyle::Spoiler { revealed: false },
-                            RichCommentStyle::Code => RichTextStyle::InlineCode,
-                            RichCommentStyle::DiceRoll => RichTextStyle::Callout,
-                        };
-                        spans.push(RichTextSpan::styled(txt, style));
-                    }
-                }
-                CommentToken::Quote { text, target } => {
-                    if !text.is_empty() {
-                        let style = if text.ends_with(" (You)") {
-                            RichTextStyle::AccentOrange
+    let push_lines_into = |chunk: &str,
+                           in_code: &mut bool,
+                           spans: &mut Vec<RichTextSpan<QuoteTarget>>| {
+        for (line_idx, line) in chunk.split('\n').enumerate() {
+            if line_idx > 0 {
+                spans.push(RichTextSpan::plain("\n"));
+            }
+            if line.is_empty() {
+                continue;
+            }
+            for rspan in tokenize_rich_comment_line(line, in_code) {
+                match rspan.token {
+                    CommentToken::Text(txt) => {
+                        if txt.is_empty() {
+                            continue;
+                        }
+                        if parse_math && rspan.style == RichCommentStyle::Spoiler {
+                            let formatted = format_math_tags_plain(txt);
+                            spans.push(RichTextSpan::styled(
+                                formatted,
+                                RichTextStyle::Spoiler { revealed: false },
+                            ));
+                        } else if parse_math
+                            && rspan.style != RichCommentStyle::Code
+                            && contains_math_or_eqn_tag(txt)
+                        {
+                            let base_style = match rspan.style {
+                                RichCommentStyle::Normal => RichTextStyle::Plain,
+                                RichCommentStyle::Greentext => RichTextStyle::Quote,
+                                RichCommentStyle::Pinktext => RichTextStyle::PinkQuote,
+                                RichCommentStyle::Redtext => RichTextStyle::Danger,
+                                RichCommentStyle::Spoiler => {
+                                    RichTextStyle::Spoiler { revealed: false }
+                                }
+                                RichCommentStyle::Code => RichTextStyle::InlineCode,
+                                RichCommentStyle::DiceRoll => RichTextStyle::Callout,
+                            };
+                            for seg in split_math_segments(txt, false) {
+                                match seg {
+                                    MathSplitSegment::Plain(p) if !p.is_empty() => {
+                                        spans.push(RichTextSpan::styled(p, base_style));
+                                    }
+                                    MathSplitSegment::Math { raw, is_display } => {
+                                        let fmt =
+                                            scry_runtime::format_latex_to_unicode(raw, is_display);
+                                        if !fmt.text.is_empty() {
+                                            spans.push(RichTextSpan::math(
+                                                fmt.text,
+                                                is_display,
+                                                fmt.boxed,
+                                            ));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         } else {
-                            RichTextStyle::Accent
-                        };
-                        spans.push(
-                            RichTextSpan::link(text, target)
-                                .with_style(style)
-                                .with_underline(true),
-                        );
+                            let style = match rspan.style {
+                                RichCommentStyle::Normal => RichTextStyle::Plain,
+                                RichCommentStyle::Greentext => RichTextStyle::Quote,
+                                RichCommentStyle::Pinktext => RichTextStyle::PinkQuote,
+                                RichCommentStyle::Redtext => RichTextStyle::Danger,
+                                RichCommentStyle::Spoiler => {
+                                    RichTextStyle::Spoiler { revealed: false }
+                                }
+                                RichCommentStyle::Code => RichTextStyle::InlineCode,
+                                RichCommentStyle::DiceRoll => RichTextStyle::Callout,
+                            };
+                            spans.push(RichTextSpan::styled(txt, style));
+                        }
                     }
-                }
-                CommentToken::Url { text, url } => {
-                    if !text.is_empty() {
-                        spans.push(
-                            RichTextSpan::link(text, QuoteTarget::Url(url))
-                                .with_style(RichTextStyle::Accent)
-                                .with_underline(true),
-                        );
+                    CommentToken::Quote { text, target } => {
+                        if !text.is_empty() {
+                            let style = if text.ends_with(" (You)") {
+                                RichTextStyle::AccentOrange
+                            } else {
+                                RichTextStyle::Accent
+                            };
+                            spans.push(
+                                RichTextSpan::link(text, target)
+                                    .with_style(style)
+                                    .with_underline(true),
+                            );
+                        }
+                    }
+                    CommentToken::Url { text, url } => {
+                        if !text.is_empty() {
+                            spans.push(
+                                RichTextSpan::link(text, QuoteTarget::Url(url))
+                                    .with_style(RichTextStyle::Accent)
+                                    .with_underline(true),
+                            );
+                        }
                     }
                 }
             }
         }
+    };
+
+    if parse_math && find_ascii_ci(annotated_clean, "[eqn]").is_some() {
+        // Split top-level `[eqn]...[/eqn]` (including multi-line equations) outside `[code]`
+        // and `[spoiler]` blocks; single-line `[math]` and `[eqn]` inside spoilers are handled
+        // inside `push_lines_into`.
+        let mut cursor = 0usize;
+        let len = annotated_clean.len();
+        let mut plain_start = 0usize;
+        while cursor < len {
+            if !annotated_clean.is_char_boundary(cursor) {
+                cursor += 1;
+                continue;
+            }
+            let Some(rem) = annotated_clean.get(cursor..) else {
+                break;
+            };
+            if rem
+                .get(..6)
+                .is_some_and(|p| p.eq_ignore_ascii_case("[code]"))
+                && let Some(body_rem) = rem.get(6..)
+            {
+                if let Some(rel_close) = find_ascii_ci(body_rem, "[/code]") {
+                    cursor = cursor + 6 + rel_close + 7;
+                    continue;
+                }
+                break;
+            }
+            if rem
+                .get(..9)
+                .is_some_and(|p| p.eq_ignore_ascii_case("[spoiler]"))
+                && let Some(body_rem) = rem.get(9..)
+                && let Some(rel_close) = find_ascii_ci(body_rem, "[/spoiler]")
+            {
+                cursor = cursor + 9 + rel_close + 10;
+                continue;
+            }
+            if let Some(body_rem) = rem.strip_prefix("**")
+                && let Some(rel_close) = body_rem.find("**")
+                && !body_rem[..rel_close].contains('\n')
+            {
+                cursor = cursor + 2 + rel_close + 2;
+                continue;
+            }
+            if rem
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("[eqn]"))
+                && let Some(body_rem) = rem.get(5..)
+                && let Some(rel_close) = find_ascii_ci(body_rem, "[/eqn]")
+            {
+                if plain_start < cursor
+                    && let Some(chunk) = annotated_clean.get(plain_start..cursor)
+                {
+                    push_lines_into(chunk, &mut in_multiline_code, &mut spans);
+                }
+                if let Some(raw) = body_rem.get(..rel_close) {
+                    let fmt = scry_runtime::format_latex_to_unicode(raw, true);
+                    if !fmt.text.is_empty() {
+                        spans.push(RichTextSpan::math(fmt.text, true, fmt.boxed));
+                    }
+                }
+                cursor = cursor + 5 + rel_close + 6;
+                plain_start = cursor;
+                continue;
+            }
+            let step = rem.chars().next().map_or(1, char::len_utf8);
+            cursor += step;
+        }
+        if plain_start < len
+            && let Some(tail) = annotated_clean.get(plain_start..len)
+        {
+            push_lines_into(tail, &mut in_multiline_code, &mut spans);
+        }
+    } else {
+        push_lines_into(annotated_clean, &mut in_multiline_code, &mut spans);
     }
 
     split_spans_with_match_ranges(spans, match_ranges)
@@ -3742,6 +4049,184 @@ mod tests {
                     && lines[3][s.range.clone()].contains("fn main()")
             }),
             "4chan <pre class=\"prettyprint\"> tag must produce RichCommentStyle::Code span: {spans_l3:?}"
+        );
+    }
+
+    #[test]
+    fn sci_thread_17114716_post_17115146_renders_math_and_eqn_tags_while_preserving_raw_copy() {
+        let raw_html = "Assume [math]I_0[/math] and let [math]x \\in \\mathbb{N}[/math] with [math]\\mathcal{U}_0 = U(\\emptyset)[/math], [math]\\mathrm{crit}(j) &gt; \\mathrm{rank}(x)[/math], and [math]M = B(10^{100}, 10^{100})[/math].<br>[eqn](\\mathcal{U}_x, \\in) \\models^x \\exists! v \\in \\omega,\\, \\phi(v) \\quad \\text{and} \\quad (\\mathcal{U}_x, \\in) \\models^x \\phi(\\overline{n}).[/eqn]<br>[eqn]F(x) = 1 + \\max\\bigl(0 \\cup D(x)\\bigr).[/eqn]<br>[eqn]\\boxed{\\mathfrak{N}_{\\Omega} = B(M, M).}[/eqn]";
+
+        // Copy post text (`y`) reads `clean_html_comment` and must preserve raw LaTeX verbatim.
+        let clean = clean_html_comment(raw_html);
+        assert!(clean.contains("[math]I_0[/math]"));
+        assert!(clean.contains("[eqn]\\boxed{\\mathfrak{N}_{\\Omega} = B(M, M).}[/eqn]"));
+        assert!(clean.contains("\\mathrm{crit}(j) > \\mathrm{rank}(x)"));
+
+        // On `/sci/` (`enable_math_tags = true`), tags render as `MathInline` and `MathBlock`.
+        let spans = build_comment_rich_spans_with_math(&clean, &[], true);
+        let inline_texts: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.style == scry_core::RichTextStyle::MathInline)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(inline_texts.len(), 5, "expected 5 MathInline spans: {inline_texts:?}");
+        assert!(inline_texts[0].contains("I₀"), "got: {:?}", inline_texts[0]);
+        assert!(inline_texts[1].contains("∈") && inline_texts[1].contains("ℕ"), "got: {:?}", inline_texts[1]);
+        assert!(inline_texts[2].contains("𝒰") && inline_texts[2].contains("∅"), "got: {:?}", inline_texts[2]);
+        assert!(inline_texts[3].contains("crit(j) > rank(x)"), "got: {:?}", inline_texts[3]);
+
+        let unboxed_blocks: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.style == scry_core::RichTextStyle::MathBlock { boxed: false })
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(unboxed_blocks.len(), 2, "expected 2 unboxed MathBlock spans: {unboxed_blocks:?}");
+        assert!(
+            unboxed_blocks[0].contains("⊨")
+                && unboxed_blocks[0].contains("∃!")
+                && unboxed_blocks[0].contains("ω")
+                && unboxed_blocks[0].contains("and"),
+            "got: {:?}",
+            unboxed_blocks[0]
+        );
+        assert!(
+            unboxed_blocks[1].contains("F(x) = 1 + max(0 ∪ D(x))."),
+            "got: {:?}",
+            unboxed_blocks[1]
+        );
+
+        let boxed_blocks: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.style == scry_core::RichTextStyle::MathBlock { boxed: true })
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(boxed_blocks.len(), 1, "expected 1 boxed MathBlock span: {boxed_blocks:?}");
+        assert!(
+            boxed_blocks[0].contains("𝔑") && boxed_blocks[0].contains("B(M, M)."),
+            "got: {:?}",
+            boxed_blocks[0]
+        );
+
+        // No raw `[math]` / `[/math]` / `[eqn]` / `[/eqn]` markers remain in rendered spans.
+        let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(!combined.contains("[math]") && !combined.contains("[/math]"));
+        assert!(!combined.contains("[eqn]") && !combined.contains("[/eqn]"));
+
+        // On non-math boards (`enable_math_tags = false`), tags stay literal.
+        let literal_spans = build_comment_rich_spans_with_math(&clean, &[], false);
+        assert!(literal_spans.iter().all(|s| !matches!(
+            s.style,
+            scry_core::RichTextStyle::MathInline | scry_core::RichTextStyle::MathBlock { .. }
+        )));
+        let literal_combined: String = literal_spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(literal_combined.contains("[math]I_0[/math]"));
+        assert!(literal_combined.contains("[eqn]\\boxed{"));
+    }
+
+    #[test]
+    fn math_tags_board_gating_code_spoiler_unclosed_multiline_and_search_highlight() {
+        // Board gating: fallback to `sci`, honors `Board.math_tags`, handles multi-boards.
+        assert!(board_has_math_tags("sci", &[]));
+        assert!(board_has_math_tags("/SCI/", &[]));
+        assert!(board_has_math_tags("g+sci", &[]));
+        assert!(!board_has_math_tags("g", &[]));
+        assert!(!board_has_math_tags("b", &[]));
+
+        let custom_board = crate::model::api::Board {
+            board: "mathboard".to_string(),
+            title: "Math".to_string(),
+            ws_board: 1,
+            per_page: 15,
+            pages: 10,
+            max_filesize: 0,
+            max_webm_filesize: None,
+            max_comment_chars: 2000,
+            max_webm_duration: None,
+            bump_limit: 300,
+            image_limit: 150,
+            cooldowns: None,
+            meta_description: None,
+            spoilers: None,
+            custom_spoilers: None,
+            is_archived: None,
+            board_flags: None,
+            country_flags: None,
+            user_ids: None,
+            oekaki: None,
+            sjis_tags: None,
+            code_tags: None,
+            math_tags: Some(1),
+            text_only: None,
+            forced_anon: None,
+            webm_audio: None,
+            require_subject: None,
+            min_image_width: None,
+            min_image_height: None,
+        };
+        assert!(board_has_math_tags("mathboard", std::slice::from_ref(&custom_board)));
+        let mut disabled_sci = custom_board.clone();
+        disabled_sci.board = "sci".to_string();
+        disabled_sci.math_tags = Some(0);
+        assert!(!board_has_math_tags("sci", &[disabled_sci]));
+
+        // `[code]` leaves `[math]` literal.
+        let code_spans = build_comment_rich_spans_with_math("[code][math]x^2[/math][/code]", &[], true);
+        assert!(code_spans.iter().any(|s| {
+            matches!(
+                s.style,
+                scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode
+            ) && s.text.contains("[math]x^2[/math]")
+        }));
+        assert!(code_spans.iter().all(|s| s.style != scry_core::RichTextStyle::MathInline));
+
+        // `[spoiler]` and `**...**` keep `Spoiler { revealed: false }` with formatted math text.
+        let spoiler_spans =
+            build_comment_rich_spans_with_math("[spoiler][math]x^2[/math][/spoiler]", &[], true);
+        assert!(spoiler_spans.iter().any(|s| {
+            s.style == scry_core::RichTextStyle::Spoiler { revealed: false }
+                && s.text.contains("x²")
+        }));
+        let star_spoiler_eqn =
+            build_comment_rich_spans_with_math("**[eqn]x^2[/eqn]**", &[], true);
+        assert!(star_spoiler_eqn.iter().any(|s| {
+            s.style == scry_core::RichTextStyle::Spoiler { revealed: false }
+                && s.text.contains("x²")
+        }));
+        assert!(star_spoiler_eqn.iter().all(|s| {
+            !matches!(s.style, scry_core::RichTextStyle::MathBlock { .. })
+        }));
+
+        // Unclosed `[math]` and `[eqn]` stay literal with zero panics.
+        let unclosed_spans =
+            build_comment_rich_spans_with_math("Unclosed [math]x^2 and [eqn]y^2", &[], true);
+        let unclosed_text: String = unclosed_spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(unclosed_text.contains("[math]x^2") && unclosed_text.contains("[eqn]y^2"));
+
+        // Multi-line `[eqn]` with `\\` produces newline-separated display output.
+        let multi_spans = build_comment_rich_spans_with_math(
+            "[eqn]\\begin{aligned}a &= b \\\\ c &= d\\end{aligned}[/eqn]",
+            &[],
+            true,
+        );
+        assert!(multi_spans.iter().any(|s| {
+            s.style == scry_core::RichTextStyle::MathBlock { boxed: false }
+                && s.text.contains('a')
+                && s.text.contains("= b")
+                && s.text.contains('\n')
+                && s.text.contains('c')
+                && s.text.contains("= d")
+        }));
+
+        // In-page search highlights rendered Unicode math text.
+        let matcher = scry_runtime::CompiledTextMatcher::compile_search("∃!");
+        let searched = build_comment_rich_spans_with_matcher(
+            "Check [eqn]\\exists! v \\in \\omega[/eqn]",
+            Some(&matcher),
+            true,
+        );
+        assert!(
+            searched.iter().any(|s| s.highlight && s.text == "∃!"),
+            "expected rendered '∃!' to be highlighted: {searched:?}"
         );
     }
 }

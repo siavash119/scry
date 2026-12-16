@@ -301,6 +301,7 @@ fn render_projected_nested_nodes<'a>(
                         },
                     );
 
+                let enable_math_tags = ctx.board_has_math_tags(info.board_code);
                 let comment_el = quoted_post.com.as_deref().map(|com| {
                     render_selectable_comment_with_you(
                         ctx,
@@ -309,6 +310,7 @@ fn render_projected_nested_nodes<'a>(
                         info.comment_cache_key,
                         13.0,
                         child_you_map,
+                        enable_math_tags,
                     )
                 });
 

@@ -50,7 +50,7 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
         }
         let mut sp = span(item.text.clone());
 
-        let (mut fg, mut bg_opt, use_mono) = match item.style {
+        let (mut fg, mut bg_opt, use_mono, use_italic, use_box_border) = match item.style {
             RichTextStyle::Plain => (
                 if item.link.is_some() {
                     palette.accent
@@ -59,22 +59,30 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
                 },
                 None,
                 false,
+                false,
+                false,
             ),
-            RichTextStyle::Muted => (palette.text_muted, None, false),
-            RichTextStyle::Accent => (palette.accent, None, false),
-            RichTextStyle::AccentOrange => (palette.accent_orange, None, false),
-            RichTextStyle::Quote => (palette.accent_green, None, false),
-            RichTextStyle::PinkQuote => (pink_col, None, false),
-            RichTextStyle::Danger => (palette.danger, None, false),
-            RichTextStyle::Callout => (palette.accent_orange, Some(palette.bg_input), false),
+            RichTextStyle::Muted => (palette.text_muted, None, false, false, false),
+            RichTextStyle::Accent => (palette.accent, None, false, false, false),
+            RichTextStyle::AccentOrange => (palette.accent_orange, None, false, false, false),
+            RichTextStyle::Quote => (palette.accent_green, None, false, false, false),
+            RichTextStyle::PinkQuote => (pink_col, None, false, false, false),
+            RichTextStyle::Danger => (palette.danger, None, false, false, false),
+            RichTextStyle::Callout => {
+                (palette.accent_orange, Some(palette.bg_input), false, false, false)
+            }
             RichTextStyle::Spoiler { revealed: false } => {
-                (palette.border_color, Some(palette.border_color), false)
+                (palette.border_color, Some(palette.border_color), false, false, false)
             }
             RichTextStyle::Spoiler { revealed: true } => {
-                (palette.text_primary, Some(palette.bg_card_hover), false)
+                (palette.text_primary, Some(palette.bg_card_hover), false, false, false)
             }
             RichTextStyle::InlineCode | RichTextStyle::BlockCode => {
-                (code_col, Some(palette.bg_input), true)
+                (code_col, Some(palette.bg_input), true, false, false)
+            }
+            RichTextStyle::MathInline => (default_text_color, None, false, true, false),
+            RichTextStyle::MathBlock { boxed } => {
+                (palette.text_primary, Some(palette.bg_input), false, false, boxed)
             }
         };
 
@@ -87,8 +95,21 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
         if let Some(bg) = bg_opt {
             sp = sp.background(bg);
         }
+        if use_box_border {
+            sp = sp.border(iced::Border {
+                color: palette.border_color,
+                width: 1.0,
+                radius: 3.0.into(),
+            });
+            sp = sp.padding([2, 6]);
+        }
         if use_mono {
             sp = sp.font(Font::MONOSPACE);
+        } else if use_italic {
+            sp = sp.font(Font {
+                style: iced::font::Style::Italic,
+                ..Font::DEFAULT
+            });
         }
         if item.underline {
             sp = sp.underline(true);

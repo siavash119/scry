@@ -339,6 +339,8 @@ pub struct QuickReplyViewSpec {
     pub extra_flag_checked: bool,
     /// True when a non-geographic `board_flag` is selected, suppressing Extra Flag submission.
     pub extra_flag_geo_required: bool,
+    /// True when the destination board supports `[math]` / `[eqn]` TeX tags.
+    pub enable_math_tags: bool,
 }
 
 /// Target board and optional parent thread for a `PostDraft` submission.
@@ -1544,6 +1546,7 @@ impl PostDraft {
             extra_flag_label: None,
             extra_flag_checked: false,
             extra_flag_geo_required: !self.is_geo_flag_selected(),
+            enable_math_tags: false,
         }
     }
 

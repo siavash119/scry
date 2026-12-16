@@ -301,7 +301,7 @@ async fn test_mixed_site_container_plugin_merged_interleaves_sites_pills_and_rou
     assert_eq!(pill_4c.label.as_ref(), "[/g/#456]");
     assert_eq!(pill_moe.label.as_ref(), "[8chan.moe:/tech/#123]");
 
-    // Verify `O` (`open_image_external` / `VisitOriginThread`) on focused 8chan.moe post routes to `site: "8chan.moe"`
+    // Verify `O` (`STREAM_ACTION_OPEN_EXTERNAL_MEDIA` / `VisitOriginThread`) on focused 8chan.moe post routes to `site: "8chan.moe"`
     let mut core = ChanCore::with_settings(settings);
     let mut tabs = PluginTabStore::<TabSession>::new();
     let mut media = scry_runtime::MediaStore::new();
@@ -370,7 +370,7 @@ async fn test_mixed_site_container_plugin_merged_interleaves_sites_pills_and_rou
             topology: topo,
             media: &mut media,
         },
-        PluginEvent::KeybindAction("open_image_external".to_string()),
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA.to_string()),
     );
     let opened = out
         .nav_actions
