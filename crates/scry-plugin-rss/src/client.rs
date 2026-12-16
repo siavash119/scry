@@ -184,9 +184,11 @@ impl RssClient {
             lower.starts_with("text/html") || lower.starts_with("application/xhtml")
         });
         let bytes = resp.bytes;
-        if is_html_ct || looks_like_html(&bytes) {
+        if is_html_ct {
             return Err(format!("Rejected HTML response for RSS media {url}"));
         }
+        scry_plugin_sdk::verified_io::verify_media_payload(&bytes, None)
+            .map_err(|e| format!("Rejected invalid RSS media payload for {url}: {e}"))?;
         Ok(bytes)
     }
 }

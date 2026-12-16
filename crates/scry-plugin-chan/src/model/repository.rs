@@ -1116,6 +1116,13 @@ impl ScopedChanRepo {
         self.client.is_fixture()
     }
 
+    pub fn cached_thread_for_search(&self, board_code: &str, thread_no: u64) -> Option<Thread> {
+        let RepoStorageScope::Public { archive, .. } = &self.storage else {
+            return None;
+        };
+        archive.load_thread(board_code, thread_no)
+    }
+
     pub fn site(&self) -> &ChanSite {
         &self.client.site
     }
@@ -3776,6 +3783,9 @@ impl MaintenanceRepo {
         board: &str,
         post_nos: &[u64],
     ) -> HashMap<u64, Vec<String>> {
+        if !self.repo.archive.has_archive_db() {
+            return HashMap::new();
+        }
         self.repo
             .archive
             .open_db()

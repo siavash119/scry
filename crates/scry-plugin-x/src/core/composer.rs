@@ -202,7 +202,7 @@ impl XCore {
                 let stage_dir = dir.join("draft_media");
                 let _ = std::fs::create_dir_all(&stage_dir);
                 let stage_path = stage_dir.join(format!("clipboard_{seq}.png"));
-                if std::fs::write(&stage_path, &png_bytes).is_ok() {
+                if scry_plugin_sdk::verified_io::write_atomic_0600(&stage_path, &png_bytes).is_ok() {
                     XDraftAttachment::from_file(&stage_path).unwrap_or_else(|_| {
                         XDraftAttachment::from_ephemeral_png(stage_path, png_bytes)
                     })

@@ -86,7 +86,7 @@ pub fn apply_global_card_layout_action(
             } else {
                 settings.max_card_width as i64
             };
-            let next = (base + i64::from(delta)).max(240) as u32;
+            let next = (base + i64::from(delta)).clamp(240, i64::from(u32::MAX)) as u32;
             *max_width_draft = next.to_string();
             if settings.max_card_width != next {
                 settings.max_card_width = next;
@@ -163,11 +163,14 @@ pub fn apply_plugin_card_layout_override_action(
             changed
         }
         other => {
-            if override_cfg.inherit_global {
+            let switched_from_inherit = override_cfg.inherit_global;
+            if switched_from_inherit {
                 override_cfg.inherit_global = false;
                 override_cfg.settings = global_defaults.normalized();
             }
-            apply_global_card_layout_action(&mut override_cfg.settings, max_width_draft, other)
+            let inner_changed =
+                apply_global_card_layout_action(&mut override_cfg.settings, max_width_draft, other);
+            switched_from_inherit || inner_changed
         }
     }
 }

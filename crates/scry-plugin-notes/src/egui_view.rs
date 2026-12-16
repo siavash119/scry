@@ -280,6 +280,11 @@ impl PluginView<NotesCore> for NotesEguiView {
                     });
             },
         );
+        let new_y = tab_cache.scroll.scroll_y;
+        let saved_y = snap.tabs.get(tab_id).map(|t| t.scroll_y).unwrap_or(0.0);
+        if (new_y - saved_y).abs() > 2.0 {
+            emit(NotesMessage::Scrolled(tab_id, new_y));
+        }
     }
 
     fn panel_meta(

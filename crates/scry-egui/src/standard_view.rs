@@ -155,6 +155,10 @@ impl StandardEguiView {
     }
 
     pub fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        if let Some(tab) = self.tabs.get_mut(tab_id) {
+            tab.stream.autoscroll.cancel();
+            tab.catalog_scroll.cancel_autoscroll();
+        }
         self.tabs.stash(tab_id, is_private);
     }
 

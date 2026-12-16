@@ -401,11 +401,10 @@ fn is_svg_bytes(bytes: &[u8]) -> bool {
         return false;
     }
     let head = &bytes[..bytes.len().min(512)];
-    std::str::from_utf8(head).is_ok_and(|s| {
-        let t = s.trim_start_matches('\u{feff}').trim_start();
-        let lower = t.to_ascii_lowercase();
-        lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
-    })
+    let head_str = String::from_utf8_lossy(head);
+    let t = head_str.trim_start_matches('\u{feff}').trim_start();
+    let lower = t.to_ascii_lowercase();
+    lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
 }
 
 /// Sniffs [`SniffedMediaFormat`] from binary/vector magic bytes, returning `None` on empty,

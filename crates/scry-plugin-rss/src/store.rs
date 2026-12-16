@@ -170,6 +170,9 @@ impl RssStore {
 
     /// Removes a feed subscription by URL.
     pub fn remove_subscription(&self, feed_url: &str) -> Result<(), String> {
+        if !self.db_path.is_file() {
+            return Ok(());
+        }
         let conn = self.open_rw()?;
         conn.execute(
             "DELETE FROM subscriptions WHERE feed_url = ?1",
@@ -181,6 +184,9 @@ impl RssStore {
 
     /// Lists all subscriptions ordered by category then title.
     pub fn list_subscriptions(&self) -> Result<Vec<FeedSubscription>, String> {
+        if !self.db_path.is_file() {
+            return Ok(Vec::new());
+        }
         let conn = self.open_rw()?;
         let mut stmt = conn
             .prepare(
@@ -293,6 +299,9 @@ impl RssStore {
         &self,
         feed_url: &str,
     ) -> Result<Option<(RssFeed, Vec<RssEntry>)>, String> {
+        if !self.db_path.is_file() {
+            return Ok(None);
+        }
         let conn = self.open_rw()?;
         let feed = conn
             .query_row(
@@ -345,7 +354,7 @@ impl RssStore {
         unread_only: bool,
         limit: usize,
     ) -> Result<Vec<RssEntry>, String> {
-        if limit == 0 {
+        if limit == 0 || !self.db_path.is_file() {
             return Ok(Vec::new());
         }
         let conn = self.open_rw()?;
@@ -383,6 +392,9 @@ impl RssStore {
         entry_id: &str,
         is_read: bool,
     ) -> Result<(), String> {
+        if !self.db_path.is_file() {
+            return Ok(());
+        }
         let conn = self.open_rw()?;
         conn.execute(
             "UPDATE entries SET is_read = ?1 WHERE feed_url = ?2 AND entry_id = ?3",
@@ -394,6 +406,9 @@ impl RssStore {
 
     /// Marks all entries in a feed as read, returning the number of updated rows.
     pub fn mark_feed_all_read(&self, feed_url: &str) -> Result<usize, String> {
+        if !self.db_path.is_file() {
+            return Ok(0);
+        }
         let conn = self.open_rw()?;
         let changed = conn
             .execute(
@@ -411,6 +426,9 @@ impl RssStore {
         is_archived: bool,
         is_full_media: bool,
     ) -> Result<(), String> {
+        if !self.db_path.is_file() {
+            return Ok(());
+        }
         let conn = self.open_rw()?;
         conn.execute(
             "UPDATE feeds SET is_archived = ?1, is_full_media = ?2 WHERE url = ?3",
@@ -422,6 +440,9 @@ impl RssStore {
 
     /// Deletes a feed and its entries from the local archive/cache store.
     pub fn delete_feed_archive(&self, feed_url: &str) -> Result<(), String> {
+        if !self.db_path.is_file() {
+            return Ok(());
+        }
         let mut conn = self.open_rw()?;
         let tx = conn
             .transaction()
@@ -444,7 +465,7 @@ impl RssStore {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<AgentArchiveEntry>, String> {
-        if limit == 0 {
+        if limit == 0 || !self.db_path.is_file() {
             return Ok(Vec::new());
         }
         let conn = self.open_rw()?;
@@ -513,7 +534,7 @@ impl RssStore {
         limit: usize,
     ) -> Result<Vec<RssEntry>, String> {
         let trimmed = query.trim();
-        if trimmed.is_empty() || limit == 0 {
+        if trimmed.is_empty() || limit == 0 || !self.db_path.is_file() {
             return Ok(Vec::new());
         }
         let conn = self.open_rw()?;
@@ -551,6 +572,9 @@ impl RssStore {
 
     /// Computes summary counts for settings UI and diagnostics.
     pub fn stats(&self) -> RssStoreStats {
+        if !self.db_path.is_file() {
+            return RssStoreStats::default();
+        }
         let Ok(conn) = self.open_rw() else {
             return RssStoreStats::default();
         };
@@ -594,7 +618,8 @@ impl RssStore {
         archive: ArchiveSettings,
         now_unix: i64,
     ) -> Result<usize, String> {
-        if archive.retention_policy == RetentionPolicy::ArchiveEverything {
+        if archive.retention_policy == RetentionPolicy::ArchiveEverything || !self.db_path.is_file()
+        {
             return Ok(0);
         }
         if !self

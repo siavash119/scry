@@ -180,7 +180,21 @@ pub fn apply_rate_limit_backoff(
     if !matches!(status, 429 | 503) {
         return None;
     }
-    Some(limiter.record_backoff(endpoint, retry_after.or(reset_secs)))
+    let normalized_reset: Option<String> = reset_secs.map(|raw| {
+        let trimmed = raw.trim();
+        if let Ok(val) = trimmed.parse::<u64>()
+            && val > 1_000_000_000
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            return val.saturating_sub(now).max(1).to_string();
+        }
+        trimmed.to_string()
+    });
+    let header_val = retry_after.or(normalized_reset.as_deref());
+    Some(limiter.record_backoff(endpoint, header_val))
 }
 
 /// Strips userinfo (`user:pass@`) and query/fragment parameters from a URL before logging so
@@ -410,7 +424,7 @@ pub struct OriginHttpRequest<'a> {
     pub priority: crate::rate_limiter::RequestPriority,
     pub is_private: bool,
     pub max_bytes: usize,
-    pub allow_account_cookies_in_private: bool,
+    pub allow_account_cookies_in_private: Option<bool>,
     pub user_agent_override: Option<&'a str>,
     pub extra_headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
 }
@@ -425,7 +439,7 @@ impl<'a> OriginHttpRequest<'a> {
             priority: crate::rate_limiter::RequestPriority::Interactive,
             is_private: false,
             max_bytes,
-            allow_account_cookies_in_private: true,
+            allow_account_cookies_in_private: None,
             user_agent_override: None,
             extra_headers: Vec::new(),
         }
@@ -447,7 +461,7 @@ impl<'a> OriginHttpRequest<'a> {
     }
 
     pub fn allow_account_cookies_in_private(mut self, allow: bool) -> Self {
-        self.allow_account_cookies_in_private = allow;
+        self.allow_account_cookies_in_private = Some(allow);
         self
     }
 
@@ -672,14 +686,15 @@ impl OriginHttpSession {
                 .header("Sec-Fetch-Site", "none");
         }
 
-        if let Some(ref cookies) = self.cookies
-            && let Some(cookie_hdr) = cookies.cookie_header_for_url(
-                req_spec.url,
-                req_spec.is_private,
-                req_spec.allow_account_cookies_in_private,
-            )
-        {
-            req = req.header(reqwest::header::COOKIE, cookie_hdr);
+        if let Some(ref cookies) = self.cookies {
+            let allow_acct = req_spec
+                .allow_account_cookies_in_private
+                .unwrap_or_else(|| cookies.use_account_cookies_in_private_tabs());
+            if let Some(cookie_hdr) =
+                cookies.cookie_header_for_url(req_spec.url, req_spec.is_private, allow_acct)
+            {
+                req = req.header(reqwest::header::COOKIE, cookie_hdr);
+            }
         }
 
         for (k, v) in req_spec.extra_headers {
@@ -873,6 +888,8 @@ impl OriginHttpSession {
                 message: format!("HTTP {status_u16} for {}", req_spec.url),
             });
         }
+
+        self.rate_limiter.record_success(req_spec.bucket);
 
         let bytes = read_response_bytes_capped(resp, req_spec.max_bytes, req_spec.url)
             .await

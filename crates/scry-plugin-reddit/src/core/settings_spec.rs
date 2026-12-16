@@ -308,12 +308,11 @@ impl RedditCore {
                     scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Reddit Data Directory",
                         Some(self.store.root_dir().to_path_buf()),
-                        |picked| {
-                            RedditMessage::SetCustomDataDirText(
-                                picked
-                                    .map(|p| p.to_string_lossy().into_owned())
-                                    .unwrap_or_default(),
-                            )
+                        |picked| match picked {
+                            Some(p) => RedditMessage::SetCustomDataDirText(
+                                p.to_string_lossy().into_owned(),
+                            ),
+                            None => RedditMessage::Noop,
                         },
                     )
                 }),

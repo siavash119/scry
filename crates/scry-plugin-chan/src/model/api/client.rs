@@ -2411,7 +2411,7 @@ impl ChanClient {
                     .record_resource_poll(&site_bucket, &poll_resource_key);
                 match parse_site_thread(&text, &self.site, clean_board, thread_no) {
                     Ok(remote_thread) => {
-                        self.flush_validator_to_store(&url, save_store.or(store));
+                        self.flush_validator_to_store(&url, save_store);
                         let mut final_thread = match &existing_opt {
                             Some(existing_thread) => {
                                 super::merge_thread_posts(existing_thread, &remote_thread)

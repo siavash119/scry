@@ -105,6 +105,24 @@ impl HnClient {
         self.session.set_sandboxed(sandboxed);
     }
 
+    pub fn set_rate_limit_config(&self, request_interval_ms: u64, enforce_rate_limits: bool) {
+        let interval = if enforce_rate_limits {
+            Duration::from_millis(request_interval_ms.max(25))
+        } else {
+            Duration::from_millis(0)
+        };
+        let cfg = EndpointRateLimitConfig {
+            enforce_rate_limits,
+            default_bucket: EndpointBucketConfig {
+                min_interval: interval,
+                burst: 6,
+                background_floor: 1,
+            },
+            ..Default::default()
+        };
+        self.session.rate_limiter().update_config(cfg);
+    }
+
     pub fn firebase_base_url(&self) -> &str {
         &self.firebase_base_url
     }

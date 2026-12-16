@@ -2402,6 +2402,14 @@ impl PluginCore for RedditCore {
             .saved_media_dir_override
             .clone()
             .unwrap_or_else(|| self.default_saved_media_dir.clone());
+        let trimmed_ua = settings.default_user_agent.trim();
+        self.shell_user_agent = (!trimmed_ua.is_empty()).then(|| trimmed_ua.to_string());
+        self.allow_account_cookies_in_private = settings.use_account_cookies_in_private_tabs;
+        if let Some(ref ua) = self.shell_user_agent {
+            self.cookies.set_default_user_agent(ua.clone());
+        }
+        self.cookies
+            .set_use_account_cookies_in_private_tabs(self.allow_account_cookies_in_private);
     }
 
     fn cookie_store(&self) -> Option<SharedCookieStore> {
@@ -3732,6 +3740,14 @@ impl PluginCore for RedditCore {
             scry_plugin_sdk::StreamScrollerKind::Primary
         };
         Some((scroller, sess.stream.scroll_y.max(0.0)))
+    }
+
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        let eff = self
+            .settings
+            .card_layout_override
+            .resolve(self.global_card_layout);
+        Some((eff.card_width_mode, eff.max_card_width as f32))
     }
 
     fn tab_refresh_wave(

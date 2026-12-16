@@ -165,6 +165,7 @@ fn format_plugin_display_name(plugin_id: &str) -> String {
         "x" => "X".to_string(),
         "reddit" => "Reddit".to_string(),
         "rss" => "RSS".to_string(),
+        "hn" => "HN".to_string(),
         other => {
             let words: Vec<String> = other
                 .split(['_', '-'])

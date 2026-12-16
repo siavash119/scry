@@ -153,7 +153,9 @@ impl BrowserShell {
                 let y = y.max(0.0);
                 ctrl.stream.scroll_y = y;
                 ctrl.stream.pending_scroll_realign = None;
-                ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                if y > 0.0 {
+                    ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                }
                 iced::widget::operation::scrollable::scroll_to(
                     scroller,
                     iced::widget::operation::scrollable::AbsoluteOffset {
@@ -276,7 +278,9 @@ impl BrowserShell {
                 let y = y.max(0.0);
                 self.archive_stream.stream.scroll_y = y;
                 self.archive_stream.stream.pending_scroll_realign = None;
-                self.archive_stream.stream.suppress_next_scroll_focus_clamp = true;
+                if y > 0.0 {
+                    self.archive_stream.stream.suppress_next_scroll_focus_clamp = true;
+                }
                 iced::widget::operation::scrollable::scroll_to(
                     scroller,
                     iced::widget::operation::scrollable::AbsoluteOffset {

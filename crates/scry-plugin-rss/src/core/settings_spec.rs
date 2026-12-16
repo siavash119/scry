@@ -115,12 +115,11 @@ impl RssCore {
                         FileDialogRequest::pick_directory(
                             "Select RSS Storage Directory",
                             Some(self.store.root_dir().to_path_buf()),
-                            |picked| {
-                                RssMessage::SetStorageDirText(
-                                    picked
-                                        .map(|p| p.to_string_lossy().into_owned())
-                                        .unwrap_or_default(),
-                                )
+                            |picked| match picked {
+                                Some(p) => RssMessage::SetStorageDirText(
+                                    p.to_string_lossy().into_owned(),
+                                ),
+                                None => RssMessage::Noop,
                             },
                         )
                     }),
