@@ -25,7 +25,7 @@
 ## 3. Views, Navigation & Link Routing
 
 - **Listings (`Feed`, `User`, `Search`):**
-  - Default layout is vertical `VirtualStream` (`Stream`); pressing `v` or clicking the toolbar toggle switches to the shared virtualized `CatalogGrid` (`Catalog`) with an inline focusable `Load More` tile at the end when more stories are available.
+  - Default layout is vertical `VirtualStream` (`Stream`); pressing `V` or clicking the toolbar toggle switches to the shared virtualized `CatalogGrid` (`Catalog`) with an inline focusable `Load More` tile at the end when more stories are available.
   - Clicking a story card or pressing `Enter` / `o` opens the HN discussion thread in a child tab (`Alt+o`, middle-click, or modifier-click opens in background).
   - Clicking the domain pill, pressing `O` (`open_external_url`), or activating a `HintMode` badge on the external URL routes the external article URL through the browser shell first (opening in a claiming plugin if applicable, otherwise the system browser; secondary/Shift `HintMode` forces the system browser).
 - **Discussion Threads (`HnCommentTree`):**
