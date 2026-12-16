@@ -721,7 +721,8 @@ impl XIcedView {
         );
 
         let scroll_filter = StreamScrollFilter::from_stream(&tab.stream);
-        let stream_el = scry_iced::scroll_ops::autoscroll_scrollable(
+        let stream_el = scry_iced::scroll_ops::autoscroll_scrollable_keyed(
+            tab_id,
             scrollable(col.into_element())
                 .id(x_scroller_id(tab_id))
                 .smooth_scroll(self.scroll_prefs.smooth_wheel)

@@ -1111,14 +1111,12 @@ impl PluginCore for ChanCore {
         let route = state.topology.route(tab_id)?;
         let tab = state.tabs.get(tab_id)?;
         let scroller = match route {
-            ChanRoute::Thread { .. } if tab.thread_data().is_some() => StreamScrollerKind::Thread,
-            ChanRoute::Board { .. } if tab.board_data().is_some() => StreamScrollerKind::Board,
-            ChanRoute::Catalog { .. } if tab.catalog_data().is_some() => {
-                StreamScrollerKind::Catalog
-            }
+            ChanRoute::Thread { .. } => StreamScrollerKind::Thread,
+            ChanRoute::Board { .. } => StreamScrollerKind::Board,
+            ChanRoute::Catalog { .. } => StreamScrollerKind::Catalog,
             _ => return None,
         };
-        Some((scroller, tab.scroll_y()))
+        Some((scroller, tab.scroll_y().max(0.0)))
     }
 
     fn on_input(

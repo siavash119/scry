@@ -554,7 +554,8 @@ impl BoardView {
             );
         }
 
-        let body_content = scry_iced::autoscroll_scrollable(
+        let body_content = scry_iced::autoscroll_scrollable_keyed(
+            ctx.tab_id,
             scrollable(thread_list)
                 .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
                 .smooth_scroll(ctx.smooth_wheel_scrolling)

@@ -492,7 +492,8 @@ impl StandardIcedView {
                 }
 
                 let on_scroll = Arc::clone(&on_scroll_cb);
-                crate::scroll_ops::autoscroll_scrollable(
+                crate::scroll_ops::autoscroll_scrollable_keyed(
+                    tab_id,
                     iced::widget::scrollable(list_col)
                         .id(scroller_id)
                         .smooth_scroll(self.scroll_prefs.smooth_wheel)

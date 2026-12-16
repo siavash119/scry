@@ -383,7 +383,7 @@ impl ChanIcedView {
                             x: 0.0,
                             y: (*y).max(0.0),
                         },
-                        anim,
+                        scry_iced::scroll_animation(false),
                     ));
                 }
                 ScrollOp::ScrollBy(delta) => {

@@ -1390,7 +1390,7 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
                 };
                 if let Some((scroller, y)) = self.core.tab_scroll_restore(state_ref, tab_id)
                     && y.is_finite()
-                    && y > 0.0
+                    && y >= 0.0
                 {
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
@@ -4834,8 +4834,40 @@ mod scroll_restore_tests {
             }]
         );
 
-        // 4. Zero, negative, and NaN scroll_y are skipped
-        for bad_y in [0.0f32, -12.0, f32::NAN, f32::INFINITY] {
+        // 4. Zero scroll_y emits ScrollToY(0.0) so iced's reused scrollable::State never bleeds
+        // the previous tab's offset; negative, NaN, and Infinity are still skipped.
+        {
+            let tab_state = router
+                .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
+                .expect("tabs mut")
+                .get_mut(tab_id)
+                .expect("tab state");
+            tab_state.emit_explicit_scroll_op = None;
+            tab_state.scroll_y = 0.0;
+
+            let out_zero = router.dispatch_event(
+                &ws,
+                "scroll_test",
+                ctx,
+                &mut media,
+                PluginEvent::TabActivated {
+                    tab_id,
+                    route: route.clone(),
+                    is_private: false,
+                },
+            );
+            assert_eq!(
+                out_zero.scroll_intents,
+                vec![ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Thread,
+                    op: ScrollOp::ScrollToY(0.0),
+                }],
+                "scroll_y=0.0 must emit ScrollToY(0.0) to reset reused scroller state"
+            );
+        }
+
+        for bad_y in [-12.0f32, f32::NAN, f32::INFINITY] {
             let tab_state = router
                 .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
                 .expect("tabs mut")

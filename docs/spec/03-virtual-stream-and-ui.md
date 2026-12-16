@@ -45,6 +45,7 @@ Streams (imageboard threads/catalogs, X timelines/conversations, Reddit listings
    - **`TopWhenScrolling`**: No scroll if a short card is already fully visible; aligns the card's top edge to the viewport top (`inset`) whenever scrolling is needed (off-screen in either direction or taller than the viewport).
    - **`AlwaysTop`**: Unconditionally aligns the focused card's top edge to the viewport top (`inset`) on every `FocusStep`.
    - Explicit edge/jump commands (`t`/`b`, `g`/`G`, `Ctrl+O`/`Ctrl+I`) are unaffected.
+5. **Per-Tab Scroll Persistence & Instant Restoration:** Switching tabs or restoring a closed tab **MUST** restore that tab's saved `scroll_offset_px` (including `0.0` at top-of-stream) instantaneously without smooth animation, so a previously active tab's scroll offset never bleeds into another tab and switching away from an active middle-click auto-scroll cancels auto-scroll cleanly.
 
 ---
 

@@ -8923,5 +8923,223 @@ async fn unified_feed_hybrid_filter_editor_two_way_syncs_quick_add_toggles_and_t
     assert!(tree.size.width > 0.0);
 }
 
+#[cfg(all(
+    feature = "chan",
+    feature = "x",
+    feature = "reddit",
+    feature = "rss",
+    feature = "hn",
+    feature = "forum"
+))]
+#[test]
+fn test_tab_switch_emits_scroll_to_y_including_zero_across_all_plugins() {
+    use scry_core::ShellCommand;
+    use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message as ChanMessage};
+    use scry_plugin_chan::model::api::{Post as ChanPost, Thread as ChanThread};
+    use scry_plugin_forum::{FORUM_PLUGIN_ID, ForumPlugin};
+    use scry_plugin_hn::{HN_PLUGIN_ID, HnPlugin};
+    use scry_plugin_reddit::{REDDIT_PLUGIN_ID, RedditPlugin};
+    use scry_plugin_rss::{RSS_PLUGIN_ID, RssPlugin};
+    use scry_plugin_x::{X_PLUGIN_ID, XPlugin};
+    use scry_runtime::{RuntimeRouter, ScrollOp, ShellAction, ShellCore};
+
+    let (_sb, mut core) = ShellCore::sandboxed(
+        "tab_switch_scroll_restore_all_plugins",
+        RuntimeRouter::new()
+            .with_plugin(ChanPlugin::new())
+            .with_plugin(XPlugin::new())
+            .with_plugin(RedditPlugin::new())
+            .with_plugin(RssPlugin::new())
+            .with_plugin(HnPlugin::new())
+            .with_plugin(ForumPlugin::new()),
+    );
+    core.set_settle_capture(false);
+
+    let active_tab = |c: &ShellCore| {
+        c.workspace()
+            .focused_window()
+            .and_then(|w| w.active_tab_id())
+            .expect("active tab")
+    };
+    let has_scroll_to_y = |fx: &scry_runtime::HostEffects, tab_id: scry_core::TabId, expected: f32| {
+        fx.scroll_intents.iter().any(|(_, intents)| {
+            intents.iter().any(|intent| {
+                intent.tab_id == tab_id
+                    && matches!(intent.op, ScrollOp::ScrollToY(y) if (y - expected).abs() < 0.5)
+            })
+        })
+    };
+
+    // 1. Chan: Tab A at y=0.0, Tab B at y=1200.0; switching B -> A MUST emit ScrollToY(0.0)
+    // so iced's reused scrollable::State never bleeds Tab B's bottom offset into Tab A!
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("https://boards.4chan.org/g/thread/1000".to_string()),
+    });
+    let chan_a = active_tab(&core);
+    let repo = core
+        .router()
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let thread_a = ChanThread::new(vec![ChanPost {
+        no: 1000,
+        resto: 0,
+        com: Some("OP A".to_string()),
+        ..Default::default()
+    }]);
+    let _ = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            ChanMessage::prepared_thread(
+                &repo,
+                false,
+                chan_a,
+                "g".to_string(),
+                1000,
+                false,
+                Ok(thread_a),
+            ),
+        ),
+    ));
+
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: None,
+        command: ShellCommand::NewTab,
+    });
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("https://boards.4chan.org/g/thread/2000".to_string()),
+    });
+    let chan_b = active_tab(&core);
+    let thread_b = ChanThread::new(vec![ChanPost {
+        no: 2000,
+        resto: 0,
+        com: Some("OP B".to_string()),
+        ..Default::default()
+    }]);
+    let _ = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            ChanMessage::prepared_thread(
+                &repo,
+                false,
+                chan_b,
+                "g".to_string(),
+                2000,
+                false,
+                Ok(thread_b),
+            ),
+        ),
+    ));
+    core.router_mut()
+        .plugin_tabs_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get_mut(chan_b))
+        .expect("chan B tab")
+        .set_scroll_y(1200.0);
+
+    let fx_to_a = core.dispatch(ShellAction::SelectTab {
+        window_id: None,
+        tab_id: chan_a,
+    });
+    assert!(
+        has_scroll_to_y(&fx_to_a, chan_a, 0.0),
+        "Switching from bottom-scrolled Chan tab B to top-of-thread tab A must emit ScrollToY(0.0); got {:?}",
+        fx_to_a.scroll_intents
+    );
+
+    let fx_to_b = core.dispatch(ShellAction::SelectTab {
+        window_id: None,
+        tab_id: chan_b,
+    });
+    assert!(
+        has_scroll_to_y(&fx_to_b, chan_b, 1200.0),
+        "Switching back to Chan tab B must emit ScrollToY(1200.0); got {:?}",
+        fx_to_b.scroll_intents
+    );
+
+    // 2. HN & Forum: both y=0.0 and non-zero scroll_y restore cleanly on tab switch
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: None,
+        command: ShellCommand::NewTab,
+    });
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("https://news.ycombinator.com/top".to_string()),
+    });
+    let hn_tab = active_tab(&core);
+    core.router_mut()
+        .plugin_tabs_mut::<HnPlugin>(HN_PLUGIN_ID)
+        .and_then(|t| t.get_mut(hn_tab))
+        .expect("hn tab")
+        .stream
+        .scroll_y = 540.0;
+
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: None,
+        command: ShellCommand::NewTab,
+    });
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("https://vi-control.net/community/".to_string()),
+    });
+    let forum_tab = active_tab(&core);
+    core.router_mut()
+        .plugin_tabs_mut::<ForumPlugin>(FORUM_PLUGIN_ID)
+        .and_then(|t| t.get_mut(forum_tab))
+        .expect("forum tab")
+        .stream
+        .scroll_y = 0.0;
+
+    let fx_hn = core.dispatch(ShellAction::SelectTab {
+        window_id: None,
+        tab_id: hn_tab,
+    });
+    assert!(
+        has_scroll_to_y(&fx_hn, hn_tab, 540.0),
+        "HN tab must emit ScrollToY(540.0) on switch back"
+    );
+
+    let fx_forum = core.dispatch(ShellAction::SelectTab {
+        window_id: None,
+        tab_id: forum_tab,
+    });
+    assert!(
+        has_scroll_to_y(&fx_forum, forum_tab, 0.0),
+        "Forum tab at y=0.0 must emit ScrollToY(0.0) on switch back"
+    );
+
+    // 3. X, Reddit, RSS at y=0.0 also emit ScrollToY(0.0) on switch back
+    for (url, pid) in [
+        ("https://x.com/home", X_PLUGIN_ID),
+        ("https://www.reddit.com/r/rust/", REDDIT_PLUGIN_ID),
+        ("rss://feeds", RSS_PLUGIN_ID),
+    ] {
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: None,
+            command: ShellCommand::NewTab,
+        });
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: None,
+            url: Some(url.to_string()),
+        });
+        let tid = active_tab(&core);
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: None,
+            tab_id: hn_tab,
+        });
+        let fx_back = core.dispatch(ShellAction::SelectTab {
+            window_id: None,
+            tab_id: tid,
+        });
+        assert!(
+            has_scroll_to_y(&fx_back, tid, 0.0),
+            "Plugin '{pid}' tab at y=0.0 must emit ScrollToY(0.0) on switch back; got {:?}",
+            fx_back.scroll_intents
+        );
+    }
+}
+
 
 }

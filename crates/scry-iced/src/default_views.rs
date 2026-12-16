@@ -54,6 +54,7 @@ pub fn unified_feed_open_btn_id(container_id: TabId, index: usize) -> iced::widg
 #[derive(Debug, Clone)]
 pub enum DefaultViewMessage {
     FocusChild(TabId),
+    FolderOverviewScrolled(TabId, f32),
     CloseChild(TabId),
     OpenNewChildTab,
     FocusUrlBar,
@@ -1338,7 +1339,13 @@ pub fn view_container_overview_with_bar<'a, R: RouteMeta + Clone>(
     view_container_overview_with_bar_and_scroll(container_id, tab_tree, mode_bar, false, palette)
 }
 
+/// Per-container `scrollable` widget ID for `FolderOverview` tabs.
+pub fn folder_overview_scroller_id(container_id: TabId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("scry_folder_overview_scroller_{container_id}"))
+}
+
 pub fn view_container_overview_from_rows<'a>(
+    container_id: TabId,
     folder_title: &str,
     rows: &[FolderOverviewChildModel],
     mode_bar: Option<Element<'a, DefaultViewMessage>>,
@@ -1474,8 +1481,16 @@ pub fn view_container_overview_from_rows<'a>(
             list_col = list_col.push(row_items.boxed());
         }
 
-        crate::scroll_ops::autoscroll_scrollable(
+        crate::scroll_ops::autoscroll_scrollable_keyed(
+            container_id,
             scrollable(list_col)
+                .id(folder_overview_scroller_id(container_id))
+                .on_scroll(move |scroll| {
+                    DefaultViewMessage::FolderOverviewScrolled(
+                        container_id,
+                        scroll.viewport.absolute_offset().y,
+                    )
+                })
                 .smooth_scroll(smooth_wheel_scrolling)
                 .height(Length::Fill),
         )
@@ -1500,6 +1515,7 @@ pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
         .unwrap_or_else(|| "Container".to_string());
     let rows = project_folder_overview_rows(tab_tree, container_id);
     view_container_overview_from_rows(
+        container_id,
         &folder_title,
         &rows,
         mode_bar,
