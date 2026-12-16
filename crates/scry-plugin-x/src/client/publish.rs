@@ -20,20 +20,6 @@ use crate::model::post::{XAuthor, XPost};
 pub const CHUNK_UPLOAD_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MEDIA_STATUS_POLLS: usize = 60;
 
-fn build_multipart_media_segment(boundary: &str, chunk: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(chunk.len() + 256);
-    out.extend_from_slice(b"--");
-    out.extend_from_slice(boundary.as_bytes());
-    out.extend_from_slice(
-        b"\r\nContent-Disposition: form-data; name=\"media\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n",
-    );
-    out.extend_from_slice(chunk);
-    out.extend_from_slice(b"\r\n--");
-    out.extend_from_slice(boundary.as_bytes());
-    out.extend_from_slice(b"--\r\n");
-    out
-}
-
 fn load_attachment_bytes(att: &XDraftAttachment) -> Result<Vec<u8>, XClientError> {
     if let Some(ref mem_bytes) = att.ephemeral_bytes {
         return Ok(mem_bytes.clone());
@@ -208,9 +194,6 @@ pub async fn upload_media_chunked(
         .ok_or_else(|| XClientError::Parse("Missing media_id_string in INIT response".into()))?;
 
     // 2. APPEND (<=4 MiB multipart/form-data segments; omit Content-Type: application/json)
-    let boundary = format!("----scryXMediaBoundary{media_id}");
-    let content_type = format!("multipart/form-data; boundary={boundary}");
-
     for (seg_idx, chunk) in raw_bytes.chunks(CHUNK_UPLOAD_SEGMENT_BYTES).enumerate() {
         let cur_session = client
             .cookies
@@ -224,18 +207,21 @@ pub async fn upload_media_chunked(
             .append_pair("media_id", &media_id)
             .append_pair("segment_index", &seg_idx.to_string());
 
-        let mp_body = build_multipart_media_segment(&boundary, chunk);
+        let part = reqwest::multipart::Part::bytes(chunk.to_vec())
+            .file_name("blob")
+            .mime_str("application/octet-stream")
+            .map_err(|e| XClientError::Parse(format!("Invalid upload MIME: {e}")))?;
+        let form = reqwest::multipart::Form::new().part("media", part);
         let mut append_req = client
             .http
             .post(append_url.clone())
             .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
             .header("Cookie", &cur_session.cookie_header)
-            .header("Content-Type", &content_type)
             .header("x-twitter-auth-type", "OAuth2Session")
             .header("x-twitter-active-user", "yes")
             .header("Referer", client.endpoints.web_referer())
             .header("User-Agent", &cur_session.user_agent)
-            .body(mp_body);
+            .multipart(form);
         if let Some(ref csrf) = cur_session.csrf_token {
             append_req = append_req.header("x-csrf-token", csrf);
         }

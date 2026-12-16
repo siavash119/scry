@@ -1041,24 +1041,13 @@ pub(crate) fn find_thread_in_lynxchan_archives_js(
     None
 }
 
-/// Builds a `multipart/form-data` payload from `(name, value)` text fields.
-pub(crate) fn build_lynxchan_multipart_fields(fields: &[(&str, &str)]) -> (String, Vec<u8>) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(987654321);
-    let boundary = format!("----scryLynxBoundary{nanos:x}");
-    let mut body = Vec::with_capacity(512);
-    for (name, val) in fields {
-        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        body.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
-        );
-        body.extend_from_slice(val.as_bytes());
-        body.extend_from_slice(b"\r\n");
+/// Builds a `reqwest::multipart::Form` from `(name, value)` text fields.
+pub(crate) fn build_lynxchan_multipart_form(fields: &[(&str, &str)]) -> reqwest::multipart::Form {
+    let mut form = reqwest::multipart::Form::new();
+    for &(name, val) in fields {
+        form = form.text(name.to_string(), val.to_string());
     }
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    (format!("multipart/form-data; boundary={boundary}"), body)
+    form
 }
 
 /// Extracts the value of `cookie_name` from `Set-Cookie` header strings.
@@ -1340,11 +1329,11 @@ pub(crate) fn parse_lynxchan_post_response(
     })
 }
 
-/// Builds the `multipart/form-data` body for LynxChan `POST /contentActions.js?json=1` post/file deletion.
-pub(crate) fn build_lynxchan_delete_multipart_body(
+/// Builds the `reqwest::multipart::Form` for LynxChan `POST /contentActions.js?json=1` post/file deletion.
+pub(crate) fn build_lynxchan_delete_multipart_form(
     req: &DeletePostRequest,
     thread_no: Option<u64>,
-) -> (String, Vec<u8>) {
+) -> reqwest::multipart::Form {
     let b = req.board.trim().trim_matches('/');
     let capped_pwd = SiteCapabilities::lynx_chan().cap_deletion_password(&req.password);
     let target_key = match thread_no.filter(|&t| t > 0 && t != req.post_no) {
@@ -1356,5 +1345,5 @@ pub(crate) fn build_lynxchan_delete_multipart_body(
         pairs.push(("deleteUploads", "true"));
     }
     pairs.push((&target_key, "true"));
-    build_lynxchan_multipart_fields(&pairs)
+    build_lynxchan_multipart_form(&pairs)
 }

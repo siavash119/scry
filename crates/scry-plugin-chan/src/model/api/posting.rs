@@ -646,67 +646,55 @@ pub fn parse_captcha_json(raw_body: &str) -> Result<CaptchaChallenge, String> {
     })
 }
 
-/// Builds a `multipart/form-data` request body and returns `(content_type_header, body_bytes)`.
-pub fn build_multipart_post_body(req: &PostSubmissionRequest) -> Result<(String, Vec<u8>), String> {
+/// Builds a `reqwest::multipart::Form` for 4chan `POST /{board}/post`.
+pub fn build_multipart_post_form(
+    req: &PostSubmissionRequest,
+) -> Result<reqwest::multipart::Form, String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(123456789);
-    let boundary = format!("----scryChanBoundary{:x}", nanos);
-    let mut body = Vec::with_capacity(4096);
 
-    let mut push_field = |name: &str, value: &str| {
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", name).as_bytes(),
-        );
-        body.extend_from_slice(value.as_bytes());
-        body.extend_from_slice(b"\r\n");
-    };
-
-    push_field("MAX_FILE_SIZE", "10485760");
-    push_field("mode", "regist");
+    let mut form = reqwest::multipart::Form::new()
+        .text("MAX_FILE_SIZE", "10485760")
+        .text("mode", "regist");
     if req.resto > 0 {
-        push_field("resto", &req.resto.to_string());
+        form = form.text("resto", req.resto.to_string());
     }
-    push_field("name", req.name.trim());
-    push_field("email", req.options.trim());
+    form = form
+        .text("name", req.name.trim().to_string())
+        .text("email", req.options.trim().to_string());
     if req.resto == 0 || !req.subject.trim().is_empty() {
-        push_field("sub", req.subject.trim());
+        form = form.text("sub", req.subject.trim().to_string());
     }
-    push_field("com", &req.comment);
-    push_field("pwd", req.password.trim());
+    form = form
+        .text("com", req.comment.clone())
+        .text("pwd", req.password.trim().to_string());
 
     if req.spoiler {
-        push_field("spoiler", "on");
+        form = form.text("spoiler", "on");
     }
     if !req.flag.trim().is_empty() {
-        push_field("flag", req.flag.trim());
+        form = form.text("flag", req.flag.trim().to_string());
     }
-
     if !req.captcha_challenge.trim().is_empty() {
-        push_field("t-challenge", req.captcha_challenge.trim());
-        push_field("t-response", req.captcha_response.trim());
+        form = form
+            .text("t-challenge", req.captcha_challenge.trim().to_string())
+            .text("t-response", req.captcha_response.trim().to_string());
     }
 
     // File attachment (either from clipboard PNG or disk file path)
     if let Some(png_bytes) = &req.clipboard_image_png {
         let filename = if req.randomize_filename {
-            format!("{}.png", nanos)
+            format!("{nanos}.png")
         } else {
             "clipboard.png".to_string()
         };
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(
-            format!(
-                "Content-Disposition: form-data; name=\"upfile\"; filename=\"{}\"\r\n",
-                filename
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(b"Content-Type: image/png\r\n\r\n");
-        body.extend_from_slice(png_bytes);
-        body.extend_from_slice(b"\r\n");
+        let part = reqwest::multipart::Part::bytes(png_bytes.clone())
+            .file_name(filename)
+            .mime_str("image/png")
+            .map_err(|e| format!("Invalid clipboard MIME: {e}"))?;
+        form = form.part("upfile", part);
     } else if let Some(path) = &req.file_path {
         let file_bytes = std::fs::read(path)
             .map_err(|e| format!("Failed to read attachment '{}': {}", path.display(), e))?;
@@ -715,40 +703,26 @@ pub fn build_multipart_post_body(req: &PostSubmissionRequest) -> Result<(String,
             .and_then(|e| e.to_str())
             .unwrap_or("bin")
             .to_ascii_lowercase();
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "png" => "image/png",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "webm" => "video/webm",
-            "mp4" => "video/mp4",
-            "pdf" => "application/pdf",
-            _ => "application/octet-stream",
-        };
+        let mime = mime_guess2::from_path(path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
         let filename = if req.randomize_filename {
-            format!("{}.{}", nanos, ext)
+            format!("{nanos}.{ext}")
         } else {
             path.file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("upload.bin")
                 .replace('"', "_")
         };
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(
-            format!(
-                "Content-Disposition: form-data; name=\"upfile\"; filename=\"{}\"\r\n",
-                filename
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", mime).as_bytes());
-        body.extend_from_slice(&file_bytes);
-        body.extend_from_slice(b"\r\n");
+        let part = reqwest::multipart::Part::bytes(file_bytes)
+            .file_name(filename)
+            .mime_str(&mime)
+            .map_err(|e| format!("Invalid attachment MIME '{mime}': {e}"))?;
+        form = form.part("upfile", part);
     }
 
-    body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());
-    let content_type = format!("multipart/form-data; boundary={}", boundary);
-    Ok((content_type, body))
+    Ok(form)
 }
 
 /// Strips HTML tags from an error fragment and decodes HTML entities.

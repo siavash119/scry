@@ -4101,7 +4101,7 @@ impl ChanClient {
         captcha_id: &str,
         answer: &str,
     ) -> Result<Vec<String>, super::posting::PostWriteError> {
-        use super::lynxchan::{build_lynxchan_multipart_fields, parse_lynxchan_form_status};
+        use super::lynxchan::{build_lynxchan_multipart_form, parse_lynxchan_form_status};
         use super::posting::PostWriteError;
 
         let url = self.site.lynxchan_solve_captcha_url();
@@ -4109,7 +4109,7 @@ impl ChanClient {
             .read_stored_cookie_for_site("captchaid")
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| captcha_id.trim().to_string());
-        let (content_type, body_bytes) = build_lynxchan_multipart_fields(&[
+        let form = build_lynxchan_multipart_form(&[
             ("captchaId", eff_id.as_str()),
             ("answer", answer.trim()),
         ]);
@@ -4135,10 +4135,9 @@ impl ChanClient {
                     .post(&url)
                     .header("User-Agent", eff_ua)
                     .header("Accept", "application/json, text/plain, */*")
-                    .header("Content-Type", content_type)
                     .header("Origin", self.site.site_origin_url())
                     .header("Referer", self.site.board_referer_url(""))
-                    .body(body_bytes);
+                    .multipart(form);
                 if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
@@ -4189,14 +4188,13 @@ impl ChanClient {
         captcha_answer: &str,
     ) -> Result<super::posting::BypassRenewOutcome, super::posting::PostWriteError> {
         use super::lynxchan::{
-            build_lynxchan_multipart_fields, extract_cookie_value_from_set_cookies,
+            build_lynxchan_multipart_form, extract_cookie_value_from_set_cookies,
             parse_lynxchan_form_status,
         };
         use super::posting::{BypassRenewOutcome, PostWriteError};
 
         let url = self.site.lynxchan_renew_bypass_url();
-        let (content_type, body_bytes) =
-            build_lynxchan_multipart_fields(&[("captcha", captcha_answer.trim())]);
+        let form = build_lynxchan_multipart_form(&[("captcha", captcha_answer.trim())]);
 
         match &self.transport {
             HttpTransport::Fixture => {
@@ -4229,10 +4227,9 @@ impl ChanClient {
                     .post(&url)
                     .header("User-Agent", eff_ua)
                     .header("Accept", "application/json, text/plain, */*")
-                    .header("Content-Type", content_type)
                     .header("Origin", self.site.site_origin_url())
                     .header("Referer", self.site.board_referer_url(""))
-                    .body(body_bytes);
+                    .multipart(form);
                 if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
@@ -4402,8 +4399,8 @@ impl ChanClient {
         }
 
         let url = self.site.post_url(&post_req.board);
-        let (content_type, body_bytes) =
-            super::posting::build_multipart_post_body(post_req).map_err(PostWriteError::Message)?;
+        let form =
+            super::posting::build_multipart_post_form(post_req).map_err(PostWriteError::Message)?;
 
         let fourchan_res = match &self.transport {
             HttpTransport::Fixture => {
@@ -4469,14 +4466,13 @@ impl ChanClient {
                         "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
                     )
                     .header("Accept-Language", "en-US,en;q=0.9")
-                    .header("Content-Type", content_type)
                     .header("Origin", self.site.site_origin_url())
                     .header("Referer", &url)
                     .header("Sec-Fetch-Dest", "document")
                     .header("Sec-Fetch-Mode", "navigate")
                     .header("Sec-Fetch-Site", "none")
                     .header("Sec-Fetch-User", "?1")
-                    .body(body_bytes);
+                    .multipart(form);
                 if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
@@ -4639,8 +4635,7 @@ impl ChanClient {
     ) -> Result<(), String> {
         if self.site.dialect == ChanDialect::LynxChan {
             let url = self.site.lynxchan_content_actions_url();
-            let (content_type, body_bytes) =
-                super::lynxchan::build_lynxchan_delete_multipart_body(del_req, thread_no);
+            let form = super::lynxchan::build_lynxchan_delete_multipart_form(del_req, thread_no);
 
             return match &self.transport {
                 HttpTransport::Fixture => {
@@ -4664,10 +4659,9 @@ impl ChanClient {
                         .header("User-Agent", eff_ua)
                         .header("Accept", "application/json, text/plain, */*")
                         .header("Accept-Language", "en-US,en;q=0.9")
-                        .header("Content-Type", content_type)
                         .header("Origin", self.site.site_origin_url())
                         .header("Referer", self.site.board_referer_url(&del_req.board))
-                        .body(body_bytes);
+                        .multipart(form);
                     if let Some(ref cookies) = eff_cookies
                         && !cookies.trim().is_empty()
                     {
