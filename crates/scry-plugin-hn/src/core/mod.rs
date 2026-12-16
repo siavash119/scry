@@ -1086,7 +1086,7 @@ impl PluginCore for HnCore {
         vec![
             make(
                 "toggle_thread_mode",
-                "Toggle Flat / Threaded View (or Stream / Catalog)",
+                "Toggle Flat / Threaded View",
                 "v",
             ),
             make("cycle_sort", "Cycle HN Thread / Search Sort", "s"),
