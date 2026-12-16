@@ -464,8 +464,9 @@ pub struct StreamPageSpec<M> {
 
 impl<M> StreamPageSpec<M> {
     /// Collects visible [`HintCandidate`]s directly from this projected page using the exact same
-    /// target IDs (`stream_span_hint_id`, `stream_catalog_tile_hint_id`, `footer_pills[i].hint_id`)
-    /// that `StandardPluginView` uses to place `HintLabel` badges.
+    /// target IDs (`stream_card_hint_id`, `stream_span_hint_id`, `stream_embed_hint_id`,
+    /// `stream_catalog_tile_hint_id`, `footer_pills[i].hint_id`) that `StandardPluginView` uses
+    /// to place `HintLabel` badges.
     pub fn collect_visible_hints<K>(
         &self,
         stream: &VirtualStream<K>,

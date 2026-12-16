@@ -23,7 +23,8 @@ use scry_core::{
     StreamCardSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId,
     VirtualStream, child_nested_avail_width, compute_catalog_card_metrics,
     compute_nested_card_outer_width, nested_card_rail_overhead, post_font_scale,
-    resolve_nested_card_tree_widths, stream_span_hint_id,
+    resolve_nested_card_tree_widths, stream_card_hint_id, stream_embed_hint_id,
+    stream_span_hint_id,
 };
 use scry_runtime::ScrollIntent;
 
@@ -701,6 +702,12 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         };
         let mut body_col: iced::widget::Column<Element<'a, M>> =
             column![].spacing(6).width(Length::Fill);
+        let card_hint_badge = (!for_screenshot)
+            .then(|| {
+                let hid = stream_card_hint_id(prefix, spec.item_key);
+                hint_mode.and_then(|hm| hm.badge_for(&hid))
+            })
+            .flatten();
         if let Some((ref title, ref on_title_click)) = spec.title
             && !title.is_empty()
         {
@@ -711,22 +718,32 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     weight: iced::font::Weight::Bold,
                     ..iced::Font::DEFAULT
                 });
-            if !for_screenshot && let Some(msg) = on_title_click {
+            let title_el: Element<'a, M> = if !for_screenshot && let Some(msg) = on_title_click {
+                button(lbl)
+                    .padding(0)
+                    .style(move |_, _| button::Style {
+                        background: None,
+                        text_color,
+                        border: iced::Border::default(),
+                        ..Default::default()
+                    })
+                    .on_press(msg.clone())
+                    .boxed()
+            } else {
+                lbl.boxed()
+            };
+            if let Some(badge) = card_hint_badge {
                 body_col = body_col.push(
-                    button(lbl)
-                        .padding(0)
-                        .style(move |_, _| button::Style {
-                            background: None,
-                            text_color,
-                            border: iced::Border::default(),
-                            ..Default::default()
-                        })
-                        .on_press(msg.clone())
+                    row![crate::hint_mode::view_hint_badge(badge, &palette), title_el]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
                         .boxed(),
                 );
             } else {
-                body_col = body_col.push(lbl.boxed());
+                body_col = body_col.push(title_el);
             }
+        } else if let Some(badge) = card_hint_badge {
+            body_col = body_col.push(crate::hint_mode::view_hint_badge(badge, &palette));
         }
         if !spec.body_spans.is_empty() {
             let hinted_spans: Option<Vec<scry_core::RichTextSpan<M>>> = hint_mode.map(|hm| {
@@ -866,7 +883,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if !spec.embeds.is_empty() {
             let mut erow: iced::widget::Row<Element<'a, M>> =
                 row![].spacing(6).align_y(Alignment::Center);
-            for emb in &spec.embeds {
+            for (embed_idx, emb) in spec.embeds.iter().enumerate() {
                 let lbl = text(emb.label.clone())
                     .size(scaled_pt(11.5, font_scale))
                     .color(palette.accent);
@@ -887,6 +904,11 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                             .on_press(msg.clone())
                             .boxed(),
                     );
+                    if let Some(badge) = hint_mode
+                        .and_then(|hm| hm.badge_for(&stream_embed_hint_id(prefix, spec.item_key, embed_idx)))
+                    {
+                        erow = erow.push(crate::hint_mode::view_hint_badge(badge, &palette));
+                    }
                 } else {
                     erow = erow.push(lbl.boxed());
                 }
