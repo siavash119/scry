@@ -3400,10 +3400,9 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
     );
     assert_eq!(
-        app.tab(t_id).screenshot_status(),
+        app.shell.shell_core().tab_screenshot_status(t_id),
         Some(format!("Saved & Copied ({})", single_filename).as_str())
     );
-    assert!(app.tab(t_id).screenshot_status_set_at().is_some());
     let single_bytes = std::fs::read(&single_path).unwrap();
     assert!(single_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded_single = image::load_from_memory(&single_bytes).unwrap();

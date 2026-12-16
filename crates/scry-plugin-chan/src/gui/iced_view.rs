@@ -1735,13 +1735,13 @@ mod tests {
             Message::ExecuteScreenshotCapture(Box::new(job)),
         );
         let shot_status = shell
-            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(thread_tid))
-            .and_then(|s| s.screenshot_status().map(str::to_string))
-            .unwrap_or_default();
+            .shell_core()
+            .tab_screenshot_status(thread_tid)
+            .unwrap_or_default()
+            .to_string();
         assert!(
             shot_status.contains("Screenshot rasterizer not implemented"),
-            "Expected clean capability diagnostic in screenshot_status, got: {shot_status}"
+            "Expected clean capability diagnostic in TabToast screenshot_status, got: {shot_status}"
         );
 
         // 4. Unported Board and Catalog routes render unimplemented_route_placeholder without panicking
