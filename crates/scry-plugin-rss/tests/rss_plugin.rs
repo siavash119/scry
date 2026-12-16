@@ -1066,7 +1066,6 @@ fn rss_core_screenshot_keybinds_and_prepare_screenshot() {
         CustomColors, STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
         STREAM_ACTION_SCREENSHOT_STREAM, ScreenshotCaptureScope, ScreenshotFilenameConfig,
     };
-    use scry_plugin_rss::RssScreenshotJob;
     use scry_runtime::StreamScreenshotIntent;
 
     let mut core = RssCore::new();
@@ -1145,11 +1144,10 @@ fn rss_core_screenshot_keybinds_and_prepare_screenshot() {
     assert!(!prepared_focused.is_private);
     let job_focused = prepared_focused
         .payload
-        .downcast_ref::<RssScreenshotJob>()
-        .expect("RssScreenshotJob payload");
-    assert_eq!(job_focused.captured_entries.len(), 1);
-    assert_eq!(job_focused.captured_entries[0].entry_id, entries[1].entry_id);
-    assert!(!job_focused.full_article);
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob payload");
+    assert_eq!(job_focused.cards.len(), 1);
+    assert_eq!(job_focused.cards[0].item_key, entries[1].key);
     assert_eq!(job_focused.render_width, 880.0);
     let fname = ScreenshotFilenameConfig::default()
         .format_filename_utc(&prepared_focused.metadata, 1_704_067_200);
@@ -1191,10 +1189,10 @@ fn rss_core_screenshot_keybinds_and_prepare_screenshot() {
         .expect("prepare selected feed screenshot");
     let job_selected = prepared_selected
         .payload
-        .downcast_ref::<RssScreenshotJob>()
-        .expect("RssScreenshotJob payload");
-    assert_eq!(job_selected.captured_entries.len(), 1);
-    assert_eq!(job_selected.captured_entries[0].entry_id, entries[0].entry_id);
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob payload");
+    assert_eq!(job_selected.cards.len(), 1);
+    assert_eq!(job_selected.cards[0].item_key, entries[0].key);
 
     // FullStream captures both visible entries
     let prepared_full = core
@@ -1216,9 +1214,9 @@ fn rss_core_screenshot_keybinds_and_prepare_screenshot() {
         .expect("prepare full stream screenshot");
     let job_full = prepared_full
         .payload
-        .downcast_ref::<RssScreenshotJob>()
-        .expect("RssScreenshotJob payload");
-    assert_eq!(job_full.captured_entries.len(), 2);
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob payload");
+    assert_eq!(job_full.cards.len(), 2);
 
     // 3. Article route: both SelectedOrFocused and FullStream capture the full article card
     let art_tab: TabId = 21;
@@ -1257,10 +1255,10 @@ fn rss_core_screenshot_keybinds_and_prepare_screenshot() {
         assert!(prepared_art.archive_screenshots_dir.is_none());
         let job_art = prepared_art
             .payload
-            .downcast_ref::<RssScreenshotJob>()
-            .expect("RssScreenshotJob payload");
-        assert!(job_art.full_article);
-        assert_eq!(job_art.captured_entries.len(), 1);
+            .downcast_ref::<scry_core::StandardScreenshotJob>()
+            .expect("StandardScreenshotJob payload");
+        assert_eq!(job_art.width_mode, scry_core::CardWidthMode::Expand);
+        assert_eq!(job_art.cards.len(), 1);
     }
 }
 

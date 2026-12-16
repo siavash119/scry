@@ -2010,4 +2010,54 @@ fn test_egui_sidebar_scrolls_to_reveal_offscreen_selected_tab_even_when_virtuali
     );
 }
 
+#[test]
+fn test_egui_floating_tab_toast_causes_zero_layout_shift() {
+    let sandbox = TestSandbox::new("egui_floating_tab_toast_zero_shift");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
+    let router = ViewRouter::new().with_plugin(NotesPlugin::new());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    shell.submit_url("note:toast-zero-shift");
+    let wid = shell.workspace().focused_id().expect("focused window");
+    let tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active tab");
+
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let before_row = scry_egui::sidebar_tab_row_rect(&ctx, wid, tid).expect("sidebar row before");
+    let before_central = ctx.content_rect();
+
+    // Activate a floating TabToast on the active tab.
+    shell.shell_core_mut().push_tab_toast(
+        tid,
+        scry_core::TabToast::success("Copied URL: https://example.com/very/long/path"),
+        Some(std::time::Duration::from_secs(4)),
+    );
+    let out_with_toast = shell.run_headless_frame(&ctx, raw());
+    let after_row = scry_egui::sidebar_tab_row_rect(&ctx, wid, tid).expect("sidebar row after");
+    let after_central = ctx.content_rect();
+
+    assert_eq!(
+        before_row, after_row,
+        "Floating TabToast must not shift sidebar row geometry"
+    );
+    assert_eq!(
+        before_central, after_central,
+        "Floating TabToast must not shrink or shift the central viewport rect"
+    );
+    assert!(
+        !out_with_toast.shapes.is_empty(),
+        "Frame with active floating TabToast must paint cleanly"
+    );
+}
+
 }

@@ -1471,7 +1471,6 @@ impl ChanCore {
             }
         }
 
-        let mut status_updated = false;
         match result {
             Ok(rendered) => {
                 if let Some(state) = tabs.get_mut(tab_id)
@@ -1486,15 +1485,13 @@ impl ChanCore {
                         (false, true) => Some("Copied to clipboard".to_string()),
                         (false, false) => None,
                     };
-                    if let Some(ref msg) = status {
+                    if let Some(msg) = status {
                         out.push_tab_toast(
                             tab_id,
-                            scry_core::TabToast::success(msg.clone()),
+                            scry_core::TabToast::success(msg),
                             Some(Duration::from_secs(3)),
                         );
                     }
-                    state.set_screenshot_status(status);
-                    status_updated = true;
                 }
                 let min_clip_seq = self.effective_clipboard_screenshot_seq();
                 if copy_to_clipboard && seq.is_none_or(|s| s >= min_clip_seq) {
@@ -1518,28 +1515,15 @@ impl ChanCore {
                     if let Some(s) = seq {
                         state.set_latest_screenshot_seq(s);
                     }
-                    let msg = format!("Screenshot failed: {}", err);
                     out.push_tab_toast(
                         tab_id,
-                        scry_core::TabToast::error(msg.clone()),
+                        scry_core::TabToast::error(format!("Screenshot failed: {}", err)),
                         Some(Duration::from_secs(3)),
                     );
-                    state.set_screenshot_status(Some(msg));
-                    status_updated = true;
                 }
             }
         }
-        if status_updated {
-            PluginTask::perform(
-                async move {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    tab_id
-                },
-                Message::ExpireScreenshotStatus,
-            )
-        } else {
-            PluginTask::none()
-        }
+        PluginTask::none()
     }
 
     /// Launches a single-attachment post in `ExternalMediaPlayer`, automatically fetching and

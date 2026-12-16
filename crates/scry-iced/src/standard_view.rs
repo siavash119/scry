@@ -906,7 +906,12 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             .layout_bounds(inner_w, grid.max_expanded_height.max(240.0))
             .after_body(true)
             .view_context(view_ctx);
-        for (tile_idx, tile) in grid.tiles.iter().take(4).enumerate() {
+        for (tile_idx, tile) in grid
+            .tiles
+            .iter()
+            .take(scry_core::MAX_CARD_MEDIA_GRID_TILES)
+            .enumerate()
+        {
             let mut t = CardMediaGridTile::for_item_tile(spec.item_key, tile_idx)
                 .thumbnail_maybe(tile.thumbnail.clone())
                 .full_media_maybe(tile.full_media.clone())

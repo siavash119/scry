@@ -382,7 +382,6 @@ fn reddit_stream_selection_works_on_thread_op_and_nested_comments() {
 #[test]
 fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_private_tab() {
     use scry_core::CustomColors;
-    use scry_plugin_reddit::RedditScreenshotJob;
 
     let sandbox = scry_core::TestSandbox::new("reddit-prep-shot");
     let mut core = RedditCore::with_base_url("http://127.0.0.1:9", sandbox.root().to_path_buf());
@@ -440,13 +439,9 @@ fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_priva
     assert!(prep_op.archive_screenshots_dir.is_some());
     let job_op = prep_op
         .payload
-        .downcast_ref::<RedditScreenshotJob>()
-        .expect("RedditScreenshotJob");
-    let keys_op: Vec<&str> = job_op
-        .captured_cards
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .collect();
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob");
+    let keys_op: Vec<&str> = job_op.cards.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys_op, vec!["sub:op1"]);
 
     // 2. Focus comment `c1` (which has nested reply `c1a`), capture focused alone -> ONLY `c1`.
@@ -470,13 +465,9 @@ fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_priva
     );
     let job_c1 = prep_c1
         .payload
-        .downcast_ref::<RedditScreenshotJob>()
-        .expect("RedditScreenshotJob");
-    let keys_c1: Vec<&str> = job_c1
-        .captured_cards
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .collect();
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob");
+    let keys_c1: Vec<&str> = job_c1.cards.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys_c1, vec!["c:c1"]);
 
     // 3. FullStream with `c1` collapsed in Threaded mode -> OP + c1 + c2 (c1a hidden by collapsed branch).
@@ -495,13 +486,9 @@ fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_priva
     );
     let job_collapsed = prep_collapsed
         .payload
-        .downcast_ref::<RedditScreenshotJob>()
-        .expect("RedditScreenshotJob");
-    let keys_collapsed: Vec<&str> = job_collapsed
-        .captured_cards
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .collect();
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob");
+    let keys_collapsed: Vec<&str> = job_collapsed.cards.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys_collapsed, vec!["sub:op1", "c:c1", "c:c2"]);
 
     // 4. Uncollapse `c1`, select OP + c1a -> SelectedOrFocused captures exact subset `[sub:op1, c:c1a]`.
@@ -540,13 +527,9 @@ fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_priva
     );
     let job_subset = prep_subset
         .payload
-        .downcast_ref::<RedditScreenshotJob>()
-        .expect("RedditScreenshotJob");
-    let keys_subset: Vec<&str> = job_subset
-        .captured_cards
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .collect();
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob");
+    let keys_subset: Vec<&str> = job_subset.cards.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys_subset, vec!["sub:op1", "c:c1a"]);
 
     // 5. PrivateTab suppresses `archive_screenshots_dir` and marks `is_private = true`.
@@ -573,8 +556,7 @@ fn reddit_prepare_screenshot_respects_thread_scopes_collapsed_branches_and_priva
 fn reddit_iced_offscreen_screenshot_renders_valid_png_and_suppresses_private_disk_writes() {
     use scry_core::{CustomColors, ScreenshotStorageMode, TestSandbox};
     use scry_iced::{BrowserShell, PluginView, ShellProfile, ViewRouter};
-    use scry_plugin_reddit::iced_view::{RedditIcedView, render_reddit_screenshot_job};
-    use scry_plugin_reddit::RedditScreenshotJob;
+    use scry_plugin_reddit::iced_view::RedditIcedView;
     use scry_runtime::SharedPrivateBytes;
 
     // 1. Direct PluginView::render_screenshot() produces a valid chrome-free PNG.
@@ -629,13 +611,13 @@ fn reddit_iced_offscreen_screenshot_renders_valid_png_and_suppresses_private_dis
     assert!(rendered.width >= 240);
     assert!(rendered.height >= 80);
 
-    // Also verify direct helper works on RedditScreenshotJob.
+    // Also verify direct helper works on StandardScreenshotJob.
     let job = prepared
         .payload
-        .downcast_ref::<RedditScreenshotJob>()
-        .expect("RedditScreenshotJob");
-    let direct = render_reddit_screenshot_job(job, &SharedPrivateBytes::default())
-        .expect("render_reddit_screenshot_job succeeds");
+        .downcast_ref::<scry_core::StandardScreenshotJob>()
+        .expect("StandardScreenshotJob");
+    let direct = scry_iced::render_standard_screenshot_job(job, &SharedPrivateBytes::default())
+        .expect("render_standard_screenshot_job succeeds");
     assert!(direct.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
     // 2. End-to-end BrowserShell check: PrivateTab withholds disk persistence.

@@ -1736,19 +1736,17 @@ impl PluginCore for XCore {
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::CardLayoutSettings(action) => {
-                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                let mut outcome = PluginOutcome::none();
+                scry_runtime::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
                     action,
+                    &mut outcome,
                 );
                 self.settings
                     .sync_effective_card_layout(self.global_card_layout);
-                if changed {
-                    PluginOutcome::none().with_save_settings()
-                } else {
-                    PluginOutcome::none()
-                }
+                outcome
             }
             XMessage::SetCardWidthMode(mode) => {
                 self.settings.card_width_mode = mode;
@@ -2061,17 +2059,15 @@ impl PluginCore for XCore {
                 PluginOutcome::from_task(PluginTask::batch(tasks))
             }
             XMessage::ArchiveSettings(action) => {
-                let changed = apply_plugin_archive_override_action(
+                let mut outcome = PluginOutcome::none();
+                scry_runtime::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive,
                     action,
+                    &mut outcome,
                 );
-                if changed {
-                    PluginOutcome::none().with_save_settings()
-                } else {
-                    PluginOutcome::none()
-                }
+                outcome
             }
             XMessage::SettingsPruneRollingCacheNow => {
                 let eff_archive = self.effective_archive_settings();

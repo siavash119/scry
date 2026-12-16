@@ -19,7 +19,7 @@ use crate::{
     apply_plugin_card_layout_override_action,
 };
 
-/// Result of routing an [`AuthRecoveryAction`] through [`build_auth_recovery_request`].
+/// Result of routing an [`AuthRecoveryAction`] through [`classify_auth_recovery_action`].
 #[derive(Debug)]
 pub enum AuthRecoveryActionEffect {
     /// Caller should clear `auth_recovery` and re-fetch immediately in-place.
@@ -111,8 +111,8 @@ pub fn apply_auth_recovery_resolved<T>(
 /// when any field changed.
 pub fn apply_plugin_card_layout_policy<R, M>(
     override_cfg: &mut PluginCardLayoutOverride,
-    max_width_draft: &mut String,
     global: CardLayoutSettings,
+    max_width_draft: &mut String,
     action: CardLayoutSettingsAction,
     outcome: &mut PluginOutcome<R, M>,
 ) -> bool {
@@ -225,5 +225,40 @@ mod tests {
         assert_eq!(sum_ok.retried_tabs, vec![2]);
         assert!(tabs.get(2).expect("tab 2").retried);
         assert!(tabs.get(2).expect("tab 2").auth.is_none());
+    }
+
+    #[test]
+    fn card_layout_and_archive_policy_coordinators_mark_save_settings_on_change() {
+        let global_layout = CardLayoutSettings::default();
+        let mut layout_override = PluginCardLayoutOverride::default();
+        let mut width_draft = String::new();
+        let mut outcome: PluginOutcome<(), ()> = PluginOutcome::none();
+
+        let changed = apply_plugin_card_layout_policy(
+            &mut layout_override,
+            global_layout,
+            &mut width_draft,
+            CardLayoutSettingsAction::SetInheritGlobal(false),
+            &mut outcome,
+        );
+        assert!(changed);
+        assert!(outcome.save_settings);
+        assert!(!layout_override.inherit_global);
+
+        let global_archive = ArchiveSettings::default();
+        let mut archive_override = PluginArchiveOverride::default();
+        let mut drafts = ArchiveSettingsDrafts::from_settings(global_archive);
+        let mut archive_outcome: PluginOutcome<(), ()> = PluginOutcome::none();
+
+        let archive_changed = apply_plugin_archive_policy(
+            &mut archive_override,
+            &mut drafts,
+            global_archive,
+            ArchiveSettingsAction::SetInheritGlobal(false),
+            &mut archive_outcome,
+        );
+        assert!(archive_changed);
+        assert!(archive_outcome.save_settings);
+        assert!(!archive_override.inherit_global);
     }
 }

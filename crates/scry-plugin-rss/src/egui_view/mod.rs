@@ -4,17 +4,15 @@
 //! [`crate::core::page_spec::project_rss_page_spec`].
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use scry_core::{CardWidthMode, StreamCardSpec, TabId, TimestampDisplayMode};
+use scry_core::TabId;
 use scry_egui::{
-    CustomColorsExt, EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer,
-    PluginSnapshot, PluginView, RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks,
-    StandardEguiView, render_standard_cards_to_screenshot,
+    EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
+    RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
 };
 use scry_runtime::{ScrollIntent, SharedPrivateBytes};
 
-use crate::core::page_spec::{project_rss_entry_card_spec, project_rss_page_spec};
+use crate::core::page_spec::project_rss_page_spec;
 use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::RssRoute;
 
@@ -94,12 +92,7 @@ impl PluginView<RssCore> for RssEguiView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, private_bytes| {
-            let job = payload
-                .downcast_ref::<RssScreenshotJob>()
-                .ok_or_else(|| "Invalid RssScreenshotJob payload".to_string())?;
-            render_rss_screenshot_job(job, private_bytes)
-        }))
+        Some(scry_egui::standard_screenshot_renderer())
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -136,41 +129,5 @@ pub fn render_rss_screenshot_job(
     if job.captured_entries.is_empty() {
         return Err("No RSS entries to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let width_mode = if job.full_article {
-        CardWidthMode::Expand
-    } else {
-        job.settings.card_width_mode
-    };
-    let max_card_w = job.settings.max_card_width;
-    let stream_cards: Vec<StreamCardSpec<RssMessage>> = job
-        .captured_entries
-        .iter()
-        .enumerate()
-        .map(|(idx, entry)| {
-            project_rss_entry_card_spec(
-                job.tab_id,
-                idx,
-                entry,
-                &job.tab_state,
-                width_mode,
-                max_card_w,
-                TimestampDisplayMode::SystemTime,
-                false,
-                false,
-                job.full_article,
-                true,
-            )
-        })
-        .collect();
-    render_standard_cards_to_screenshot(
-        "rss",
-        &stream_cards,
-        0,
-        (job.render_width.round() as u32).clamp(240, 8192),
-        job.crop_to_content_width,
-        palette,
-        job.font_scale.clamp(0.5, 3.0),
-        private_bytes.clone(),
-    )
+    scry_egui::render_standard_screenshot_job(&job.to_standard_screenshot_job(), private_bytes)
 }

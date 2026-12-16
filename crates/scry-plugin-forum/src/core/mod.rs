@@ -29,7 +29,6 @@ use scry_runtime::{
     CompiledTextMatcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SettingsSectionSpec, SharedCookieStore, StreamScreenshotIntent, StreamScrollerKind,
-    apply_plugin_archive_override_action, apply_plugin_card_layout_override_action,
 };
 
 use crate::engine::{ForumClient, ForumFetchError, ProbedForumSite};
@@ -666,6 +665,42 @@ pub struct ForumScreenshotJob {
     pub font_scale: f32,
     pub crop_to_content_width: bool,
     pub effective_theme: CustomColors,
+}
+
+impl ForumScreenshotJob {
+    /// Projects this job into the canonical [`scry_core::StandardScreenshotJob`] rendered by
+    /// `standard_screenshot_renderer()`.
+    pub fn to_standard_screenshot_job(&self) -> scry_core::StandardScreenshotJob {
+        let layout = self.settings.effective_card_layout(self.global_card_layout);
+        let cards = self
+            .captured_cards
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                crate::core::page_spec::forum_card_to_stream_card(
+                    spec,
+                    self.tab_id,
+                    i,
+                    false,
+                    false,
+                    false,
+                    None,
+                )
+                .into_unit()
+            })
+            .collect();
+        scry_core::StandardScreenshotJob {
+            plugin_prefix: "forum",
+            cards,
+            max_visual_depth: self.settings.max_nested_indent_depth,
+            width_mode: layout.card_width_mode,
+            max_card_width: layout.max_card_width as f32,
+            render_width: self.render_width,
+            font_scale: self.font_scale,
+            crop_to_content_width: self.crop_to_content_width,
+            effective_theme: self.effective_theme.clone(),
+        }
+    }
 }
 
 pub fn build_screenshot_filename_context(
@@ -2188,24 +2223,22 @@ impl PluginCore for ForumCore {
                 outcome.save_settings = true;
             }
             ForumMessage::CardLayoutAction(action) => {
-                if apply_plugin_card_layout_override_action(
+                scry_runtime::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
                     action,
-                ) {
-                    outcome.save_settings = true;
-                }
+                    &mut outcome,
+                );
             }
             ForumMessage::ArchiveSettingsAction(action) => {
-                if apply_plugin_archive_override_action(
+                scry_runtime::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive_settings,
                     action,
-                ) {
-                    outcome.save_settings = true;
-                }
+                    &mut outcome,
+                );
             }
             ForumMessage::ClearRollingCache => {
                 let _ = self.store().clear_rolling_cache();
@@ -2531,7 +2564,7 @@ impl PluginCore for ForumCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job),
+            payload: Box::new(job.to_standard_screenshot_job()),
         })
     }
 

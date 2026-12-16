@@ -8,17 +8,16 @@ use std::sync::{Arc, RwLock};
 
 use iced::widget::Id;
 use iced::{Element, Task, Widget};
-use scry_core::{CardWidthMode, StreamCardSpec, TabId, TimestampDisplayMode};
+use scry_core::TabId;
 use scry_iced::{
-    CoreUpdateContext, CustomColorsExt, IntoRegisteredPlugin, MeasuredLayoutCache,
-    OffscreenScreenshotRenderer, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
-    RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes, StandardIcedCallbacks,
-    StandardIcedView, ViewEvent, render_standard_cards_to_screenshot_with_media, standard_card_id,
-    standard_scroller_id,
+    CoreUpdateContext, IntoRegisteredPlugin, MeasuredLayoutCache, OffscreenScreenshotRenderer,
+    PluginSnapshot, PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle,
+    RenderedScreenshot, SharedPrivateBytes, StandardIcedCallbacks, StandardIcedView, ViewEvent,
+    standard_card_id, standard_scroller_id,
 };
 use scry_runtime::ScrollIntent;
 
-use crate::core::page_spec::{project_rss_entry_card_spec, project_rss_page_spec};
+use crate::core::page_spec::project_rss_page_spec;
 use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::RssRoute;
 
@@ -103,8 +102,8 @@ impl PluginView<RssCore> for RssIcedView {
                         content_height: 0.0,
                     }),
                     on_catalog_scroll: None,
-                    on_auth_action: Box::new(|tid, _| RssMessage::RefreshTab(tid)),
-                    noop: RssMessage::RefreshTab(tab_id),
+                    on_auth_action: Box::new(|_, _| RssMessage::Noop),
+                    noop: RssMessage::Noop,
                     cookie_source: None,
                 },
             )
@@ -143,12 +142,7 @@ impl PluginView<RssCore> for RssIcedView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, private_bytes, _fallback_palette| {
-            let job = payload
-                .downcast_ref::<RssScreenshotJob>()
-                .ok_or_else(|| "Invalid RssScreenshotJob payload".to_string())?;
-            render_rss_screenshot_job(job, private_bytes)
-        }))
+        Some(scry_iced::standard_screenshot_renderer())
     }
 }
 
@@ -160,43 +154,5 @@ pub fn render_rss_screenshot_job(
     if job.captured_entries.is_empty() {
         return Err("No RSS entries to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let width_mode = if job.full_article {
-        CardWidthMode::Expand
-    } else {
-        job.settings.card_width_mode
-    };
-    let max_card_w = job.settings.max_card_width;
-    let stream_cards: Vec<StreamCardSpec<RssMessage>> = job
-        .captured_entries
-        .iter()
-        .enumerate()
-        .map(|(idx, entry)| {
-            project_rss_entry_card_spec(
-                job.tab_id,
-                idx,
-                entry,
-                &job.tab_state,
-                width_mode,
-                max_card_w,
-                TimestampDisplayMode::SystemTime,
-                false,
-                false,
-                job.full_article,
-                true,
-            )
-        })
-        .collect();
-    render_standard_cards_to_screenshot_with_media(
-        "rss",
-        &stream_cards,
-        0,
-        width_mode,
-        max_card_w as f32,
-        job.render_width.max(240.0),
-        job.crop_to_content_width,
-        palette,
-        job.font_scale.clamp(0.5, 3.0),
-        private_bytes,
-    )
+    scry_iced::render_standard_screenshot_job(&job.to_standard_screenshot_job(), private_bytes)
 }

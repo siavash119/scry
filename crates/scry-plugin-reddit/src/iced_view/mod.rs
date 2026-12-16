@@ -10,15 +10,14 @@ use iced::widget::Id;
 use iced::{Element, Task, Widget};
 use scry_core::TabId;
 use scry_iced::{
-    CoreUpdateContext, CustomColorsExt, IntoRegisteredPlugin, MeasuredLayoutCache,
-    OffscreenScreenshotRenderer, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
-    RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes, StandardIcedCallbacks,
-    StandardIcedView, ViewEvent, render_standard_cards_to_screenshot_with_media, standard_card_id,
-    standard_scroller_id,
+    CoreUpdateContext, IntoRegisteredPlugin, MeasuredLayoutCache, OffscreenScreenshotRenderer,
+    PluginSnapshot, PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle,
+    RenderedScreenshot, SharedPrivateBytes, StandardIcedCallbacks, StandardIcedView, ViewEvent,
+    standard_card_id, standard_scroller_id,
 };
 use scry_runtime::ScrollIntent;
 
-use crate::core::page_spec::{project_reddit_page_spec, project_reddit_screenshot_cards};
+use crate::core::page_spec::project_reddit_page_spec;
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::RedditRoute;
 
@@ -121,7 +120,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                         tab_id: tid,
                         action,
                     }),
-                    noop: RedditMessage::RefreshTab(tab_id),
+                    noop: RedditMessage::Noop,
                     cookie_source,
                 },
             )
@@ -160,12 +159,7 @@ impl PluginView<RedditCore> for RedditIcedView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, private_bytes, _fallback_palette| {
-            let job = payload
-                .downcast_ref::<RedditScreenshotJob>()
-                .ok_or_else(|| "Invalid RedditScreenshotJob payload".to_string())?;
-            render_reddit_screenshot_job(job, private_bytes)
-        }))
+        Some(scry_iced::standard_screenshot_renderer())
     }
 }
 
@@ -177,19 +171,5 @@ pub fn render_reddit_screenshot_job(
     if job.captured_cards.is_empty() {
         return Err("No Reddit items to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let stream_cards =
-        project_reddit_screenshot_cards(job.tab_id, &job.captured_cards, &job.tab_state);
-    render_standard_cards_to_screenshot_with_media(
-        "reddit",
-        &stream_cards,
-        6,
-        job.settings.card_width_mode,
-        job.settings.max_card_width_px as f32,
-        job.render_width.max(240.0),
-        job.crop_to_content_width,
-        palette,
-        job.font_scale.clamp(0.5, 3.0),
-        private_bytes,
-    )
+    scry_iced::render_standard_screenshot_job(&job.to_standard_screenshot_job(), private_bytes)
 }
