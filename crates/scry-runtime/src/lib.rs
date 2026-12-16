@@ -221,6 +221,7 @@ pub use timestamp::{
 pub use unified_feed_spec::{
     UnifiedFeedMediaClickAction, UnifiedFeedMediaKind, format_unified_feed_source_badge,
     project_unified_feed_card_spec, project_unified_feed_card_spec_with_mode,
+    project_unified_feed_screenshot_job, project_unified_feed_stream_card,
     resolve_feed_media_click_action, resolve_feed_quoted_card_url,
     unified_feed_attachment_media_kind, unified_feed_est_inner_width, unified_feed_header_text,
     unified_feed_state_hash, unified_feed_stub_subject, unified_feed_sub_header_lines,

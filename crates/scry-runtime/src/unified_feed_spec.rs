@@ -9,8 +9,10 @@ use scry_core::{
     CARD_MEDIA_GRID_GAP, CardMediaGridSpec, CardMediaSpec, CardMediaTileKind, CardMediaTileSpec,
     CardWidthMode, CollapsedCardStubSpec, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem,
     FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec,
-    MAX_CARD_MEDIA_GRID_TILES, TimestampDisplayMode, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec,
-    VirtualStream,
+    MAX_CARD_MEDIA_GRID_TILES, MediaExpansionMode, RichTextSpan, RichTextStyle,
+    StandardScreenshotJob, StreamCardSpec, StreamChipSpec, StreamMediaGridSpec,
+    StreamMediaTileSpec, StreamQuotedCardSpec, StreamTone, TimestampDisplayMode,
+    UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VirtualStream,
 };
 
 use crate::media::MediaStore;
@@ -495,6 +497,191 @@ pub fn project_unified_feed_card_spec_with_mode<'a>(
     }
 }
 
+/// Projects a [`FeedItem`] into a toolkit-free [`StreamCardSpec<()>`] suitable for
+/// `StandardPluginView` rendering and [`StandardScreenshotJob`] offscreen capture.
+pub fn project_unified_feed_stream_card(
+    item: &FeedItem,
+    stub_reason: Option<&str>,
+    stream: &VirtualStream<u8>,
+    card_width_mode: CardWidthMode,
+    max_card_width: f32,
+    timestamp_mode: TimestampDisplayMode,
+    for_screenshot: bool,
+) -> StreamCardSpec<()> {
+    let item_key = item.stable_u64_key();
+    let is_collapsed_stub =
+        stub_reason.is_some() && !stream.is_filter_stub_expanded(item_key);
+
+    let mut header_chips = Vec::with_capacity(3);
+    header_chips.push(StreamChipSpec {
+        text: format_unified_feed_source_badge(item),
+        tone: StreamTone::Accent,
+        bold: true,
+        on_click: None,
+    });
+    if let Some(ref author) = item.author
+        && !author.trim().is_empty()
+    {
+        header_chips.push(StreamChipSpec {
+            text: author.clone(),
+            tone: StreamTone::Secondary,
+            bold: false,
+            on_click: None,
+        });
+    }
+    let ts = unified_feed_timestamp_display(item, timestamp_mode);
+    if !ts.trim().is_empty() {
+        header_chips.push(StreamChipSpec {
+            text: ts,
+            tone: StreamTone::Muted,
+            bold: false,
+            on_click: None,
+        });
+    }
+
+    let body_spans = if is_collapsed_stub || item.body_summary.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![RichTextSpan {
+            text: item.body_summary.clone(),
+            style: RichTextStyle::Plain,
+            bold: false,
+            underline: false,
+            highlight: false,
+            link: None,
+        }]
+    };
+
+    let media_grid = (!is_collapsed_stub && !item.media.is_empty()).then(|| {
+        let tiles = item
+            .media
+            .iter()
+            .take(MAX_CARD_MEDIA_GRID_TILES)
+            .map(|att| {
+                let badge = match unified_feed_attachment_media_kind(att) {
+                    UnifiedFeedMediaKind::StaticImage => None,
+                    UnifiedFeedMediaKind::AnimatedGif => Some("GIF".to_string()),
+                    UnifiedFeedMediaKind::Video { badge_label } => Some(badge_label),
+                };
+                StreamMediaTileSpec {
+                    thumbnail: att.thumbnail.clone(),
+                    full_media: att.full_media.clone().or_else(|| att.thumbnail.clone()),
+                    natural_dims: att.natural_dims,
+                    kind: att.kind,
+                    badge_label: badge,
+                    on_press: None,
+                    on_toggle_zoom: None,
+                    on_reveal_sensitive: None,
+                }
+            })
+            .collect();
+        StreamMediaGridSpec {
+            tiles,
+            expansion_mode: MediaExpansionMode::Thumbnail,
+            sensitive_blurred: false,
+            max_expanded_height: DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+        }
+    });
+
+    let quoted_card = (!is_collapsed_stub)
+        .then_some(item.quoted_card.as_ref())
+        .flatten()
+        .map(|q| {
+            Box::new(StreamQuotedCardSpec {
+                author_label: q.author_label.clone(),
+                timestamp_label: String::new(),
+                body_spans: if q.body_text.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![RichTextSpan {
+                        text: q.body_text.clone(),
+                        style: RichTextStyle::Plain,
+                        bold: false,
+                        underline: false,
+                        highlight: false,
+                        link: None,
+                    }]
+                },
+                meta_label: None,
+                on_click: None,
+            })
+        });
+
+    StreamCardSpec {
+        key: format!("uf:{item_key}"),
+        item_key,
+        title: (!is_collapsed_stub)
+            .then(|| {
+                item.title
+                    .as_ref()
+                    .filter(|t| !t.trim().is_empty())
+                    .map(|t| (t.clone(), None))
+            })
+            .flatten(),
+        header_chips,
+        body_spans,
+        media_grid,
+        quoted_card,
+        media_pills: Vec::new(),
+        embeds: Vec::new(),
+        footer_pills: Vec::new(),
+        raw_depth: 0,
+        is_focused: false,
+        is_selected: !for_screenshot && stream.is_card_selected(item_key),
+        is_matched: false,
+        is_op: false,
+        is_sticky: false,
+        is_category_header: false,
+        dimmed: false,
+        is_filtered_stub: is_collapsed_stub,
+        filtered_stub_label: is_collapsed_stub.then(|| unified_feed_stub_subject(item)),
+        on_reveal_stub: None,
+        on_click: None,
+        on_middle_click: None,
+        width_mode: card_width_mode,
+        max_width_px: max_card_width.max(0.0).round() as u32,
+    }
+}
+
+/// Converts a [`crate::UnifiedFeedScreenshotJob`] into a canonical [`StandardScreenshotJob`]
+/// directly renderable by `scry_iced::render_standard_screenshot_job` and
+/// `scry_egui::render_standard_screenshot_job`.
+pub fn project_unified_feed_screenshot_job(
+    job: &crate::UnifiedFeedScreenshotJob,
+) -> StandardScreenshotJob {
+    let cards = job
+        .items
+        .iter()
+        .map(|item| {
+            let item_key = item.stable_u64_key();
+            let stub_reason = job
+                .collapsed_stub_reasons
+                .get(&item_key)
+                .map(String::as_str);
+            project_unified_feed_stream_card(
+                item,
+                stub_reason,
+                &job.stream,
+                job.card_width_mode,
+                job.max_card_width,
+                TimestampDisplayMode::SystemTime,
+                true,
+            )
+        })
+        .collect();
+    StandardScreenshotJob {
+        plugin_prefix: "unified_feed",
+        cards,
+        max_visual_depth: 0,
+        width_mode: job.card_width_mode,
+        max_card_width: job.max_card_width,
+        render_width: job.render_width.max(320.0),
+        font_scale: job.font_scale.clamp(0.5, 3.0),
+        crop_to_content_width: job.card_width_mode != CardWidthMode::Expand,
+        effective_theme: job.effective_theme.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,5 +788,19 @@ mod tests {
         );
         let qc = item.quoted_card.as_ref().unwrap();
         assert_eq!(resolve_feed_quoted_card_url(qc, &item), "https://x.com/clippy/status/2");
+
+        // 7. StreamCardSpec projection for StandardPluginView & StandardScreenshotJob
+        let scard = project_unified_feed_stream_card(
+            &item,
+            None,
+            &stream,
+            CardWidthMode::Tight,
+            800.0,
+            TimestampDisplayMode::SystemTime,
+            true,
+        );
+        assert_eq!(scard.item_key, item.stable_u64_key());
+        assert!(scard.media_grid.is_some());
+        assert!(scard.quoted_card.is_some());
     }
 }
