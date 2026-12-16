@@ -104,6 +104,7 @@ pub fn hn_card_to_stream_card(
                 background: false,
                 force_external: false,
             }),
+            hint_id: None,
         })
         .collect();
 
@@ -137,6 +138,8 @@ pub fn hn_card_to_stream_card(
         title,
         header_chips,
         body_spans,
+        media_grid: None,
+        quoted_card: None,
         media_pills: Vec::new(),
         embeds: Vec::new(),
         footer_pills,
@@ -147,6 +150,7 @@ pub fn hn_card_to_stream_card(
         is_op: spec.is_op,
         is_sticky: false,
         is_category_header: false,
+        dimmed: false,
         is_filtered_stub: spec.is_filtered_stub,
         filtered_stub_label: Some("Click to reveal filtered item".to_string()),
         on_reveal_stub: Some(HnMessage::RevealStub {

@@ -3,6 +3,7 @@
 mod agent_bridge;
 pub mod card_spec;
 mod keybinds;
+pub mod page_spec;
 pub mod settings_spec;
 
 use std::collections::{HashMap, HashSet};

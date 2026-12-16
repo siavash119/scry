@@ -108,7 +108,8 @@ pub use scroll_geometry::{
 pub use stream_page::{
     STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, StreamCardSpec,
     StreamCatalogTileItem, StreamChipSpec, StreamEmbedSpec, StreamFooterPillSpec,
-    StreamLoadMoreSpec, StreamMediaPillSpec, StreamPageBody, StreamPageSpec, StreamTone,
+    StreamLoadMoreSpec, StreamMediaGridSpec, StreamMediaPillSpec, StreamMediaTileSpec,
+    StreamPageBody, StreamPageSpec, StreamQuotedCardSpec, StreamTone,
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,

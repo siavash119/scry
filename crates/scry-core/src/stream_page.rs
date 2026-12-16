@@ -14,8 +14,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    AuthRecoveryState, CardPadding, CardWidthMode, CatalogTileSpec, HeaderItemSpec, NestedCardNode,
-    RichTextSpan, RichTextStyle, ToolbarSpec, UniversalCardSpec,
+    AuthRecoveryState, CardMediaTileKind, CardPadding, CardWidthMode, CatalogTileSpec,
+    HeaderItemSpec, MediaExpansionMode, MediaKey, NestedCardNode, RichTextSpan, RichTextStyle,
+    ToolbarSpec, UniversalCardSpec,
 };
 
 /// Default padding for top-level cards in standard plugin streams.
@@ -61,6 +62,39 @@ pub struct StreamFooterPillSpec<M> {
     pub label: String,
     pub tone: StreamTone,
     pub on_click: Option<M>,
+    pub hint_id: Option<String>,
+}
+
+/// Single media tile inside a [`StreamMediaGridSpec`].
+#[derive(Debug, Clone)]
+pub struct StreamMediaTileSpec<M> {
+    pub thumbnail: Option<MediaKey>,
+    pub full_media: Option<MediaKey>,
+    pub natural_dims: Option<(u32, u32)>,
+    pub kind: CardMediaTileKind,
+    pub badge_label: Option<String>,
+    pub on_press: Option<M>,
+    pub on_toggle_zoom: Option<M>,
+    pub on_reveal_sensitive: Option<M>,
+}
+
+/// Declarative 1-to-4 tile [`CardMediaGrid`](crate) attachment block inside a [`StreamCardSpec`].
+#[derive(Debug, Clone)]
+pub struct StreamMediaGridSpec<M> {
+    pub tiles: Vec<StreamMediaTileSpec<M>>,
+    pub expansion_mode: MediaExpansionMode,
+    pub sensitive_blurred: bool,
+    pub max_expanded_height: f32,
+}
+
+/// Embedded quoted post or crosspost preview card inside a [`StreamCardSpec`].
+#[derive(Debug, Clone)]
+pub struct StreamQuotedCardSpec<M> {
+    pub author_label: String,
+    pub timestamp_label: String,
+    pub body_spans: Vec<RichTextSpan<M>>,
+    pub meta_label: Option<String>,
+    pub on_click: Option<M>,
 }
 
 /// Compact inline media toggle pill inside a [`StreamCardSpec`].
@@ -87,6 +121,8 @@ pub struct StreamCardSpec<M> {
     pub title: Option<(String, Option<M>)>,
     pub header_chips: Vec<StreamChipSpec<M>>,
     pub body_spans: Vec<RichTextSpan<M>>,
+    pub media_grid: Option<StreamMediaGridSpec<M>>,
+    pub quoted_card: Option<Box<StreamQuotedCardSpec<M>>>,
     pub media_pills: Vec<StreamMediaPillSpec<M>>,
     pub embeds: Vec<StreamEmbedSpec<M>>,
     pub footer_pills: Vec<StreamFooterPillSpec<M>>,
@@ -97,6 +133,7 @@ pub struct StreamCardSpec<M> {
     pub is_op: bool,
     pub is_sticky: bool,
     pub is_category_header: bool,
+    pub dimmed: bool,
     pub is_filtered_stub: bool,
     pub filtered_stub_label: Option<String>,
     pub on_reveal_stub: Option<M>,
@@ -201,6 +238,15 @@ impl<M> StreamCardSpec<M> {
         if !self.media_pills.is_empty() || !self.embeds.is_empty() {
             footer_min_width = footer_min_width.max(240.0);
         }
+        if let Some(ref grid) = self.media_grid
+            && !grid.tiles.is_empty()
+        {
+            let media_floor = if grid.tiles.len() >= 2 { 340.0 } else { 260.0 };
+            footer_min_width = footer_min_width.max(media_floor);
+        }
+        if self.quoted_card.is_some() {
+            footer_min_width = footer_min_width.max(300.0);
+        }
         if mono_max_line_w > footer_min_width {
             footer_min_width = mono_max_line_w;
         }
@@ -219,6 +265,7 @@ impl<M> StreamCardSpec<M> {
             heading_text,
             body_text,
             footer_min_width,
+            min_inner_width: 240.0,
             ..UniversalCardSpec::default()
         }
     }
@@ -294,12 +341,15 @@ mod tests {
                 highlight: false,
                 link: None,
             }],
+            media_grid: None,
+            quoted_card: None,
             media_pills: Vec::new(),
             embeds: Vec::new(),
             footer_pills: vec![StreamFooterPillSpec {
                 label: "Reply".to_string(),
                 tone: StreamTone::Muted,
                 on_click: Some(()),
+                hint_id: None,
             }],
             raw_depth: 0,
             is_focused: false,
@@ -308,6 +358,7 @@ mod tests {
             is_op: false,
             is_sticky: false,
             is_category_header: false,
+            dimmed: false,
             is_filtered_stub: false,
             filtered_stub_label: None,
             on_reveal_stub: None,
