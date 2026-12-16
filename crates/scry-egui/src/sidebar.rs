@@ -64,6 +64,31 @@ enum DeferredSidebarOp {
     CancelDrag,
 }
 
+/// Transient blink highlight state for an already-open tab matched by `OpenBackground` /
+/// `FocusOrOpen` (700ms duration, 180ms on/off phase — matching `scry-iced`).
+#[derive(Debug, Clone)]
+pub struct TabBlinkState {
+    pub tab_id: TabId,
+    pub start_time: std::time::Instant,
+}
+
+impl TabBlinkState {
+    pub const DURATION: std::time::Duration = std::time::Duration::from_millis(700);
+    pub const PHASE_MS: u128 = 180;
+
+    pub fn is_expired(&self) -> bool {
+        self.start_time.elapsed() >= Self::DURATION
+    }
+
+    pub fn is_lit_for(&self, tab_id: TabId) -> bool {
+        if self.tab_id != tab_id {
+            return false;
+        }
+        let elapsed = self.start_time.elapsed();
+        elapsed < Self::DURATION && (elapsed.as_millis() / Self::PHASE_MS).is_multiple_of(2)
+    }
+}
+
 pub fn ui_sidebar_for_window(
     shell: &mut BrowserShell,
     ui: &mut egui::Ui,
@@ -72,6 +97,16 @@ pub fn ui_sidebar_for_window(
 ) {
     let p = *palette;
     let mut ops: Vec<DeferredSidebarOp> = Vec::new();
+
+    if let Some(ref blink) = shell.tab_blink {
+        if blink.is_expired() {
+            shell.tab_blink = None;
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(60));
+        }
+    }
+    let active_blink = shell.tab_blink.clone();
 
     let Some(sb_model) = shell.core.sidebar_view_model(wid) else {
         return;
@@ -619,46 +654,61 @@ pub fn ui_sidebar_for_window(
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
 
-                        let (bg_fill, border_stroke, title_color) = match tab_style {
-                            SidebarTabStyle::Minimal => {
-                                let fill = if item.is_active {
-                                    Some(p.bg_card_hover)
-                                } else if is_hovered {
-                                    Some(p.bg_card)
-                                } else {
-                                    None
-                                };
-                                let stroke = if item.is_active {
-                                    Stroke::new(1.5, p.accent)
-                                } else {
-                                    Stroke::NONE
-                                };
-                                let fg = if item.is_active {
+                        let is_blinking = active_blink
+                            .as_ref()
+                            .is_some_and(|b| b.is_lit_for(item.id));
+                        let (bg_fill, border_stroke, title_color) = if is_blinking {
+                            (
+                                Some(p.match_highlight.gamma_multiply(0.22)),
+                                Stroke::new(1.0, p.match_highlight),
+                                if item.is_active {
                                     p.text_primary
                                 } else {
-                                    p.text_secondary
-                                };
-                                (fill, stroke, fg)
-                            }
-                            SidebarTabStyle::Filled => {
-                                let fill = if item.is_active || is_hovered {
-                                    Some(p.bg_card_hover)
-                                } else {
-                                    Some(p.bg_card)
-                                };
-                                let stroke = if item.is_active {
-                                    Stroke::new(1.5, p.accent)
-                                } else if is_hovered {
-                                    Stroke::new(1.0, p.border_color)
-                                } else {
-                                    Stroke::new(1.0, p.border_subtle)
-                                };
-                                let fg = if item.is_active {
-                                    p.text_primary
-                                } else {
-                                    p.text_secondary
-                                };
-                                (fill, stroke, fg)
+                                    p.match_highlight
+                                },
+                            )
+                        } else {
+                            match tab_style {
+                                SidebarTabStyle::Minimal => {
+                                    let fill = if item.is_active {
+                                        Some(p.bg_card_hover)
+                                    } else if is_hovered {
+                                        Some(p.bg_card)
+                                    } else {
+                                        None
+                                    };
+                                    let stroke = if item.is_active {
+                                        Stroke::new(1.5, p.accent)
+                                    } else {
+                                        Stroke::NONE
+                                    };
+                                    let fg = if item.is_active {
+                                        p.text_primary
+                                    } else {
+                                        p.text_secondary
+                                    };
+                                    (fill, stroke, fg)
+                                }
+                                SidebarTabStyle::Filled => {
+                                    let fill = if item.is_active || is_hovered {
+                                        Some(p.bg_card_hover)
+                                    } else {
+                                        Some(p.bg_card)
+                                    };
+                                    let stroke = if item.is_active {
+                                        Stroke::new(1.5, p.accent)
+                                    } else if is_hovered {
+                                        Stroke::new(1.0, p.border_color)
+                                    } else {
+                                        Stroke::new(1.0, p.border_subtle)
+                                    };
+                                    let fg = if item.is_active {
+                                        p.text_primary
+                                    } else {
+                                        p.text_secondary
+                                    };
+                                    (fill, stroke, fg)
+                                }
                             }
                         };
 

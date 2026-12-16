@@ -199,6 +199,7 @@ pub struct BrowserShell {
     pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) last_sidebar_scroll_y: HashMap<RuntimeWindowId, f32>,
     pub(crate) pending_reveal_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
+    pub(crate) tab_blink: Option<crate::sidebar::TabBlinkState>,
     pub(crate) initialized_viewports: HashSet<egui::ViewportId>,
     pub(crate) deferred_self: Option<std::sync::Weak<Mutex<BrowserShell>>>,
     pub(crate) pending_x11_wm_snapshots: HashMap<egui::ViewportId, (HashSet<u32>, String, String)>,
@@ -549,6 +550,7 @@ impl BrowserShell {
             last_scrolled_sidebar_tabs: HashMap::new(),
             last_sidebar_scroll_y: HashMap::new(),
             pending_reveal_sidebar_tabs: HashMap::new(),
+            tab_blink: None,
             initialized_viewports: HashSet::new(),
             deferred_self: None,
             pending_x11_wm_snapshots: HashMap::new(),
@@ -723,6 +725,10 @@ impl BrowserShell {
             }
         });
         self.ipc_abort = Some(handle.abort_handle());
+    }
+
+    pub fn tab_blink(&self) -> Option<&crate::sidebar::TabBlinkState> {
+        self.tab_blink.as_ref()
     }
 
     pub fn run_headless_frame(

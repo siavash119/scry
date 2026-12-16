@@ -119,11 +119,20 @@ impl BrowserShell {
             }
         }
 
-        if let Some(matched_tid) = fx.matched_existing_tab
-            && let Some(owner_wid) = self.core.workspace().window_containing_tab(matched_tid)
-        {
-            self.pending_reveal_sidebar_tabs
-                .insert(owner_wid, matched_tid);
+        if let Some(matched_tid) = fx.matched_existing_tab {
+            self.tab_blink = Some(crate::sidebar::TabBlinkState {
+                tab_id: matched_tid,
+                start_time: std::time::Instant::now(),
+            });
+            if let Some(owner_wid) = self.core.workspace().window_containing_tab(matched_tid) {
+                self.pending_reveal_sidebar_tabs
+                    .insert(owner_wid, matched_tid);
+            }
+            if let Ok(guard) = self.repaint_ctx.lock()
+                && let Some(ref ctx) = guard.ctx
+            {
+                ctx.request_repaint();
+            }
         }
 
         let live_tabs = self.core.workspace().all_live_tab_ids();
