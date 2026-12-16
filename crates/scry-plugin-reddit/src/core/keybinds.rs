@@ -443,6 +443,11 @@ impl RedditCore {
                 });
                 if let Some(txt) = text_opt {
                     out.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(txt));
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied text"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             SharedStreamAction::OpenBackground
@@ -772,6 +777,11 @@ impl RedditCore {
                 });
                 if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
                     out.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied URL"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             SharedStreamAction::CopyMedia => {
@@ -805,7 +815,16 @@ impl RedditCore {
                     }
                 });
                 if let Some(payload) = payload_opt {
+                    let msg = match &payload {
+                        scry_runtime::ClipboardPayload::Files(_) => "Copied media",
+                        _ => "Copied media URL",
+                    };
                     out.clipboard_write = Some(payload);
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success(msg),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             SharedStreamAction::ScreenshotSelected => {

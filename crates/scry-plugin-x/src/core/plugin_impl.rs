@@ -1932,7 +1932,23 @@ impl PluginCore for XCore {
                         }
                     }
                 }
-                PluginOutcome::from_task(PluginTask::batch(tasks))
+                let toast = match effect {
+                    ArchiveToggleEffect::Archive {
+                        download_full_media: true,
+                    } => scry_core::TabToast::success("Archiving thread with full media..."),
+                    ArchiveToggleEffect::Archive {
+                        download_full_media: false,
+                    } => scry_core::TabToast::success("Archived thread"),
+                    ArchiveToggleEffect::DemoteToRolling
+                    | ArchiveToggleEffect::RemoveFromArchive => {
+                        scry_core::TabToast::info("Unarchived thread")
+                    }
+                };
+                PluginOutcome::from_task(PluginTask::batch(tasks)).with_tab_toast(
+                    tab_id,
+                    toast,
+                    Some(std::time::Duration::from_secs(2)),
+                )
             }
             XMessage::ArchiveThreadFullMedia(tab_id) => {
                 let is_priv = state.is_tab_private(tab_id);
@@ -2006,7 +2022,11 @@ impl PluginCore for XCore {
                     }
                 }
                 tasks.push(dl_task);
-                PluginOutcome::from_task(PluginTask::batch(tasks))
+                PluginOutcome::from_task(PluginTask::batch(tasks)).with_tab_toast(
+                    tab_id,
+                    scry_core::TabToast::success("Archiving thread with full media..."),
+                    Some(std::time::Duration::from_secs(2)),
+                )
             }
             XMessage::TogglePinPost { tab_id, status_id } => {
                 if state.is_tab_private(tab_id) {

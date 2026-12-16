@@ -89,20 +89,12 @@ pub use self::composer::{
 
 pub const X_PLUGIN_ID: &str = "x";
 
-pub const ACTION_MEDIA_TILE_1: &str = "media_tile_1";
-pub const ACTION_MEDIA_TILE_2: &str = "media_tile_2";
-pub const ACTION_MEDIA_TILE_3: &str = "media_tile_3";
-pub const ACTION_MEDIA_TILE_4: &str = "media_tile_4";
-pub const ACTION_MEDIA_TILE_PREV: &str = "media_tile_prev";
-pub const ACTION_MEDIA_TILE_NEXT: &str = "media_tile_next";
 pub const ACTION_ACTIVATE_QUOTED: &str = "activate_quoted_post";
 pub const ACTION_TOGGLE_HIDE_REPOSTS: &str = "toggle_hide_reposts";
 pub const ACTION_TOGGLE_THREAD_MODE: &str = "toggle_thread_mode";
 pub const ACTION_PREV_SUBTAB: &str = "prev_subtab";
 pub const ACTION_NEXT_SUBTAB: &str = "next_subtab";
 pub const ACTION_TOGGLE_LOCATION_PICKER: &str = "toggle_location_picker";
-pub const ACTION_TOGGLE_PIN_THREAD: &str = "toggle_pin_thread";
-pub const ACTION_OPEN_EXTERNAL_PLAYER: &str = "open_external_player";
 pub const ACTION_LOAD_MORE_FOCAL: &str = "load_more_focal";
 pub const ACTION_LOAD_MORE_SELECTED: &str = "load_more_selected";
 pub const ACTION_TOGGLE_HIDE_BEFORE_OP: &str = "toggle_hide_before_op";

@@ -569,47 +569,31 @@ impl ChanCommand {
 
     pub fn from_action_name(name: &str) -> Option<Self> {
         match name {
-            STREAM_ACTION_NEXT | "navigate_next" => Some(ChanCommand::NavigateNext),
-            STREAM_ACTION_PREV | "navigate_prev" => Some(ChanCommand::NavigatePrev),
-            STREAM_ACTION_TOP | "navigate_top" => Some(ChanCommand::NavigateTop),
-            STREAM_ACTION_BOTTOM | "navigate_bottom" => Some(ChanCommand::NavigateBottom),
-            STREAM_ACTION_ALIGN_TOP | "scroll_selected_to_top" => {
-                Some(ChanCommand::ScrollSelectedToTop)
-            }
-            STREAM_ACTION_ALIGN_BOTTOM | "scroll_selected_to_bottom" => {
-                Some(ChanCommand::ScrollSelectedToBottom)
-            }
-            STREAM_ACTION_ACTIVATE | "open_selected" => Some(ChanCommand::OpenSelected),
-            STREAM_ACTION_OPEN_BACKGROUND | "open_thread_background" => {
-                Some(ChanCommand::OpenThreadBackground)
-            }
-            STREAM_ACTION_OPEN_PRIVATE | "open_thread_private" => {
-                Some(ChanCommand::OpenThreadPrivate)
-            }
-            STREAM_ACTION_OPEN_PRIVATE_BACKGROUND | "open_thread_private_background" => {
-                Some(ChanCommand::OpenThreadPrivateBackground)
-            }
-            STREAM_ACTION_OPEN_EXTERNAL_MEDIA | "open_image_external" => {
-                Some(ChanCommand::OpenImageExternal)
-            }
+            STREAM_ACTION_NEXT => Some(ChanCommand::NavigateNext),
+            STREAM_ACTION_PREV => Some(ChanCommand::NavigatePrev),
+            STREAM_ACTION_TOP => Some(ChanCommand::NavigateTop),
+            STREAM_ACTION_BOTTOM => Some(ChanCommand::NavigateBottom),
+            STREAM_ACTION_ALIGN_TOP => Some(ChanCommand::ScrollSelectedToTop),
+            STREAM_ACTION_ALIGN_BOTTOM => Some(ChanCommand::ScrollSelectedToBottom),
+            STREAM_ACTION_ACTIVATE => Some(ChanCommand::OpenSelected),
+            STREAM_ACTION_OPEN_BACKGROUND => Some(ChanCommand::OpenThreadBackground),
+            STREAM_ACTION_OPEN_PRIVATE => Some(ChanCommand::OpenThreadPrivate),
+            STREAM_ACTION_OPEN_PRIVATE_BACKGROUND => Some(ChanCommand::OpenThreadPrivateBackground),
+            STREAM_ACTION_OPEN_EXTERNAL_MEDIA => Some(ChanCommand::OpenImageExternal),
             STREAM_ACTION_OPEN_IN_BROWSER => Some(ChanCommand::OpenInBrowser),
             STREAM_ACTION_OPEN_FILE_EXPLORER => Some(ChanCommand::OpenFileExplorer),
-            STREAM_ACTION_TOGGLE_MEDIA_ONLY | "toggle_images_only" => {
-                Some(ChanCommand::ToggleImagesOnly)
-            }
+            STREAM_ACTION_TOGGLE_MEDIA_ONLY => Some(ChanCommand::ToggleImagesOnly),
             "toggle_gallery" => Some(ChanCommand::ToggleGallery),
             STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(ChanCommand::ToggleSelectedOnly),
             STREAM_ACTION_TOGGLE_CATALOG => Some(ChanCommand::ToggleCatalog),
-            STREAM_ACTION_REFRESH | "refresh_view" => Some(ChanCommand::RefreshView),
+            STREAM_ACTION_REFRESH => Some(ChanCommand::RefreshView),
             "refresh_all_threads" => Some(ChanCommand::RefreshAllThreads),
-            STREAM_ACTION_TOGGLE_INLINE_EXPAND | "expand_image" => {
-                Some(ChanCommand::ToggleInlineExpand)
-            }
+            STREAM_ACTION_TOGGLE_INLINE_EXPAND => Some(ChanCommand::ToggleInlineExpand),
             STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND => {
                 Some(ChanCommand::TogglePostAttachmentsExpand)
             }
             STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND => Some(ChanCommand::ToggleAllInlineExpand),
-            STREAM_ACTION_ZOOM_MEDIA | "toggle_media_zoom" => Some(ChanCommand::ToggleMediaZoom),
+            STREAM_ACTION_ZOOM_MEDIA => Some(ChanCommand::ToggleMediaZoom),
             STREAM_ACTION_OPEN_LIGHTBOX => Some(ChanCommand::OpenLightbox),
             STREAM_ACTION_NEXT_ATTACHMENT => Some(ChanCommand::NavigateNextAttachment),
             STREAM_ACTION_PREV_ATTACHMENT => Some(ChanCommand::NavigatePrevAttachment),
@@ -617,9 +601,7 @@ impl ChanCommand {
             "toggle_video_mute" => Some(ChanCommand::ToggleVideoMute),
             "next_page" => Some(ChanCommand::NextPage),
             "prev_page" => Some(ChanCommand::PrevPage),
-            STREAM_ACTION_TOGGLE_AUTO_REFRESH | "toggle_auto_update" => {
-                Some(ChanCommand::ToggleAutoUpdate)
-            }
+            STREAM_ACTION_TOGGLE_AUTO_REFRESH => Some(ChanCommand::ToggleAutoUpdate),
             STREAM_ACTION_TOGGLE_POST_NESTING => Some(ChanCommand::TogglePostNesting),
             STREAM_ACTION_NEXT_NESTED => Some(ChanCommand::NavigateNextNested),
             STREAM_ACTION_PREV_NESTED => Some(ChanCommand::NavigatePrevNested),
@@ -630,14 +612,12 @@ impl ChanCommand {
             STREAM_ACTION_NEST_CHILD => Some(ChanCommand::NestChild),
             STREAM_ACTION_NEST_ROOT => Some(ChanCommand::NestRoot),
             STREAM_ACTION_NEST_EXPAND_SUBTREE => Some(ChanCommand::NestExpandSubtree),
-            STREAM_ACTION_JUMP_BACK | "jump_backward" => Some(ChanCommand::JumpBackward),
-            STREAM_ACTION_JUMP_FORWARD | "jump_forward" => Some(ChanCommand::JumpForward),
-            STREAM_ACTION_SCROLL_UP | "scroll_view_up" => Some(ChanCommand::ScrollViewUp),
-            STREAM_ACTION_SCROLL_DOWN | "scroll_view_down" => Some(ChanCommand::ScrollViewDown),
-            STREAM_ACTION_PAGE_UP | "scroll_view_page_up" => Some(ChanCommand::ScrollViewPageUp),
-            STREAM_ACTION_PAGE_DOWN | "scroll_view_page_down" => {
-                Some(ChanCommand::ScrollViewPageDown)
-            }
+            STREAM_ACTION_JUMP_BACK => Some(ChanCommand::JumpBackward),
+            STREAM_ACTION_JUMP_FORWARD => Some(ChanCommand::JumpForward),
+            STREAM_ACTION_SCROLL_UP => Some(ChanCommand::ScrollViewUp),
+            STREAM_ACTION_SCROLL_DOWN => Some(ChanCommand::ScrollViewDown),
+            STREAM_ACTION_PAGE_UP => Some(ChanCommand::ScrollViewPageUp),
+            STREAM_ACTION_PAGE_DOWN => Some(ChanCommand::ScrollViewPageDown),
             STREAM_ACTION_FOCUS_FILTER => Some(ChanCommand::FocusFilterInput),
             "scroll_post_body_bottom" => Some(ChanCommand::ScrollPostBodyBottom),
             "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
@@ -645,13 +625,13 @@ impl ChanCommand {
             STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
             STREAM_ACTION_COPY_MEDIA => Some(ChanCommand::CopyPostMedia),
             STREAM_ACTION_COPY_URL => Some(ChanCommand::CopyPostUrl),
-            STREAM_ACTION_REPLY_POST | "quote_selected_post" => Some(ChanCommand::QuoteSelectedPost),
+            STREAM_ACTION_REPLY_POST => Some(ChanCommand::QuoteSelectedPost),
             STREAM_ACTION_OPEN_COMPOSER => Some(ChanCommand::OpenQuickReply),
             "toggle_quick_reply" => Some(ChanCommand::ToggleQuickReply),
             "toggle_post_preview" => Some(ChanCommand::TogglePostPreview),
             "load_captcha" => Some(ChanCommand::LoadCaptcha),
             "toggle_captcha_focus" => Some(ChanCommand::ToggleCaptchaFocus),
-            STREAM_ACTION_SUBMIT_COMPOSER | "submit_post" => Some(ChanCommand::SubmitPost),
+            STREAM_ACTION_SUBMIT_COMPOSER => Some(ChanCommand::SubmitPost),
             STREAM_ACTION_PASTE_COMPOSER => Some(ChanCommand::PasteComposerClipboard),
             STREAM_ACTION_ATTACH_COMPOSER => Some(ChanCommand::AttachComposerFile),
             "qr_toggle_sage" => Some(ChanCommand::QrToggleSage),
@@ -659,9 +639,7 @@ impl ChanCommand {
             "qr_toggle_randomize_filename" => Some(ChanCommand::QrToggleRandomizeFilename),
             "qr_toggle_pin" => Some(ChanCommand::QrTogglePin),
             "qr_toggle_detach" => Some(ChanCommand::QrToggleDetach),
-            STREAM_ACTION_DELETE_POST | "delete_selected_post" => {
-                Some(ChanCommand::DeleteSelectedPost)
-            }
+            STREAM_ACTION_DELETE_POST => Some(ChanCommand::DeleteSelectedPost),
             "toggle_post_you" => Some(ChanCommand::TogglePostYou),
             "navigate_next_you_reply" => Some(ChanCommand::NavigateNextYouReply),
             "navigate_prev_you_reply" => Some(ChanCommand::NavigatePrevYouReply),
@@ -670,21 +648,11 @@ impl ChanCommand {
             "navigate_next_poster_id" => Some(ChanCommand::NavigateNextPosterId),
             "navigate_prev_poster_id" => Some(ChanCommand::NavigatePrevPosterId),
             "jump_to_new_posts" => Some(ChanCommand::JumpToNewPosts),
-            STREAM_ACTION_TOGGLE_SELECTION | "toggle_post_selection" => {
-                Some(ChanCommand::TogglePostSelection)
-            }
-            STREAM_ACTION_CLEAR_SELECTION | "clear_post_selection" => {
-                Some(ChanCommand::ClearPostSelection)
-            }
-            STREAM_ACTION_SCREENSHOT_SELECTED | "screenshot_selected_posts" => {
-                Some(ChanCommand::ScreenshotSelectedPosts)
-            }
-            STREAM_ACTION_SCREENSHOT_STREAM | "screenshot_thread" => {
-                Some(ChanCommand::ScreenshotThread)
-            }
-            STREAM_ACTION_SCREENSHOT_SAVE_AS | "save_screenshot_as" => {
-                Some(ChanCommand::ScreenshotSaveAs)
-            }
+            STREAM_ACTION_TOGGLE_SELECTION => Some(ChanCommand::TogglePostSelection),
+            STREAM_ACTION_CLEAR_SELECTION => Some(ChanCommand::ClearPostSelection),
+            STREAM_ACTION_SCREENSHOT_SELECTED => Some(ChanCommand::ScreenshotSelectedPosts),
+            STREAM_ACTION_SCREENSHOT_STREAM => Some(ChanCommand::ScreenshotThread),
+            STREAM_ACTION_SCREENSHOT_SAVE_AS => Some(ChanCommand::ScreenshotSaveAs),
             STREAM_ACTION_TOGGLE_ARCHIVE_THREAD => Some(ChanCommand::ToggleArchiveThread),
             STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA => Some(ChanCommand::ArchiveThreadFullMedia),
             STREAM_ACTION_SAVE_FOCUSED_MEDIA => Some(ChanCommand::SaveFocusedMedia),

@@ -157,14 +157,24 @@ where
         if route.plugin_id == SYSTEM_PLUGIN_ID || route.uri.trim().is_empty() {
             return HostEffects::none();
         }
+        let tab_id = node.id;
         let now = current_unix_timestamp() as i64;
-        let _added = self.bookmarks.toggle(
+        let added = self.bookmarks.toggle(
             route.uri.clone(),
             node.title.clone(),
             Some(route.plugin_id.clone()),
             now,
         );
         self.persist_bookmarks();
+        self.push_tab_toast(
+            tab_id,
+            if added {
+                scry_core::TabToast::success("Bookmarked tab")
+            } else {
+                scry_core::TabToast::info("Removed bookmark")
+            },
+            Some(std::time::Duration::from_secs(2)),
+        );
         if self.quick_switcher.is_open {
             self.rebuild_quick_switcher_items();
         }

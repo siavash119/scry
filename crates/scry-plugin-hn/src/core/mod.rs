@@ -1332,19 +1332,17 @@ impl PluginCore for HnCore {
                 }
             }
             HnMessage::ToggleThreadViewMode(tab_id) => {
-                if let Some(sess) = state.tab_mut(tab_id) {
-                    if sess.route.is_listing() {
-                        let cur = sess.effective_listing_view_mode(&self.settings);
-                        sess.listing_view_mode_override = Some(cur.toggle());
-                        sess.load_more_focused = false;
-                    } else {
-                        let cur = sess.effective_thread_view_mode(&self.settings);
-                        sess.thread_view_mode_override = Some(cur.toggle());
-                    }
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !sess.route.is_listing()
+                {
+                    let cur = sess.effective_thread_view_mode(&self.settings);
+                    sess.thread_view_mode_override = Some(cur.toggle());
                 }
             }
             HnMessage::ToggleListingViewMode(tab_id) => {
-                if let Some(sess) = state.tab_mut(tab_id) {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && sess.route.is_listing()
+                {
                     let cur = sess.effective_listing_view_mode(&self.settings);
                     sess.listing_view_mode_override = Some(cur.toggle());
                     sess.load_more_focused = false;
@@ -1486,9 +1484,19 @@ impl PluginCore for HnCore {
                         let arch = self.effective_archive_settings();
                         if self.store.save_thread(tree, true, &arch).is_ok() {
                             sess.is_archived = true;
+                            out.push_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Archived thread"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                         }
                     } else if self.store.set_thread_archived(tree.story.id, false).is_ok() {
                         sess.is_archived = false;
+                        out.push_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::info("Unarchived thread"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                     }
                     self.cached_store_stats = self.store.stats();
                 }

@@ -267,11 +267,24 @@ impl RssCore {
                     );
                 }
             }
-            SharedStreamAction::OpenInBrowser | SharedStreamAction::OpenExternalMedia => {
+            SharedStreamAction::OpenInBrowser => {
                 let url_opt = state
                     .tab(tab_id)
                     .and_then(|sess| sess.focused_entry())
                     .and_then(|e| e.link.clone());
+                if let Some(url) = url_opt {
+                    return self.update(
+                        ctx,
+                        state,
+                        RssMessage::OpenExternalUrl { tab_id, url },
+                    );
+                }
+            }
+            SharedStreamAction::OpenExternalMedia => {
+                let url_opt = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .and_then(|e| e.media_url.clone());
                 if let Some(url) = url_opt {
                     return self.update(
                         ctx,
@@ -294,6 +307,11 @@ impl RssCore {
                     });
                 if let Some(text) = text_opt {
                     out.clipboard_write = Some(ClipboardPayload::Text(text));
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied text"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             SharedStreamAction::CopyUrl => {
@@ -303,6 +321,11 @@ impl RssCore {
                 });
                 if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
                     out.clipboard_write = Some(ClipboardPayload::Text(url));
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied URL"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             SharedStreamAction::CopyMedia => {
@@ -321,7 +344,16 @@ impl RssCore {
                     }
                 });
                 if let Some(payload) = media_opt {
+                    let msg = match &payload {
+                        ClipboardPayload::Files(_) => "Copied media",
+                        _ => "Copied media URL",
+                    };
                     out.clipboard_write = Some(payload);
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success(msg),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             SharedStreamAction::OpenLightbox => {

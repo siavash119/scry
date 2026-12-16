@@ -452,11 +452,12 @@ fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Ele
     let status_w = (crate::universal_card::measure_exact_text_size(
         status.text.as_str(),
         12.0,
-        480.0,
+        520.0,
     )
     .width
-        + 12.0)
-        .clamp(64.0, 492.0);
+    .ceil()
+        + 28.0)
+        .clamp(64.0, 548.0);
     container(
         text(status.text.as_str())
             .size(12)

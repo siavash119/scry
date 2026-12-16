@@ -706,13 +706,32 @@ where
         &mut self,
         result: Result<PathBuf, String>,
     ) -> HostEffects {
+        let active_tid = self
+            .workspace
+            .focused_window()
+            .and_then(|w| w.active_tab_id());
         match result {
             Ok(path) => {
-                self.archive_explorer.status_message =
-                    Some(format!("Exported to {}", path.display()));
+                let msg = format!("Exported to {}", path.display());
+                self.archive_explorer.status_message = Some(msg.clone());
+                if let Some(tid) = active_tid {
+                    self.push_tab_toast(
+                        tid,
+                        scry_core::TabToast::success(msg),
+                        Some(std::time::Duration::from_secs(3)),
+                    );
+                }
             }
             Err(err) => {
-                self.archive_explorer.status_message = Some(format!("Export failed: {err}"));
+                let msg = format!("Export failed: {err}");
+                self.archive_explorer.status_message = Some(msg.clone());
+                if let Some(tid) = active_tid {
+                    self.push_tab_toast(
+                        tid,
+                        scry_core::TabToast::error(msg),
+                        Some(std::time::Duration::from_secs(3)),
+                    );
+                }
             }
         }
         HostEffects::none()
@@ -812,6 +831,17 @@ where
                     fx.clipboard_writes.push(ClipboardPayload::Text(url));
                     self.archive_explorer.status_message =
                         Some("Copied URL to clipboard".to_string());
+                    if let Some(tid) = window_id
+                        .and_then(|wid| self.workspace.window(wid))
+                        .or_else(|| self.workspace.focused_window())
+                        .and_then(|w| w.active_tab_id())
+                    {
+                        self.push_tab_toast(
+                            tid,
+                            scry_core::TabToast::success("Copied URL"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
+                    }
                 }
                 fx
             }

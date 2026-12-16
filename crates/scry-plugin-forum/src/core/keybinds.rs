@@ -168,6 +168,11 @@ impl ForumCore {
                         self.canonical_url_for_tab(Some(sess), &sess.route)
                     };
                     outcome.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                    outcome.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied URL"),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
                 _ => {}
             }
@@ -526,38 +531,6 @@ impl ForumCore {
                     let _ = self.jump_to_post_in_tab(tab_id, sess, pid, &mut outcome);
                 }
             }
-            SharedStreamAction::JumpBack => {
-                let cur_key = cards
-                    .get(sess.stream.focused_idx)
-                    .map(|(k, _)| *k)
-                    .unwrap_or(0);
-                if let Some(prev) = sess.jump_list.jump_backward(scry_core::StreamJumpEntry {
-                    item_key: cur_key,
-                    sub_key: None,
-                    scroll_y: sess.stream.scroll_y,
-                }) {
-                    if let Some(idx) = cards.iter().position(|(k, _)| *k == prev.item_key) {
-                        sess.stream.focused_idx = idx;
-                    }
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::ScrollToY(prev.scroll_y),
-                    });
-                }
-            }
-            SharedStreamAction::JumpForward => {
-                if let Some(next) = sess.jump_list.jump_forward() {
-                    if let Some(idx) = cards.iter().position(|(k, _)| *k == next.item_key) {
-                        sess.stream.focused_idx = idx;
-                    }
-                    outcome.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::ScrollToY(next.scroll_y),
-                    });
-                }
-            }
             SharedStreamAction::ToggleSelection => {
                 if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
                     sess.stream.selection.toggle(*key);
@@ -613,6 +586,11 @@ impl ForumCore {
             SharedStreamAction::CopyUrl => {
                 let url = self.canonical_url_for_tab(Some(sess), &sess.route);
                 outcome.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                outcome.push_tab_toast(
+                    tab_id,
+                    scry_core::TabToast::success("Copied URL"),
+                    Some(std::time::Duration::from_secs(2)),
+                );
             }
             SharedStreamAction::CopyText => {
                 if let Some((_, spec)) = cards.get(sess.stream.focused_idx) {
@@ -628,6 +606,11 @@ impl ForumCore {
                     };
                     if !text.is_empty() {
                         outcome.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(text));
+                        outcome.push_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::success("Copied text"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                     }
                 }
             }

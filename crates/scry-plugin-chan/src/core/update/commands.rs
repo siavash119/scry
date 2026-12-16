@@ -1172,29 +1172,21 @@ impl ChanCore {
             ChanCommand::CycleCatalogSort => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    match tab_kind {
-                        TabKind::View(ChanRoute::Catalog { .. }) => {
-                            let state = tabs.entry_or_default(id, is_priv);
-                            let next_sort = match state.catalog_sort() {
-                                CatalogSort::BumpOrder => CatalogSort::Date,
-                                CatalogSort::Date => CatalogSort::Replies,
-                                CatalogSort::Replies => CatalogSort::Images,
-                                CatalogSort::Images => CatalogSort::BumpOrder,
-                            };
-                            return self.update_inner(
-                                tabs,
-                                media,
-                                topo,
-                                out,
-                                Message::CatalogSortChanged(next_sort),
-                            );
-                        }
-                        TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container => {
-                            let state = tabs.entry_or_default(id, is_priv);
-                            state.toggle_focused_post_selection(&tab_kind, &self.compiled_filters);
-                            state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
-                        }
-                        _ => {}
+                    if let TabKind::View(ChanRoute::Catalog { .. }) = tab_kind {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        let next_sort = match state.catalog_sort() {
+                            CatalogSort::BumpOrder => CatalogSort::Date,
+                            CatalogSort::Date => CatalogSort::Replies,
+                            CatalogSort::Replies => CatalogSort::Images,
+                            CatalogSort::Images => CatalogSort::BumpOrder,
+                        };
+                        return self.update_inner(
+                            tabs,
+                            media,
+                            topo,
+                            out,
+                            Message::CatalogSortChanged(next_sort),
+                        );
                     }
                 }
             }
@@ -1228,6 +1220,11 @@ impl ChanCore {
                         let payload = ClipboardPayload::Text(text);
                         self.last_clipboard_payload = Some(payload.clone());
                         out.clipboard_write = Some(payload);
+                        out.push_tab_toast(
+                            id,
+                            scry_core::TabToast::success("Copied text"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                         return PluginTask::none();
                     }
                 }
@@ -1267,6 +1264,11 @@ impl ChanCore {
                         let payload = ClipboardPayload::Text(url);
                         self.last_clipboard_payload = Some(payload.clone());
                         out.clipboard_write = Some(payload);
+                        out.push_tab_toast(
+                            id,
+                            scry_core::TabToast::success("Copied URL"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                         return PluginTask::none();
                     }
                 }
@@ -1299,9 +1301,25 @@ impl ChanCore {
                             {
                                 self.last_clipboard_payload = Some(payload.clone());
                                 out.clipboard_write = Some(payload);
+                                out.push_tab_toast(
+                                    id,
+                                    scry_core::TabToast::success("Copied media"),
+                                    Some(std::time::Duration::from_secs(2)),
+                                );
                                 return PluginTask::none();
                             }
+                            out.push_tab_toast(
+                                id,
+                                scry_core::TabToast::error("Failed to copy media"),
+                                Some(std::time::Duration::from_secs(3)),
+                            );
+                            return PluginTask::none();
                         } else {
+                            out.push_tab_toast(
+                                id,
+                                scry_core::TabToast::progress("Copying media..."),
+                                None,
+                            );
                             let op_time = self.op_time_for_post(
                                 tabs,
                                 topo,

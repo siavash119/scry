@@ -731,6 +731,11 @@ impl PluginCore for NotesCore {
                                     "note:{}",
                                     route.slug
                                 )));
+                            out.push_tab_toast(
+                                tid,
+                                scry_core::TabToast::success("Copied URL"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
                         }
                         out
                     }

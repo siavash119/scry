@@ -2196,7 +2196,7 @@ async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves
                     modifiers: scry_core::KeyModifiers::EMPTY,
                 },
                 media,
-                scry_runtime::PluginEvent::KeybindAction("refresh_view".to_string()),
+                scry_runtime::PluginEvent::KeybindAction("refresh_stream".to_string()),
             )
         };
 

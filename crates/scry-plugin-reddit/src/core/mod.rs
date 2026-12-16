@@ -2658,6 +2658,23 @@ impl PluginCore for RedditCore {
                     let effective = self.effective_archive();
                     let now = chrono::Utc::now().timestamp();
                     if let Some(effect) = sess.archive_state.toggle_archive(is_priv, effective) {
+                        let toast = match effect {
+                            ArchiveToggleEffect::Archive {
+                                download_full_media: true,
+                            } => scry_core::TabToast::success("Archiving thread with full media..."),
+                            ArchiveToggleEffect::Archive {
+                                download_full_media: false,
+                            } => scry_core::TabToast::success("Archived thread"),
+                            ArchiveToggleEffect::DemoteToRolling
+                            | ArchiveToggleEffect::RemoveFromArchive => {
+                                scry_core::TabToast::info("Unarchived thread")
+                            }
+                        };
+                        out.push_tab_toast(
+                            tab_id,
+                            toast,
+                            Some(std::time::Duration::from_secs(2)),
+                        );
                         match effect {
                             ArchiveToggleEffect::Archive {
                                 download_full_media,
@@ -2702,6 +2719,11 @@ impl PluginCore for RedditCore {
                     let save_task = self.spawn_save_thread(tree.clone(), effective, true, true, now);
                     let media_task = self.spawn_full_media_archive_downloads(tab_id, sess, &tree);
                     out.tasks = PluginTask::batch(vec![save_task, media_task]);
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Archiving thread with full media..."),
+                        Some(std::time::Duration::from_secs(2)),
+                    );
                 }
             }
             RedditMessage::ArchiveMediaPersisted {

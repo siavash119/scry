@@ -898,22 +898,66 @@ where
                             .and_then(|it| it.external_url.clone())
                         {
                             fx.clipboard_writes.push(crate::ClipboardPayload::Text(url));
+                            self.media_lightbox.status =
+                                Some(crate::LightboxStatus::success("Copied URL"));
+                            if let Some(tid) = self
+                                .media_lightbox
+                                .window_id
+                                .and_then(|w| self.workspace.window(w))
+                                .and_then(|w| w.active_tab_id())
+                            {
+                                self.push_tab_toast(
+                                    tid,
+                                    scry_core::TabToast::success("Copied URL"),
+                                    Some(std::time::Duration::from_secs(2)),
+                                );
+                            }
+                        } else {
+                            self.media_lightbox.status =
+                                Some(crate::LightboxStatus::info("No URL to copy"));
                         }
                         None
                     }
                     SequenceMatchOutcome::Matched(ref id)
                         if id == scry_core::STREAM_ACTION_COPY_MEDIA =>
                     {
-                        if let Some(item) = self.media_lightbox.current_item() {
+                        if let Some(item) = self.media_lightbox.current_item().cloned() {
+                            let active_tid = self
+                                .media_lightbox
+                                .window_id
+                                .and_then(|w| self.workspace.window(w))
+                                .and_then(|w| w.active_tab_id());
                             match &item.media_key {
                                 scry_core::MediaKey::Disk(p) => {
                                     fx.clipboard_writes
                                         .push(crate::ClipboardPayload::Files(vec![p.clone()]));
+                                    self.media_lightbox.status =
+                                        Some(crate::LightboxStatus::success("Copied media"));
+                                    if let Some(tid) = active_tid {
+                                        self.push_tab_toast(
+                                            tid,
+                                            scry_core::TabToast::success("Copied media"),
+                                            Some(std::time::Duration::from_secs(2)),
+                                        );
+                                    }
                                 }
                                 scry_core::MediaKey::Ephemeral(_) => {
                                     if let Some(url) = item.external_url.clone() {
                                         fx.clipboard_writes
                                             .push(crate::ClipboardPayload::Text(url));
+                                        self.media_lightbox.status = Some(
+                                            crate::LightboxStatus::success("Copied media URL"),
+                                        );
+                                        if let Some(tid) = active_tid {
+                                            self.push_tab_toast(
+                                                tid,
+                                                scry_core::TabToast::success("Copied media URL"),
+                                                Some(std::time::Duration::from_secs(2)),
+                                            );
+                                        }
+                                    } else {
+                                        self.media_lightbox.status =
+                                            Some(crate::LightboxStatus::info("No media to copy"));
                                     }
                                 }
                             }
