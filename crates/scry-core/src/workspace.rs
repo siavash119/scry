@@ -391,6 +391,7 @@ pub struct WorkspaceEffects<W, R> {
     pub restored_tabs: Vec<(W, TabId, R, bool)>,
     pub session_loaded_windows: Vec<W>,
     pub activated_tabs: Vec<(W, TabId, ShellTabKind<R>, bool)>,
+    pub restored_history_scrolls: Vec<(TabId, f32)>,
     pub background_opened_tabs: Vec<(W, TabId, R, bool)>,
     pub dirty_containers: Vec<(W, TabId, bool)>,
     pub matched_existing_tab: Option<TabId>,
@@ -412,6 +413,7 @@ impl<W, R> Default for WorkspaceEffects<W, R> {
             restored_tabs: Vec::new(),
             session_loaded_windows: Vec::new(),
             activated_tabs: Vec::new(),
+            restored_history_scrolls: Vec::new(),
             background_opened_tabs: Vec::new(),
             dirty_containers: Vec::new(),
             matched_existing_tab: None,
@@ -683,6 +685,23 @@ impl<W: Copy + Eq + Hash, R> WindowWorkspace<W, R> {
 
     pub fn closed_tabs(&self) -> &[ClosedTabEntry<R>] {
         &self.closed_tabs
+    }
+
+    /// Updates the `scroll_y_px` recorded on the most recent back or forward `RouteHistoryEntry`
+    /// for `tab_id` inside window `wid`.
+    pub fn set_latest_history_scroll_y(
+        &mut self,
+        wid: W,
+        tab_id: TabId,
+        forward_stack: bool,
+        scroll_y: f32,
+    ) where
+        R: Clone,
+    {
+        if let Some(win) = self.windows.get_mut(&wid) {
+            win.tab_tree
+                .set_latest_history_scroll_y(tab_id, forward_stack, scroll_y);
+        }
     }
 
     pub fn closed_windows(&self) -> &[ClosedWindowEntry<R>] {
@@ -2048,6 +2067,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                         node.route_history.push_back(crate::tab::RouteHistoryEntry {
                             title: node.title.clone(),
                             kind: node.kind.clone(),
+                            scroll_y_px: 0,
                         });
                     }
                     node.title = crate::tab::sanitize_tab_title(&target_title_and_route.0);
@@ -2192,6 +2212,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                             node.route_history.push_back(crate::tab::RouteHistoryEntry {
                                 title: node.title.clone(),
                                 kind: node.kind.clone(),
+                                scroll_y_px: 0,
                             });
                         }
                         node.title = crate::tab::sanitize_tab_title(&title);
@@ -2677,7 +2698,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                     HistoryDirection::Back => win.tab_tree.go_back(tab_id),
                     HistoryDirection::Forward => win.tab_tree.go_forward(tab_id),
                 };
-                if stepped.is_some()
+                if let Some(entry) = stepped
                     && let Some(node) = win.tab_tree.nodes.get(&tab_id)
                 {
                     fx.activated_tabs.push((
@@ -2686,6 +2707,10 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                         node.kind.clone(),
                         is_priv_win || node.is_private,
                     ));
+                    if entry.scroll_y_px > 0 {
+                        fx.restored_history_scrolls
+                            .push((tab_id, entry.scroll_y_px as f32));
+                    }
                     fx.affected_tab = Some(tab_id);
                     if !is_priv_win {
                         fx.session_dirty = true;
@@ -4025,5 +4050,54 @@ mod tests {
         let _ = ws.modify_tab(1, TabModifyOp::ExpandOrSelectChild);
         assert!(!ws.get_tab(p1).unwrap().is_collapsed);
         assert!(!ws.get_tab(p3).unwrap().is_collapsed);
+    }
+
+    #[test]
+    fn step_history_preserves_and_restores_scroll_y_px() {
+        let mut ws: WindowWorkspace<u32, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let t1 = tree.add_tab(None, "Page 1".into(), ShellTabKind::View("route-1".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+
+        // Navigate in place to route-2, then stamp route-1's back-stack scroll offset.
+        let _ = ws.modify_tab(
+            1,
+            TabModifyOp::UpdateRouteInPlace {
+                tab_id: t1,
+                title: Some("Page 2".into()),
+                kind: ShellTabKind::View("route-2".into()),
+                record_history: true,
+            },
+        );
+        ws.set_latest_history_scroll_y(1, t1, false, 640.0);
+
+        // Step Back: must emit restored_history_scrolls = [(t1, 640.0)].
+        let fx_back = ws.modify_tab(
+            1,
+            TabModifyOp::StepHistory {
+                tab_id: t1,
+                direction: HistoryDirection::Back,
+            },
+        );
+        assert_eq!(fx_back.restored_history_scrolls, vec![(t1, 640.0)]);
+        assert_eq!(
+            ws.get_tab(t1).and_then(|n| n.kind.as_view()),
+            Some(&"route-1".to_string())
+        );
+
+        // Stamp route-2's forward-stack scroll offset before stepping Forward.
+        ws.set_latest_history_scroll_y(1, t1, true, 1280.0);
+        let fx_fwd = ws.modify_tab(
+            1,
+            TabModifyOp::StepHistory {
+                tab_id: t1,
+                direction: HistoryDirection::Forward,
+            },
+        );
+        assert_eq!(fx_fwd.restored_history_scrolls, vec![(t1, 1280.0)]);
+        assert_eq!(
+            ws.get_tab(t1).and_then(|n| n.kind.as_view()),
+            Some(&"route-2".to_string())
+        );
     }
 }

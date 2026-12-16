@@ -525,14 +525,7 @@ where
                     && let Some(active_id) =
                         self.workspace.window(wid).and_then(|w| w.active_tab_id())
                 {
-                    let ws_fx = self.workspace.modify_tab(
-                        wid,
-                        TabModifyOp::StepHistory {
-                            tab_id: active_id,
-                            direction: HistoryDirection::Back,
-                        },
-                    );
-                    fx.merge(self.commit_workspace_effects(ws_fx));
+                    fx.merge(self.step_tab_route_history(wid, active_id, HistoryDirection::Back));
                 }
             }
             ShellCommand::NavigateForward => {
@@ -540,18 +533,44 @@ where
                     && let Some(active_id) =
                         self.workspace.window(wid).and_then(|w| w.active_tab_id())
                 {
-                    let ws_fx = self.workspace.modify_tab(
+                    fx.merge(self.step_tab_route_history(
                         wid,
-                        TabModifyOp::StepHistory {
-                            tab_id: active_id,
-                            direction: HistoryDirection::Forward,
-                        },
-                    );
-                    fx.merge(self.commit_workspace_effects(ws_fx));
+                        active_id,
+                        HistoryDirection::Forward,
+                    ));
                 }
             }
         }
         fx
+    }
+
+    pub(super) fn step_tab_route_history(
+        &mut self,
+        wid: RuntimeWindowId,
+        active_id: TabId,
+        direction: HistoryDirection,
+    ) -> HostEffects {
+        let prev_scroll_y = self
+            .router
+            .as_mut()
+            .tab_scroll_restore_y(&self.workspace, active_id, &mut self.media)
+            .unwrap_or(0.0);
+        let ws_fx = self.workspace.modify_tab(
+            wid,
+            TabModifyOp::StepHistory {
+                tab_id: active_id,
+                direction,
+            },
+        );
+        if !ws_fx.activated_tabs.is_empty() && prev_scroll_y > 0.0 {
+            self.workspace.set_latest_history_scroll_y(
+                wid,
+                active_id,
+                direction == HistoryDirection::Back,
+                prev_scroll_y,
+            );
+        }
+        self.commit_workspace_effects(ws_fx)
     }
 
     /// Jumps to the next tab with unread activity, prioritizing `highlight_count > 0` before

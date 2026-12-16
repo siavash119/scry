@@ -1949,13 +1949,20 @@ impl PluginCore for ForumCore {
             }
             ForumMessage::OpenMediaLightbox { tab_id, url, alt } => {
                 let is_private = state.topology.is_tab_private(tab_id);
-                let filename = url
+                let raw_name = url
                     .rsplit('/')
                     .next()
                     .and_then(|s| s.split('?').next())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("image.jpg")
-                    .to_string();
+                    .unwrap_or("image.jpg");
+                let filename = scry_plugin_sdk::sanitize_saved_media_filename(raw_name);
+                let fetcher_client = self.client.clone();
+                let fetcher_url = url.clone();
+                let fetcher = scry_plugin_sdk::MediaBytesFetcher::new(move || {
+                    let client = fetcher_client.clone();
+                    let u = fetcher_url.clone();
+                    async move { client.fetch_media_bytes(&u, is_private).await }
+                });
                 let item = MediaLightboxItem {
                     media_key: MediaKey::ephemeral(url.clone()),
                     fallback_thumbnail: None,
@@ -1969,7 +1976,7 @@ impl PluginCore for ForumCore {
                     suggested_filename: filename,
                     external_url: Some(url),
                     natural_dims: None,
-                    original_fetcher: None,
+                    original_fetcher: Some(fetcher),
                 };
                 outcome.open_lightbox = Some(MediaLightboxRequest {
                     items: vec![item],

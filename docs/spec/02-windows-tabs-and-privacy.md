@@ -71,10 +71,10 @@ Each window owns a forest of `TabNode`s ordered by `root_tabs: uint64[]` and per
 
 ## 3. Per-Tab Navigation History (`RouteHistory`)
 
-Each `TabNode` maintains `back_stack` and `forward_stack` of `RouteHistoryEntry { title, kind }`, each capped at **64** entries:
+Each `TabNode` maintains `back_stack` and `forward_stack` of `RouteHistoryEntry { title, kind, scroll_y_px? }`, each capped at **64** entries:
 
-- **Navigate to new route:** Push the current `{ title, kind }` onto `back_stack` (evicting oldest if `len == 64`) and clear `forward_stack`.
-- **Navigate Back (`Alt+[`):** Pop from `back_stack`, push current onto `forward_stack`, restore popped `{ title, kind }`.
+- **Navigate to new route:** Push the current `{ title, kind, scroll_y_px }` onto `back_stack` (evicting oldest if `len == 64`) and clear `forward_stack`.
+- **Navigate Back (`Alt+[`):** Pop from `back_stack`, push current (with its current `scroll_y_px`) onto `forward_stack`, restore popped `{ title, kind, scroll_y_px }`.
 - **Navigate Forward (`Alt+]`):** Pop from `forward_stack`, push current onto `back_stack`, restore popped `{ title, kind }`.
 - Navigating to the exact same canonical `uri` is a no-op (does not duplicate history entries).
 
