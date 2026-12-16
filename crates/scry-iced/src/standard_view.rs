@@ -23,7 +23,7 @@ use scry_core::{
     StreamCardSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId,
     VirtualStream, child_nested_avail_width, compute_catalog_card_metrics,
     compute_nested_card_outer_width, nested_card_rail_overhead, post_font_scale,
-    resolve_nested_card_tree_widths,
+    resolve_nested_card_tree_widths, stream_span_hint_id,
 };
 use scry_runtime::ScrollIntent;
 
@@ -731,11 +731,10 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if !spec.body_spans.is_empty() {
             let hinted_spans: Option<Vec<scry_core::RichTextSpan<M>>> = hint_mode.map(|hm| {
                 let mut out = Vec::with_capacity(spec.body_spans.len() + 4);
-                let prefix_id = format!("{prefix}:span:{}", spec.item_key);
                 let mut link_idx = 0usize;
                 for span in &spec.body_spans {
                     if span.link.is_some() {
-                        let hid = format!("{prefix_id}:{link_idx}");
+                        let hid = stream_span_hint_id(prefix, spec.item_key, link_idx);
                         if let Some(badge) = hm.badge_for(&hid) {
                             out.push(scry_core::RichTextSpan {
                                 text: format!("[{}] ", badge.label.to_uppercase()),
@@ -1218,4 +1217,39 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
     let root =
         wrap_screenshot_card_column(rendered, width_mode, max_card_width, render_width, &palette);
     render_element_to_rendered_screenshot(root, render_width, crop_to_content_width, &palette)
+}
+
+/// Renders a typed [`scry_core::StandardScreenshotJob`] offscreen via `scry-iced`.
+pub fn render_standard_screenshot_job(
+    job: &scry_core::StandardScreenshotJob,
+    private_bytes: &crate::SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    use crate::CustomColorsExt;
+    if job.cards.is_empty() {
+        return Err("No stream cards available to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    render_standard_cards_to_screenshot_with_media(
+        job.plugin_prefix,
+        &job.cards,
+        job.max_visual_depth,
+        job.width_mode,
+        job.max_card_width,
+        job.render_width.max(240.0),
+        job.crop_to_content_width,
+        palette,
+        job.font_scale.clamp(0.5, 3.0),
+        private_bytes,
+    )
+}
+
+/// Canonical [`crate::OffscreenScreenshotRenderer`] for any standard plugin emitting a
+/// [`scry_core::StandardScreenshotJob`].
+pub fn standard_screenshot_renderer() -> crate::OffscreenScreenshotRenderer {
+    Arc::new(|payload, private_bytes, _fallback_palette| {
+        let job = payload
+            .downcast_ref::<scry_core::StandardScreenshotJob>()
+            .ok_or_else(|| "Invalid StandardScreenshotJob payload".to_string())?;
+        render_standard_screenshot_job(job, private_bytes)
+    })
 }

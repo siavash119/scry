@@ -15,8 +15,9 @@ use std::borrow::Cow;
 
 use crate::{
     AuthRecoveryState, CardMediaTileKind, CardPadding, CardWidthMode, CatalogTileSpec,
-    HeaderItemSpec, MediaExpansionMode, MediaKey, NestedCardNode, RichTextSpan, RichTextStyle,
-    ToolbarSpec, UniversalCardSpec,
+    CustomColors, HeaderItemSpec, HintCandidate, MediaExpansionMode, MediaKey, NestedCardNode,
+    RichTextSpan, RichTextStyle, TabId, ToolbarSpec, UniversalCardSpec, VirtualStream,
+    visible_catalog_grid_range, visible_stream_hint_range,
 };
 
 /// Default padding for top-level cards in standard plugin streams.
@@ -34,6 +35,20 @@ pub const STANDARD_NESTED_CARD_PADDING: CardPadding = CardPadding {
     bottom: 8.0,
     left: 10.0,
 };
+
+/// Canonical `HintMode` target ID for the `cat:load_more` tile in a `CatalogGrid`.
+pub const STREAM_CATALOG_LOAD_MORE_HINT_ID: &str = "cat:load_more";
+
+/// Canonical `HintMode` target ID for a rich-text span link inside a [`StreamCardSpec`], shared by
+/// [`StreamPageSpec::collect_visible_hints`] and `StandardPluginView` badge lookup so IDs cannot drift.
+pub fn stream_span_hint_id(prefix: &str, item_key: u64, link_idx: usize) -> String {
+    format!("{prefix}:span:{item_key}:{link_idx}")
+}
+
+/// Canonical `HintMode` target ID for a catalog tile in a [`StreamPageBody::Catalog`].
+pub fn stream_catalog_tile_hint_id(item_key: u64) -> String {
+    format!("cat:{item_key}")
+}
 
 /// Semantic color tone for chips, pills, and card metadata across standard plugins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +284,125 @@ impl<M> StreamCardSpec<M> {
             ..UniversalCardSpec::default()
         }
     }
+
+    /// Strips interactive message payloads (`M` → `()`) for chrome-free offscreen screenshots.
+    pub fn into_unit(self) -> StreamCardSpec<()> {
+        StreamCardSpec {
+            key: self.key,
+            item_key: self.item_key,
+            title: self.title.map(|(t, _)| (t, None)),
+            header_chips: self
+                .header_chips
+                .into_iter()
+                .map(|c| StreamChipSpec {
+                    text: c.text,
+                    tone: c.tone,
+                    bold: c.bold,
+                    on_click: None,
+                })
+                .collect(),
+            body_spans: self
+                .body_spans
+                .into_iter()
+                .map(|s| RichTextSpan {
+                    text: s.text,
+                    style: s.style,
+                    bold: s.bold,
+                    underline: s.underline,
+                    highlight: s.highlight,
+                    link: None,
+                })
+                .collect(),
+            media_grid: self.media_grid.map(|g| StreamMediaGridSpec {
+                tiles: g
+                    .tiles
+                    .into_iter()
+                    .map(|t| StreamMediaTileSpec {
+                        thumbnail: t.thumbnail,
+                        full_media: t.full_media,
+                        natural_dims: t.natural_dims,
+                        kind: t.kind,
+                        badge_label: t.badge_label,
+                        on_press: None,
+                        on_toggle_zoom: None,
+                        on_reveal_sensitive: None,
+                    })
+                    .collect(),
+                expansion_mode: g.expansion_mode,
+                sensitive_blurred: g.sensitive_blurred,
+                max_expanded_height: g.max_expanded_height,
+            }),
+            quoted_card: self.quoted_card.map(|q| {
+                Box::new(StreamQuotedCardSpec {
+                    author_label: q.author_label,
+                    timestamp_label: q.timestamp_label,
+                    body_spans: q
+                        .body_spans
+                        .into_iter()
+                        .map(|s| RichTextSpan {
+                            text: s.text,
+                            style: s.style,
+                            bold: s.bold,
+                            underline: s.underline,
+                            highlight: s.highlight,
+                            link: None,
+                        })
+                        .collect(),
+                    meta_label: q.meta_label,
+                    on_click: None,
+                })
+            }),
+            media_pills: self
+                .media_pills
+                .into_iter()
+                .map(|p| StreamMediaPillSpec {
+                    label: p.label,
+                    is_expanded: p.is_expanded,
+                    on_click: None,
+                })
+                .collect(),
+            embeds: self
+                .embeds
+                .into_iter()
+                .map(|e| StreamEmbedSpec {
+                    label: e.label,
+                    url: e.url,
+                    on_click: None,
+                })
+                .collect(),
+            footer_pills: Vec::new(),
+            raw_depth: self.raw_depth,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: self.is_op,
+            is_sticky: self.is_sticky,
+            is_category_header: self.is_category_header,
+            dimmed: self.dimmed,
+            is_filtered_stub: self.is_filtered_stub,
+            filtered_stub_label: self.filtered_stub_label,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: self.width_mode,
+            max_width_px: self.max_width_px,
+        }
+    }
+}
+
+/// Typed, toolkit-free offscreen screenshot job rendered directly by `StandardIcedView` and
+/// `StandardEguiView` without per-plugin screenshot job structs or `Any` downcasts.
+#[derive(Debug, Clone)]
+pub struct StandardScreenshotJob {
+    pub plugin_prefix: &'static str,
+    pub cards: Vec<StreamCardSpec<()>>,
+    pub max_visual_depth: u16,
+    pub width_mode: CardWidthMode,
+    pub max_card_width: f32,
+    pub render_width: f32,
+    pub font_scale: f32,
+    pub crop_to_content_width: bool,
+    pub effective_theme: CustomColors,
 }
 
 /// Optional "Load More" footer button or final catalog tile.
@@ -315,6 +449,101 @@ pub struct StreamPageSpec<M> {
     pub state_hash: u64,
     pub focus_item_key: Option<u64>,
     pub body: StreamPageBody<M>,
+}
+
+impl<M> StreamPageSpec<M> {
+    /// Collects visible [`HintCandidate`]s directly from this projected page using the exact same
+    /// target IDs (`stream_span_hint_id`, `stream_catalog_tile_hint_id`, `footer_pills[i].hint_id`)
+    /// that `StandardPluginView` uses to place `HintLabel` badges.
+    pub fn collect_visible_hints<K>(
+        &self,
+        stream: &VirtualStream<K>,
+        plugin_id: &str,
+        tab_id: TabId,
+        viewport_width: f32,
+        viewport_height: f32,
+        mut map_message: impl FnMut(&M, String, u64) -> Option<HintCandidate>,
+    ) -> Vec<HintCandidate> {
+        let scroll_y = stream.scroll_y.max(0.0);
+        let vp_h = if stream.viewport_height > 120.0 {
+            stream.viewport_height
+        } else {
+            viewport_height.max(240.0)
+        };
+        let mut out = Vec::new();
+        match &self.body {
+            StreamPageBody::Catalog {
+                tiles, load_more, ..
+            } => {
+                let range = visible_catalog_grid_range(
+                    tiles.len(),
+                    viewport_width,
+                    vp_h,
+                    scroll_y,
+                    1.0,
+                );
+                let end = range.end;
+                for tile in &tiles[range] {
+                    let hid = tile
+                        .spec
+                        .hint_id
+                        .clone()
+                        .unwrap_or_else(|| stream_catalog_tile_hint_id(tile.spec.item_key));
+                    if let Some(cand) = map_message(&tile.on_click, hid, tile.spec.item_key) {
+                        out.push(cand);
+                    }
+                }
+                if end >= tiles.len() && load_more.is_some() {
+                    out.push(HintCandidate::plugin_action(
+                        STREAM_CATALOG_LOAD_MORE_HINT_ID,
+                        plugin_id,
+                        tab_id,
+                        STREAM_CATALOG_LOAD_MORE_HINT_ID,
+                        None,
+                    ));
+                }
+            }
+            StreamPageBody::Stream { roots, .. } => {
+                if roots.is_empty() {
+                    return out;
+                }
+                let range = visible_stream_hint_range(stream, roots.len(), vp_h, 140.0);
+                for root in &roots[range] {
+                    collect_node_hints(self.plugin_prefix, root, &mut map_message, &mut out);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn collect_node_hints<M>(
+    prefix: &str,
+    node: &NestedCardNode<StreamCardSpec<M>>,
+    map_message: &mut impl FnMut(&M, String, u64) -> Option<HintCandidate>,
+    out: &mut Vec<HintCandidate>,
+) {
+    let item_key = node.spec.item_key;
+    let mut link_idx = 0usize;
+    for span in &node.spec.body_spans {
+        if let Some(ref msg) = span.link {
+            let hid = stream_span_hint_id(prefix, item_key, link_idx);
+            if let Some(cand) = map_message(msg, hid, item_key) {
+                out.push(cand);
+            }
+            link_idx += 1;
+        }
+    }
+    for pill in &node.spec.footer_pills {
+        if let (Some(hid), Some(msg)) = (&pill.hint_id, &pill.on_click)
+            && let Some(cand) = map_message(msg, hid.clone(), item_key)
+        {
+            out.push(cand);
+        }
+    }
+    for child in &node.children {
+        collect_node_hints(prefix, child, map_message, out);
+    }
 }
 
 #[cfg(test)]
@@ -371,5 +600,119 @@ mod tests {
         assert_eq!(u.header_items.len(), 1);
         assert_eq!(u.body_text.as_deref(), Some("let x = 42;"));
         assert!(u.footer_min_width > 0.0);
+        let unit = card.into_unit();
+        assert!(unit.footer_pills.is_empty());
+        assert_eq!(unit.item_key, 1);
+    }
+
+    #[test]
+    fn stream_page_spec_collect_visible_hints_walks_nested_children_and_footer_pills() {
+        let child_card = StreamCardSpec {
+            key: "c:2".to_string(),
+            item_key: 2,
+            title: None,
+            header_chips: Vec::new(),
+            body_spans: vec![RichTextSpan {
+                text: "https://example.com/nested".to_string(),
+                style: RichTextStyle::Accent,
+                bold: false,
+                underline: true,
+                highlight: false,
+                link: Some("https://example.com/nested".to_string()),
+            }],
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: Vec::new(),
+            raw_depth: 1,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 800,
+        };
+        let root_card = StreamCardSpec {
+            key: "c:1".to_string(),
+            item_key: 1,
+            title: None,
+            header_chips: Vec::new(),
+            body_spans: vec![RichTextSpan {
+                text: "https://example.com/root".to_string(),
+                style: RichTextStyle::Accent,
+                bold: false,
+                underline: true,
+                highlight: false,
+                link: Some("https://example.com/root".to_string()),
+            }],
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: vec![StreamFooterPillSpec {
+                label: "Read".to_string(),
+                tone: StreamTone::Primary,
+                on_click: Some("https://example.com/read".to_string()),
+                hint_id: Some("demo:read:1".to_string()),
+            }],
+            raw_depth: 0,
+            is_focused: true,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 800,
+        };
+        let page = StreamPageSpec {
+            plugin_prefix: "demo",
+            toolbar: ToolbarSpec::new(),
+            auth_recovery: None,
+            error: None,
+            is_loading: false,
+            loading_message: String::new(),
+            state_hash: 0,
+            focus_item_key: Some(1),
+            body: StreamPageBody::Stream {
+                roots: vec![NestedCardNode {
+                    card_idx: 0,
+                    item_key: 1,
+                    raw_depth: 0,
+                    spec: root_card,
+                    children: vec![NestedCardNode {
+                        card_idx: 1,
+                        item_key: 2,
+                        raw_depth: 1,
+                        spec: child_card,
+                        children: Vec::new(),
+                    }],
+                }],
+                max_visual_depth: 4,
+                load_more: None,
+                empty_message: String::new(),
+            },
+        };
+        let stream: VirtualStream<u64> = VirtualStream::new();
+        let hints = page.collect_visible_hints(&stream, "demo", 1, 1000.0, 800.0, |u, hid, _| {
+            Some(HintCandidate::open_url(hid, u.clone()))
+        });
+        let ids: Vec<&str> = hints.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, vec!["demo:span:1:0", "demo:read:1", "demo:span:2:0"]);
     }
 }

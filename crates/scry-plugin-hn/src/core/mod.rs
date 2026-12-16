@@ -1936,104 +1936,65 @@ impl PluginCore for HnCore {
         let Some(sess) = snap.tab(tab_id) else {
             return Vec::new();
         };
-        let scroll_y = sess.stream.scroll_y.max(0.0);
-        let vp_h = if sess.stream.viewport_height > 120.0 {
-            sess.stream.viewport_height
-        } else {
-            viewport_height.max(240.0)
-        };
-        let mut out = Vec::new();
-
-        if route.is_listing()
-            && sess.effective_listing_view_mode(&self.settings) == ListingViewMode::Catalog
-        {
-            let empty_matches = HashSet::new();
-            let projected = sess.project_catalog_tiles(
-                &self.settings,
-                TimestampDisplayMode::Relative,
-                &empty_matches,
-            );
-            let range = scry_core::visible_catalog_grid_range(
-                projected.len(),
-                viewport_width,
-                vp_h,
-                scroll_y,
-                1.0,
-            );
-            let end = range.end;
-            for (tile_route, tile) in &projected[range] {
-                out.push(scry_core::HintCandidate::plugin_action(
-                    format!("cat:{}", tile.item_key),
-                    self.id(),
-                    tab_id,
-                    format!("cat:{}", tile.item_key),
-                    Some(tile_route.canonical_url()),
-                ));
-            }
-            if end >= projected.len() && sess.has_more_listing() {
-                out.push(scry_core::HintCandidate::plugin_action(
-                    "cat:load_more",
-                    self.id(),
-                    tab_id,
-                    "cat:load_more",
-                    None,
-                ));
-            }
-            return out;
-        }
-
-        let cards = sess.project_cards(
-            &self.settings,
-            self.global_card_layout,
+        let page = crate::core::page_spec::project_hn_page_spec(
+            self,
+            tab_id,
+            route,
+            sess,
             TimestampDisplayMode::Relative,
         );
-        if cards.is_empty() {
-            return Vec::new();
-        }
-        let range = scry_core::visible_stream_hint_range(&sess.stream, cards.len(), vp_h, 140.0);
-
-        for (item_key, spec) in &cards[range] {
-            let mut link_idx = 0usize;
-            for span in &spec.body_spans {
-                if let Some(ref link) = span.link {
-                    match link {
-                        HnLinkTarget::ExternalUrl(u) => {
-                            out.push(scry_core::HintCandidate::open_url(
-                                format!("hn:span:{item_key}:{link_idx}"),
-                                u.clone(),
-                            ));
-                        }
-                        HnLinkTarget::Item(id) => {
-                            out.push(scry_core::HintCandidate::open_url(
-                                format!("hn:span:{item_key}:{link_idx}"),
-                                HnRoute::Item { id: *id }.canonical_url(),
-                            ));
-                        }
-                        HnLinkTarget::User(handle) => {
-                            out.push(scry_core::HintCandidate::open_url(
-                                format!("hn:span:{item_key}:{link_idx}"),
-                                HnRoute::User {
-                                    handle: handle.clone(),
-                                }
-                                .canonical_url(),
-                            ));
-                        }
-                        HnLinkTarget::JumpToComment(cid) => {
-                            out.push(scry_core::HintCandidate::plugin_action(
-                                format!("hn:span:{item_key}:{link_idx}"),
-                                self.id(),
-                                tab_id,
-                                format!("jump:{cid}"),
-                                None,
-                            ));
-                        }
-                        HnLinkTarget::ToggleFlatReplies(_) => {}
+        let plugin_id = self.id();
+        page.collect_visible_hints(
+            &sess.stream,
+            plugin_id,
+            tab_id,
+            viewport_width,
+            viewport_height,
+            |msg, hint_id, _item_key| match msg {
+                HnMessage::OpenLink {
+                    target: HnLinkTarget::ExternalUrl(u),
+                    ..
+                } => Some(scry_core::HintCandidate::open_url(hint_id, u.clone())),
+                HnMessage::OpenLink {
+                    target: HnLinkTarget::Item(id),
+                    ..
+                } => {
+                    let url = HnRoute::Item { id: *id }.canonical_url();
+                    if hint_id.starts_with("cat:") {
+                        Some(scry_core::HintCandidate::plugin_action(
+                            hint_id.clone(),
+                            plugin_id,
+                            tab_id,
+                            hint_id,
+                            Some(url),
+                        ))
+                    } else {
+                        Some(scry_core::HintCandidate::open_url(hint_id, url))
                     }
-                    link_idx += 1;
                 }
-            }
-        }
-        out
+                HnMessage::OpenLink {
+                    target: HnLinkTarget::User(handle),
+                    ..
+                } => Some(scry_core::HintCandidate::open_url(
+                    hint_id,
+                    HnRoute::User {
+                        handle: handle.clone(),
+                    }
+                    .canonical_url(),
+                )),
+                HnMessage::OpenLink {
+                    target: HnLinkTarget::JumpToComment(cid),
+                    ..
+                } => Some(scry_core::HintCandidate::plugin_action(
+                    hint_id,
+                    plugin_id,
+                    tab_id,
+                    format!("jump:{cid}"),
+                    None,
+                )),
+                _ => None,
+            },
+        )
     }
 
     fn activate_hint_target(
