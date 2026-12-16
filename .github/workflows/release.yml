@@ -85,6 +85,11 @@ jobs:
             archive_ext: tar.gz
             bin_ext: ""
             frontend: egui
+          - os_target: linux-x86_64
+            runner: ubuntu-latest
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: egui-glow
           - os_target: linux-aarch64
             runner: ubuntu-24.04-arm
             archive_ext: tar.gz
@@ -105,6 +110,16 @@ jobs:
             archive_ext: zip
             bin_ext: ".exe"
             frontend: egui
+          - os_target: windows-aarch64
+            runner: windows-11-arm
+            archive_ext: zip
+            bin_ext: ".exe"
+            frontend: iced
+          - os_target: windows-aarch64
+            runner: windows-11-arm
+            archive_ext: zip
+            bin_ext: ".exe"
+            frontend: egui
           - os_target: macos-aarch64
             runner: macos-latest
             archive_ext: tar.gz
@@ -112,6 +127,18 @@ jobs:
             frontend: iced
           - os_target: macos-aarch64
             runner: macos-latest
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: egui
+          - os_target: macos-x86_64
+            runner: macos-latest
+            rust_target: x86_64-apple-darwin
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: iced
+          - os_target: macos-x86_64
+            runner: macos-latest
+            rust_target: x86_64-apple-darwin
             archive_ext: tar.gz
             bin_ext: ""
             frontend: egui
@@ -143,6 +170,8 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -152,7 +181,11 @@ jobs:
       - name: Build scry release binary
         shell: bash
         run: |
-          cargo build --locked --release -p scry --no-default-features --features "${{ matrix.frontend }},chan,x,reddit,rss,hn,forum"
+          TARGET_ARGS=()
+          if [[ -n "${{ matrix.rust_target }}" ]]; then
+            TARGET_ARGS=(--target "${{ matrix.rust_target }}")
+          fi
+          cargo build --locked --release -p scry "${TARGET_ARGS[@]}" --no-default-features --features "${{ matrix.frontend }},chan,x,reddit,rss,hn,forum"
 
       - name: Package release archive
         shell: bash
@@ -162,7 +195,12 @@ jobs:
           mkdir -p "${STAGE_DIR}"
           ARCHIVE_NAME="scry-${{ matrix.frontend }}-${{ matrix.os_target }}.${{ matrix.archive_ext }}"
           BIN_NAME="scry${{ matrix.bin_ext }}"
-          cp "target/release/${BIN_NAME}" "${STAGE_DIR}/${BIN_NAME}"
+          if [[ -n "${{ matrix.rust_target }}" ]]; then
+            BIN_PATH="target/${{ matrix.rust_target }}/release/${BIN_NAME}"
+          else
+            BIN_PATH="target/release/${BIN_NAME}"
+          fi
+          cp "${BIN_PATH}" "${STAGE_DIR}/${BIN_NAME}"
           cp LICENSE README.md "${STAGE_DIR}/"
           if [[ "${{ matrix.archive_ext }}" == "zip" ]]; then
             (cd "${STAGE_DIR}" && 7z a -tzip "../../${ARCHIVE_NAME}" "${BIN_NAME}" LICENSE README.md >/dev/null)

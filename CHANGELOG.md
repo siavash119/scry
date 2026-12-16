@@ -2,6 +2,34 @@
 
 All notable changes to **scry** are documented in this file.
 
+## [2026.12.0] — 2026-12-16
+
+Adopts `YYYY.M.PATCH` calendar versioning (CalVer) starting with this release.
+
+### Highlights
+- **Multi-Tab Selection (`TabSelection`) & Promote All Children:**
+  - File-explorer-style multi-tab selection in the sidebar across both `iced` and `egui` frontends: `Ctrl/Cmd+Click` (seeds `{active, clicked}` from empty), `Shift+Click` (inclusive visible range skipping collapsed descendants), plain press-to-drag preserving multi-selection, and right-click batch context menu.
+  - Keyboard selection & navigation: `Ctrl+Alt+Shift+Space` (`toggle_tab_selection`), `Ctrl+Alt+Shift+j` / `Ctrl+Shift+PageDown` (`select_next_tab_extend`), `Ctrl+Alt+Shift+k` / `Ctrl+Shift+PageUp` (`select_prev_tab_extend`), `Ctrl+Alt+j` / `Ctrl+Alt+k` added to `select_next_tab` / `select_prev_tab` (preserving `TabSelection`), unbound `select_all_tabs` / `clear_tab_selection`, and `Escape` clearing `TabSelection` before `StreamSelection`.
+  - Batch operations deduplicated to maximal selected roots: same-window & cross-window drag/drop with `"N tabs"` drag badge, Move Up/Down, Indent (moves both contiguous and non-contiguous selected tabs under the preceding sibling of the top selected tab), Outdent, Collapse/Expand, Close (with undo), and Move to New Window (preserving per-tab privacy / `PrivateWindow` contagion), plus clickable `"N selected"` header clear pill.
+  - **Promote All Children (`promote_child_tabs`, `Ctrl+Alt+[`, and tab context menu):** Outdents all direct children of a tab or `Container` folder one level in original order while keeping grandchildren intact.
+- **New Content Plugins (WIP):**
+  - **Hacker News (`hn`, WIP):** Hybrid Firebase/Algolia browsing, `Flat` (default) / `Threaded` comment trees with true recursive `UniversalCard` nesting, `Tight` card width, `CatalogGrid` with `VimGrid` 2D navigation, and SQLite (`hn_store.sqlite`) archiving.
+  - **Forums (`forum`, XenForo 2.x, WIP):** Multi-engine desktop forum reader supporting XenForo 2.x sites (e.g., `vi-control.net`, `xdaforums.com`, `ignboards.com`, `xenforo.com`), quote-backlink recursive nesting, `CatalogGrid`, imported browser `User-Agent` & Cloudflare cookie preservation, and SQLite (`forum_store.sqlite`) archiving.
+- **macOS Parity & Cookie Importers:**
+  - Canonical `Ctrl+` bindings accept both `Cmd` (`⌘`) and physical `Ctrl` (`⌃`) on macOS (keeping `Ctrl+Tab` / `Ctrl+Shift+Tab` on physical `Ctrl`), with `Cmd+`/`Opt+` display in Settings and Keybind Cheat Sheets.
+  - Fixed macOS Chromium v10 Keychain cookie decryption (`PBKDF2-HMAC-SHA1` + AES-128-CBC) and added Safari `.binarycookies` import support.
+- **UI Polish, Networking & Architecture:**
+  - Floating zero-shift `TabToast` overlays for copy-URL, saved-media, and screenshot notifications, plus floating zero-shift status pill in `MediaLightbox` so Fit-zoomed images never jump.
+  - Unified card-parity reply & metadata pill colors across `chan`, `x`, and `StandardPluginView`; equalized nested/preview reply font sizes with normal posts; added `TabBlinkState` flash in `egui` when re-opening an already-open background tab.
+  - Enabled HTTP/2, `system-proxy`, `charset`, and `gzip`/`brotli`/`deflate`/`zstd` across workspace `reqwest` clients to prevent Cloudflare HTTP/1.1 403 challenges.
+  - Expanded release matrix with `macos-x86_64` (`iced`, `egui`), `windows-aarch64` (`iced`, `egui`), and `linux-x86_64` (`egui-glow`) binaries.
+
+### Known Limitations (`v2026.12.0`)
+- **Hacker News (`hn`)** and **XenForo Forums (`forum`)** plugins are **WIP**; expect ongoing layout, pagination, and site-compatibility refinements.
+- macOS (`aarch64` / `x86_64`) and Windows (`x86_64` / `aarch64`) release binaries are unsigned/un-notarized.
+- Headless offscreen screenshots on `egui` require the default `wgpu` backend (`egui-glow` builds return a capability diagnostic).
+- On Linux Wayland with `egui` (`eframe 0.38.0`), closing a detached auxiliary window while the main window is occluded waits to destroy the OS window until the main window is refocused (upstream [emilk/egui#9296](https://github.com/emilk/egui/issues/9296) / [#9297](https://github.com/emilk/egui/pull/9297)).
+
 ## [0.1.0] — 2026-12-14
 
 Initial public release of **scry**, an offline-first, keyboard-driven Tree Style Tab desktop browser and archiver written in Rust with dual native UI frontends (`iced` and `egui`) and headless CLI/MCP tooling.

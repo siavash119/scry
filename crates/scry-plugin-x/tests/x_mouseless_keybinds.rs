@@ -1585,7 +1585,9 @@ async fn test_x_multi_image_expand_scrolls_selected_tile_not_first() {
     let egui_profile =
         scry_egui::ShellProfile::sandboxed("scry", "scry", false, sb_dir.path())
             .with_toolkit_id("egui");
-    let egui_router = scry_egui::ViewRouter::new().with_plugin(XPlugin::new());
+    let egui_router = scry_egui::ViewRouter::new().with_plugin(
+        XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:1")),
+    );
     let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, egui_router);
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 620.0));
@@ -1609,8 +1611,8 @@ async fn test_x_multi_image_expand_scrolls_selected_tile_not_first() {
     let mk_img = |idx: u8| XMediaAttachment {
         media_id: format!("m_9500_{idx}"),
         kind: XMediaKind::Image,
-        thumb_url: format!("https://pbs.twimg.com/media/m_9500_{idx}?name=small"),
-        full_urls: vec![format!("https://pbs.twimg.com/media/m_9500_{idx}?name=orig")],
+        thumb_url: format!("http://127.0.0.1:1/media/m_9500_{idx}?name=small"),
+        full_urls: vec![format!("http://127.0.0.1:1/media/m_9500_{idx}?name=orig")],
         video_mp4_url: None,
         alt_text: None,
         width: Some(900),
