@@ -1,6 +1,8 @@
-//! Pure-Rust OPML 1.0 / 2.0 parser and serializer with XML escaping/unescaping.
+//! OPML 1.0 / 2.0 parser and serializer backed by `quick-xml`.
 
 use std::collections::BTreeMap;
+
+use quick_xml::events::Event;
 
 use crate::model::FeedSubscription;
 
@@ -15,139 +17,25 @@ pub struct OpmlOutline {
 
 /// Escapes XML special characters for safe attribute/text emission.
 pub fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    quick_xml::escape::escape(input).into_owned()
 }
 
 /// Unescapes standard XML named entities and numeric character references (`&#NNN;`, `&#xHHH;`).
 pub fn unescape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp_idx) = rest.find('&') {
-        out.push_str(&rest[..amp_idx]);
-        let after_amp = &rest[amp_idx + 1..];
-        if let Some(semi_idx) = after_amp.find(';') {
-            let entity = &after_amp[..semi_idx];
-            let decoded = match entity {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
-                _ if entity.starts_with('#') => entity[1..]
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32),
-                _ => None,
-            };
-            if let Some(ch) = decoded {
-                out.push(ch);
-                rest = &after_amp[semi_idx + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after_amp;
-    }
-    out.push_str(rest);
-    out
+    quick_xml::escape::unescape(input)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_else(|_| input.to_string())
 }
 
-/// Parses XML attributes from inside an opening tag body (after the tag name).
-fn parse_xml_attributes(attrs_raw: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let bytes = attrs_raw.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-
-    while i < len {
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= len || bytes[i] == b'/' || bytes[i] == b'>' {
-            break;
-        }
-        let name_start = i;
-        while i < len
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-            && bytes[i] != b'>'
-        {
-            i += 1;
-        }
-        if i == name_start || !attrs_raw.is_char_boundary(name_start) || !attrs_raw.is_char_boundary(i)
-        {
-            i = i.saturating_add(1);
-            continue;
-        }
-        let name = attrs_raw[name_start..i].to_ascii_lowercase();
-
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= len || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1; // skip '='
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= len {
-            break;
-        }
-
-        let value = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            i += 1;
-            let val_start = i;
-            while i < len && bytes[i] != quote {
-                i += 1;
-            }
-            let val_end = i;
-            if i < len && bytes[i] == quote {
-                i += 1;
-            }
-            if attrs_raw.is_char_boundary(val_start) && attrs_raw.is_char_boundary(val_end) {
-                unescape_xml(&attrs_raw[val_start..val_end])
-            } else {
-                String::new()
-            }
-        } else {
-            let val_start = i;
-            while i < len
-                && !bytes[i].is_ascii_whitespace()
-                && bytes[i] != b'/'
-                && bytes[i] != b'>'
-            {
-                i += 1;
-            }
-            if attrs_raw.is_char_boundary(val_start) && attrs_raw.is_char_boundary(i) {
-                unescape_xml(&attrs_raw[val_start..i])
-            } else {
-                String::new()
-            }
-        };
-
-        out.push((name, value));
+fn read_outline_attrs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    for attr in e.attributes().flatten() {
+        let key = String::from_utf8_lossy(attr.key.as_ref()).to_ascii_lowercase();
+        let raw = String::from_utf8_lossy(&attr.value);
+        let val = unescape_xml(&raw);
+        attrs.push((key, val));
     }
-
-    out
+    attrs
 }
 
 fn find_attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -163,111 +51,22 @@ fn find_attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 pub fn parse_opml(xml: &str) -> Vec<OpmlOutline> {
     let mut out = Vec::new();
     let mut category_stack: Vec<Option<String>> = Vec::new();
-    let bytes = xml.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    reader.config_mut().check_end_names = false;
 
-    while i < len {
-        // Find next '<'
-        let Some(rel_lt) = xml[i..].find('<') else {
-            break;
-        };
-        i += rel_lt;
-
-        // Skip XML comments `<!-- ... -->`
-        if xml[i..].starts_with("<!--") {
-            if let Some(end) = xml[i + 4..].find("-->") {
-                i += 4 + end + 3;
-            } else {
-                break;
-            }
-            continue;
-        }
-        // Skip CDATA `<![CDATA[ ... ]]>`
-        if xml[i..].starts_with("<![CDATA[") {
-            if let Some(end) = xml[i + 9..].find("]]>") {
-                i += 9 + end + 3;
-            } else {
-                break;
-            }
-            continue;
-        }
-
-        // Find matching '>' outside quotes
-        let tag_start = i + 1;
-        let mut j = tag_start;
-        let mut in_quote: Option<u8> = None;
-        while j < len {
-            let b = bytes[j];
-            if let Some(q) = in_quote {
-                if b == q {
-                    in_quote = None;
-                }
-            } else if b == b'"' || b == b'\'' {
-                in_quote = Some(b);
-            } else if b == b'>' {
-                break;
-            }
-            j += 1;
-        }
-        if j >= len {
-            break;
-        }
-        let tag_end = j;
-        i = j + 1;
-
-        if !xml.is_char_boundary(tag_start) || !xml.is_char_boundary(tag_end) {
-            continue;
-        }
-        let tag_body = xml[tag_start..tag_end].trim();
-        if tag_body.is_empty() || tag_body.starts_with('?') || tag_body.starts_with('!') {
-            continue;
-        }
-
-        if let Some(closing) = tag_body.strip_prefix('/') {
-            let tag_name = closing
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if tag_name == "outline" {
-                category_stack.pop();
-            }
-            continue;
-        }
-
-        let self_closing = tag_body.ends_with('/');
-        let inner = tag_body.strip_suffix('/').unwrap_or(tag_body).trim();
-        let mut split_idx = inner.len();
-        for (idx, ch) in inner.char_indices() {
-            if ch.is_whitespace() {
-                split_idx = idx;
-                break;
-            }
-        }
-        let tag_name = inner[..split_idx].to_ascii_lowercase();
-        if tag_name != "outline" {
-            continue;
-        }
-
-        let attrs_str = if split_idx < inner.len() {
-            &inner[split_idx..]
-        } else {
-            ""
-        };
-        let attrs = parse_xml_attributes(attrs_str);
-        let xml_url = find_attr(&attrs, "xmlurl").map(str::to_string);
-        let html_url = find_attr(&attrs, "htmlurl").map(str::to_string);
-        let title_or_text = find_attr(&attrs, "title")
-            .or_else(|| find_attr(&attrs, "text"))
+    let mut push_outline = |attrs: &[(String, String)], is_empty: bool, stack: &mut Vec<Option<String>>| {
+        let xml_url = find_attr(attrs, "xmlurl").map(str::to_string);
+        let html_url = find_attr(attrs, "htmlurl").map(str::to_string);
+        let title_or_text = find_attr(attrs, "title")
+            .or_else(|| find_attr(attrs, "text"))
             .map(str::to_string);
 
         if let Some(xml_url) = xml_url {
-            let current_category = category_stack
+            let current_category = stack
                 .iter()
                 .rev()
                 .find_map(|c| c.clone())
-                .or_else(|| find_attr(&attrs, "category").map(str::to_string));
+                .or_else(|| find_attr(attrs, "category").map(str::to_string));
             let title = title_or_text.unwrap_or_else(|| xml_url.clone());
             out.push(OpmlOutline {
                 title,
@@ -275,11 +74,35 @@ pub fn parse_opml(xml: &str) -> Vec<OpmlOutline> {
                 html_url,
                 category: current_category,
             });
-            if !self_closing {
-                category_stack.push(None);
+            if !is_empty {
+                stack.push(None);
             }
-        } else if !self_closing {
-            category_stack.push(title_or_text);
+        } else if !is_empty {
+            stack.push(title_or_text);
+        }
+    };
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                if e.name().as_ref().eq_ignore_ascii_case(b"outline") {
+                    let attrs = read_outline_attrs(&e);
+                    push_outline(&attrs, false, &mut category_stack);
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if e.name().as_ref().eq_ignore_ascii_case(b"outline") {
+                    let attrs = read_outline_attrs(&e);
+                    push_outline(&attrs, true, &mut category_stack);
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.name().as_ref().eq_ignore_ascii_case(b"outline") {
+                    category_stack.pop();
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
         }
     }
 

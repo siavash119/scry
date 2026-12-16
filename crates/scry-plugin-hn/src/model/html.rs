@@ -25,50 +25,8 @@ pub enum HnLinkTarget {
     ExternalUrl(String),
 }
 
-/// Decodes common named and numeric HTML entities used by Hacker News.
-pub fn decode_html_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp_idx) = rest.find('&') {
-        out.push_str(&rest[..amp_idx]);
-        let after_amp = &rest[amp_idx + 1..];
-        if let Some(semi_idx) = after_amp.find(';').filter(|&i| i <= 12) {
-            let entity = &after_amp[..semi_idx];
-            if let Some(decoded) = decode_single_entity(entity) {
-                out.push_str(&decoded);
-                rest = &after_amp[semi_idx + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after_amp;
-    }
-    out.push_str(rest);
-    out
-}
-
-fn decode_single_entity(entity: &str) -> Option<String> {
-    match entity {
-        "amp" => Some("&".to_string()),
-        "lt" => Some("<".to_string()),
-        "gt" => Some(">".to_string()),
-        "quot" => Some("\"".to_string()),
-        "apos" => Some("'".to_string()),
-        "nbsp" => Some(" ".to_string()),
-        "mdash" => Some("\u{2014}".to_string()),
-        "ndash" => Some("\u{2013}".to_string()),
-        "hellip" => Some("\u{2026}".to_string()),
-        s if s.starts_with("#x") || s.starts_with("#X") => {
-            let cp = u32::from_str_radix(&s[2..], 16).ok()?;
-            char::from_u32(cp).map(|c| c.to_string())
-        }
-        s if s.starts_with('#') => {
-            let cp = s[1..].parse::<u32>().ok()?;
-            char::from_u32(cp).map(|c| c.to_string())
-        }
-        _ => None,
-    }
-}
+/// Re-export canonical HTML entity decoder from `scry_core`.
+pub use scry_core::decode_html_entities;
 
 /// Parses Hacker News HTML into [`RichTextSpan<HnLinkTarget>`] spans.
 pub fn parse_hn_html(raw_html: &str) -> Vec<RichTextSpan<HnLinkTarget>> {

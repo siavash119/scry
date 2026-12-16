@@ -18,6 +18,7 @@ egui_virtual_list = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["blocking"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+scraper.workspace = true
 scry-core.workspace = true
 scry-egui = { workspace = true, optional = true, default-features = false }
 scry-iced = { workspace = true, optional = true }
