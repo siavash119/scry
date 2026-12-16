@@ -344,10 +344,39 @@ fn native_board_flags_sorting_multipart_and_extra_flag_interaction() {
             let addr = listener.local_addr().expect("addr");
             let srv = tokio::spawn(async move {
                 let (mut sock, _) = listener.accept().await.expect("accept");
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none()
+                        && let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let hdrs = String::from_utf8_lossy(&raw[..hdr_end]);
+                        let cl: usize = hdrs
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(hdr_end + 4 + cl);
+                    }
+                    if let Some(total) = expected_total
+                        && raw.len() >= total
+                    {
+                        break;
+                    }
+                }
                 let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
-                String::from_utf8_lossy(&buf[..n]).into_owned()
+                String::from_utf8_lossy(&raw).into_owned()
             });
             let _ = reqwest::Client::new()
                 .post(format!("http://{addr}/post"))

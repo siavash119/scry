@@ -4368,7 +4368,7 @@ fn test_scry_system_routes_plugin_id_and_default_tracing_filter() {
     let filter = default_tracing_filter(&profile);
     assert_eq!(
         filter,
-        "warn,scry=info,scry_core=info,scry_runtime=info,scry_iced=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info,scry_plugin_reddit=info,scry_plugin_rss=info"
+        "warn,scry=info,scry_core=info,scry_plugin_sdk=info,scry_runtime=info,scry_iced=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info,scry_plugin_reddit=info,scry_plugin_rss=info,scry_plugin_hn=info,scry_plugin_forum=info"
     );
 }
 
