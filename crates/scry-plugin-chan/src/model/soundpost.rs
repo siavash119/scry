@@ -115,8 +115,8 @@ pub fn percent_decode_lossy(input: &str) -> String {
         .into_owned()
 }
 
-/// Re-export canonical non-public IP check from `scry_runtime::http`.
-pub use scry_runtime::http::is_non_public_ip;
+/// Re-export canonical non-public IP check from `scry_plugin_sdk::http`.
+pub use scry_plugin_sdk::http::is_non_public_ip;
 
 fn is_forbidden_hostname(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();

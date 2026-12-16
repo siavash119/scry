@@ -1,5 +1,5 @@
 //! Two-tier SQLite WAL persistence (`ForumStore` in `forum_store.sqlite`), backed by
-//! [`scry_runtime::DocumentStore`].
+//! [`scry_plugin_sdk::DocumentStore`].
 //!
 //! - `RollingCache` rows (`scry_listings` and `scry_documents WHERE archived = 0`) obey
 //!   `RetentionPolicy`, age/size pruning, and `Clear Rolling Cache`.
@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use scry_core::ArchiveSettings;
-use scry_runtime::{DocumentStore, DocumentWrite};
+use scry_plugin_sdk::{DocumentStore, DocumentWrite};
 use serde::{Deserialize, Serialize};
 
 use crate::model::forum::{ForumListingPage, ForumSiteIndexPage, ForumThreadState};

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use scry_core::MediaKey;
-use scry_runtime::{
+use scry_plugin_sdk::{
     ClipboardPayload, ExternalMediaPlayer, SharedCookieStore, open_ephemeral_media_player_with,
 };
 
@@ -111,7 +111,7 @@ pub fn is_cached_page_stale(
     }
     match refreshed_at_unix {
         None => true,
-        Some(ts) => scry_runtime::is_cache_stale(ts, stale_after_mins, now_unix),
+        Some(ts) => scry_plugin_sdk::is_cache_stale(ts, stale_after_mins, now_unix),
     }
 }
 
@@ -475,7 +475,7 @@ impl ChanRepository {
         }
     }
 
-    /// Builds a privacy-scoped [`scry_runtime::LightboxOriginalFetcher`] for on-demand full
+    /// Builds a privacy-scoped [`scry_plugin_sdk::LightboxOriginalFetcher`] for on-demand full
     /// original image/GIF fetching inside `MediaLightbox`, keeping `.for_tab(is_private)` scoping
     /// encapsulated inside [`ChanRepository`].
     pub fn lightbox_original_fetcher(
@@ -485,10 +485,10 @@ impl ChanRepository {
         url: String,
         ext: Option<String>,
         archive_domain: Option<String>,
-        expected_digest: Option<scry_runtime::ExpectedMediaDigest>,
-    ) -> scry_runtime::LightboxOriginalFetcher {
+        expected_digest: Option<scry_plugin_sdk::ExpectedMediaDigest>,
+    ) -> scry_plugin_sdk::LightboxOriginalFetcher {
         let client = self.for_site(site_id).client().for_tab(is_private);
-        scry_runtime::LightboxOriginalFetcher::new(move || {
+        scry_plugin_sdk::LightboxOriginalFetcher::new(move || {
             let client = client.clone();
             let url = url.clone();
             let ext = ext.clone();
@@ -704,7 +704,7 @@ impl ChanRepository {
         self.client.set_external_archives(archives);
     }
 
-    pub fn rate_limiter(&self) -> &scry_runtime::EndpointRateLimiter {
+    pub fn rate_limiter(&self) -> &scry_plugin_sdk::EndpointRateLimiter {
         self.client.rate_limiter()
     }
 
@@ -3118,7 +3118,7 @@ impl ScopedChanRepo {
             .map(|g| g.clone())
             .unwrap_or_default();
         let audio_path =
-            scry_runtime::stage_ephemeral_media_file(audio_bytes, Some(audio_ext), is_sandboxed)?;
+            scry_plugin_sdk::stage_ephemeral_media_file(audio_bytes, Some(audio_ext), is_sandboxed)?;
         let (media_path, staged_ephemeral_media) = match key {
             MediaKey::Disk(disk_path) => (disk_path.clone(), false),
             MediaKey::Ephemeral(_) => {
@@ -3129,7 +3129,7 @@ impl ScopedChanRepo {
                         return Err("Ephemeral media bytes missing".to_string());
                     }
                 };
-                match scry_runtime::stage_ephemeral_media_file(
+                match scry_plugin_sdk::stage_ephemeral_media_file(
                     &bytes,
                     key.extension(),
                     is_sandboxed,
@@ -3175,7 +3175,7 @@ impl ScopedChanRepo {
             .map_err(|(_, reason)| reason)?;
 
         for hop in 0..=MAX_SOUNDPOST_REDIRECT_HOPS {
-            let client = scry_runtime::http::build_public_cookieless_client(
+            let client = scry_plugin_sdk::http::build_public_cookieless_client(
                 &current.normalized_url,
                 std::time::Duration::from_secs(30),
                 allow_loopback_http,
@@ -3184,17 +3184,17 @@ impl ScopedChanRepo {
             .await?;
 
             let started = std::time::Instant::now();
-            scry_runtime::http::log_http_request("chan", "GET", &current.normalized_url, "soundpost");
+            scry_plugin_sdk::http::log_http_request("chan", "GET", &current.normalized_url, "soundpost");
             let mut resp = client
                 .get(&current.normalized_url)
                 .send()
                 .await
                 .map_err(|e| {
                     let msg = format!("Soundpost audio request failed: {e}");
-                    scry_runtime::http::log_http_error("chan", "GET", &current.normalized_url, &msg);
+                    scry_plugin_sdk::http::log_http_error("chan", "GET", &current.normalized_url, &msg);
                     msg
                 })?;
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "chan",
                 "GET",
                 &current.normalized_url,
@@ -3264,7 +3264,7 @@ impl ScopedChanRepo {
                 buf.extend_from_slice(&chunk);
             }
 
-            let ext = scry_runtime::verify_audio_payload(&buf)?;
+            let ext = scry_plugin_sdk::verify_audio_payload(&buf)?;
             return Ok((buf, ext));
         }
 
@@ -3276,7 +3276,7 @@ impl ScopedChanRepo {
         max_bytes: usize,
         label: &str,
     ) -> Result<Vec<u8>, String> {
-        scry_runtime::http::read_response_bytes_capped(resp, max_bytes, label).await
+        scry_plugin_sdk::http::read_response_bytes_capped(resp, max_bytes, label).await
     }
 
     async fn build_extra_flags_http_client(
@@ -3285,7 +3285,7 @@ impl ScopedChanRepo {
     ) -> Result<reqwest::Client, String> {
         use crate::model::extra_flags::EXTRA_FLAGS_REQUEST_TIMEOUT_SECS;
 
-        scry_runtime::http::build_public_cookieless_client(
+        scry_plugin_sdk::http::build_public_cookieless_client(
             url_str,
             std::time::Duration::from_secs(EXTRA_FLAGS_REQUEST_TIMEOUT_SECS),
             allow_loopback_http,
@@ -3323,7 +3323,7 @@ impl ScopedChanRepo {
             crate::model::extra_flags::percent_encode_path_segment(&clean_board),
         );
         let started = std::time::Instant::now();
-        scry_runtime::http::log_http_request("chan", "POST", &url, "extra_flags_batch");
+        scry_plugin_sdk::http::log_http_request("chan", "POST", &url, "extra_flags_batch");
         let resp = client
             .post(&url)
             .header(
@@ -3335,12 +3335,12 @@ impl ScopedChanRepo {
             .await
             .map_err(|e| {
                 let msg = format!("Extra Flags batch fetch failed: {e}");
-                scry_runtime::http::log_http_error("chan", "POST", &url, &msg);
+                scry_plugin_sdk::http::log_http_error("chan", "POST", &url, &msg);
                 msg
             })?;
         let status_u16 = resp.status().as_u16();
         if !resp.status().is_success() {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "chan",
                 "POST",
                 &url,
@@ -3352,7 +3352,7 @@ impl ScopedChanRepo {
         }
         let bytes = Self::read_response_bytes_capped(resp, 4 * 1024 * 1024, "Extra Flags response")
             .await?;
-        scry_runtime::http::log_http_response(
+        scry_plugin_sdk::http::log_http_response(
             "chan",
             "POST",
             &url,
@@ -3394,7 +3394,7 @@ impl ScopedChanRepo {
             crate::model::extra_flags::percent_encode_path_segment(&regions_str),
         );
         let started = std::time::Instant::now();
-        scry_runtime::http::log_http_request("chan", "POST", &url, "extra_flags_submit");
+        scry_plugin_sdk::http::log_http_request("chan", "POST", &url, "extra_flags_submit");
         let resp = client
             .post(&url)
             .header(
@@ -3406,11 +3406,11 @@ impl ScopedChanRepo {
             .await
             .map_err(|e| {
                 let msg = format!("Extra Flag submit failed: {e}");
-                scry_runtime::http::log_http_error("chan", "POST", &url, &msg);
+                scry_plugin_sdk::http::log_http_error("chan", "POST", &url, &msg);
                 msg
             })?;
         let status_u16 = resp.status().as_u16();
-        scry_runtime::http::log_http_response(
+        scry_plugin_sdk::http::log_http_response(
             "chan",
             "POST",
             &url,
@@ -3448,19 +3448,19 @@ impl ScopedChanRepo {
             .ok_or_else(|| "Invalid Extra Flag segment for URL".to_string())?;
         let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
         let started = std::time::Instant::now();
-        scry_runtime::http::log_http_request("chan", "GET", &url, "extra_flags_png");
+        scry_plugin_sdk::http::log_http_request("chan", "GET", &url, "extra_flags_png");
         let resp = client
             .get(&url)
             .send()
             .await
             .map_err(|e| {
                 let msg = format!("Extra Flag PNG fetch failed: {e}");
-                scry_runtime::http::log_http_error("chan", "GET", &url, &msg);
+                scry_plugin_sdk::http::log_http_error("chan", "GET", &url, &msg);
                 msg
             })?;
         let status_u16 = resp.status().as_u16();
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "chan",
                 "GET",
                 &url,
@@ -3471,7 +3471,7 @@ impl ScopedChanRepo {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "chan",
                 "GET",
                 &url,
@@ -3483,7 +3483,7 @@ impl ScopedChanRepo {
         }
         let bytes =
             Self::read_response_bytes_capped(resp, 256 * 1024, "Extra Flag PNG").await?;
-        scry_runtime::http::log_http_response(
+        scry_plugin_sdk::http::log_http_response(
             "chan",
             "GET",
             &url,
@@ -3491,11 +3491,11 @@ impl ScopedChanRepo {
             started.elapsed().as_millis(),
             bytes.len(),
         );
-        let fmt = scry_runtime::verify_media_payload(&bytes, None)?;
-        if fmt != scry_runtime::SniffedMediaFormat::Png {
+        let fmt = scry_plugin_sdk::verify_media_payload(&bytes, None)?;
+        if fmt != scry_plugin_sdk::SniffedMediaFormat::Png {
             return Err(format!("Extra Flag asset is not PNG (got {fmt:?})"));
         }
-        scry_runtime::write_atomic_0600(&local_path, &bytes)?;
+        scry_plugin_sdk::write_atomic_0600(&local_path, &bytes)?;
         Ok(Some(local_path))
     }
 
@@ -3521,19 +3521,19 @@ impl ScopedChanRepo {
             .ok_or_else(|| "Invalid Extra Flag list URL".to_string())?;
         let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
         let started = std::time::Instant::now();
-        scry_runtime::http::log_http_request("chan", "GET", &url, "extra_flags_list");
+        scry_plugin_sdk::http::log_http_request("chan", "GET", &url, "extra_flags_list");
         let resp = client
             .get(&url)
             .send()
             .await
             .map_err(|e| {
                 let msg = format!("Extra Flag list fetch failed: {e}");
-                scry_runtime::http::log_http_error("chan", "GET", &url, &msg);
+                scry_plugin_sdk::http::log_http_error("chan", "GET", &url, &msg);
                 msg
             })?;
         let status_u16 = resp.status().as_u16();
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "chan",
                 "GET",
                 &url,
@@ -3544,7 +3544,7 @@ impl ScopedChanRepo {
             return Ok(Vec::new());
         }
         if !resp.status().is_success() {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "chan",
                 "GET",
                 &url,
@@ -3556,7 +3556,7 @@ impl ScopedChanRepo {
         }
         let bytes =
             Self::read_response_bytes_capped(resp, 2 * 1024 * 1024, "Extra Flag list").await?;
-        scry_runtime::http::log_http_response(
+        scry_plugin_sdk::http::log_http_response(
             "chan",
             "GET",
             &url,
@@ -3566,7 +3566,7 @@ impl ScopedChanRepo {
         );
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("Extra Flag list is not valid UTF-8: {e}"))?;
-        let _ = scry_runtime::write_atomic_0600(&local_path, text.as_bytes());
+        let _ = scry_plugin_sdk::write_atomic_0600(&local_path, text.as_bytes());
         Ok(parse_flag_list_txt(&text))
     }
 

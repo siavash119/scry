@@ -52,7 +52,7 @@ pub fn build_x_toolbar_spec(
             }
         }
         if let Some(refreshed_lbl) =
-            scry_runtime::format_last_refreshed_pill(tab.last_refreshed_unix, timestamp_mode)
+            scry_plugin_sdk::format_last_refreshed_pill(tab.last_refreshed_unix, timestamp_mode)
         {
             tb = tb.push_pill(refreshed_lbl);
         }

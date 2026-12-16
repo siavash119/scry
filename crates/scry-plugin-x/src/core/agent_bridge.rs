@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 
-use scry_runtime::{
+use scry_plugin_sdk::{
     AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
     EndpointRateLimiter, PluginContext, RequestPriority, sanitize_saved_media_filename, sha256_hex,
@@ -73,7 +73,7 @@ where
     F: Future<Output = Result<T, String>> + Send + 'static,
     T: Send + 'static,
 {
-    scry_runtime::run_agent_async_blocking(fut)?
+    scry_plugin_sdk::run_agent_async_blocking(fut)?
 }
 
 fn summarize_first_line(text: &str, max_chars: usize) -> String {
@@ -309,7 +309,7 @@ fn find_post_in_thread(thread: &ConversationThreadData, status_id: u64) -> Optio
 
 pub(crate) fn agent_list_archives(
     ctx: &PluginContext,
-    opts: &scry_runtime::PluginArchiveScanOptions,
+    opts: &scry_plugin_sdk::PluginArchiveScanOptions,
 ) -> Result<Vec<AgentArchiveEntry>, String> {
     let settings = load_agent_settings(ctx);
     let store = open_agent_store(ctx, &settings);
@@ -850,7 +850,7 @@ pub(crate) fn agent_archive_thread(
             "{}/{author}/status/{status_id}",
             endpoints.web_origin.trim_end_matches('/')
         ),
-        title: scry_runtime::truncate_agent_snippet(focal_text, 120),
+        title: scry_plugin_sdk::truncate_agent_snippet(focal_text, 120),
         author: Some(format!("@{author}")),
         timestamp_unix: created_unix,
         replies_count: record.thread.replies.len() as u64,
@@ -868,7 +868,7 @@ pub(crate) fn delete_archive_entry(ctx: &PluginContext, thread_id: &str) -> Resu
         .map_err(|_| format!("Invalid X status ID '{thread_id}'"))?;
     let settings = load_agent_settings(ctx);
     let store = open_agent_store(ctx, &settings);
-    let now = scry_runtime::current_unix_timestamp() as i64;
+    let now = scry_plugin_sdk::current_unix_timestamp() as i64;
     store.unarchive_thread(
         status_id,
         scry_core::RetentionPolicy::ArchivedOnly,

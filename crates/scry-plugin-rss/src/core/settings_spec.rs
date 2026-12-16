@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsCardConfig, FileDialogRequest, PluginSettingsSection, SettingsBadgeSpec,
     SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec, SettingsPathRowData,
     SettingsSectionSpec, SettingsTone, build_archive_settings_card,
@@ -78,8 +78,8 @@ impl RssCore {
                 }),
             },
         ];
-        reading_controls.extend(scry_runtime::build_card_layout_controls(
-            &scry_runtime::CardLayoutSettingsCardConfig {
+        reading_controls.extend(scry_plugin_sdk::build_card_layout_controls(
+            &scry_plugin_sdk::CardLayoutSettingsCardConfig {
                 id_prefix: "rss".to_string(),
                 title: "Reading & Subscriptions".to_string(),
                 subtitle: String::new(),

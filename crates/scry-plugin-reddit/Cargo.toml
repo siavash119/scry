@@ -22,7 +22,7 @@ scraper.workspace = true
 scry-core.workspace = true
 scry-egui = { workspace = true, optional = true, default-features = false }
 scry-iced = { workspace = true, optional = true }
-scry-runtime.workspace = true
+scry-plugin-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -31,4 +31,5 @@ tracing.workspace = true
 url = "2.5"
 
 [dev-dependencies]
+scry-runtime.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

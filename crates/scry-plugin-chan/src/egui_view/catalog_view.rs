@@ -12,7 +12,7 @@ use scry_egui::{
     reset_card_interaction_flags, show_virtual_uniform_grid_rows, trilinear_mipmap_texture_options,
     was_card_pointer_consumed, was_middle_press_consumed,
 };
-use scry_runtime::MediaStore;
+use scry_plugin_sdk::MediaStore;
 use egui::{
     Align, CornerRadius, CursorIcon, Frame, Image, Layout, Margin, PointerButton, Pos2, Rect,
     RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
@@ -82,7 +82,7 @@ pub fn ui_catalog_view(
                     .color(p.text_primary),
             );
             ui_toolbar_pill(left_ui, &format!("{total_count} threads"), &p);
-            if let Some(refreshed_lbl) = scry_runtime::format_last_refreshed_pill(
+            if let Some(refreshed_lbl) = scry_plugin_sdk::format_last_refreshed_pill(
                 session.last_refreshed_unix(),
                 ctx.timestamp_display_mode,
             ) {

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use scry_core::ListingViewMode;
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsCardConfig, PluginSettingsSection, SettingsBadgeSpec, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsPathRowData,
     SettingsSectionSpec, SettingsTone, build_archive_settings_card, format_bytes_human,
@@ -233,8 +233,8 @@ impl RedditCore {
                 on_toggle: Arc::new(RedditMessage::ToggleBlurSpoiler),
             },
         ];
-        display_controls.extend(scry_runtime::build_card_layout_controls(
-            &scry_runtime::CardLayoutSettingsCardConfig {
+        display_controls.extend(scry_plugin_sdk::build_card_layout_controls(
+            &scry_plugin_sdk::CardLayoutSettingsCardConfig {
                 id_prefix: "reddit".to_string(),
                 title: "Media & Card Layout".to_string(),
                 subtitle: String::new(),
@@ -305,7 +305,7 @@ impl RedditCore {
                 on_save: None,
                 on_browse: None,
                 browse_dialog: (!self.is_sandboxed).then(|| {
-                    scry_runtime::FileDialogRequest::pick_directory(
+                    scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Reddit Data Directory",
                         Some(self.store.root_dir().to_path_buf()),
                         |picked| {

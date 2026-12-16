@@ -1,16 +1,16 @@
 //! Two-tier SQLite [`RssStore`] (`RollingCache` + eviction-exempt `ThreadArchive`) built on
-//! [`scry_runtime::open_sqlite_rw`] (WAL + `0600` permissions).
+//! [`scry_plugin_sdk::open_sqlite_rw`] (WAL + `0600` permissions).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
 use scry_core::{ArchiveSettings, RetentionPolicy};
-use scry_runtime::rolling_cache::{
+use scry_plugin_sdk::rolling_cache::{
     DEFAULT_ROLLING_PRUNE_THROTTLE_SECS, RollingPruneItem, RollingPruneThrottle,
     plan_rolling_evictions,
 };
-use scry_runtime::{AgentArchiveEntry, open_sqlite_rw};
+use scry_plugin_sdk::{AgentArchiveEntry, open_sqlite_rw};
 
 use crate::model::{FeedSubscription, RssEntry, RssFeed, compute_entry_key};
 
@@ -74,7 +74,7 @@ impl RssStore {
     }
 
     fn probe_hashed_media_path(dir: &Path, url: &str) -> PathBuf {
-        scry_runtime::HashedMediaDir::probe_path(dir, url)
+        scry_plugin_sdk::HashedMediaDir::probe_path(dir, url)
     }
 
     pub fn media_path_for_url(&self, url: &str) -> PathBuf {
@@ -90,7 +90,7 @@ impl RssStore {
     }
 
     pub fn persist_verified_media(&self, url: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        scry_runtime::HashedMediaDir::persist_verified(&self.media_dir, url, bytes)
+        scry_plugin_sdk::HashedMediaDir::persist_verified(&self.media_dir, url, bytes)
     }
 
     fn open_rw(&self) -> Result<rusqlite::Connection, String> {

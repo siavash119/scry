@@ -11,7 +11,7 @@ use scry_egui::{
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
     reset_card_interaction_flags,
 };
-use scry_runtime::{MediaStore, ScrollOp};
+use scry_plugin_sdk::{MediaStore, ScrollOp};
 use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, Stroke, Ui};
 
 use crate::core::geometry::{
@@ -72,7 +72,7 @@ pub fn ui_board_view(
                     .color(p.text_primary),
             );
             ui_toolbar_pill(left_ui, &format!("Page {page}"), &p);
-            if let Some(refreshed_lbl) = scry_runtime::format_last_refreshed_pill(
+            if let Some(refreshed_lbl) = scry_plugin_sdk::format_last_refreshed_pill(
                 session.last_refreshed_unix(),
                 timestamp_display_mode,
             ) {

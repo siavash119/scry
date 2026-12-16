@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use scry_core::{CustomColors, KeyModifiers, PluginTabStore};
-use scry_runtime::{
+use scry_plugin_sdk::{
     ClipboardPayload, ExternalMediaPlayer, PluginContext, PluginOutcome, PluginTopology,
     ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind,
 };
@@ -196,7 +196,7 @@ pub(crate) fn suggested_saved_media_filename(
         }
     };
     let raw = format!("{site_id}_{clean_board}_{}_{orig_filename}", post.no);
-    scry_runtime::sanitize_saved_media_filename(&raw)
+    scry_plugin_sdk::sanitize_saved_media_filename(&raw)
 }
 
 /// Toolkit-independent imageboard and local SQLite archiver core plugin (`PluginCore`).
@@ -223,7 +223,7 @@ pub struct ChanCore {
     pub latest_private_clipboard_screenshot: Option<(u64, u64)>,
     pub private_screenshot_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub plugin_ctx: Option<PluginContext>,
-    pub media_store: Option<scry_runtime::MediaStore>,
+    pub media_store: Option<scry_plugin_sdk::MediaStore>,
     pub pending_route_target_posts:
         HashMap<(crate::model::api::SiteId, String, u64), u64>,
     pub pending_post_url_lookups:
@@ -352,9 +352,9 @@ impl ChanCore {
     }
 
     pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
-        let detected = scry_runtime::discover_browser_profiles_in_dirs(&dirs);
+        let detected = scry_plugin_sdk::discover_browser_profiles_in_dirs(&dirs);
         let active_src = self.cookie_store.shared().cookie_import_source();
-        let opts = scry_runtime::build_cookie_import_source_options(&detected, &active_src);
+        let opts = scry_plugin_sdk::build_cookie_import_source_options(&detected, &active_src);
         self.cookie_store.shared().set_available_import_sources(opts);
         self.sandbox_browser_dirs = dirs;
     }
@@ -366,7 +366,7 @@ impl ChanCore {
         out: &mut ChanOutcome,
         tab_id: TabId,
         cross_child_key: Option<u64>,
-    ) -> scry_runtime::PluginTask<Message> {
+    ) -> scry_plugin_sdk::PluginTask<Message> {
         if let Some(ck) = cross_child_key {
             let target_opt = tabs
                 .get(tab_id)
@@ -402,7 +402,7 @@ impl ChanCore {
                     crate::model::api::RequestPriority::Interactive,
                 );
             }
-            return scry_runtime::PluginTask::none();
+            return scry_plugin_sdk::PluginTask::none();
         }
         self.manual_refresh_tab(tabs, topo, out, tab_id)
     }
@@ -1068,7 +1068,7 @@ impl ChanCore {
         known_thread_no: Option<u64>,
         post_key: u64,
         priority: crate::model::api::RequestPriority,
-    ) -> scry_runtime::PluginTask<Message> {
+    ) -> scry_plugin_sdk::PluginTask<Message> {
         self.request_cross_quote_resolution_for_site(
             tabs,
             topo,
@@ -1092,7 +1092,7 @@ impl ChanCore {
         known_thread_no: Option<u64>,
         post_key: u64,
         priority: crate::model::api::RequestPriority,
-    ) -> scry_runtime::PluginTask<Message> {
+    ) -> scry_plugin_sdk::PluginTask<Message> {
         use crate::model::api::post::{decode_archive_subpost_key, encode_cross_thread_child_key};
         use crate::model::session::CrossQuoteState;
 
@@ -1123,7 +1123,7 @@ impl ChanCore {
                     post_key,
                 },
             );
-            return scry_runtime::PluginTask::none();
+            return scry_plugin_sdk::PluginTask::none();
         }
 
         let resolved_thread_no = known_thread_no.filter(|&t| t > 0).or_else(|| {
@@ -1194,7 +1194,7 @@ impl ChanCore {
                         post_key,
                     },
                 );
-                return scry_runtime::PluginTask::none();
+                return scry_plugin_sdk::PluginTask::none();
             }
 
             if th_arc.is_dead() && th_arc.external_archive_synced {
@@ -1213,7 +1213,7 @@ impl ChanCore {
                         post_key,
                     },
                 );
-                return scry_runtime::PluginTask::none();
+                return scry_plugin_sdk::PluginTask::none();
             }
 
             let st = tabs.entry_or_default(tab_id, is_private);

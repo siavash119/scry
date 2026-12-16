@@ -6,10 +6,10 @@ use scry_core::{
     CardMediaTileKind, KeybindScope, ListingViewMode, MediaKey, PluginKeybindSpec,
     ScreenshotCaptureScope, SharedStreamAction, TimestampDisplayMode,
 };
-use scry_runtime::plugin::{
+use scry_plugin_sdk::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     CatalogNavContext, CatalogNavOutcome, LinearNavContext, MediaLightboxItem,
     MediaLightboxRequest, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamNavOutcome,
     StreamScreenshotIntent, StreamScrollerKind, dispatch_catalog_action,
@@ -167,7 +167,7 @@ impl ForumCore {
                     } else {
                         self.canonical_url_for_tab(Some(sess), &sess.route)
                     };
-                    outcome.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                    outcome.clipboard_write = Some(scry_plugin_sdk::ClipboardPayload::Text(url));
                     outcome.push_tab_toast(
                         tab_id,
                         scry_core::TabToast::success("Copied URL"),
@@ -585,7 +585,7 @@ impl ForumCore {
             }
             SharedStreamAction::CopyUrl => {
                 let url = self.canonical_url_for_tab(Some(sess), &sess.route);
-                outcome.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                outcome.clipboard_write = Some(scry_plugin_sdk::ClipboardPayload::Text(url));
                 outcome.push_tab_toast(
                     tab_id,
                     scry_core::TabToast::success("Copied URL"),
@@ -605,7 +605,7 @@ impl ForumCore {
                         body
                     };
                     if !text.is_empty() {
-                        outcome.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(text));
+                        outcome.clipboard_write = Some(scry_plugin_sdk::ClipboardPayload::Text(text));
                         outcome.push_tab_toast(
                             tab_id,
                             scry_core::TabToast::success("Copied text"),

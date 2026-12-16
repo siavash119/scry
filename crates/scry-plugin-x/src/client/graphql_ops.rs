@@ -278,7 +278,7 @@ impl GraphQlOpsRegistry {
         let mut bundle_urls = Vec::new();
 
         for page_url in pages {
-            let safe_page = scry_runtime::http::redact_url_for_log(&page_url);
+            let safe_page = scry_plugin_sdk::http::redact_url_for_log(&page_url);
             crate::client::log_x_request("GET", &safe_page);
             let resp = match http.get(&page_url).send().await {
                 Ok(r) => {
@@ -333,7 +333,7 @@ impl GraphQlOpsRegistry {
         let mut discovered: Vec<DiscoveredOpDescriptor> = Vec::new();
 
         for bundle_url in bundle_urls {
-            let safe_bundle = scry_runtime::http::redact_url_for_log(&bundle_url);
+            let safe_bundle = scry_plugin_sdk::http::redact_url_for_log(&bundle_url);
             crate::client::log_x_request("GET", &safe_bundle);
             let resp = match http.get(&bundle_url).send().await {
                 Ok(r) => {

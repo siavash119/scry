@@ -5,7 +5,7 @@ use scry_egui::{
     AppPalette, EguiPanelMeta, EguiScrollSurface, EguiViewContext, IntoRegisteredPlugin,
     PluginSnapshot, PluginView, RegisteredPluginBundle, ScrollIntent, contrast_text_on_highlight,
 };
-use scry_runtime::MediaStore;
+use scry_plugin_sdk::MediaStore;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextEdit};
 
 use crate::{NoteTabState, NotesCore, NotesMessage, NotesRoute, QUICK_NOTE_PANEL_KEY};
@@ -116,9 +116,9 @@ impl PluginView<NotesCore> for NotesEguiView {
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
         let search_matcher = if highlight_on {
-            scry_runtime::CompiledTextMatcher::compile_search(query)
+            scry_plugin_sdk::CompiledTextMatcher::compile_search(query)
         } else {
-            scry_runtime::CompiledTextMatcher::empty()
+            scry_plugin_sdk::CompiledTextMatcher::empty()
         };
         let matches = core.matching_indices_for_slug(&route.slug, ctx.is_private, query);
         let current_match = snap

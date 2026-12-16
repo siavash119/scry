@@ -3,7 +3,7 @@
 
 use scry_core::{ImageScalingMode, MediaExpansionMode, TabId};
 use scry_egui::{AppPalette, CardMedia, CardMediaKind, CardMediaResponse, media_key_to_uri, trilinear_mipmap_texture_options};
-use scry_runtime::MediaStore;
+use scry_plugin_sdk::MediaStore;
 use egui::{CornerRadius, Image, RichText, Sense, Ui, Vec2};
 
 pub use crate::core::geometry::{

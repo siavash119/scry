@@ -1271,7 +1271,7 @@ pub struct ChanSettingsState {
     pub filter_draft_error: Option<String>,
     pub storage_input: String,
     pub rolling_cache_input: String,
-    pub archive_drafts: scry_runtime::ArchiveSettingsDrafts,
+    pub archive_drafts: scry_plugin_sdk::ArchiveSettingsDrafts,
     pub card_layout_max_width_draft: String,
     pub selected_site_id: SiteId,
     pub site_name_input: String,
@@ -1347,7 +1347,7 @@ impl ChanSettingsState {
                 .effective_rolling_cache_dir()
                 .to_string_lossy()
                 .to_string(),
-            archive_drafts: scry_runtime::ArchiveSettingsDrafts::from_settings(
+            archive_drafts: scry_plugin_sdk::ArchiveSettingsDrafts::from_settings(
                 settings.archive_override.settings,
             ),
             card_layout_max_width_draft: (settings.post_card_max_width.max(0.0).round() as u32)
@@ -1932,9 +1932,9 @@ impl ChanSettingsState {
             SettingsMessage::CardLayout(action) => {
                 let is_reset = matches!(
                     action,
-                    scry_runtime::CardLayoutSettingsAction::ResetToDefaults
+                    scry_plugin_sdk::CardLayoutSettingsAction::ResetToDefaults
                 );
-                let _changed = scry_runtime::apply_plugin_card_layout_override_action(
+                let _changed = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                     &mut settings.card_layout_override,
                     global_card_layout,
                     &mut self.card_layout_max_width_draft,
@@ -1950,8 +1950,8 @@ impl ChanSettingsState {
                 }
             }
             SettingsMessage::ArchiveSettings(action) => {
-                let is_reset = matches!(action, scry_runtime::ArchiveSettingsAction::ResetDefaults);
-                let _changed = scry_runtime::apply_plugin_archive_override_action(
+                let is_reset = matches!(action, scry_plugin_sdk::ArchiveSettingsAction::ResetDefaults);
+                let _changed = scry_plugin_sdk::apply_plugin_archive_override_action(
                     &mut settings.archive_override,
                     &mut self.archive_drafts,
                     global_archive,
@@ -2050,11 +2050,11 @@ impl ChanSettingsState {
                 let _ = self.apply_numeric_input(settings, field, value);
                 if field == SettingsNumericField::PostCardMaxWidthPx {
                     let w = settings.post_card_max_width.max(0.0).round() as u32;
-                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                         &mut settings.card_layout_override,
                         global_card_layout,
                         &mut self.card_layout_max_width_draft,
-                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(w),
+                        scry_plugin_sdk::CardLayoutSettingsAction::SetMaxCardWidth(w),
                     );
                 }
                 SettingsApplyOutcome::none()
@@ -2063,11 +2063,11 @@ impl ChanSettingsState {
                 self.step_numeric(settings, field, steps);
                 if field == SettingsNumericField::PostCardMaxWidthPx {
                     let w = settings.post_card_max_width.max(0.0).round() as u32;
-                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                         &mut settings.card_layout_override,
                         global_card_layout,
                         &mut self.card_layout_max_width_draft,
-                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(w),
+                        scry_plugin_sdk::CardLayoutSettingsAction::SetMaxCardWidth(w),
                     );
                 }
                 SettingsApplyOutcome::none()
@@ -2075,11 +2075,11 @@ impl ChanSettingsState {
             SettingsMessage::SetNumericZero(field) => {
                 self.set_numeric_zero(settings, field);
                 if field == SettingsNumericField::PostCardMaxWidthPx {
-                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                         &mut settings.card_layout_override,
                         global_card_layout,
                         &mut self.card_layout_max_width_draft,
-                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(0),
+                        scry_plugin_sdk::CardLayoutSettingsAction::SetMaxCardWidth(0),
                     );
                 }
                 SettingsApplyOutcome::none()
@@ -2088,41 +2088,41 @@ impl ChanSettingsState {
                 let status_msg = self.reset_numeric(settings, field);
                 if field == SettingsNumericField::PostCardMaxWidthPx {
                     let w = settings.post_card_max_width.max(0.0).round() as u32;
-                    let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                    let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                         &mut settings.card_layout_override,
                         global_card_layout,
                         &mut self.card_layout_max_width_draft,
-                        scry_runtime::CardLayoutSettingsAction::SetMaxCardWidth(w),
+                        scry_plugin_sdk::CardLayoutSettingsAction::SetMaxCardWidth(w),
                     );
                 }
                 SettingsApplyOutcome::force_save_ok(status_msg)
             }
             SettingsMessage::PostCardWidthModeSelected(mode) => {
-                let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                     &mut settings.card_layout_override,
                     global_card_layout,
                     &mut self.card_layout_max_width_draft,
-                    scry_runtime::CardLayoutSettingsAction::SetCardWidthMode(mode),
+                    scry_plugin_sdk::CardLayoutSettingsAction::SetCardWidthMode(mode),
                 );
                 settings.sync_effective_card_layout(global_card_layout);
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::GalleryLayoutModeSelected(mode) => {
-                let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                     &mut settings.card_layout_override,
                     global_card_layout,
                     &mut self.card_layout_max_width_draft,
-                    scry_runtime::CardLayoutSettingsAction::SetGalleryLayoutMode(mode),
+                    scry_plugin_sdk::CardLayoutSettingsAction::SetGalleryLayoutMode(mode),
                 );
                 settings.sync_effective_card_layout(global_card_layout);
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::CatalogNavigationModeSelected(mode) => {
-                let _ = scry_runtime::apply_plugin_card_layout_override_action(
+                let _ = scry_plugin_sdk::apply_plugin_card_layout_override_action(
                     &mut settings.card_layout_override,
                     global_card_layout,
                     &mut self.card_layout_max_width_draft,
-                    scry_runtime::CardLayoutSettingsAction::SetCatalogNavigationMode(mode),
+                    scry_plugin_sdk::CardLayoutSettingsAction::SetCatalogNavigationMode(mode),
                 );
                 settings.sync_effective_card_layout(global_card_layout);
                 SettingsApplyOutcome::none()
@@ -2836,8 +2836,8 @@ pub enum SettingsMessage {
     StorageDirectoryPicked(Option<PathBuf>),
     ResetStorageDirectoryToDefault,
     OpenStorageDirectoryInFileManager,
-    ArchiveSettings(scry_runtime::ArchiveSettingsAction),
-    CardLayout(scry_runtime::CardLayoutSettingsAction),
+    ArchiveSettings(scry_plugin_sdk::ArchiveSettingsAction),
+    CardLayout(scry_plugin_sdk::CardLayoutSettingsAction),
     RollingCacheInputChanged(String),
     SaveRollingCacheDirectory,
     BrowseRollingCacheDirectory,
@@ -2972,8 +2972,8 @@ fn domain_cookie_status_badge(
     label_prefix: &str,
     domain: &str,
     status: Option<&DomainCookieStatus>,
-) -> scry_runtime::SettingsBadgeSpec {
-    use scry_runtime::{SettingsBadgeSpec, SettingsTone};
+) -> scry_plugin_sdk::SettingsBadgeSpec {
+    use scry_plugin_sdk::{SettingsBadgeSpec, SettingsTone};
 
     let st = status.cloned().unwrap_or_default();
     if st.is_cf_challenged {
@@ -3019,15 +3019,15 @@ struct NumericStepperUiSpec<'a> {
     can_decrement: bool,
     increment_label: &'a str,
     can_increment: bool,
-    extra_chips: Vec<scry_runtime::SettingsButtonSpec<SettingsMessage>>,
+    extra_chips: Vec<scry_plugin_sdk::SettingsButtonSpec<SettingsMessage>>,
     show_reset: bool,
 }
 
 fn numeric_stepper_control(
     state: &ChanSettingsState,
     spec: NumericStepperUiSpec<'_>,
-) -> scry_runtime::SettingsControlSpec<SettingsMessage> {
-    use scry_runtime::{SettingsButtonSpec, SettingsControlSpec, SettingsInlineInput};
+) -> scry_plugin_sdk::SettingsControlSpec<SettingsMessage> {
+    use scry_plugin_sdk::{SettingsButtonSpec, SettingsControlSpec, SettingsInlineInput};
 
     let field = spec.field;
     SettingsControlSpec::Stepper {
@@ -3056,14 +3056,14 @@ fn numeric_stepper_control(
     }
 }
 
-/// Builds the 100% declarative [`scry_runtime::SettingsSectionSpec`] for any of the five
+/// Builds the 100% declarative [`scry_plugin_sdk::SettingsSectionSpec`] for any of the five
 /// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `external_archives`, `filters`).
 pub fn chan_settings_section_spec(
     section_id: &str,
     state: &ChanSettingsState,
     settings: &AppSettings,
     default_storage_dir: &Path,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
     let default_rolling = default_storage_dir.join("rolling_cache");
     chan_settings_section_spec_with_global_archive(
         section_id,
@@ -3075,7 +3075,7 @@ pub fn chan_settings_section_spec(
     )
 }
 
-/// Builds the 100% declarative [`scry_runtime::SettingsSectionSpec`] for any of the five
+/// Builds the 100% declarative [`scry_plugin_sdk::SettingsSectionSpec`] for any of the five
 /// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `external_archives`, `filters`),
 /// displaying effective inherited values from `global_archive` in the Storage section.
 pub fn chan_settings_section_spec_with_global_archive(
@@ -3085,7 +3085,7 @@ pub fn chan_settings_section_spec_with_global_archive(
     default_storage_dir: &Path,
     default_rolling_cache_dir: &Path,
     global_archive: scry_core::ArchiveSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
     chan_settings_section_spec_with_globals(
         section_id,
         state,
@@ -3106,7 +3106,7 @@ pub fn chan_settings_section_spec_with_globals(
     default_rolling_cache_dir: &Path,
     global_archive: scry_core::ArchiveSettings,
     global_card_layout: scry_core::CardLayoutSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
     match section_id {
         "auth" => build_auth_section_spec(state, settings),
         "storage" => build_storage_section_spec(
@@ -3125,8 +3125,8 @@ pub fn chan_settings_section_spec_with_globals(
 fn build_external_archives_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
-    use scry_runtime::{
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
+    use scry_plugin_sdk::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec,
         SettingsSectionSpec, SettingsTone,
     };
@@ -3294,13 +3294,13 @@ fn build_external_archives_section_spec(
         .or_else(|| (!settings.external_archives.is_empty()).then_some(0));
     let selected_provider = selected_idx.and_then(|idx| settings.external_archives.get(idx));
 
-    let provider_choices: Vec<scry_runtime::SettingsChoiceOption<SettingsMessage>> = settings
+    let provider_choices: Vec<scry_plugin_sdk::SettingsChoiceOption<SettingsMessage>> = settings
         .external_archives
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let prefix = if p.enabled { "✓" } else { "○" };
-            scry_runtime::SettingsChoiceOption::new(
+            scry_plugin_sdk::SettingsChoiceOption::new(
                 p.id.clone(),
                 format!("#{} {} {}", i + 1, prefix, p.domain),
                 Some(i) == selected_idx,
@@ -3573,7 +3573,7 @@ fn build_external_archives_section_spec(
         ],
     );
 
-    let mut import_path_row = scry_runtime::SettingsPathRowData::new(
+    let mut import_path_row = scry_plugin_sdk::SettingsPathRowData::new(
         "Import from archives.json File",
         "/path/to/archives.json",
         &state.archives_json_path_input,
@@ -3583,7 +3583,7 @@ fn build_external_archives_section_spec(
     .with_description(
         "Manual local import of 4chan X archives.json (imports 'foolfuuka' entries and skips legacy 'fuuka' entries; never polls remote URLs).",
     )
-    .with_browse_dialog(scry_runtime::FileDialogRequest::open_file(
+    .with_browse_dialog(scry_plugin_sdk::FileDialogRequest::open_file(
         "Import 4chan X archives.json",
         None,
         "JSON",
@@ -3629,7 +3629,7 @@ fn build_external_archives_section_spec(
         SettingsControlSpec::InfoCallout {
             id: None,
             text: "Opt-in Extra-Flags-for-4chan integration for 4chan /int/, /sp/, /pol/, and /bant/. All requests are cookie-less and completely disabled inside Private Tabs.".to_string(),
-            tone: scry_runtime::SettingsTone::Muted,
+            tone: scry_plugin_sdk::SettingsTone::Muted,
             trailing_button: None,
         },
         SettingsControlSpec::toggle(
@@ -3790,8 +3790,8 @@ fn site_text_input(
     placeholder: &str,
     on_submit: SettingsMessage,
     on_input: impl Fn(String) -> SettingsMessage + Send + Sync + 'static,
-) -> scry_runtime::SettingsControlSpec<SettingsMessage> {
-    scry_runtime::SettingsControlSpec::TextInput {
+) -> scry_plugin_sdk::SettingsControlSpec<SettingsMessage> {
+    scry_plugin_sdk::SettingsControlSpec::TextInput {
         label: label.to_string(),
         description: description.map(str::to_string),
         value: value.to_string(),
@@ -3809,8 +3809,8 @@ fn build_general_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
     global_card_layout: scry_core::CardLayoutSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
-    use scry_runtime::{
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
+    use scry_plugin_sdk::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
         SettingsControlSpec, SettingsSectionSpec, SettingsTone,
     };
@@ -3822,8 +3822,8 @@ fn build_general_section_spec(
         "Unlimited".to_string()
     };
 
-    let mut appearance_controls = scry_runtime::build_card_layout_controls(
-        &scry_runtime::CardLayoutSettingsCardConfig {
+    let mut appearance_controls = scry_plugin_sdk::build_card_layout_controls(
+        &scry_plugin_sdk::CardLayoutSettingsCardConfig {
             id_prefix: "chan".to_string(),
             title: "Browsing & Appearance".to_string(),
             subtitle: String::new(),
@@ -4254,8 +4254,8 @@ fn build_storage_section_spec(
     default_storage_dir: &Path,
     default_rolling_cache_dir: &Path,
     global_archive: scry_core::ArchiveSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
-    use scry_runtime::{
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
+    use scry_plugin_sdk::{
         ArchiveSettingsCardConfig, FileDialogRequest, SettingsButtonSpec, SettingsCardSpec,
         SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
         build_archive_settings_card,
@@ -4276,7 +4276,7 @@ fn build_storage_section_spec(
             (
                 "Inherit Global".to_string(),
                 SettingsMessage::ArchiveSettings(
-                    scry_runtime::ArchiveSettingsAction::ResetDefaults,
+                    scry_plugin_sdk::ArchiveSettingsAction::ResetDefaults,
                 ),
             )
         }),
@@ -4400,8 +4400,8 @@ fn build_storage_section_spec(
 fn build_auth_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
-    use scry_runtime::{
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
+    use scry_plugin_sdk::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec,
         SettingsInputField, SettingsSectionSpec, SettingsTone,
     };
@@ -4627,8 +4627,8 @@ fn build_auth_section_spec(
 fn build_filters_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
-    use scry_runtime::{
+) -> scry_plugin_sdk::SettingsSectionSpec<SettingsMessage> {
+    use scry_plugin_sdk::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
         SettingsControlSpec, SettingsInputField, SettingsSectionSpec, SettingsTone,
     };
@@ -5227,7 +5227,7 @@ mod tests {
 
     #[test]
     fn test_declarative_chan_settings_section_specs_cover_all_sections_and_multi_site_registry() {
-        use scry_runtime::SettingsControlSpec;
+        use scry_plugin_sdk::SettingsControlSpec;
 
         let sandbox = TestSandbox::new("declarative_chan_settings_specs");
         let default_storage = sandbox.join("default_storage");
@@ -5407,7 +5407,7 @@ mod tests {
     fn test_hybrid_filter_quick_add_toggle_remove_and_4chan_x_sync() {
         use crate::model::api::post::Post;
         use crate::model::filter::{FilterAction, FilterField, parse_interactive_filter_lines};
-        use scry_runtime::{SettingsControlSpec, SettingsTone};
+        use scry_plugin_sdk::{SettingsControlSpec, SettingsTone};
 
         let sandbox = TestSandbox::new("hybrid_filter_editor");
         let def_storage = sandbox.join("storage");
@@ -5622,7 +5622,7 @@ mod tests {
         let spec = build_general_section_spec(&state, &s, scry_core::CardLayoutSettings::default());
         let has_post_font_size = spec.cards.iter().any(|card| {
             card.controls.iter().any(|ctrl| match ctrl {
-                scry_runtime::SettingsControlSpec::Stepper { label, .. } => {
+                scry_plugin_sdk::SettingsControlSpec::Stepper { label, .. } => {
                     label == "Post Font Size"
                 }
                 _ => false,
@@ -5663,7 +5663,7 @@ mod tests {
     #[test]
     fn test_build_archive_settings_card_steppers_and_rolling_cache_root_rebind() {
         use scry_core::{ArchiveSettings, PluginTabStore, RetentionPolicy, ShellSettings, TestSandbox};
-        use scry_runtime::{PluginCore, SettingsControlSpec, ShellProfile};
+        use scry_plugin_sdk::{PluginCore, SettingsControlSpec, ShellProfile};
 
         let mut settings = AppSettings::default();
         let mut state = ChanSettingsState::new(&settings);
@@ -5679,7 +5679,7 @@ mod tests {
             &def_rolling,
             ArchiveSettings::default(),
             SettingsMessage::ArchiveSettings(
-                scry_runtime::ArchiveSettingsAction::SetInheritGlobal(false),
+                scry_plugin_sdk::ArchiveSettingsAction::SetInheritGlobal(false),
             ),
         );
         let _ = state.apply_message_with_rolling_default(
@@ -5689,7 +5689,7 @@ mod tests {
             &def_rolling,
             ArchiveSettings::default(),
             SettingsMessage::ArchiveSettings(
-                scry_runtime::ArchiveSettingsAction::StepMaxAgeDays(7),
+                scry_plugin_sdk::ArchiveSettingsAction::StepMaxAgeDays(7),
             ),
         );
         assert_eq!(settings.archive_override.settings.rolling_max_age_days, 37);
@@ -5702,7 +5702,7 @@ mod tests {
             &def_rolling,
             ArchiveSettings::default(),
             SettingsMessage::ArchiveSettings(
-                scry_runtime::ArchiveSettingsAction::StepMaxSizeMib(-256),
+                scry_plugin_sdk::ArchiveSettingsAction::StepMaxSizeMib(-256),
             ),
         );
         assert_eq!(settings.archive_override.settings.rolling_max_size_mib, 1792);

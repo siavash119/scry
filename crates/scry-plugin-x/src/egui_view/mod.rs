@@ -21,7 +21,7 @@ use scry_egui::{
     show_nested_card_rail, show_selectable_rich_text, trilinear_mipmap_texture_options,
     universal_card_colored_pill, was_card_pointer_consumed,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     CompiledTextMatcher, FocusTarget, MediaStore, RenderedScreenshot, SharedPrivateBytes,
 };
 use egui::text::LayoutJob;
@@ -87,7 +87,7 @@ fn hash_rich_item_key(val: impl Hash) -> u64 {
 }
 
 fn resolve_x_search_highlight_matcher(
-    search: Option<&scry_runtime::TabSearchState>,
+    search: Option<&scry_plugin_sdk::TabSearchState>,
     tab: &XTabSession,
 ) -> Option<(String, CompiledTextMatcher)> {
     let q = if let Some(s) = search {
@@ -2958,7 +2958,7 @@ impl PluginView<XCore> for XEguiView {
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         let is_priv = self.tabs.is_private(intent.tab_id);
         let entry = self.tabs.get_or_default(intent.tab_id, is_priv);
-        if !matches!(intent.op, scry_runtime::ScrollOp::ScrollBy(_)) {
+        if !matches!(intent.op, scry_plugin_sdk::ScrollOp::ScrollBy(_)) {
             entry.stream.suppress_core_focus_clamp();
         }
         entry.stream.queue_scroll_intent(intent);

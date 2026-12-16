@@ -1,18 +1,18 @@
 //! Public Reddit `.json?raw_json=1` + `/api/morechildren.json` HTTP client with optional
 //! [`SharedCookieStore`] session cookies, [`EndpointRateLimiter`] pacing, and shared
-//! [`scry_runtime::http`] challenge / backoff / tracing handling.
+//! [`scry_plugin_sdk::http`] challenge / backoff / tracing handling.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, REFERER, USER_AGENT};
 use scry_core::{AuthRecoveryState, CookieDomainSpec};
-use scry_runtime::cookies::SharedCookieStore;
-use scry_runtime::http::{
+use scry_plugin_sdk::cookies::SharedCookieStore;
+use scry_plugin_sdk::http::{
     OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession,
     classify_auth_recovery,
 };
-use scry_runtime::rate_limiter::{
+use scry_plugin_sdk::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
 use serde_json::Value;
@@ -298,7 +298,7 @@ impl RedditClient {
     }
 
     fn check_sandbox_allowed(&self, url: &str) -> Result<(), String> {
-        if self.session.is_sandboxed() && !scry_runtime::is_loopback_url(url) {
+        if self.session.is_sandboxed() && !scry_plugin_sdk::is_loopback_url(url) {
             return Err(format!(
                 "Blocked non-loopback Reddit request in sandbox mode: {url}"
             ));
@@ -529,11 +529,11 @@ impl RedditClient {
         // `image/avif` so Reddit/external CDNs do not serve unsupported AVIF payloads.
         headers.insert(
             ACCEPT,
-            HeaderValue::from_static(scry_runtime::http::IMAGE_ACCEPT_HEADER),
+            HeaderValue::from_static(scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER),
         );
         headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
         let started = std::time::Instant::now();
-        scry_runtime::http::log_http_request("reddit", "GET", url, "media");
+        scry_plugin_sdk::http::log_http_request("reddit", "GET", url, "media");
         let resp = self
             .http
             .get(url)
@@ -542,12 +542,12 @@ impl RedditClient {
             .await
             .map_err(|e| {
                 let msg = format!("Media fetch failed for {url}: {e}");
-                scry_runtime::http::log_http_error("reddit", "GET", url, &msg);
+                scry_plugin_sdk::http::log_http_error("reddit", "GET", url, &msg);
                 msg
             })?;
         let status_u16 = resp.status().as_u16();
         if !resp.status().is_success() {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "reddit",
                 "GET",
                 url,
@@ -563,7 +563,7 @@ impl RedditClient {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
         if is_html {
-            scry_runtime::http::log_http_response(
+            scry_plugin_sdk::http::log_http_response(
                 "reddit",
                 "GET",
                 url,
@@ -577,7 +577,7 @@ impl RedditClient {
             .bytes()
             .await
             .map_err(|e| format!("Media read failed for {url}: {e}"))?;
-        scry_runtime::http::log_http_response(
+        scry_plugin_sdk::http::log_http_response(
             "reddit",
             "GET",
             url,

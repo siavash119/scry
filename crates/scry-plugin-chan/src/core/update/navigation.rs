@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use scry_core::{NavAction, PluginTabStore};
-use scry_runtime::{PluginTask, ScrollIntent, ScrollOp, StreamScrollerKind};
+use scry_plugin_sdk::{PluginTask, ScrollIntent, ScrollOp, StreamScrollerKind};
 
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;

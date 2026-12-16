@@ -6,7 +6,7 @@ use scry_core::{
     CardMediaTileKind, FeedItem, FeedMediaAttachment, FeedMediaLayout, KeyPressInput, NavAction,
     PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, RouteMeta, TabBadge, TabId,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     FocusCycleIntent, FocusTarget, MediaStore, PluginContext, PluginCore, PluginEvent,
     PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction,
     PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginSubscriptions,
@@ -96,7 +96,7 @@ impl ChanCore {
         self.settings_state.extra_flags_cache_dir = ef_dir.clone();
         self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
-        self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
+        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
             .shared()
@@ -400,7 +400,7 @@ impl PluginCore for ChanCore {
         self.settings_state.extra_flags_cache_dir = ef_dir.clone();
         self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
-        self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
+        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
         settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
 
@@ -636,7 +636,7 @@ impl PluginCore for ChanCore {
             label: "Archives".to_string(),
             is_active: ctx
                 .active_route
-                .is_some_and(scry_runtime::PluginRoute::is_archive),
+                .is_some_and(scry_plugin_sdk::PluginRoute::is_archive),
         }]
     }
 
@@ -870,7 +870,7 @@ impl PluginCore for ChanCore {
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 self.latest_private_clipboard_screenshot = None;
                 self.last_clipboard_payload = None;
-                scry_runtime::purge_ephemeral_player_files();
+                scry_plugin_sdk::purge_ephemeral_player_files();
                 PluginOutcome::none()
             }
             PluginEvent::ContainerActivated {
@@ -923,7 +923,7 @@ impl PluginCore for ChanCore {
                     PluginOutcome::none().with_cross_url(
                         None,
                         "scry://archive/chan".to_string(),
-                        scry_runtime::CrossUrlMode::OpenChild,
+                        scry_plugin_sdk::CrossUrlMode::OpenChild,
                     )
                 } else {
                     PluginOutcome::none()
@@ -1000,8 +1000,8 @@ impl PluginCore for ChanCore {
                                 panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
                                 tab_id: tid,
                             })
-                            .with_focus_target(scry_runtime::FocusTarget::PluginInput {
-                                role: scry_runtime::PluginInputRole::ComposerBody,
+                            .with_focus_target(scry_plugin_sdk::FocusTarget::PluginInput {
+                                role: scry_plugin_sdk::PluginInputRole::ComposerBody,
                                 select_all: false,
                             })
                     } else {
@@ -1085,7 +1085,7 @@ impl PluginCore for ChanCore {
                         }
                         tasks.push(self.trigger_cf_retry(tabs, topo, &mut out, tid, None));
                     }
-                    return out.with_task(scry_runtime::PluginTask::batch(tasks));
+                    return out.with_task(scry_plugin_sdk::PluginTask::batch(tasks));
                 }
                 out
             }
@@ -1157,7 +1157,7 @@ impl PluginCore for ChanCore {
         }
     }
 
-    fn cookie_store(&self) -> Option<scry_runtime::SharedCookieStore> {
+    fn cookie_store(&self) -> Option<scry_plugin_sdk::SharedCookieStore> {
         Some(self.cookie_store.shared().clone())
     }
 
@@ -1196,7 +1196,7 @@ impl PluginCore for ChanCore {
                     eff_rolling.to_string_lossy().to_string();
             }
         }
-        self.media_player = scry_runtime::ExternalMediaPlayer::from_settings(settings);
+        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::from_settings(settings);
         self.repo.set_media_player(self.media_player.clone());
         if let Some(override_dir) = settings
             .saved_media_dir_override
@@ -1635,7 +1635,7 @@ impl PluginCore for ChanCore {
         scope: scry_core::ScreenshotCaptureScope,
         render_width_override: Option<u32>,
         effective_theme: scry_core::CustomColors,
-    ) -> Result<scry_runtime::PreparedStreamScreenshot, String> {
+    ) -> Result<scry_plugin_sdk::PreparedStreamScreenshot, String> {
         self.sync_update_ctx(ctx, state.media);
         crate::core::screenshot::ChanScreenshotJob::prepare_for_shell(
             self,
@@ -1648,7 +1648,7 @@ impl PluginCore for ChanCore {
         )
     }
 
-    fn on_screenshot_clipboard_written(&mut self, payload: &scry_runtime::ClipboardPayload) {
+    fn on_screenshot_clipboard_written(&mut self, payload: &scry_plugin_sdk::ClipboardPayload) {
         self.last_clipboard_payload = Some(payload.clone());
     }
 
@@ -1692,7 +1692,7 @@ impl PluginCore for ChanCore {
         crate::execute_cli_with_context(ctx, subcommand, args)
     }
 
-    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
+    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_plugin_sdk::PluginAgentOps>> {
         Some(std::sync::Arc::new(ChanAgentOps))
     }
 
@@ -1701,9 +1701,9 @@ impl PluginCore for ChanCore {
         tab_id: TabId,
         _route: &Self::Route,
         _is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let mut out = Vec::new();
         if let Some(sess) = snap.tab(tab_id) {
             if let Some(thread) = sess.thread_data() {
@@ -1730,14 +1730,14 @@ impl PluginCore for ChanCore {
                         t.name.clone()
                     };
                     if let Some(m) = matcher.first_match_range(&sub) {
-                        out.push(scry_runtime::OpenTabMatch {
+                        out.push(scry_plugin_sdk::OpenTabMatch {
                             item_key: t.no,
                             author,
                             snippet: scry_core::build_search_snippet(&sub, Some(m.0), 140),
                             score: 110,
                         });
                     } else if let Some(m) = matcher.first_match_range(&com) {
-                        out.push(scry_runtime::OpenTabMatch {
+                        out.push(scry_plugin_sdk::OpenTabMatch {
                             item_key: t.no,
                             author,
                             snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
@@ -1745,7 +1745,7 @@ impl PluginCore for ChanCore {
                         });
                     } else if matcher.first_match_range(&author).is_some() {
                         let fallback = if !sub.is_empty() { &sub } else { &com };
-                        out.push(scry_runtime::OpenTabMatch {
+                        out.push(scry_plugin_sdk::OpenTabMatch {
                             item_key: t.no,
                             author,
                             snippet: scry_core::build_search_snippet(fallback, None, 140),
@@ -1768,7 +1768,7 @@ impl PluginCore for ChanCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Option<
         std::pin::Pin<
-            Box<dyn std::future::Future<Output = Vec<scry_runtime::OpenTabMatch>> + Send>,
+            Box<dyn std::future::Future<Output = Vec<scry_plugin_sdk::OpenTabMatch>> + Send>,
         >,
     > {
         if is_private {
@@ -1796,7 +1796,7 @@ impl PluginCore for ChanCore {
                 else {
                     return Vec::new();
                 };
-                let matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
+                let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
                 let mut out = Vec::new();
                 for p in &thread.posts {
                     match_chan_post_for_open_tab(p, 95, &matcher, &mut out);
@@ -2091,7 +2091,7 @@ impl PluginCore for ChanCore {
                 _ => crate::core::message::PostStreamMessage::QuoteLeftClicked { path, target },
             };
             let msg = crate::core::message::Message::PostStream(ps_msg);
-            let ctx = scry_runtime::PluginUpdateContext {
+            let ctx = scry_plugin_sdk::PluginUpdateContext {
                 active_tab: Some(tab_id),
                 is_private,
                 current_window: None,
@@ -2229,8 +2229,8 @@ fn collect_chan_post_hint_targets(
 fn match_chan_post_for_open_tab(
     post: &crate::model::api::post::Post,
     base_score: i32,
-    matcher: &scry_runtime::CompiledTextMatcher,
-    out: &mut Vec<scry_runtime::OpenTabMatch>,
+    matcher: &scry_plugin_sdk::CompiledTextMatcher,
+    out: &mut Vec<scry_plugin_sdk::OpenTabMatch>,
 ) {
     let author = if post.name.trim().is_empty() {
         "Anonymous".to_string()
@@ -2248,14 +2248,14 @@ fn match_chan_post_for_open_tab(
         .map(crate::model::api::post::clean_html_comment)
         .unwrap_or_default();
     if let Some(m) = matcher.first_match_range(&sub) {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: post.no,
             author,
             snippet: scry_core::build_search_snippet(&sub, Some(m.0), 140),
             score: base_score + 15,
         });
     } else if let Some(m) = matcher.first_match_range(&com) {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: post.no,
             author,
             snippet: scry_core::build_search_snippet(&com, Some(m.0), 140),
@@ -2263,7 +2263,7 @@ fn match_chan_post_for_open_tab(
         });
     } else if matcher.first_match_range(&author).is_some() {
         let fallback = if !sub.is_empty() { &sub } else { &com };
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: post.no,
             author,
             snippet: scry_core::build_search_snippet(fallback, None, 140),
@@ -2272,7 +2272,7 @@ fn match_chan_post_for_open_tab(
     } else if let Some(ref fname) = post.filename
         && matcher.is_match(fname)
     {
-        out.push(scry_runtime::OpenTabMatch {
+        out.push(scry_plugin_sdk::OpenTabMatch {
             item_key: post.no,
             author,
             snippet: format!("[File] {fname}"),
@@ -2285,19 +2285,19 @@ fn try_focus_chan_session_item(
     tab_id: TabId,
     sess: &mut crate::model::session::TabSession,
     item_key: u64,
-) -> Option<scry_runtime::ScrollIntent> {
+) -> Option<scry_plugin_sdk::ScrollIntent> {
     if let Some(thread) = sess.thread_data()
         && let Some(pos) = thread.posts.iter().position(|p| p.no == item_key)
     {
         sess.focus_item(pos);
-        return Some(scry_runtime::ScrollIntent {
+        return Some(scry_plugin_sdk::ScrollIntent {
             tab_id,
-            scroller: scry_runtime::StreamScrollerKind::Primary,
-            op: scry_runtime::ScrollOp::AlignItem {
+            scroller: scry_plugin_sdk::StreamScrollerKind::Primary,
+            op: scry_plugin_sdk::ScrollOp::AlignItem {
                 item_key,
                 sub_path: None,
-                slot: scry_runtime::ScrollSlot::Card,
-                mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+                slot: scry_plugin_sdk::ScrollSlot::Card,
+                mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
             },
         });
     }
@@ -2305,14 +2305,14 @@ fn try_focus_chan_session_item(
         && let Some(pos) = threads.iter().position(|t| t.no == item_key)
     {
         sess.focus_item(pos);
-        return Some(scry_runtime::ScrollIntent {
+        return Some(scry_plugin_sdk::ScrollIntent {
             tab_id,
-            scroller: scry_runtime::StreamScrollerKind::Primary,
-            op: scry_runtime::ScrollOp::AlignItem {
+            scroller: scry_plugin_sdk::StreamScrollerKind::Primary,
+            op: scry_plugin_sdk::ScrollOp::AlignItem {
                 item_key,
                 sub_path: None,
-                slot: scry_runtime::ScrollSlot::Card,
-                mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+                slot: scry_plugin_sdk::ScrollSlot::Card,
+                mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
             },
         });
     }
@@ -2321,29 +2321,29 @@ fn try_focus_chan_session_item(
 
 struct ChanAgentOps;
 
-impl scry_runtime::PluginAgentOps for ChanAgentOps {
+impl scry_plugin_sdk::PluginAgentOps for ChanAgentOps {
     fn agent_fetch(
         &self,
         ctx: &PluginContext,
         url: &str,
-        opts: &scry_runtime::AgentFetchOptions,
-    ) -> Result<scry_runtime::AgentDocument, String> {
+        opts: &scry_plugin_sdk::AgentFetchOptions,
+    ) -> Result<scry_plugin_sdk::AgentDocument, String> {
         crate::core::agent_bridge::agent_fetch(ctx, url, opts)
     }
 
     fn agent_search(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::AgentSearchOptions,
-    ) -> Result<Vec<scry_runtime::AgentSearchHit>, String> {
+        opts: &scry_plugin_sdk::AgentSearchOptions,
+    ) -> Result<Vec<scry_plugin_sdk::AgentSearchHit>, String> {
         crate::core::agent_bridge::agent_search(ctx, opts)
     }
 
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::PluginArchiveScanOptions,
-    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        opts: &scry_plugin_sdk::PluginArchiveScanOptions,
+    ) -> Result<Vec<scry_plugin_sdk::AgentArchiveEntry>, String> {
         crate::core::agent_bridge::agent_list_archives(ctx, opts)
     }
 
@@ -2354,7 +2354,7 @@ impl scry_runtime::PluginAgentOps for ChanAgentOps {
         post_id: Option<&str>,
         attachment_idx: usize,
         output: Option<&std::path::Path>,
-    ) -> Result<scry_runtime::AgentSaveMediaResult, String> {
+    ) -> Result<scry_plugin_sdk::AgentSaveMediaResult, String> {
         crate::core::agent_bridge::agent_save_media(ctx, url, post_id, attachment_idx, output)
     }
 
@@ -2362,7 +2362,7 @@ impl scry_runtime::PluginAgentOps for ChanAgentOps {
         &self,
         ctx: &PluginContext,
         url: &str,
-    ) -> Result<scry_runtime::AgentArchiveEntry, String> {
+    ) -> Result<scry_plugin_sdk::AgentArchiveEntry, String> {
         crate::core::agent_bridge::agent_archive_thread(ctx, url)
     }
 
@@ -2387,7 +2387,7 @@ impl scry_runtime::PluginAgentOps for ChanAgentOps {
 
 #[cfg(test)]
 mod display_name_tests {
-    use scry_runtime::PluginCore;
+    use scry_plugin_sdk::PluginCore;
 
     #[test]
     fn chan_core_short_display_name_is_generic_chan() {

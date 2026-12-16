@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use scry_core::{CustomColors, PluginTabStore};
-use scry_runtime::ClipboardPayload;
+use scry_plugin_sdk::ClipboardPayload;
 
 use crate::core::{ChanCore, ChanTopology};
 use crate::model::filter::FilterRule;
@@ -116,7 +116,7 @@ impl ChanScreenshotJob {
 
         let is_private = core.is_tab_private(tabs, topo, tab_id);
         let mut repo = core.repo.clone();
-        repo.bind_private_bytes(scry_runtime::snapshot_shared_private_bytes(
+        repo.bind_private_bytes(scry_plugin_sdk::snapshot_shared_private_bytes(
             core.repo.private_bytes(),
         ));
         let effective_theme = core.effective_theme_colors();
@@ -229,7 +229,7 @@ impl ChanScreenshotJob {
         })
     }
 
-    /// Prepares a [`scry_runtime::PreparedStreamScreenshot`] snapshot for centralized
+    /// Prepares a [`scry_plugin_sdk::PreparedStreamScreenshot`] snapshot for centralized
     /// `ShellCore` screenshot orchestration (`S`, `Ctrl+Shift+S`, `Alt+Shift+S`, and toolbar buttons).
     pub fn prepare_for_shell(
         core: &mut ChanCore,
@@ -239,7 +239,7 @@ impl ChanScreenshotJob {
         scope: scry_core::ScreenshotCaptureScope,
         render_width_override: Option<u32>,
         effective_theme: CustomColors,
-    ) -> Result<scry_runtime::PreparedStreamScreenshot, String> {
+    ) -> Result<scry_plugin_sdk::PreparedStreamScreenshot, String> {
         let chan_scope = match scope {
             scry_core::ScreenshotCaptureScope::SelectedOrFocused => ScreenshotScope::SelectedOrFocused,
             scry_core::ScreenshotCaptureScope::FullStream => ScreenshotScope::EntireThread,
@@ -326,7 +326,7 @@ impl ChanScreenshotJob {
             .format_filename_utc(&metadata, unix_now);
         job.plan.filename = unified_filename.clone();
 
-        Ok(scry_runtime::PreparedStreamScreenshot {
+        Ok(scry_plugin_sdk::PreparedStreamScreenshot {
             plugin_id: crate::core::CHAN_PLUGIN_ID.to_string(),
             tab_id,
             is_private: job.is_private,
@@ -341,7 +341,7 @@ impl ChanScreenshotJob {
     /// the completed [`RenderedScreenshot`].
     pub fn persist_rendered(
         &self,
-        raw: scry_runtime::RenderedScreenshot,
+        raw: scry_plugin_sdk::RenderedScreenshot,
     ) -> Result<RenderedScreenshot, String> {
         let mut saved_path = None;
         if let Some(ref dest) = self.save_dest {
@@ -482,7 +482,7 @@ pub async fn execute_cli_screenshot_with_renderer_and_options(
         .ok_or_else(|| "Screenshot destination path missing".to_string())?;
 
     if prep.clipboard {
-        scry_runtime::copy_png_to_system_clipboard(
+        scry_plugin_sdk::copy_png_to_system_clipboard(
             &rendered.png_bytes,
             cli_opts.is_sandboxed || skip_system_clipboard,
         )?;

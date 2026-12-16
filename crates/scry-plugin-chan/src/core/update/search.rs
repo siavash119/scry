@@ -1,5 +1,5 @@
 use scry_core::PluginTabStore;
-use scry_runtime::PluginTask;
+use scry_plugin_sdk::PluginTask;
 
 use crate::core::message::Message;
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};

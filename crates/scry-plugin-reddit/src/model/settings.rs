@@ -6,7 +6,7 @@ use scry_core::{
     ArchiveSettings, CardLayoutSettings, CardWidthMode, GalleryLayoutMode, ListingViewMode,
     PluginArchiveOverride, PluginCardLayoutOverride,
 };
-use scry_runtime::CompiledTextMatcher;
+use scry_plugin_sdk::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
 
 use super::route::{RedditCommentSort, RedditListingSort};

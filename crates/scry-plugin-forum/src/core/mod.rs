@@ -18,13 +18,13 @@ use scry_core::{
     PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ScreenshotCaptureScope,
     ScreenshotFilenameContext, StreamJumpEntry, TabId, TimestampDisplayMode, VirtualStream,
 };
-use scry_runtime::plugin::{
+use scry_plugin_sdk::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent, PluginOutcome, PluginSnapshot,
     PluginStateRef, PluginTask, PluginUpdateContext, PreparedStreamScreenshot, RouteInPlaceUpdate,
     SearchStatus,
 };
-use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
-use scry_runtime::{
+use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
+use scry_plugin_sdk::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, CardLayoutSettingsAction,
     CompiledTextMatcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
@@ -1030,7 +1030,7 @@ impl ForumCore {
                     .unwrap_or_else(|| site_id.clone());
                 let is_challenge = detail.contains("challenge") || detail.contains("WAF");
                 sess.auth_recovery =
-                    scry_runtime::http::classify_auth_recovery(&domain, &url, status, is_challenge);
+                    scry_plugin_sdk::http::classify_auth_recovery(&domain, &url, status, is_challenge);
                 sess.error = Some(format!("HTTP {status} ({detail}) — browser cookies required"));
             }
             other => {
@@ -2146,7 +2146,7 @@ impl PluginCore for ForumCore {
                         (dom, url)
                     })
                     .unwrap_or_else(|| (fallback_domain, fallback_url));
-                match scry_runtime::classify_auth_recovery_action(
+                match scry_plugin_sdk::classify_auth_recovery_action(
                     Some(tab_id),
                     None,
                     is_private,
@@ -2156,7 +2156,7 @@ impl PluginCore for ForumCore {
                     Vec::new(),
                     true,
                 ) {
-                    scry_runtime::AuthRecoveryActionEffect::RetryNow => {
+                    scry_plugin_sdk::AuthRecoveryActionEffect::RetryNow => {
                         if let Some(sess) = state.tabs.get_mut(tab_id) {
                             let route = sess.route.clone();
                             let probed = sess.probed_site.clone();
@@ -2174,7 +2174,7 @@ impl PluginCore for ForumCore {
                             }
                         }
                     }
-                    scry_runtime::AuthRecoveryActionEffect::EmitRequest(req) => {
+                    scry_plugin_sdk::AuthRecoveryActionEffect::EmitRequest(req) => {
                         outcome.auth_recovery_requests.push(req);
                     }
                 }
@@ -2233,7 +2233,7 @@ impl PluginCore for ForumCore {
                 outcome.save_settings = true;
             }
             ForumMessage::CardLayoutAction(action) => {
-                scry_runtime::apply_plugin_card_layout_policy(
+                scry_plugin_sdk::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
@@ -2242,7 +2242,7 @@ impl PluginCore for ForumCore {
                 );
             }
             ForumMessage::ArchiveSettingsAction(action) => {
-                scry_runtime::apply_plugin_archive_policy(
+                scry_plugin_sdk::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive_settings,
@@ -2402,7 +2402,7 @@ impl PluginCore for ForumCore {
             }
             PluginEvent::AuthRecoveryResolved(res) => {
                 let mut retry_info: Option<(TabId, bool, ForumRoute, Option<ForumSite>)> = None;
-                let _ = scry_runtime::apply_auth_recovery_resolved(
+                let _ = scry_plugin_sdk::apply_auth_recovery_resolved(
                     &res,
                     state.tabs,
                     |tid| state.topology.is_tab_private(tid),
@@ -2578,7 +2578,7 @@ impl PluginCore for ForumCore {
         })
     }
 
-    fn agent_ops(&self) -> Option<Arc<dyn scry_runtime::PluginAgentOps>> {
+    fn agent_ops(&self) -> Option<Arc<dyn scry_plugin_sdk::PluginAgentOps>> {
         Some(Arc::new(agent_bridge::ForumAgentOps::new(
             self.settings.clone(),
             self.cookies.clone(),
@@ -2591,9 +2591,9 @@ impl PluginCore for ForumCore {
         tab_id: TabId,
         _route: &Self::Route,
         _is_private: bool,
-        matcher: &scry_runtime::CompiledTextMatcher,
+        matcher: &scry_plugin_sdk::CompiledTextMatcher,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<scry_runtime::OpenTabMatch> {
+    ) -> Vec<scry_plugin_sdk::OpenTabMatch> {
         let Some(sess) = snap.tab(tab_id) else {
             return Vec::new();
         };
@@ -2611,14 +2611,14 @@ impl PluginCore for ForumCore {
                 .map(|c| c.text.as_str())
                 .unwrap_or("");
             if let Some(m) = matcher.first_match_range(&text) {
-                out.push(scry_runtime::OpenTabMatch {
+                out.push(scry_plugin_sdk::OpenTabMatch {
                     item_key: key,
                     author: author.to_string(),
                     snippet: scry_core::build_search_snippet(&text, Some(m.0), 140),
                     score: 100,
                 });
             } else if matcher.first_match_range(author).is_some() {
-                out.push(scry_runtime::OpenTabMatch {
+                out.push(scry_plugin_sdk::OpenTabMatch {
                     item_key: key,
                     author: author.to_string(),
                     snippet: scry_core::build_search_snippet(&text, None, 140),

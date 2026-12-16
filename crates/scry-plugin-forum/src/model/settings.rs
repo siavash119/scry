@@ -4,7 +4,7 @@ use scry_core::{
     ArchiveSettings, CardLayoutSettings, CardWidthMode, ListingViewMode, PluginArchiveOverride,
     PluginCardLayoutOverride, PluginThemeOverride,
 };
-use scry_runtime::CompiledTextMatcher;
+use scry_plugin_sdk::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
 
 use super::forum::{ForumPost, ForumThreadSummary};

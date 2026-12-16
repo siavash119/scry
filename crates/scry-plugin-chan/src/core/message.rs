@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use scry_core::MediaKey;
-use scry_runtime::{ClipboardPayload, GifAnimation};
+use scry_plugin_sdk::{ClipboardPayload, GifAnimation};
 
 use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
 use crate::model::api::catalog::CatalogResponse;
@@ -338,7 +338,7 @@ pub enum QuickReplyMessage {
     BypassBrowserCookiesImported {
         tab_id: TabId,
         domain: String,
-        report: scry_runtime::BrowserCookieImportReport,
+        report: scry_plugin_sdk::BrowserCookieImportReport,
     },
     CaptchaSliderChanged(f32),
     CaptchaResponseChanged(String),
@@ -547,7 +547,7 @@ pub enum Message {
     CfBrowserCookiesImported {
         tab_id: TabId,
         cross_child_key: Option<u64>,
-        report: scry_runtime::BrowserCookieImportReport,
+        report: scry_plugin_sdk::BrowserCookieImportReport,
     },
     SettingsDomainClipboardRead {
         domain: String,
@@ -555,7 +555,7 @@ pub enum Message {
     },
     SettingsBrowserCookiesImported {
         domain: String,
-        report: scry_runtime::BrowserCookieImportReport,
+        report: scry_plugin_sdk::BrowserCookieImportReport,
     },
     UserPostToggleReconciled {
         site_id: SiteId,

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use scry_core::{MediaKey, NavAction, PluginTabStore, TabBadge};
-use scry_runtime::{
+use scry_plugin_sdk::{
     CrossUrlMode, CrossUrlRequest, GifAnimation, MediaStore, PluginTask, ScrollIntent,
     StreamScrollerKind,
 };
@@ -976,7 +976,7 @@ impl ChanCore {
                             })
                         });
                         out.saved_media_exports
-                            .push(scry_runtime::SavedMediaExportRequest {
+                            .push(scry_plugin_sdk::SavedMediaExportRequest {
                                 tab_id: Some(id),
                                 cached_key,
                                 fallback_key: None,
@@ -1255,7 +1255,7 @@ impl ChanCore {
                 PluginTask::none()
             }
             PostStreamMessage::CfOpenInBrowser { url } => {
-                out.auth_recovery_requests.push(scry_runtime::AuthRecoveryRequest {
+                out.auth_recovery_requests.push(scry_plugin_sdk::AuthRecoveryRequest {
                     tab_id: active_id,
                     sub_key: None,
                     is_private: active_id.is_some_and(|id| self.is_tab_private(tabs, topo, id)),
@@ -1274,7 +1274,7 @@ impl ChanCore {
             } => {
                 let is_private = active_id.is_some_and(|id| self.is_tab_private(tabs, topo, id));
                 self.sync_cookie_and_privacy_to_repo();
-                out.auth_recovery_requests.push(scry_runtime::AuthRecoveryRequest {
+                out.auth_recovery_requests.push(scry_plugin_sdk::AuthRecoveryRequest {
                     tab_id: active_id,
                     sub_key: cross_child_key,
                     is_private,
@@ -1313,8 +1313,8 @@ impl ChanCore {
                             .map(|c| c.domain.clone())
                     })
                     .unwrap_or_else(|| self.settings.default_site_config().primary_cookie_domain());
-                out.clipboard_reads.push(scry_runtime::ClipboardReadRequest::new(
-                    scry_runtime::ClipboardReadKind::Text,
+                out.clipboard_reads.push(scry_plugin_sdk::ClipboardReadRequest::new(
+                    scry_plugin_sdk::ClipboardReadKind::Text,
                     move |data| Message::CfClipboardRead {
                         tab_id: id,
                         cross_child_key,
@@ -1352,7 +1352,7 @@ impl ChanCore {
                 PluginTask::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            scry_runtime::import_from_local_browsers(&specs, false)
+                            scry_plugin_sdk::import_from_local_browsers(&specs, false)
                         })
                         .await
                         .unwrap_or_default()
@@ -1399,7 +1399,7 @@ impl ChanCore {
         }
         let job_for_persist = job.clone();
         out.screenshot_requests
-            .push(scry_runtime::PluginScreenshotRequest::new(
+            .push(scry_plugin_sdk::PluginScreenshotRequest::new(
                 Some(tab_id),
                 job,
                 move |raw_res| {
@@ -1696,7 +1696,7 @@ impl ChanCore {
             ScreenshotScope::EntireThread => scry_core::ScreenshotCaptureScope::FullStream,
         };
         out.stream_screenshot_intents
-            .push(scry_runtime::StreamScreenshotIntent::Capture {
+            .push(scry_plugin_sdk::StreamScreenshotIntent::Capture {
                 tab_id: active_id,
                 scope: core_scope,
             });
@@ -1904,7 +1904,7 @@ impl ChanCore {
     ) -> PluginTask<Message> {
         if let Some(active_id) = topo.active_tab {
             out.stream_screenshot_intents
-                .push(scry_runtime::StreamScreenshotIntent::SaveAs { tab_id: active_id });
+                .push(scry_plugin_sdk::StreamScreenshotIntent::SaveAs { tab_id: active_id });
         }
         PluginTask::none()
     }

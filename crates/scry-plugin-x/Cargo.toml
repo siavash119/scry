@@ -16,7 +16,7 @@ base64 = "0.23"
 scry-core.workspace = true
 scry-egui = { workspace = true, optional = true, default-features = false }
 scry-iced = { workspace = true, optional = true }
-scry-runtime.workspace = true
+scry-plugin-sdk.workspace = true
 chrono = "0.4"
 egui = { workspace = true, optional = true }
 egui_virtual_list = { workspace = true, optional = true }
@@ -35,5 +35,6 @@ url = "2.5"
 
 [dev-dependencies]
 image.workspace = true
+scry-runtime.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 tracing-subscriber.workspace = true

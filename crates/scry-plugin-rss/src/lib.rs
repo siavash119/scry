@@ -26,21 +26,21 @@ pub use store::{RssStore, RssStoreStats};
 /// and `NotesPlugin`.
 pub type RssPlugin = RssCore;
 
-pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
+pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = scry_plugin_sdk::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 pub fn execute_rss_cli_screenshot_only(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     args: &[String],
 ) -> Result<(), i32> {
     #[cfg(not(all(feature = "iced", feature = "egui")))]
     type RenderFn =
-        fn(&cli::PreparedRssCliScreenshot) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+        fn(&cli::PreparedRssCliScreenshot) -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String>;
 
     #[cfg(feature = "iced")]
     let render_iced = Some(|prepared: &cli::PreparedRssCliScreenshot| {
         let rendered =
             iced_view::render_rss_screenshot_job(&prepared.job, &prepared.private_bytes)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -55,7 +55,7 @@ pub fn execute_rss_cli_screenshot_only(
     let render_egui = Some(|prepared: &cli::PreparedRssCliScreenshot| {
         let rendered =
             egui_view::render_rss_screenshot_job(&prepared.job, &prepared.private_bytes)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -66,7 +66,7 @@ pub fn execute_rss_cli_screenshot_only(
     #[cfg(not(feature = "egui"))]
     let render_egui: Option<RenderFn> = None;
 
-    scry_runtime::run_cli_screenshot_with_renderers(
+    scry_plugin_sdk::run_cli_screenshot_with_renderers(
         ctx,
         args,
         "<URL>",

@@ -753,16 +753,16 @@ impl ChanTabViewCache {
         &mut self,
         session: &TabSession,
         _tab_kind: &TabKind,
-        op: &scry_runtime::ScrollOp,
+        op: &scry_plugin_sdk::ScrollOp,
     ) {
         self.reconcile(session);
         match op {
-            scry_runtime::ScrollOp::SnapTop
-            | scry_runtime::ScrollOp::SnapBottom
-            | scry_runtime::ScrollOp::ScrollToY(_) => {
+            scry_plugin_sdk::ScrollOp::SnapTop
+            | scry_plugin_sdk::ScrollOp::SnapBottom
+            | scry_plugin_sdk::ScrollOp::ScrollToY(_) => {
                 let _ = self.sync_body_pool(session);
             }
-            scry_runtime::ScrollOp::AlignItem {
+            scry_plugin_sdk::ScrollOp::AlignItem {
                 item_key,
                 sub_path,
                 ..
@@ -775,7 +775,7 @@ impl ChanTabViewCache {
                     self.ensure_comment_for_nested_path(session, path, target_no);
                 }
             }
-            scry_runtime::ScrollOp::ScrollBy(_) => {}
+            scry_plugin_sdk::ScrollOp::ScrollBy(_) => {}
         }
     }
 

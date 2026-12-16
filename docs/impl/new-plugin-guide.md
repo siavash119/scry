@@ -10,12 +10,12 @@ For portable contracts, schemas, and keybind registries, see [`docs/spec/README.
 
 Before writing boilerplate, use the shared seams introduced in [ADR 0021](../adr/0021-deepen-plugin-authoring-seams.md) and [ADR 0022](../adr/0022-deepen-tab-toast-standard-views-x-and-policy-seams.md) (modeled on `crates/scry-plugin-forum`, `crates/scry-plugin-hn`, `crates/scry-plugin-reddit`, and `crates/scry-plugin-rss`):
 
-1. **HTTP Transport (`scry_runtime::OriginHttpSession`)**: Wrap all origin requests in `OriginHttpSession` (`OriginHttpRequest::new(...).accept(...)`) instead of calling `reqwest` directly. You automatically get sandbox loopback enforcement, `EndpointRateLimiter`, imported `User-Agent` matching, `PrivateTab`-aware cookies, HTTP/1.1 title-case headers, `Set-Cookie` ingestion, `429`/`503` backoff, `401`/`403` challenge classification, and capped body reads.
+1. **HTTP Transport (`scry_plugin_sdk::OriginHttpSession`)**: Wrap all origin requests in `OriginHttpSession` (`OriginHttpRequest::new(...).accept(...)`) instead of calling `reqwest` directly. You automatically get sandbox loopback enforcement, `EndpointRateLimiter`, imported `User-Agent` matching, `PrivateTab`-aware cookies, HTTP/1.1 title-case headers, `Set-Cookie` ingestion, `429`/`503` backoff, `401`/`403` challenge classification, and capped body reads.
 2. **Inline Flat Reply Expansion & Recursive Trees (`scry_core::{FlatReplyTree, NestedCardNode, build_nested_card_tree, resolve_nested_card_tree_widths}`)**: Store `FlatReplyTree<Id>` on your tab session instead of a raw `HashSet<Vec<Id>>` to get descendant pruning, cycle-safe bounded `L` subtree expansion, and order-independent cache hashing for free.
-3. **Catalog & Stream Keyboard Navigation (`scry_runtime::{dispatch_catalog_action, dispatch_linear_stream_action, compute_live_catalog_columns}`)**: Delegate `CatalogGrid` (`Linear` vs `VimGrid`, `Alt+Shift+g`, live viewport `cols`, exclusive `Load More` focus) and linear stream/selection/screenshot `SharedStreamAction`s to `StreamNavigationController`.
-4. **Two-Tier SQLite Persistence (`scry_runtime::{DocumentStore, HashedMediaDir}`)**: Wrap `DocumentStore::new(data_dir.join("<id>_store.sqlite"))` for isolated per-plugin WAL persistence with `ArchivedOnly` no-file guards, throttled rolling eviction, `clear_rolling_cache`, `stats`, and local search. Use `HashedMediaDir` for SHA-256 magic-byte-verified `0600` media files.
+3. **Catalog & Stream Keyboard Navigation (`scry_plugin_sdk::{dispatch_catalog_action, dispatch_linear_stream_action, compute_live_catalog_columns}`)**: Delegate `CatalogGrid` (`Linear` vs `VimGrid`, `Alt+Shift+g`, live viewport `cols`, exclusive `Load More` focus) and linear stream/selection/screenshot `SharedStreamAction`s to `StreamNavigationController`.
+4. **Two-Tier SQLite Persistence (`scry_plugin_sdk::{DocumentStore, HashedMediaDir}`)**: Wrap `DocumentStore::new(data_dir.join("<id>_store.sqlite"))` for isolated per-plugin WAL persistence with `ArchivedOnly` no-file guards, throttled rolling eviction, `clear_rolling_cache`, `stats`, and local search. Use `HashedMediaDir` for SHA-256 magic-byte-verified `0600` media files.
 5. **Dual-Frontend Rendering, `HintMode`, & Screenshots (`scry_core::{StreamPageSpec, StandardScreenshotJob}` + `scry_iced::StandardIcedView` / `scry_egui::StandardEguiView`)**: Project your tab session once in `core/page_spec.rs` into a toolkit-free `StreamPageSpec<Message>` (`ToolbarSpec`, `AuthRecoveryState`, `Catalog` or nested `Stream` with optional `StreamMediaGridSpec` / `StreamQuotedCardSpec`). Derive `HintMode` targets via `page.collect_visible_hints(...)` so IDs stay in lockstep with rendered `HintLabel`s, and use `StandardScreenshotJob` + `standard_screenshot_renderer()` for offscreen PNG capture.
-6. **Policy Coordinators & Floating `TabToast` (`scry_runtime::{classify_auth_recovery_action, apply_auth_recovery_resolved, apply_plugin_archive_policy, apply_plugin_card_layout_policy}` + `PluginOutcome::push_tab_toast`)**: Delegate `AuthRecoveryBanner` (`PrivateTab`-isolated retry) and settings overrides to `plugin_policies`, and emit all transient notifications via `PluginOutcome::push_tab_toast` (rendered as a zero-shift floating bottom-center pill — never render status pills in top toolbars).
+6. **Policy Coordinators & Floating `TabToast` (`scry_plugin_sdk::{classify_auth_recovery_action, apply_auth_recovery_resolved, apply_plugin_archive_policy, apply_plugin_card_layout_policy}` + `PluginOutcome::push_tab_toast`)**: Delegate `AuthRecoveryBanner` (`PrivateTab`-isolated retry) and settings overrides to `plugin_policies`, and emit all transient notifications via `PluginOutcome::push_tab_toast` (rendered as a zero-shift floating bottom-center pill — never render status pills in top toolbars).
 
 ```text
 crates/scry-plugin-<id>/
@@ -24,8 +24,8 @@ crates/scry-plugin-<id>/
   src/
     lib.rs                # Public re-exports + `pub type <Id>Plugin = <Id>Core;` + CLI screenshot wrapper
     model/                # Pure data types: route, story/post, comment tree, HTML/markdown -> RichTextSpan, settings
-    client.rs             # Origin HTTP client backed by `scry_runtime::OriginHttpSession` (injectable base URLs)
-    store.rs              # Thin typed wrapper over `scry_runtime::DocumentStore` (`<id>_store.sqlite`)
+    client.rs             # Origin HTTP client backed by `scry_plugin_sdk::OriginHttpSession` (injectable base URLs)
+    store.rs              # Thin typed wrapper over `scry_plugin_sdk::DocumentStore` (`<id>_store.sqlite`)
     cli.rs                # Toolkit-free CLI subcommands (`screenshot`, optional `download`/`import-cookies`)
     core/
       mod.rs              # `PluginCore` impl, `<Id>TabSession` (with `FlatReplyTree`), `<Id>Message`, `UnifiedFeed`, `HintMode`
@@ -103,13 +103,13 @@ crates/scry-plugin-<id>/
 
 - Expand images and animated GIFs inline (`e` / click) via `scry_core::{CardMediaGridSpec, MediaExpansionMode}` (`Thumbnail` → `Fit` → `FullResolution` `1:1` zoom via `z`), rendered by `scry_iced::CardMediaGrid` and `scry_egui::CardMediaGrid`.
 - Open full-screen `MediaLightbox` (`Z`) via `PluginOutcome::open_lightbox` (`MediaLightboxRequest`) and direct `SavedMedia` export (`S` / `Alt+Shift+s`) via `PluginOutcome::saved_media_exports`.
-- In `PrivateTab`s, keep all fetched media in RAM (`scry_runtime::SharedPrivateBytes`) so inline expansion never flashes empty or touches disk.
+- In `PrivateTab`s, keep all fetched media in RAM (`scry_plugin_sdk::SharedPrivateBytes`) so inline expansion never flashes empty or touches disk.
 
 ---
 
 ## 4. Search, Filtering, & `HintMode`
 
-- **In-page `/` search:** Compile queries once via `scry_runtime::CompiledTextMatcher::compile_search` and report match counts via `PluginCore::search_status`.
+- **In-page `/` search:** Compile queries once via `scry_plugin_sdk::CompiledTextMatcher::compile_search` and report match counts via `PluginCore::search_status`.
 - **`OpenTabsSearch` (`Ctrl+Shift+f`):** Implement `PluginCore::search_open_tab` (pure in-memory, zero disk/network I/O on the UI thread), `focus_item_in_tab` (emits `ScrollOp::AlignItem`), and optionally `spawn_cold_open_tab_search_task` (off-thread SQLite fallback for unhydrated non-private tabs; must return `None` for private tabs).
 - **Client-side filters:** Compile user rules with `CompiledTextMatcher` supporting both `Hide` (omit card) and `CollapseStub` (1-line clickable reveal stub — never let card-click navigate when `is_filtered_stub` is true).
 - **`HintMode` (`;` / `Ctrl+Shift+u`):** Implement `collect_visible_hint_targets` (using `visible_catalog_grid_range` in `Catalog` mode and `visible_stream_hint_range` in `Stream` mode) and `activate_hint_target`, and inject badges via `scry_core::inject_hint_badges_in_spans` (suppressed when `for_screenshot` is `true`).
@@ -118,11 +118,11 @@ crates/scry-plugin-<id>/
 
 ## 5. Networking, Auth & Rate Limiting
 
-- Build origin HTTP clients via `scry_runtime::http::build_origin_http_client(timeout, Some(SandboxRedirectGuard::new(is_sandboxed, 5)))` (or `build_public_cookieless_client` for arbitrary third-party URLs).
-- **Always** read response bodies via `scry_runtime::http::read_response_bytes_capped(resp, max_bytes, url)` — never unbounded `resp.text().await` or `resp.bytes().await`.
+- Build origin HTTP clients via `scry_plugin_sdk::http::build_origin_http_client(timeout, Some(SandboxRedirectGuard::new(is_sandboxed, 5)))` (or `build_public_cookieless_client` for arbitrary third-party URLs).
+- **Always** read response bodies via `scry_plugin_sdk::http::read_response_bytes_capped(resp, max_bytes, url)` — never unbounded `resp.text().await` or `resp.bytes().await`.
 - Percent-encode all untrusted path segments and query parameters (handles, queries, IDs).
-- Pace every outbound request through `scry_runtime::rate_limiter::EndpointRateLimiter` and log with `log_http_request` / `log_http_response` / `log_http_error`.
-- For authenticated or CDN-gated plugins, manage session & clearance cookies with `scry_runtime::SharedCookieStore` + `scry_core::CookieDomainSpec`, expose `PluginCore::{cookie_store, cookie_domains, on_cookies_updated}`, and surface 401/403/challenge states with `AuthRecoveryState` + `AuthRecoveryBanner` + `PluginEvent::AuthRecoveryResolved`:
+- Pace every outbound request through `scry_plugin_sdk::rate_limiter::EndpointRateLimiter` and log with `log_http_request` / `log_http_response` / `log_http_error`.
+- For authenticated or CDN-gated plugins, manage session & clearance cookies with `scry_plugin_sdk::SharedCookieStore` + `scry_core::CookieDomainSpec`, expose `PluginCore::{cookie_store, cookie_domains, on_cookies_updated}`, and surface 401/403/challenge states with `AuthRecoveryState` + `AuthRecoveryBanner` + `PluginEvent::AuthRecoveryResolved`:
   - **Per-Request Imported `User-Agent` (Critical for Cloudflare `cf_clearance`):** Always override `USER_AGENT` on every outgoing request with `cookies.effective_user_agent_for_url(url, is_private)` and sync `cookies.set_default_user_agent(...)` in `init`, `on_shell_settings_changed`, and CLI entry points. Cloudflare binds `cf_clearance` to the exact browser `User-Agent` that solved the challenge; falling back to `build_origin_http_client`'s static `DEFAULT_SHELL_USER_AGENT` causes HTTP `403` even with valid imported cookies.
   - **Do Not Strip CDN Bot-Management Cookies:** Classify clearance cookies (`cf_clearance`, `__cf_bm`, `_cfuvid`, `bunny_shield`, `bunny_shield_chk`) via `.with_access_cookies(...)` and avoid overly restrictive `.with_allowed_cookies(...)` allowlists on CDN-fronted sites so `__cf_bm` / `_cfuvid` / `cf_chl_*` are preserved during browser import.
   - **Ingest `Set-Cookie` & Send Navigation Headers:** Send standard browser navigation headers (`Upgrade-Insecure-Requests: 1`, `Sec-Fetch-Dest: document`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Site: none`) on HTML fetches, and ingest response `Set-Cookie` headers via `cookies.ingest_set_cookie_headers_for_url(final_url, &set_cookies, status.is_success(), is_private)` (calling `cookies.save_nonblocking(is_sandboxed)` only when `!is_private && mutated`).
@@ -132,7 +132,7 @@ crates/scry-plugin-<id>/
 ## 6. Persistence, Privacy, Screenshots, & `AgentBridge`
 
 - **Two-tier SQLite WAL (`<id>_store.sqlite`):**
-  - Open via `scry_runtime::open_sqlite_rw(&path)`.
+  - Open via `scry_plugin_sdk::open_sqlite_rw(&path)`.
   - Resolve effective `ArchiveSettings` via `PluginArchiveOverride::resolve(global)` and obey all three `RetentionPolicy` modes:
     - `RollingWithArchived`: normal visits → `RollingCache`; explicit archives → eviction-exempt `ThreadArchive`.
     - `ArchiveEverything`: all visited threads → `ThreadArchive`.
@@ -155,7 +155,7 @@ crates/scry-plugin-<id>/
 ## 7. Declarative Settings & Keybinds
 
 - Expose declarative `PluginSettingsSection`s via `settings_sections()` / `settings_section_spec()` (standard sections: **Reading**, **Filters**, **Archiving & Retention**, and **Session & Auth** or **Appearance**).
-- Reuse `scry_runtime::build_card_layout_controls` and `scry_runtime::build_archive_settings_card`; gate `FileDialogRequest` `browse_dialog` on `!self.is_sandboxed`.
+- Reuse `scry_plugin_sdk::build_card_layout_controls` and `scry_plugin_sdk::build_archive_settings_card`; gate `FileDialogRequest` `browse_dialog` on `!self.is_sandboxed`.
 - Opt into all 61 shared stream keybinds (`supports_shared_stream_keybinds() -> true`) and dispatch via `SharedStreamAction::from_action_id(action_id)`. Identify OP/target cards by projected card key rather than hardcoding `focused_idx == 0`.
 - Declare plugin-specific bindings via `keybind_specs()` and document every new `action_id` in [`docs/spec/04-keybindings-count-prefix-and-filters.md`](../spec/04-keybindings-count-prefix-and-filters.md).
 

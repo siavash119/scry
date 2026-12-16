@@ -5,9 +5,9 @@ pub mod xenforo2;
 use std::sync::Arc;
 use std::time::Duration;
 
-use scry_runtime::http::{OriginHttpError, OriginHttpSession};
-use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
-use scry_runtime::SharedCookieStore;
+use scry_plugin_sdk::http::{OriginHttpError, OriginHttpSession};
+use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
+use scry_plugin_sdk::SharedCookieStore;
 use url::Url;
 
 use crate::model::forum::{

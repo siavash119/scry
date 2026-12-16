@@ -8,7 +8,7 @@ use scry_egui::{
     AppPalette, EguiPanelMeta, PluginSnapshot, focus_and_select_all_text_edit,
     mark_card_pointer_consumed, trilinear_mipmap_texture_options,
 };
-use scry_runtime::{ClipboardPayload, MediaStore, PluginInputRole};
+use scry_plugin_sdk::{ClipboardPayload, MediaStore, PluginInputRole};
 use egui::{
     Align, Color32, ColorImage, ComboBox, CornerRadius, CursorIcon, Frame, Id, Image, Layout,
     Margin, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit,

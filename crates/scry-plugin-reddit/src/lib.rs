@@ -1,7 +1,7 @@
 //! Preliminary read-only Reddit (`reddit.com` / `redd.it`) plugin for `scry`.
 //!
 //! Architecture:
-//! - [`RedditCore`]: toolkit-independent [`scry_runtime::PluginCore`] owning `RedditRoute` parsing,
+//! - [`RedditCore`]: toolkit-independent [`scry_plugin_sdk::PluginCore`] owning `RedditRoute` parsing,
 //!   public `.json?raw_json=1` + `SharedCookieStore` fetching via `scry-runtime::http`, two-tier
 //!   SQLite `RedditStore` (`RollingCache` + `ThreadArchive`), `RedditCommentTree`, `FeedItem`
 //!   projections, and 4 declarative settings sections.
@@ -45,22 +45,22 @@ pub use store::{
 /// Canonical multi-toolkit plugin type alias matching `XPlugin` and `NotesPlugin`.
 pub type RedditPlugin = RedditCore;
 
-pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
+pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = scry_plugin_sdk::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 pub fn execute_reddit_cli_screenshot_only(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     base_url: &str,
     args: &[String],
 ) -> Result<(), i32> {
     #[cfg(not(all(feature = "iced", feature = "egui")))]
     type RenderFn =
-        fn(&cli::PreparedRedditCliScreenshot) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+        fn(&cli::PreparedRedditCliScreenshot) -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String>;
 
     #[cfg(feature = "iced")]
     let render_iced = Some(|prepared: &cli::PreparedRedditCliScreenshot| {
         let rendered =
             iced_view::render_reddit_screenshot_job(&prepared.job, &prepared.private_bytes)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -75,7 +75,7 @@ pub fn execute_reddit_cli_screenshot_only(
     let render_egui = Some(|prepared: &cli::PreparedRedditCliScreenshot| {
         let rendered =
             egui_view::render_reddit_screenshot_job(&prepared.job, &prepared.private_bytes)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -86,7 +86,7 @@ pub fn execute_reddit_cli_screenshot_only(
     #[cfg(not(feature = "egui"))]
     let render_egui: Option<RenderFn> = None;
 
-    scry_runtime::run_cli_screenshot_with_renderers(
+    scry_plugin_sdk::run_cli_screenshot_with_renderers(
         ctx,
         args,
         "<URL>",
@@ -98,7 +98,7 @@ pub fn execute_reddit_cli_screenshot_only(
 }
 
 pub fn execute_reddit_cli_with_context(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     base_url: &str,
     subcommand: &str,
     args: &[String],

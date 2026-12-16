@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use scry_core::ArchiveSettings;
-use scry_runtime::{
+use scry_plugin_sdk::{
     AgentArchiveEntry, AgentDocument, AgentFetchOptions, AgentPost, AgentSaveMediaResult,
     AgentSearchHit, AgentSearchOptions, AgentSearchScope, PluginAgentOps, PluginContext,
 };
@@ -76,7 +76,7 @@ impl PluginAgentOps for HnAgentOps {
     fn agent_list_archives(
         &self,
         ctx: &PluginContext,
-        opts: &scry_runtime::PluginArchiveScanOptions,
+        opts: &scry_plugin_sdk::PluginArchiveScanOptions,
     ) -> Result<Vec<AgentArchiveEntry>, String> {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);

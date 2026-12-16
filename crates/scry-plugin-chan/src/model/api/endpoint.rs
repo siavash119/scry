@@ -488,7 +488,7 @@ impl ChanSite {
         if trimmed.ends_with(":9") {
             return false;
         }
-        scry_runtime::http::is_loopback_url(trimmed)
+        scry_plugin_sdk::http::is_loopback_url(trimmed)
     }
 
     /// Primary normalized cookie domain key for this [`ChanSite`].
@@ -1676,7 +1676,7 @@ const CHAN_SITE_BUCKET_PREFIX: &str = "chan:site";
 const CHAN_ARCHIVE_BUCKET_PREFIX: &str = "chan:archive";
 
 /// Logical remote origin bucket key mapping imageboard sites and external archives onto
-/// [`scry_runtime::EndpointRateLimiter`] bucket namespaces.
+/// [`scry_plugin_sdk::EndpointRateLimiter`] bucket namespaces.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RateLimitOrigin {
     ChanSite,
@@ -1720,7 +1720,7 @@ impl RateLimitOrigin {
 }
 
 /// Imageboard rate-limiter and media concurrency configuration projected onto
-/// [`scry_runtime::EndpointRateLimitConfig`].
+/// [`scry_plugin_sdk::EndpointRateLimitConfig`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateLimitConfig {
     pub enforce_rate_limits: bool,
@@ -1756,8 +1756,8 @@ impl RateLimitConfig {
             .media_limit_for(&origin.bucket_key())
     }
 
-    pub fn to_endpoint_config(&self) -> scry_runtime::EndpointRateLimitConfig {
-        use scry_runtime::{EndpointBucketConfig, EndpointRateLimitConfig};
+    pub fn to_endpoint_config(&self) -> scry_plugin_sdk::EndpointRateLimitConfig {
+        use scry_plugin_sdk::{EndpointBucketConfig, EndpointRateLimitConfig};
         use std::collections::HashMap;
         use std::time::Duration;
 
@@ -1818,7 +1818,7 @@ impl RateLimitConfig {
         }
     }
 
-    pub fn from_endpoint_config(cfg: &scry_runtime::EndpointRateLimitConfig) -> Self {
+    pub fn from_endpoint_config(cfg: &scry_plugin_sdk::EndpointRateLimitConfig) -> Self {
         let mut archive_interval_overrides_ms = std::collections::HashMap::new();
         let prefix = format!("{CHAN_ARCHIVE_BUCKET_PREFIX}:");
         for (k, v) in &cfg.bucket_overrides {

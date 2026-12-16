@@ -285,7 +285,7 @@ pub async fn fetch_home_timeline(
         client,
         mode,
         cursor,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -296,7 +296,7 @@ pub async fn fetch_home_timeline_with_priority(
     client: &XClient,
     mode: HomeTimelineMode,
     cursor: Option<&str>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -334,7 +334,7 @@ pub async fn fetch_search_timeline(
         query,
         tab,
         cursor,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -346,7 +346,7 @@ pub async fn fetch_search_timeline_with_priority(
     query: &str,
     tab: SearchTab,
     cursor: Option<&str>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -381,7 +381,7 @@ pub async fn fetch_bookmarks_timeline(
     fetch_bookmarks_timeline_with_priority(
         client,
         cursor,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -391,7 +391,7 @@ pub async fn fetch_bookmarks_timeline(
 pub async fn fetch_bookmarks_timeline_with_priority(
     client: &XClient,
     cursor: Option<&str>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -421,7 +421,7 @@ pub async fn fetch_list_timeline(
         client,
         list_id,
         cursor,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -432,7 +432,7 @@ pub async fn fetch_list_timeline_with_priority(
     client: &XClient,
     list_id: u64,
     cursor: Option<&str>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -554,11 +554,11 @@ pub fn parse_user_profile_response(json: &Value, endpoints: &XEndpoints) -> Opti
 async fn fetch_syndication_profile_fallback(
     client: &XClient,
     handle: &str,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
 ) -> Result<UserProfileFetchOutcome, XClientError> {
     let url = client.endpoints.syndication_profile_url(handle);
     client.limiter.acquire("SyndicationProfile", priority).await;
-    let safe_url = scry_runtime::http::redact_url_for_log(&url);
+    let safe_url = scry_plugin_sdk::http::redact_url_for_log(&url);
     crate::client::log_x_request("GET", &safe_url);
     let resp = client.http.get(&url).send().await.map_err(|e| {
         crate::client::log_x_network_error("GET", &safe_url, &e);
@@ -647,7 +647,7 @@ pub async fn fetch_user_profile_and_timeline(
         tab,
         cursor,
         cached_profile,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -661,7 +661,7 @@ pub async fn fetch_user_profile_and_timeline_with_priority(
     tab: UserProfileTab,
     cursor: Option<&str>,
     cached_profile: Option<XUserProfile>,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<UserProfileFetchOutcome, XClientError> {

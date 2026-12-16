@@ -50,24 +50,24 @@ pub use self::model::timeline::{
     XTrendItem, XUserProfile, filter_trend_locations, resolve_trend_location,
 };
 
-pub use scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
+pub use scry_plugin_sdk::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 pub fn execute_x_cli_screenshot_only(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     endpoints: &crate::client::XEndpoints,
     default_woeid: u32,
     args: &[String],
 ) -> Result<(), i32> {
     #[cfg(not(all(feature = "iced", feature = "egui")))]
     type XCliScreenshotRenderer =
-        fn(&cli::PreparedXCliScreenshot) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+        fn(&cli::PreparedXCliScreenshot) -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String>;
 
     #[cfg(feature = "iced")]
     let render_iced = Some(
-        |prepared: &cli::PreparedXCliScreenshot| -> Result<scry_runtime::CliScreenshotRenderOutput, String> {
+        |prepared: &cli::PreparedXCliScreenshot| -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String> {
             let rendered =
                 iced_view::render_x_screenshot_job(&prepared.job, &prepared.private_bytes)?;
-            Ok(scry_runtime::CliScreenshotRenderOutput {
+            Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
                 png_bytes: rendered.png_bytes,
                 width: rendered.width,
                 height: rendered.height,
@@ -81,10 +81,10 @@ pub fn execute_x_cli_screenshot_only(
 
     #[cfg(feature = "egui")]
     let render_egui = Some(
-        |prepared: &cli::PreparedXCliScreenshot| -> Result<scry_runtime::CliScreenshotRenderOutput, String> {
+        |prepared: &cli::PreparedXCliScreenshot| -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String> {
             let rendered =
                 egui_view::render_x_screenshot_job(&prepared.job, &prepared.private_bytes)?;
-            Ok(scry_runtime::CliScreenshotRenderOutput {
+            Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
                 png_bytes: rendered.png_bytes,
                 width: rendered.width,
                 height: rendered.height,
@@ -96,7 +96,7 @@ pub fn execute_x_cli_screenshot_only(
     #[cfg(not(feature = "egui"))]
     let render_egui: Option<XCliScreenshotRenderer> = None;
 
-    scry_runtime::run_cli_screenshot_with_renderers(
+    scry_plugin_sdk::run_cli_screenshot_with_renderers(
         ctx,
         args,
         cli::X_CLI_SCREENSHOT_TARGET_PLACEHOLDER,
@@ -108,7 +108,7 @@ pub fn execute_x_cli_screenshot_only(
 }
 
 pub fn execute_x_cli_with_context(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     endpoints: &crate::client::XEndpoints,
     default_woeid: u32,
     subcommand: &str,

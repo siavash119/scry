@@ -1288,8 +1288,7 @@ impl ScreenshotWorkerPool {
             .aborted
     }
 
-    #[cfg(test)]
-    pub(crate) fn worker_thread_names(&self) -> Vec<String> {
+    pub fn worker_thread_names(&self) -> Vec<String> {
         let guard = self.workers.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .iter()
@@ -1832,10 +1831,10 @@ pub struct PluginOutcome<R, M> {
     pub route_updates: Vec<RouteInPlaceUpdate<R>>,
     pub shell_commands: Vec<ShellCommand>,
     pub open_settings_section: Option<String>,
-    pub open_lightbox: Option<crate::shell_core::MediaLightboxRequest>,
-    pub saved_media_exports: Vec<crate::shell_core::SavedMediaExportRequest>,
+    pub open_lightbox: Option<crate::media_requests::MediaLightboxRequest>,
+    pub saved_media_exports: Vec<crate::media_requests::SavedMediaExportRequest>,
     pub settings_status: Option<SettingsStatus>,
-    pub shell_settings_messages: Vec<crate::settings_controller::ShellSettingsMessage>,
+    pub shell_settings_messages: Vec<crate::shell_settings_msg::ShellSettingsMessage>,
     pub panel_actions: Vec<PluginPanelAction>,
     pub save_settings: bool,
 }
@@ -2060,12 +2059,12 @@ impl<R, M> PluginOutcome<R, M> {
         self
     }
 
-    pub fn with_open_lightbox(mut self, req: crate::shell_core::MediaLightboxRequest) -> Self {
+    pub fn with_open_lightbox(mut self, req: crate::media_requests::MediaLightboxRequest) -> Self {
         self.open_lightbox = Some(req);
         self
     }
 
-    pub fn with_saved_media_export(mut self, req: crate::shell_core::SavedMediaExportRequest) -> Self {
+    pub fn with_saved_media_export(mut self, req: crate::media_requests::SavedMediaExportRequest) -> Self {
         self.saved_media_exports.push(req);
         self
     }
@@ -2462,14 +2461,14 @@ pub struct OpenTabMatch {
 /// via [`PluginCore::agent_ops`] for headless `AgentBridge` and off-thread `ArchiveExplorer` /
 /// `QuickSwitcher` operations.
 pub trait PluginAgentOps: Send + Sync + 'static {
-    /// Headless `AgentBridge` read/fetch hook returning a normalized [`crate::agent_bridge::AgentDocument`]
+    /// Headless `AgentBridge` read/fetch hook returning a normalized [`crate::agent_dto::AgentDocument`]
     /// for a URL or route claimed by this plugin.
     fn agent_fetch(
         &self,
         _ctx: &PluginContext,
         _url: &str,
-        _opts: &crate::agent_bridge::AgentFetchOptions,
-    ) -> Result<crate::agent_bridge::AgentDocument, String> {
+        _opts: &crate::agent_dto::AgentFetchOptions,
+    ) -> Result<crate::agent_dto::AgentDocument, String> {
         Err("Plugin does not support agent fetch".to_string())
     }
 
@@ -2477,8 +2476,8 @@ pub trait PluginAgentOps: Send + Sync + 'static {
     fn agent_search(
         &self,
         _ctx: &PluginContext,
-        _opts: &crate::agent_bridge::AgentSearchOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
+        _opts: &crate::agent_dto::AgentSearchOptions,
+    ) -> Result<Vec<crate::agent_dto::AgentSearchHit>, String> {
         Ok(Vec::new())
     }
 
@@ -2486,8 +2485,8 @@ pub trait PluginAgentOps: Send + Sync + 'static {
     fn agent_list_archives(
         &self,
         _ctx: &PluginContext,
-        _opts: &crate::agent_bridge::PluginArchiveScanOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
+        _opts: &crate::agent_dto::PluginArchiveScanOptions,
+    ) -> Result<Vec<crate::agent_dto::AgentArchiveEntry>, String> {
         Ok(Vec::new())
     }
 
@@ -2500,7 +2499,7 @@ pub trait PluginAgentOps: Send + Sync + 'static {
         _post_id: Option<&str>,
         _attachment_idx: usize,
         _output: Option<&std::path::Path>,
-    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
+    ) -> Result<crate::agent_dto::AgentSaveMediaResult, String> {
         Err("Plugin does not support agent media export".to_string())
     }
 
@@ -2509,7 +2508,7 @@ pub trait PluginAgentOps: Send + Sync + 'static {
         &self,
         _ctx: &PluginContext,
         _url: &str,
-    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
+    ) -> Result<crate::agent_dto::AgentArchiveEntry, String> {
         Err("Plugin does not support agent thread archiving".to_string())
     }
 

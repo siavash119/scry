@@ -211,10 +211,11 @@ fn workspace_zero_legacy_names_across_all_paths_and_files() {
 fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
     let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
-    // 1. Verify all 13 workspace packages are present and non-empty with zero production `.unwrap(` / `.expect(`
+    // 1. Verify all 15 workspace packages are present and non-empty with zero production `.unwrap(` / `.expect(`
     let package_src_dirs = [
         "src",
         "crates/scry-core/src",
+        "crates/scry-plugin-sdk/src",
         "crates/scry-runtime/src",
         "crates/scry-iced/src",
         "crates/scry-egui/src",
@@ -228,13 +229,14 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
         "crates/scry-chan/src",
         "crates/scry-x/src",
     ];
-    assert_eq!(package_src_dirs.len(), 14);
+    assert_eq!(package_src_dirs.len(), 15);
 
     let root_toml =
         std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
     for expected_member in [
         "\".\"",
         "\"crates/scry-core\"",
+        "\"crates/scry-plugin-sdk\"",
         "\"crates/scry-runtime\"",
         "\"crates/scry-iced\"",
         "\"crates/scry-egui\"",
@@ -294,11 +296,14 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
         "scry-core [dependencies] must contain strictly serde and serde_json"
     );
 
-    // 3. `scry-core` and `scry-runtime` have zero `iced` or `egui` imports/dependencies
+    // 3. `scry-core`, `scry-plugin-sdk`, and `scry-runtime` have zero `iced` or `egui` imports/dependencies
+    let sdk_toml = std::fs::read_to_string(ws_root.join("crates/scry-plugin-sdk/Cargo.toml"))
+        .expect("read scry-plugin-sdk Cargo.toml");
     let runtime_toml = std::fs::read_to_string(ws_root.join("crates/scry-runtime/Cargo.toml"))
         .expect("read scry-runtime Cargo.toml");
     for (label, manifest) in [
         ("crates/scry-core/Cargo.toml", &core_toml),
+        ("crates/scry-plugin-sdk/Cargo.toml", &sdk_toml),
         ("crates/scry-runtime/Cargo.toml", &runtime_toml),
     ] {
         for banned in [
@@ -309,6 +314,7 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
             "scry-egui",
             "wgpu",
             "tiny-skia",
+            "rfd",
         ] {
             assert!(
                 !manifest.contains(banned),
@@ -317,8 +323,33 @@ fn twelve_package_workspace_architecture_and_zero_panic_invariants() {
         }
     }
 
+    // 3b. Site plugins depend on `scry-plugin-sdk` (never `scry-runtime` in `[dependencies]`)
+    // so editing `ShellCore` / `RuntimeRouter` / `SettingsController` never triggers plugin rebuilds.
+    for plugin_crate in [
+        "scry-plugin-notes",
+        "scry-plugin-chan",
+        "scry-plugin-x",
+        "scry-plugin-reddit",
+        "scry-plugin-rss",
+        "scry-plugin-hn",
+        "scry-plugin-forum",
+    ] {
+        let manifest_path = ws_root.join(format!("crates/{plugin_crate}/Cargo.toml"));
+        let manifest = std::fs::read_to_string(&manifest_path).expect("read plugin Cargo.toml");
+        let deps = parse_toml_section_keys(&manifest, "[dependencies]");
+        assert!(
+            deps.contains("scry-plugin-sdk"),
+            "crates/{plugin_crate}/Cargo.toml [dependencies] must depend on `scry-plugin-sdk`"
+        );
+        assert!(
+            !deps.contains("scry-runtime"),
+            "crates/{plugin_crate}/Cargo.toml [dependencies] must not depend on `scry-runtime` (use `scry-plugin-sdk`; `scry-runtime` is allowed in `[dev-dependencies]` only)"
+        );
+    }
+
     let mut toolkit_free_rs = Vec::new();
     collect_rs_files(&ws_root.join("crates/scry-core/src"), &mut toolkit_free_rs);
+    collect_rs_files(&ws_root.join("crates/scry-plugin-sdk/src"), &mut toolkit_free_rs);
     collect_rs_files(&ws_root.join("crates/scry-runtime/src"), &mut toolkit_free_rs);
     for file in &toolkit_free_rs {
         let rel = file.strip_prefix(ws_root).unwrap_or(file);

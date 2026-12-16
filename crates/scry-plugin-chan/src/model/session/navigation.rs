@@ -803,7 +803,7 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
         align_top: bool,
-    ) -> Option<scry_runtime::ScrollOp> {
+    ) -> Option<scry_plugin_sdk::ScrollOp> {
         let target =
             self.resolve_selected_align_stream_target(tab_kind, filters, align_top, false)?;
         Some(self.scroll_target_to_op(tab_kind, &target))
@@ -816,7 +816,7 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
         align_top: bool,
-    ) -> Option<scry_runtime::ScrollOp> {
+    ) -> Option<scry_plugin_sdk::ScrollOp> {
         let target =
             self.resolve_selected_align_stream_target(tab_kind, filters, align_top, true)?;
         Some(self.scroll_target_to_op(tab_kind, &target))
@@ -1929,7 +1929,7 @@ impl TabSession {
         if res.jump_restored {
             self.bump_focus_epoch();
             return SessionTransition {
-                scroll: res.scroll_to_y.map(scry_runtime::ScrollOp::ScrollToY),
+                scroll: res.scroll_to_y.map(scry_plugin_sdk::ScrollOp::ScrollToY),
                 ..Default::default()
             };
         }
@@ -1951,7 +1951,7 @@ impl TabSession {
         self.stream.suppress_next_scroll_focus_clamp = true;
         self.bump_focus_epoch();
         Some(SessionTransition {
-            scroll: Some(scry_runtime::ScrollOp::ScrollToY(entry.scroll_y)),
+            scroll: Some(scry_plugin_sdk::ScrollOp::ScrollToY(entry.scroll_y)),
             ..Default::default()
         })
     }
@@ -2129,7 +2129,7 @@ impl TabSession {
         incoming: Thread,
         params: ThreadIngestParams<'_>,
     ) -> SessionTransition {
-        use scry_runtime::ScrollOp;
+        use scry_plugin_sdk::ScrollOp;
         use crate::model::repository::IngestionPhase;
 
         let thread = if params.merge_ghosts {

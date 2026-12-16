@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use scry_core::{
     AuthRecoveryAction, AuthRecoveryState, PluginKeybindSpec, SharedStreamAction, TabId,
 };
-use scry_runtime::{
+use scry_plugin_sdk::{
     AuthRecoveryRequest, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest,
     FileDialogRequest, FocusTarget, PluginInputRole, PluginOutcome, PluginPanelAction,
     PluginStateRef, PluginTask,

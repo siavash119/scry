@@ -11,7 +11,7 @@ use super::{
 };
 use crate::model::archive_store::{ArchiveStore, VALID_1X1_JPEG, VALID_1X1_PNG};
 use scry_core::MediaKey;
-use scry_runtime::{EndpointInflightHandle, EndpointRateLimiter};
+use scry_plugin_sdk::{EndpointInflightHandle, EndpointRateLimiter};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -68,7 +68,7 @@ impl From<CoalescedThreadError> for ApiError {
 fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RT.get_or_init(|| {
-        let worker_threads = scry_runtime::default_io_worker_threads();
+        let worker_threads = scry_plugin_sdk::default_io_worker_threads();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
             .thread_name("chan-client-bg")
@@ -80,7 +80,7 @@ fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
 }
 
 /// Shared in-memory byte map for ephemeral private-tab media (`MediaKey::Ephemeral` keys),
-/// matching `scry_runtime::SharedPrivateBytes` without introducing any GUI dependency.
+/// matching `scry_plugin_sdk::SharedPrivateBytes` without introducing any GUI dependency.
 pub type EphemeralMediaBytes = Arc<RwLock<HashMap<String, Arc<[u8]>>>>;
 
 type SharedHttpValidators = Arc<RwLock<HashMap<(SiteId, bool, String), String>>>;
@@ -133,7 +133,7 @@ enum ThreadFetchGoal {
 }
 
 /// Instance-owned imageboard client parameterized over [`ChanSite`], [`HttpTransport`]
-/// (`Reqwest` vs offline `Fixture`), origin-scoped [`scry_runtime::SharedCookieStore`],
+/// (`Reqwest` vs offline `Fixture`), origin-scoped [`scry_plugin_sdk::SharedCookieStore`],
 /// in-flight download tracking, and ephemeral private-tab media bytes.
 #[derive(Debug, Clone)]
 pub(crate) struct ChanClient {
@@ -145,8 +145,8 @@ pub(crate) struct ChanClient {
     rate_limiter: EndpointRateLimiter,
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     archive_settings: Arc<RwLock<scry_core::ArchiveSettings>>,
-    cookie_store: scry_runtime::SharedCookieStore,
-    sandbox_guard: scry_runtime::SandboxRedirectGuard,
+    cookie_store: scry_plugin_sdk::SharedCookieStore,
+    sandbox_guard: scry_plugin_sdk::SandboxRedirectGuard,
     is_private_scope: bool,
 }
 
@@ -240,10 +240,10 @@ impl ChanClient {
     }
 
     pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
-        let sandbox_guard = scry_runtime::SandboxRedirectGuard::new(false, 10);
-        let client = scry_runtime::http::build_origin_http_client(None, Some(sandbox_guard.clone()))
+        let sandbox_guard = scry_plugin_sdk::SandboxRedirectGuard::new(false, 10);
+        let client = scry_plugin_sdk::http::build_origin_http_client(None, Some(sandbox_guard.clone()))
             .unwrap_or_default();
-        let no_redirect = scry_runtime::http::build_origin_http_client(None, None)
+        let no_redirect = scry_plugin_sdk::http::build_origin_http_client(None, None)
             .unwrap_or_else(|_| client.clone());
         let default_archives = default_external_archive_providers();
         let specs = site.all_cookie_domain_specs(&default_archives);
@@ -260,7 +260,7 @@ impl ChanClient {
             rate_limiter: EndpointRateLimiter::new(rate_limits.to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings::default())),
-            cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
+            cookie_store: scry_plugin_sdk::SharedCookieStore::in_memory_with_specs(
                 &fallback_dom,
                 &specs,
             ),
@@ -284,11 +284,11 @@ impl ChanClient {
             rate_limiter: EndpointRateLimiter::new(RateLimitConfig::default().to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings::default())),
-            cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
+            cookie_store: scry_plugin_sdk::SharedCookieStore::in_memory_with_specs(
                 &fallback_dom,
                 &specs,
             ),
-            sandbox_guard: scry_runtime::SandboxRedirectGuard::new(true, 10),
+            sandbox_guard: scry_plugin_sdk::SandboxRedirectGuard::new(true, 10),
             is_private_scope: false,
         }
     }
@@ -323,11 +323,11 @@ impl ChanClient {
         self.is_private_scope
     }
 
-    pub fn cookie_store(&self) -> &scry_runtime::SharedCookieStore {
+    pub fn cookie_store(&self) -> &scry_plugin_sdk::SharedCookieStore {
         &self.cookie_store
     }
 
-    pub fn set_cookie_store(&mut self, store: scry_runtime::SharedCookieStore) {
+    pub fn set_cookie_store(&mut self, store: scry_plugin_sdk::SharedCookieStore) {
         self.cookie_store = store;
     }
 
@@ -356,7 +356,7 @@ impl ChanClient {
     }
 
     /// Resolves the outgoing `User-Agent` for `url`, preferring any per-domain bound `User-Agent`
-    /// in [`scry_runtime::SharedCookieStore`] over the global `default_user_agent`.
+    /// in [`scry_plugin_sdk::SharedCookieStore`] over the global `default_user_agent`.
     pub fn effective_user_agent_for_url(&self, url: &str) -> String {
         self.cookie_store
             .effective_user_agent_for_url(url, self.is_private_scope)
@@ -509,7 +509,7 @@ impl ChanClient {
         }
         let cf_mitigated = headers.get("cf-mitigated").and_then(|v| v.to_str().ok());
         let content_type = headers.get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
-        scry_runtime::http::is_cloudflare_challenge_response(
+        scry_plugin_sdk::http::is_cloudflare_challenge_response(
             status.as_u16(),
             cf_mitigated,
             content_type,
@@ -2989,7 +2989,7 @@ impl ChanClient {
         retries: usize,
         priority: RequestPriority,
         archive_source_domain: Option<&str>,
-        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+        expected_digest: Option<&scry_plugin_sdk::ExpectedMediaDigest>,
     ) -> Result<MediaKey, ApiError> {
         let HttpTransport::Reqwest { ref client, .. } = self.transport else {
             return Err(ApiError::InvalidFormat(
@@ -3014,7 +3014,7 @@ impl ChanClient {
                 .get(url)
                 .header("User-Agent", ua)
                 .header("Referer", referer)
-                .header("Accept", scry_runtime::http::IMAGE_ACCEPT_HEADER)
+                .header("Accept", scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER)
                 .header("Accept-Language", "en-US,en;q=0.9");
             if let Some(cookie_hdr) = self.effective_cookie_header_for_url(url) {
                 req = req.header("Cookie", cookie_hdr);
@@ -3058,7 +3058,7 @@ impl ChanClient {
                                 Path::new(raw).extension().and_then(|e| e.to_str())
                             }
                         };
-                        if let Err(verify_err) = scry_runtime::verify_attachment_payload(
+                        if let Err(verify_err) = scry_plugin_sdk::verify_attachment_payload(
                             &bytes,
                             declared_ext,
                             expected_digest,
@@ -3549,24 +3549,24 @@ impl ChanClient {
 
     pub fn expected_original_digest_for_attachment(
         att: &crate::model::api::post::PostAttachment,
-    ) -> Option<scry_runtime::ExpectedMediaDigest> {
+    ) -> Option<scry_plugin_sdk::ExpectedMediaDigest> {
         if let Some(sha) = att
             .sha256
             .as_deref()
             .map(str::trim)
             .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
         {
-            return Some(scry_runtime::ExpectedMediaDigest::Sha256(sha.to_string()));
+            return Some(scry_plugin_sdk::ExpectedMediaDigest::Sha256(sha.to_string()));
         }
         if let Some(md5) = att.md5.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(scry_runtime::ExpectedMediaDigest::Md5(md5.to_string()));
+            return Some(scry_plugin_sdk::ExpectedMediaDigest::Md5(md5.to_string()));
         }
         None
     }
 
     pub fn expected_original_digest_for_post(
         post: &Post,
-    ) -> Option<scry_runtime::ExpectedMediaDigest> {
+    ) -> Option<scry_plugin_sdk::ExpectedMediaDigest> {
         if let Some(att) = post.attachments.first()
             && let Some(dig) = Self::expected_original_digest_for_attachment(att)
         {
@@ -3576,7 +3576,7 @@ impl ChanClient {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|m| scry_runtime::ExpectedMediaDigest::Md5(m.to_string()))
+            .map(|m| scry_plugin_sdk::ExpectedMediaDigest::Md5(m.to_string()))
     }
 
     /// Downloads an original full-resolution image or video into the thread's archive folder
@@ -3612,7 +3612,7 @@ impl ChanClient {
         media_url: &str,
         filename: &str,
         store: Option<&ArchiveStore>,
-        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+        expected_digest: Option<&scry_plugin_sdk::ExpectedMediaDigest>,
     ) -> Result<MediaKey, ApiError> {
         self.download_and_save_original_with_source_and_digest(
             board,
@@ -3632,7 +3632,7 @@ impl ChanClient {
         url: &str,
         declared_ext: Option<&str>,
         archive_source_domain: Option<&str>,
-        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+        expected_digest: Option<&scry_plugin_sdk::ExpectedMediaDigest>,
     ) -> Result<Vec<u8>, ApiError> {
         let ext_suffix = declared_ext
             .map(str::trim)
@@ -3647,7 +3647,7 @@ impl ChanClient {
             .unwrap_or_default();
         let eph_key = MediaKey::ephemeral(format!(
             "agent_save_media_{}{}",
-            scry_runtime::sha256_hex(url.as_bytes()),
+            scry_plugin_sdk::sha256_hex(url.as_bytes()),
             ext_suffix
         ));
         let key = self
@@ -3677,7 +3677,7 @@ impl ChanClient {
         filename: &str,
         store: Option<&ArchiveStore>,
         archive_source_domain: Option<&str>,
-        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+        expected_digest: Option<&scry_plugin_sdk::ExpectedMediaDigest>,
     ) -> Result<MediaKey, ApiError> {
         let mut is_permanent_dest = false;
         let dest = match store {
@@ -3840,7 +3840,7 @@ impl ChanClient {
                         RequestPriority::Interactive,
                     )
                     .await;
-                let safe_captcha_url = scry_runtime::http::redact_url_for_log(&url);
+                let safe_captcha_url = scry_plugin_sdk::http::redact_url_for_log(&url);
                 log_web_request("GET", &safe_captcha_url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
                 let eff_cookies = self.effective_cookie_header_for_url(&url);
@@ -3951,14 +3951,14 @@ impl ChanClient {
                         RequestPriority::Interactive,
                     )
                     .await;
-                let safe_captcha_url = scry_runtime::http::redact_url_for_log(&url);
+                let safe_captcha_url = scry_plugin_sdk::http::redact_url_for_log(&url);
                 log_web_request("GET", &safe_captcha_url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
                 let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = no_redirect
                     .get(&url)
                     .header("User-Agent", &eff_ua)
-                    .header("Accept", scry_runtime::http::IMAGE_ACCEPT_HEADER)
+                    .header("Accept", scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER)
                     .header("Referer", self.site.board_referer_url(""));
                 if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
@@ -3995,7 +3995,7 @@ impl ChanClient {
                     let mut img_req = client
                         .get(&img_url)
                         .header("User-Agent", &eff_ua)
-                        .header("Accept", scry_runtime::http::IMAGE_ACCEPT_HEADER)
+                        .header("Accept", scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER)
                         .header("Referer", self.site.board_referer_url(""));
                     if let Some(ref cookies) = img_cookies
                         && !cookies.trim().is_empty()

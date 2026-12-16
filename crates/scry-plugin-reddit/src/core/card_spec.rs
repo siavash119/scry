@@ -7,7 +7,7 @@ use scry_core::{
     CardWidthMode, MarkdownLinkTarget, MediaExpansionMode, RichTextSpan, RichTextStyle,
     TimestampDisplayMode, parse_markdown_spans,
 };
-use scry_runtime::format_post_timestamp;
+use scry_plugin_sdk::format_post_timestamp;
 
 use crate::model::comment::{RedditComment, RedditMoreStub};
 use crate::model::route::RedditRoute;

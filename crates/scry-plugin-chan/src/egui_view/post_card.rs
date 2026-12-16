@@ -17,7 +17,7 @@ use scry_egui::{
     note_inner_response_consumption, show_nested_card_rail, universal_card_colored_pill,
     universal_card_select_checkbox_toggled,
 };
-use scry_runtime::MediaStore;
+use scry_plugin_sdk::MediaStore;
 use egui::{CornerRadius, CursorIcon, PointerButton, RichText, Stroke, Ui};
 
 use crate::core::geometry::{

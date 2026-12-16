@@ -1,7 +1,7 @@
 //! Read-only Hacker News (`news.ycombinator.com`) plugin for `scry`.
 //!
 //! Architecture:
-//! - [`HnCore`]: toolkit-independent [`scry_runtime::PluginCore`] owning [`HnRoute`] parsing,
+//! - [`HnCore`]: toolkit-independent [`scry_plugin_sdk::PluginCore`] owning [`HnRoute`] parsing,
 //!   hybrid Firebase `v0` + Algolia HN API fetching via [`HnClient`], two-tier SQLite [`HnStore`]
 //!   (`hn_store.sqlite` `RollingCache` + `ThreadArchive`), [`HnCommentTree`], `FeedItem`
 //!   projections, `HintMode`, `StreamSelection`, `AgentBridge`, and 4 declarative settings sections.
@@ -43,10 +43,10 @@ pub use store::{CachedListingRecord, CachedThreadRecord, HnStore, HnStoreStats};
 /// Canonical multi-toolkit plugin type alias matching `RedditPlugin`, `XPlugin`, and `RssPlugin`.
 pub type HnPlugin = HnCore;
 
-pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
+pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = scry_plugin_sdk::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 pub fn execute_hn_cli_screenshot_only(
-    ctx: &scry_runtime::PluginContext,
+    ctx: &scry_plugin_sdk::PluginContext,
     firebase_base_url: &str,
     algolia_base_url: &str,
     args: &[String],
@@ -54,12 +54,12 @@ pub fn execute_hn_cli_screenshot_only(
     #[cfg(not(all(feature = "iced", feature = "egui")))]
     type RenderFn = fn(
         &cli::PreparedHnCliScreenshot,
-    ) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+    ) -> Result<scry_plugin_sdk::CliScreenshotRenderOutput, String>;
 
     #[cfg(feature = "iced")]
     let render_iced = Some(|prepared: &cli::PreparedHnCliScreenshot| {
         let rendered = iced_view::render_hn_screenshot_job(&prepared.job)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -73,7 +73,7 @@ pub fn execute_hn_cli_screenshot_only(
     #[cfg(feature = "egui")]
     let render_egui = Some(|prepared: &cli::PreparedHnCliScreenshot| {
         let rendered = egui_view::render_hn_screenshot_job(&prepared.job)?;
-        Ok(scry_runtime::CliScreenshotRenderOutput {
+        Ok(scry_plugin_sdk::CliScreenshotRenderOutput {
             png_bytes: rendered.png_bytes,
             width: rendered.width,
             height: rendered.height,
@@ -84,7 +84,7 @@ pub fn execute_hn_cli_screenshot_only(
     #[cfg(not(feature = "egui"))]
     let render_egui: Option<RenderFn> = None;
 
-    scry_runtime::run_cli_screenshot_with_renderers(
+    scry_plugin_sdk::run_cli_screenshot_with_renderers(
         ctx,
         args,
         "<URL>",

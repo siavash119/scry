@@ -1,5 +1,5 @@
 use scry_core::PluginTabStore;
-use scry_runtime::{
+use scry_plugin_sdk::{
     MediaStore, PluginTask, RouteInPlaceUpdate, ScrollIntent, ScrollOp, StreamScrollerKind,
 };
 
@@ -54,10 +54,10 @@ impl ChanCore {
                 } else {
                     format!("scry://archive/chan?site={site_slug}&container={clean_board}")
                 };
-                out.cross_url_actions.push(scry_runtime::CrossUrlRequest {
+                out.cross_url_actions.push(scry_plugin_sdk::CrossUrlRequest {
                     source_tab: topo.active_tab,
                     url,
-                    mode: scry_runtime::CrossUrlMode::OpenChild,
+                    mode: scry_plugin_sdk::CrossUrlMode::OpenChild,
                 });
                 PluginTask::none()
             }

@@ -1,8 +1,8 @@
 //! Keybind dispatch (`PluginEvent::KeybindAction`) for [`super::RssCore`].
 
 use scry_core::{CardMediaTileKind, MediaKey, NavAction, SharedStreamAction};
-use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
-use scry_runtime::{
+use scry_plugin_sdk::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
+use scry_plugin_sdk::{
     ClipboardPayload, LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest,
     StreamScrollerKind,
     open_local_folder, sanitize_saved_media_filename,
@@ -99,7 +99,7 @@ impl RssCore {
             }
             SharedStreamAction::FocusFilter => {
                 return PluginOutcome::none()
-                    .with_focus_target(scry_runtime::FocusTarget::FilterPostsInput(tab_id));
+                    .with_focus_target(scry_plugin_sdk::FocusTarget::FilterPostsInput(tab_id));
             }
             SharedStreamAction::OpenBackground
             | SharedStreamAction::OpenPrivate
@@ -172,7 +172,7 @@ impl RssCore {
                         let ua = ua_for_task.clone();
                         async move { client.fetch_media_bytes(&url, &ua).await }
                     }));
-                    Some(scry_runtime::SavedMediaExportRequest {
+                    Some(scry_plugin_sdk::SavedMediaExportRequest {
                         tab_id: Some(tab_id),
                         cached_key,
                         fallback_key: None,
@@ -436,12 +436,12 @@ impl RssCore {
                         .iter()
                         .filter_map(|&idx| sess.entries.get(idx).map(|e| e.key))
                         .collect();
-                    match scry_runtime::dispatch_linear_stream_action(
+                    match scry_plugin_sdk::dispatch_linear_stream_action(
                         &mut sess.stream,
                         None,
                         None,
                         other,
-                        scry_runtime::LinearNavContext {
+                        scry_plugin_sdk::LinearNavContext {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
                             item_keys: &keys,
@@ -450,7 +450,7 @@ impl RssCore {
                             allow_selection,
                         },
                     ) {
-                        scry_runtime::StreamNavOutcome::Handled(intent) => {
+                        scry_plugin_sdk::StreamNavOutcome::Handled(intent) => {
                             let new_vis = sess.visible_entry_indices();
                             if new_vis.is_empty() {
                                 sess.stream.focused_idx = 0;
@@ -462,10 +462,10 @@ impl RssCore {
                                 out.scroll_intents.push(i);
                             }
                         }
-                        scry_runtime::StreamNavOutcome::Screenshot(intent) => {
+                        scry_plugin_sdk::StreamNavOutcome::Screenshot(intent) => {
                             return PluginOutcome::none().with_stream_screenshot(intent);
                         }
-                        scry_runtime::StreamNavOutcome::Unhandled => {}
+                        scry_plugin_sdk::StreamNavOutcome::Unhandled => {}
                     }
                 }
             }

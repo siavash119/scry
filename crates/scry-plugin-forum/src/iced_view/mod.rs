@@ -13,7 +13,7 @@ use scry_iced::{
     RenderedScreenshot, StandardIcedCallbacks, StandardIcedView, ViewEvent, standard_card_id,
     standard_scroller_id,
 };
-use scry_runtime::ScrollIntent;
+use scry_plugin_sdk::ScrollIntent;
 
 use crate::core::page_spec::project_forum_page_spec;
 use crate::core::{ForumCore, ForumMessage, ForumScreenshotJob, ForumTabSession};
@@ -152,7 +152,7 @@ pub fn render_forum_screenshot_job(
 ) -> Result<RenderedScreenshot, String> {
     scry_iced::render_standard_screenshot_job(
         &job.to_standard_screenshot_job(),
-        &scry_runtime::SharedPrivateBytes::default(),
+        &scry_plugin_sdk::SharedPrivateBytes::default(),
     )
 }
 

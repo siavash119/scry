@@ -27,31 +27,7 @@ pub const UNIFIED_FEED_KEYBIND_SCOPE: &str = "__unified_feed__";
 pub const DEFAULT_KEYBIND_RECORD_TIMEOUT: Duration = Duration::from_millis(1500);
 
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum KeybindDraftKey {
-    Shell(String),
-    Stream(String),
-    Plugin {
-        plugin_id: String,
-        action_id: String,
-    },
-}
-
-/// Alias identifying the target action of a staged text draft or live key-chord capture in [`SettingsController`].
-pub type KeybindTarget = KeybindDraftKey;
-
-/// Alias identifying the target action of an active key-chord capture in [`SettingsController`].
-pub type RecordingTarget = KeybindDraftKey;
-
-/// Scope selector filter for the `Keybindings` settings section.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum KeybindScopeFilter {
-    #[default]
-    All,
-    Shared,
-    Shell,
-    Plugin(String),
-}
+pub use scry_plugin_sdk::shell_settings_msg::{KeybindDraftKey, KeybindScopeFilter, KeybindTarget, RecordingTarget};
 
 /// Active live keybind chord/sequence recording state owned by [`SettingsController`].
 #[derive(Debug, Clone, PartialEq, Eq)]

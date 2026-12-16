@@ -43,7 +43,7 @@ const CF_BANNER_KEY: u64 = PLACEHOLDER_KEY - 3;
 pub(crate) fn build_chan_auth_recovery_banner_iced<'a>(
     tab_id: crate::model::tab::TabId,
     base_state: &scry_core::AuthRecoveryState,
-    cookie_store: &scry_runtime::SharedCookieStore,
+    cookie_store: &scry_plugin_sdk::SharedCookieStore,
     is_private: bool,
     cross_child_key: Option<u64>,
     font_scale: f32,

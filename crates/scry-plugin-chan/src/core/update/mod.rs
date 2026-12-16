@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use scry_core::{MediaKey, NavAction, PluginTabStore};
-use scry_runtime::{
+use scry_plugin_sdk::{
     MediaStore, PluginTask, RouteInPlaceUpdate, ScrollIntent, ScrollOp, StreamScrollerKind,
 };
 
@@ -846,7 +846,7 @@ impl ChanCore {
             } => {
                 let route_matches = match (Self::tab_kind(topo, tab_id), &expected_kind) {
                     (Some(TabKind::View(cur_route)), TabKind::View(exp_route)) => {
-                        scry_runtime::PluginCore::routes_match(self, &cur_route, exp_route)
+                        scry_plugin_sdk::PluginCore::routes_match(self, &cur_route, exp_route)
                     }
                     (Some(TabKind::Container), TabKind::Container) => {
                         let current_ids: Vec<TabId> = Self::collect_child_threads(topo, tab_id)
@@ -1137,7 +1137,7 @@ impl ChanCore {
             }
             Message::SettingsDomainClipboardRead { domain, text } => {
                 let Some(raw) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-                    out.settings_status = Some(scry_runtime::SettingsStatus::Error(
+                    out.settings_status = Some(scry_plugin_sdk::SettingsStatus::Error(
                         "Clipboard does not contain cookie text, headers, or cURL command."
                             .to_string(),
                     ));
@@ -1149,11 +1149,11 @@ impl ChanCore {
                 if imported_count > 0 || extracted_ua.is_some() {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                     self.settings_state.sync_cookies(&self.cookie_store);
-                    out.settings_status = Some(scry_runtime::SettingsStatus::Success(format!(
+                    out.settings_status = Some(scry_plugin_sdk::SettingsStatus::Success(format!(
                         "Imported {imported_count} cookie(s) for {domain}."
                     )));
                 } else {
-                    out.settings_status = Some(scry_runtime::SettingsStatus::Error(format!(
+                    out.settings_status = Some(scry_plugin_sdk::SettingsStatus::Error(format!(
                         "No matching cookies found in clipboard for {domain}."
                     )));
                 }
@@ -1166,11 +1166,11 @@ impl ChanCore {
                 if imported_count > 0 {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                     self.settings_state.sync_cookies(&self.cookie_store);
-                    out.settings_status = Some(scry_runtime::SettingsStatus::Success(format!(
+                    out.settings_status = Some(scry_plugin_sdk::SettingsStatus::Success(format!(
                         "Imported {imported_count} cookie(s) for {domain} from local browser profiles."
                     )));
                 } else {
-                    out.settings_status = Some(scry_runtime::SettingsStatus::Error(format!(
+                    out.settings_status = Some(scry_plugin_sdk::SettingsStatus::Error(format!(
                         "No matching cookies found for {domain} in local browser profiles."
                     )));
                 }

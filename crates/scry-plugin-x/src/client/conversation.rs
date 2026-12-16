@@ -1243,7 +1243,7 @@ fn html_indicates_guest_session_required(html: &str) -> bool {
 async fn fetch_guest_conversation_thread(
     client: &XClient,
     focal_status_id: u64,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
 ) -> Result<ConversationFetchOutcome, XClientError> {
     let canonical_url = XRoute::ConversationThread {
         status_id: focal_status_id,
@@ -1435,7 +1435,7 @@ pub async fn fetch_conversation_thread(
     fetch_conversation_thread_with_priority(
         client,
         focal_status_id,
-        scry_runtime::RequestPriority::Interactive,
+        scry_plugin_sdk::RequestPriority::Interactive,
         is_private,
         is_sandboxed,
     )
@@ -1445,7 +1445,7 @@ pub async fn fetch_conversation_thread(
 pub async fn fetch_conversation_thread_with_priority(
     client: &XClient,
     focal_status_id: u64,
-    priority: scry_runtime::RequestPriority,
+    priority: scry_plugin_sdk::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<ConversationFetchOutcome, XClientError> {

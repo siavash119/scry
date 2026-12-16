@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use scry_runtime::PluginTask;
+use scry_plugin_sdk::PluginTask;
 
 use crate::core::message::{IngestionPhase, Message};
 use crate::model::api::RequestPriority;

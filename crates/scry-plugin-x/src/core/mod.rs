@@ -27,7 +27,7 @@ use scry_core::{
 };
 #[cfg(test)]
 use scry_core::{STREAM_ACTION_NEXT, STREAM_ACTION_PREV};
-use scry_runtime::{
+use scry_plugin_sdk::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, AuthRecoveryRequest, ClipboardReadData,
     CrossUrlMode, EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer,
     FileDialogRequest, LightboxOriginalFetcher, MediaBytesFetcher, MediaLightboxItem,
@@ -253,7 +253,7 @@ pub enum XMessage {
     },
     SetDefaultConversationMode(ConversationDisplayMode),
     SetDefaultListingViewMode(scry_core::ListingViewMode),
-    CardLayoutSettings(scry_runtime::CardLayoutSettingsAction),
+    CardLayoutSettings(scry_plugin_sdk::CardLayoutSettingsAction),
     SetCardWidthMode(CardWidthMode),
     SetMaxCardWidthInput(String),
     CommitMaxCardWidthInput,
@@ -547,7 +547,7 @@ pub struct XCore {
     pub client: XClient,
     pub store: Option<XStore>,
     pub cached_store_stats: XStoreStats,
-    pub media_store: Option<scry_runtime::MediaStore>,
+    pub media_store: Option<scry_plugin_sdk::MediaStore>,
     pub data_dir: Option<PathBuf>,
     pub default_rolling_cache_dir: Option<PathBuf>,
     pub saved_media_dir: PathBuf,
@@ -1006,7 +1006,7 @@ impl XCore {
 
         if !force_remote
             && let Some(cached_at_unix) = hydrated_cached_at
-            && !scry_runtime::is_cache_stale(
+            && !scry_plugin_sdk::is_cache_stale(
                 cached_at_unix,
                 self.settings.auto_refresh_stale_pages_mins,
                 chrono::Utc::now().timestamp(),
@@ -1364,7 +1364,7 @@ impl XCore {
     }
 
     pub fn matching_indices_for_tab(&self, tab: &XTabSession, query: &str) -> Vec<usize> {
-        let matcher = scry_runtime::CompiledTextMatcher::compile_search(query);
+        let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(query);
         if matcher.is_empty() {
             return Vec::new();
         }
@@ -1528,7 +1528,7 @@ impl XCore {
         PluginOutcome::from_task(PluginTask::future(async move {
             let post_url_for_ytdlp = canonical_url.clone();
             let ytdlp_res = tokio::task::spawn_blocking(move || {
-                scry_runtime::download_with_yt_dlp_blocking(
+                scry_plugin_sdk::download_with_yt_dlp_blocking(
                     &yt_dlp_cmd,
                     &post_url_for_ytdlp,
                     tile_idx,
@@ -2458,13 +2458,13 @@ mod tests {
         use chrono::TimeZone;
 
         // stale_after_mins == 0 => never stale (manual refresh only)
-        assert!(!scry_runtime::is_cache_stale(1_700_000_000, 0, 1_700_000_000));
-        assert!(!scry_runtime::is_cache_stale(1_000_000_000, 0, 1_800_000_000));
+        assert!(!scry_plugin_sdk::is_cache_stale(1_700_000_000, 0, 1_700_000_000));
+        assert!(!scry_plugin_sdk::is_cache_stale(1_000_000_000, 0, 1_800_000_000));
 
         // stale_after_mins > 0 => stale iff age >= stale_after_mins * 60
-        assert!(!scry_runtime::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60 - 1));
-        assert!(scry_runtime::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60));
-        assert!(scry_runtime::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 3600));
+        assert!(!scry_plugin_sdk::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60 - 1));
+        assert!(scry_plugin_sdk::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60));
+        assert!(scry_plugin_sdk::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 3600));
 
         // None / non-positive timestamps produce None
         let now_local = chrono::Local
@@ -2472,15 +2472,15 @@ mod tests {
             .single()
             .expect("valid local datetime");
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
+            scry_plugin_sdk::format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
             None
         );
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(Some(0), scry_core::TimestampDisplayMode::Relative, now_local),
+            scry_plugin_sdk::format_last_refreshed_pill_at(Some(0), scry_core::TimestampDisplayMode::Relative, now_local),
             None
         );
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(Some(-5), scry_core::TimestampDisplayMode::RelativeRecent, now_local),
+            scry_plugin_sdk::format_last_refreshed_pill_at(Some(-5), scry_core::TimestampDisplayMode::RelativeRecent, now_local),
             None
         );
 
@@ -2490,7 +2490,7 @@ mod tests {
             .single()
             .expect("valid same-day datetime");
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(
+            scry_plugin_sdk::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -2498,7 +2498,7 @@ mod tests {
             Some("Refreshed 09:05".to_string())
         );
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(
+            scry_plugin_sdk::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::Relative,
                 now_local,
@@ -2506,7 +2506,7 @@ mod tests {
             Some("Refreshed 5h ago".to_string())
         );
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(
+            scry_plugin_sdk::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::RelativeRecent,
                 now_local,
@@ -2520,7 +2520,7 @@ mod tests {
             .single()
             .expect("valid same-year datetime");
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(
+            scry_plugin_sdk::format_last_refreshed_pill_at(
                 Some(earlier_this_year.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -2528,7 +2528,7 @@ mod tests {
             Some("Refreshed Mar 04 21:15".to_string())
         );
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(
+            scry_plugin_sdk::format_last_refreshed_pill_at(
                 Some(earlier_this_year.timestamp()),
                 scry_core::TimestampDisplayMode::RelativeRecent,
                 now_local,
@@ -2542,7 +2542,7 @@ mod tests {
             .single()
             .expect("valid previous-year datetime");
         assert_eq!(
-            scry_runtime::format_last_refreshed_pill_at(
+            scry_plugin_sdk::format_last_refreshed_pill_at(
                 Some(prev_year.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -2671,7 +2671,7 @@ mod tests {
 
         // 5. Explicit XMessage::RefreshTab ALWAYS spawns a remote refresh even when Off (0)
         core.settings.auto_refresh_stale_pages_mins = 0;
-        let pr = scry_runtime::PluginRoute::from_typed(
+        let pr = scry_plugin_sdk::PluginRoute::from_typed(
             X_PLUGIN_ID,
             core.route_meta(&thread_route),
             &thread_route,
@@ -2690,19 +2690,19 @@ mod tests {
         );
         tree.root_tabs.push(tab_id);
         tree.active_tab_id = Some(tab_id);
-        let mut workspace = scry_runtime::ShellWorkspace::new();
+        let mut workspace = scry_plugin_sdk::ShellWorkspace::new();
         let _ = workspace.open_window(
-            scry_runtime::RuntimeWindowId::unique(),
+            scry_plugin_sdk::RuntimeWindowId::unique(),
             tree,
             scry_core::WindowGeometry::default(),
             true,
         );
         let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
         tabs.insert(tab_id, thread_tab, false);
-        let mut media = scry_runtime::MediaStore::new();
+        let mut media = scry_plugin_sdk::MediaStore::new();
         let state_ref = PluginStateRef {
             tabs: &mut tabs,
-            topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+            topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
             media: &mut media,
         };
         let update_ctx = PluginUpdateContext {
@@ -2720,9 +2720,9 @@ mod tests {
     #[test]
     fn test_default_trend_location_editing_and_card_max_width_input() {
         let mut core = XCore::new();
-        let workspace = scry_runtime::ShellWorkspace::new();
+        let workspace = scry_plugin_sdk::ShellWorkspace::new();
         let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
-        let mut media = scry_runtime::MediaStore::new();
+        let mut media = scry_plugin_sdk::MediaStore::new();
         let ctx = PluginUpdateContext::default();
 
         // 1. Backspacing "Worldwide" must NOT snap the draft back mid-keystroke
@@ -2730,7 +2730,7 @@ mod tests {
             ctx,
             PluginStateRef {
                 tabs: &mut tabs,
-                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
                 media: &mut media,
             },
             XMessage::SetDefaultTrendLocationInput("Worldwid".to_string()),
@@ -2741,7 +2741,7 @@ mod tests {
             ctx,
             PluginStateRef {
                 tabs: &mut tabs,
-                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
                 media: &mut media,
             },
             XMessage::SetDefaultTrendLocationInput(String::new()),
@@ -2754,7 +2754,7 @@ mod tests {
             ctx,
             PluginStateRef {
                 tabs: &mut tabs,
-                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
                 media: &mut media,
             },
             XMessage::SetDefaultTrendLocationInput("united".to_string()),
@@ -2765,7 +2765,7 @@ mod tests {
             ctx,
             PluginStateRef {
                 tabs: &mut tabs,
-                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
                 media: &mut media,
             },
             XMessage::CommitDefaultTrendLocationInput,
@@ -2790,7 +2790,7 @@ mod tests {
             ctx,
             PluginStateRef {
                 tabs: &mut tabs,
-                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
                 media: &mut media,
             },
             XMessage::SetMaxCardWidthInput("920".to_string()),
@@ -2800,7 +2800,7 @@ mod tests {
             ctx,
             PluginStateRef {
                 tabs: &mut tabs,
-                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
                 media: &mut media,
             },
             XMessage::SetMaxCardWidth(0),
@@ -2812,9 +2812,9 @@ mod tests {
     #[test]
     fn test_nest_parent_child_sibling_navigation_and_quote_fallback() {
         let mut core = XCore::new();
-        let workspace = scry_runtime::ShellWorkspace::new();
+        let workspace = scry_plugin_sdk::ShellWorkspace::new();
         let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
-        let mut media = scry_runtime::MediaStore::new();
+        let mut media = scry_plugin_sdk::MediaStore::new();
         let tab_id: TabId = 77;
 
         let make_post = |status_id: u64,
@@ -2869,13 +2869,13 @@ mod tests {
         };
         let dispatch = |core: &mut XCore,
                         tabs: &mut PluginTabStore<XTabSession>,
-                        media: &mut scry_runtime::MediaStore,
+                        media: &mut scry_plugin_sdk::MediaStore,
                         action: &str| {
             core.on_event(
                 ctx,
                 PluginStateRef {
                     tabs,
-                    topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_id), &[]),
+                    topology: scry_plugin_sdk::PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_id), &[]),
                     media,
                 },
                 PluginEvent::KeybindAction(action.to_string()),
@@ -3081,7 +3081,7 @@ mod tests {
 
     #[test]
     fn test_x_media_fetched_none_does_not_poison_and_tab_activated_prunes_evicted_keys() {
-        use scry_runtime::{MediaStore, PluginTopology, ShellWorkspace};
+        use scry_plugin_sdk::{MediaStore, PluginTopology, ShellWorkspace};
 
         let mut core = XCore::new();
         let ws = ShellWorkspace::new();

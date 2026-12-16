@@ -445,7 +445,7 @@ struct ArchiveCaches {
     valid_media: RwLock<HashSet<PathBuf>>,
     negative_media: RwLock<HashSet<PathBuf>>,
     media_aliases: RwLock<HashMap<(PathBuf, String), PathBuf>>,
-    rolling_prune_throttle: scry_runtime::rolling_cache::RollingPruneThrottle,
+    rolling_prune_throttle: scry_plugin_sdk::rolling_cache::RollingPruneThrottle,
 }
 
 /// Summary returned by [`ArchiveStore::prune_rolling_cache`].
@@ -696,27 +696,27 @@ impl ArchiveStore {
 
     /// Sniffs the canonical media file extension (including leading dot) from magic bytes.
     pub fn sniff_media_extension(bytes: &[u8]) -> Option<&'static str> {
-        scry_runtime::sniff_media_extension(bytes)
+        scry_plugin_sdk::sniff_media_extension(bytes)
     }
 
     /// Validates magic bytes on an in-memory slice (JPEG, PNG, GIF, WEBP, BMP, OGG, WebM, MP4, SVG).
     pub fn check_magic_bytes_slice(bytes: &[u8]) -> bool {
-        scry_runtime::sniff_media_format(bytes).is_some()
+        scry_plugin_sdk::sniff_media_format(bytes).is_some()
     }
 
     /// Validates an attachment slice against its declared extension (supporting `.txt` plain text
     /// attachments on LynxChan boards while preserving strict binary magic-byte checks for images/media).
     pub fn is_valid_attachment_bytes(bytes: &[u8], declared_ext: &str) -> bool {
-        scry_runtime::verify_attachment_payload(bytes, Some(declared_ext), None).is_ok()
+        scry_plugin_sdk::verify_attachment_payload(bytes, Some(declared_ext), None).is_ok()
     }
 
     fn check_magic_bytes_on_disk(path: &Path) -> bool {
-        scry_runtime::check_magic_bytes_on_disk(path)
+        scry_plugin_sdk::check_magic_bytes_on_disk(path)
     }
 
     /// Atomically writes `bytes` to `dest` on disk with `0600` Unix permissions via a temporary sibling file.
     pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-        scry_runtime::write_atomic_0600(dest, bytes)
+        scry_plugin_sdk::write_atomic_0600(dest, bytes)
     }
 
     /// Atomically writes `bytes` to `dest` and updates this `ArchiveStore`'s media caches.
@@ -2174,7 +2174,7 @@ impl ArchiveStore {
         max_age_days: u32,
         max_size_mib: u32,
     ) -> RollingCachePruneReport {
-        use scry_runtime::rolling_cache::{
+        use scry_plugin_sdk::rolling_cache::{
             RollingPruneItem, dir_size_bytes, plan_rolling_evictions,
         };
 

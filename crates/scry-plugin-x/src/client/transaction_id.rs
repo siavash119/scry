@@ -14,7 +14,7 @@ const TX_SIGNING_KEYWORD: &str = "obfiowerehiring";
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(3 * 3600);
 
 pub fn is_cloudflare_challenge_html(status: u16, body: &str) -> bool {
-    scry_runtime::http::is_cloudflare_challenge_response(status, None, None, body)
+    scry_plugin_sdk::http::is_cloudflare_challenge_response(status, None, None, body)
         || (body.contains("/cdn-cgi/challenge-platform/") && body.contains("__cf_chl_opt"))
 }
 
@@ -436,7 +436,7 @@ impl XTransactionSigner {
 
         let mut last_err = "unable to bootstrap x-client-transaction-id".to_string();
         for page_url in candidate_pages {
-            let safe_page = scry_runtime::http::redact_url_for_log(&page_url);
+            let safe_page = scry_plugin_sdk::http::redact_url_for_log(&page_url);
             crate::client::log_x_request("GET", &safe_page);
             let resp = match http
                 .get(&page_url)
@@ -489,7 +489,7 @@ impl XTransactionSigner {
                     if !visited.insert(bundle_url.clone()) {
                         continue;
                     }
-                    let safe_bundle = scry_runtime::http::redact_url_for_log(&bundle_url);
+                    let safe_bundle = scry_plugin_sdk::http::redact_url_for_log(&bundle_url);
                     crate::client::log_x_request("GET", &safe_bundle);
                     let js_resp = match http.get(&bundle_url).send().await {
                         Ok(r) => {

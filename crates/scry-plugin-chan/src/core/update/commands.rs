@@ -1,5 +1,5 @@
 use scry_core::{CardMediaTileKind, MediaKey, PluginTabStore};
-use scry_runtime::{
+use scry_plugin_sdk::{
     ClipboardPayload, CrossUrlMode, CrossUrlRequest, FocusTarget, MediaLightboxItem,
     MediaLightboxRequest, MediaStore, PluginPanelAction, PluginTask, open_local_folder,
 };
@@ -138,13 +138,13 @@ impl ChanCore {
                         tasks.push(t);
                         for intent in step_out.scroll_intents.drain(..) {
                             if is_scroll_delta
-                                && let scry_runtime::ScrollOp::ScrollBy(dy) = intent.op
+                                && let scry_plugin_sdk::ScrollOp::ScrollBy(dy) = intent.op
                             {
                                 total_scroll_by += dy;
-                                last_scroll_intent = Some(scry_runtime::ScrollIntent {
+                                last_scroll_intent = Some(scry_plugin_sdk::ScrollIntent {
                                     tab_id: intent.tab_id,
                                     scroller: intent.scroller,
-                                    op: scry_runtime::ScrollOp::ScrollBy(total_scroll_by),
+                                    op: scry_plugin_sdk::ScrollOp::ScrollBy(total_scroll_by),
                                 });
                             } else {
                                 last_scroll_intent = Some(intent);

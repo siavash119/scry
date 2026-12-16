@@ -10,7 +10,7 @@ use scry_egui::{
     EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
     RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
 };
-use scry_runtime::{ScrollIntent, SharedPrivateBytes};
+use scry_plugin_sdk::{ScrollIntent, SharedPrivateBytes};
 
 use crate::core::page_spec::project_forum_page_spec;
 use crate::core::{ForumCore, ForumMessage, ForumScreenshotJob, ForumTabSession};
@@ -64,7 +64,7 @@ impl PluginView<ForumCore> for ForumEguiView {
         core: &ForumCore,
         tab_id: TabId,
         route: &ForumRoute,
-        snap: PluginSnapshot<'_, ForumRoute, ForumTabSession, scry_runtime::MediaStore>,
+        snap: PluginSnapshot<'_, ForumRoute, ForumTabSession, scry_plugin_sdk::MediaStore>,
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(ForumMessage),
     ) {

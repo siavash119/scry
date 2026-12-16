@@ -12,7 +12,7 @@ use scry_egui::{
     mark_card_pointer_consumed, media_key_to_uri, reset_card_interaction_flags,
     trilinear_mipmap_texture_options, was_card_pointer_consumed,
 };
-use scry_runtime::{MediaStore, ScrollOp};
+use scry_plugin_sdk::{MediaStore, ScrollOp};
 use egui::{
     Align, CornerRadius, CursorIcon, Frame, Id, Image, Margin, RichText, Sense,
     Stroke, Ui, Vec2,
@@ -89,7 +89,7 @@ pub(crate) fn show_chan_auth_recovery_banner_egui(
     ui: &mut Ui,
     tab_id: Option<TabId>,
     base_state: &scry_core::AuthRecoveryState,
-    cookie_store: &scry_runtime::SharedCookieStore,
+    cookie_store: &scry_plugin_sdk::SharedCookieStore,
     is_private: bool,
     cross_child_key: Option<u64>,
     font_scale: f32,

@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scry_core::decode_html_entities;
-use scry_runtime::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
-pub use scry_runtime::http::is_loopback_url;
-use scry_runtime::rate_limiter::{
+use scry_plugin_sdk::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
+pub use scry_plugin_sdk::http::is_loopback_url;
+use scry_plugin_sdk::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
 
@@ -175,7 +175,7 @@ impl RssClient {
     pub async fn fetch_media_bytes(&self, url: &str, user_agent: &str) -> Result<Vec<u8>, String> {
         let bucket = Self::host_bucket(url);
         let req = OriginHttpRequest::new(url, &bucket, "media", 64 * 1024 * 1024)
-            .accept(OriginHttpAccept::Custom(scry_runtime::http::IMAGE_ACCEPT_HEADER))
+            .accept(OriginHttpAccept::Custom(scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER))
             .priority(RequestPriority::Background)
             .user_agent_override((!user_agent.trim().is_empty()).then_some(user_agent));
         let resp = self.session.get(req).await.map_err(|e| e.to_string())?;
