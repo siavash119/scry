@@ -1040,10 +1040,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         Message::CommandTriggered(ChanCommand::ScreenshotThread),
     )));
     assert_eq!(
-        core.router()
-            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(tid))
-            .and_then(|s| s.screenshot_status()),
+        core.tab_screenshot_status(tid),
         Some("Capturing screenshot...")
     );
     assert_eq!(turn1_fx.screenshot_requests.len(), 1);
@@ -1080,11 +1077,9 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
             .any(|p| matches!(p, ClipboardPayload::RgbaImage { width: 4, height: 4, .. }))
     );
     let status = core
-        .router()
-        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-        .and_then(|t| t.get(tid))
-        .and_then(|s| s.screenshot_status().map(str::to_string))
-        .unwrap_or_default();
+        .tab_screenshot_status(tid)
+        .unwrap_or_default()
+        .to_string();
     assert!(
         status.contains("Saved & Copied"),
         "unexpected final screenshot status: {status}"
@@ -1671,11 +1666,9 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
     shell.core.set_settle_capture(true);
     let shot_status = shell
         .core
-        .router()
-        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-        .and_then(|t| t.get(th_tid))
-        .and_then(|s| s.screenshot_status().map(str::to_string))
-        .unwrap_or_default();
+        .tab_screenshot_status(th_tid)
+        .unwrap_or_default()
+        .to_string();
     assert!(
         shot_status.contains("Screenshot rasterizer not implemented"),
         "ChanCore must record clean screenshot error from default render_screenshot fallback, got: {shot_status}"
@@ -1927,12 +1920,9 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
         Some(ClipboardPayload::RgbaImage { width: 8, height: 6, .. })
     ));
     assert_eq!(
-        core.router()
-            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
-            .and_then(|t| t.get(tid))
-            .and_then(|s| s.screenshot_status()),
+        core.tab_screenshot_status(tid),
         Some(format!("Saved & Copied ({job2_filename})").as_str()),
-        "Older screenshot seq 1 completing second must NOT clobber newer seq 2 status banner"
+        "Older screenshot seq 1 completing second must NOT clobber newer seq 2 TabToast"
     );
 }
 

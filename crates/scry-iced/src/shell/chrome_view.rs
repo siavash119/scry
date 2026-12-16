@@ -395,56 +395,6 @@ impl BrowserShell {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        if let Some(active_id) = tab_tree.active_tab_id
-            && let Some(toast) = self.core.tab_toast(active_id)
-        {
-            let fg = match toast.tone {
-                scry_core::TabToastTone::Progress | scry_core::TabToastTone::Info => p.accent,
-                scry_core::TabToastTone::Success => p.accent_green,
-                scry_core::TabToastTone::Warning => p.accent_orange,
-                scry_core::TabToastTone::Error => p.danger,
-            };
-            let dismiss_btn = crate::icons::ghost_icon_button(
-                scry_core::IconId::Xmark,
-                11.0,
-                &p,
-                None,
-                "Dismiss",
-                ShellMessage::DismissTabScreenshotStatus(active_id),
-            );
-
-            let toast_bar = container(
-                row![
-                    container(crate::icons::icon_label(
-                        toast.icon,
-                        12.0,
-                        fg,
-                        toast.message.clone(),
-                        12.0,
-                        fg,
-                    ))
-                    .width(Length::Fill)
-                    .clip(true),
-                    dismiss_btn,
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([6, 12])
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_surface.into()),
-                border: iced::Border {
-                    color: p.border_subtle,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..Default::default()
-            })
-            .boxed();
-            content_col = content_col.push(toast_bar);
-        }
-
         if is_search_open {
             let (query, highlight_enabled, status) =
                 if let Some(active_id) = tab_tree.active_tab_id {
@@ -655,6 +605,69 @@ impl BrowserShell {
                 hm,
                 &content_palette,
             ));
+        }
+
+        if let Some(active_id) = tab_tree.active_tab_id
+            && let Some(toast) = self.core.tab_toast(active_id)
+        {
+            let toast_bg = content_palette.bg_card;
+            let toast_border = content_palette.border_color;
+            let fg = match toast.tone {
+                scry_core::TabToastTone::Progress | scry_core::TabToastTone::Info => {
+                    content_palette.accent
+                }
+                scry_core::TabToastTone::Success => content_palette.accent_green,
+                scry_core::TabToastTone::Warning => content_palette.accent_orange,
+                scry_core::TabToastTone::Error => content_palette.danger,
+            };
+            let dismiss_btn = crate::icons::ghost_icon_button(
+                scry_core::IconId::Xmark,
+                11.0,
+                &content_palette,
+                None,
+                "Dismiss",
+                ShellMessage::DismissTabScreenshotStatus(active_id),
+            );
+            let toast_pill = container(
+                row![
+                    container(crate::icons::icon_label(
+                        toast.icon,
+                        12.0,
+                        fg,
+                        toast.message.clone(),
+                        12.0,
+                        fg,
+                    ))
+                    .clip(true),
+                    dismiss_btn,
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            )
+            .padding([6, 12])
+            .style(move |_theme| container::Style {
+                background: Some(toast_bg.into()),
+                border: iced::Border {
+                    color: toast_border,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                    offset: iced::Vector::new(0.0, 2.0),
+                    blur_radius: 8.0,
+                },
+                ..Default::default()
+            });
+            layers.push(
+                container(toast_pill)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding(14)
+                    .boxed(),
+            );
         }
 
         if let Some(count) = self.core.pending_count_prefix() {

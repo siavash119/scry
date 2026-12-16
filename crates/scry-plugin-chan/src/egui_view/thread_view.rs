@@ -358,9 +358,6 @@ pub fn ui_post_stream(
             {
                 out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
             }
-            if let Some(status) = session.screenshot_status() {
-                ui_toolbar_pill(left_ui, status, &p);
-            }
         },
         |right_ui, out_messages| {
             // Right-aligned controls in left-to-right visual order
