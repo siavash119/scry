@@ -1003,6 +1003,10 @@ impl PluginCore for HnCore {
             .unwrap_or_else(|| ctx.plugin_data_dir.clone());
         self.store = HnStore::new(data_dir);
         self.client.set_sandboxed(ctx.is_sandboxed);
+        self.client.set_rate_limit_config(
+            self.settings.request_interval_ms,
+            self.settings.enforce_rate_limits,
+        );
         self.cached_store_stats = self.store.stats();
         self.max_card_width_draft = self
             .settings
@@ -1027,6 +1031,10 @@ impl PluginCore for HnCore {
             .clone()
             .unwrap_or_else(|| self.default_data_dir.clone());
         self.store = HnStore::new(data_dir);
+        self.client.set_rate_limit_config(
+            self.settings.request_interval_ms,
+            self.settings.enforce_rate_limits,
+        );
         self.cached_store_stats = self.store.stats();
         self.max_card_width_draft = self
             .settings
@@ -1037,9 +1045,30 @@ impl PluginCore for HnCore {
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive_settings = settings.archive;
         self.global_card_layout = settings.card_layout;
+        if !settings.default_user_agent.trim().is_empty() {
+            self.default_user_agent = settings.default_user_agent.clone();
+        }
         if self.settings.card_layout.inherit_global {
             self.max_card_width_draft = settings.card_layout.max_card_width.to_string();
         }
+    }
+
+    fn tab_refresh_wave(
+        &self,
+        tab_id: TabId,
+        snapshot: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_core::RefreshWave {
+        snapshot
+            .tabs
+            .get(tab_id)
+            .map_or_else(scry_core::RefreshWave::default, |s| {
+                scry_core::RefreshWave::from_active(s.is_loading)
+            })
+    }
+
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        let eff = self.settings.card_layout.resolve(self.global_card_layout);
+        Some((eff.card_width_mode, eff.max_card_width as f32))
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {

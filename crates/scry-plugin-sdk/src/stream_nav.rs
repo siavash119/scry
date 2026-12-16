@@ -272,38 +272,53 @@ pub fn dispatch_linear_stream_action<K: Clone + Eq + Hash>(
             });
         }
         SharedStreamAction::JumpBack | SharedStreamAction::JumpForward => {
-            let Some(jl) = jump_list else {
-                return StreamNavOutcome::Unhandled;
-            };
-            let current_key = ctx
-                .item_keys
-                .get(stream.focused_idx)
-                .copied()
-                .unwrap_or(0);
-            let current_entry = scry_core::StreamJumpEntry {
-                item_key: current_key,
-                sub_key: None,
-                scroll_y: stream.scroll_y,
-            };
-            let entry = if action == SharedStreamAction::JumpBack {
-                jl.jump_backward(current_entry)
-            } else {
-                jl.jump_forward()
-            };
-            if let Some(target) = entry {
-                if let Some(pos) = ctx.item_keys.iter().position(|&k| k == target.item_key) {
-                    stream.focused_idx = pos;
+            if let Some(jl) = jump_list {
+                let steps = ctx.count.unwrap_or(1).max(1);
+                let current_key = ctx
+                    .item_keys
+                    .get(stream.focused_idx)
+                    .copied()
+                    .unwrap_or(0);
+                let current_entry = scry_core::StreamJumpEntry {
+                    item_key: current_key,
+                    sub_key: None,
+                    scroll_y: stream.scroll_y,
+                };
+                let mut entry = None;
+                for step in 0..steps {
+                    let next = if action == SharedStreamAction::JumpBack {
+                        if step == 0 {
+                            jl.jump_backward(current_entry.clone())
+                        } else {
+                            let cur = entry.clone().unwrap_or_else(|| current_entry.clone());
+                            jl.jump_backward(cur)
+                        }
+                    } else {
+                        jl.jump_forward()
+                    };
+                    if let Some(e) = next {
+                        entry = Some(e);
+                    } else {
+                        break;
+                    }
                 }
-                if let Some(lm) = load_more_focused {
-                    *lm = false;
+                if let Some(target) = entry {
+                    if let Some(pos) = ctx.item_keys.iter().position(|&k| k == target.item_key) {
+                        stream.focused_idx = pos;
+                    }
+                    if let Some(lm) = load_more_focused {
+                        *lm = false;
+                    }
+                    return StreamNavOutcome::Handled(Some(ScrollIntent {
+                        tab_id: ctx.tab_id,
+                        scroller: ctx.scroller,
+                        op: ScrollOp::ScrollToY(target.scroll_y),
+                    }));
                 }
-                return StreamNavOutcome::Handled(Some(ScrollIntent {
-                    tab_id: ctx.tab_id,
-                    scroller: ctx.scroller,
-                    op: ScrollOp::ScrollToY(target.scroll_y),
-                }));
+                return StreamNavOutcome::Handled(None);
             }
-            return StreamNavOutcome::Handled(None);
+            // When no external jump list is supplied, fall through to `stream.execute_command_with_count`
+            // which handles counted `JumpBack`/`JumpForward` directly on `stream.jump_list`.
         }
         _ => {}
     }

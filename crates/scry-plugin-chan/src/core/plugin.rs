@@ -1053,6 +1053,10 @@ impl PluginCore for ChanCore {
                 self.settings_state.sync_cookies(&self.cookie_store);
                 let mut out = ChanOutcome::none();
                 if let Some(tid) = res.tab_id {
+                    let tab_is_private = topo.is_tab_private(tid);
+                    if tab_is_private != res.is_private {
+                        return out;
+                    }
                     if let Some(st) = tabs.get_mut(tid) {
                         st.set_auth_recovery_status_feedback(res.status_feedback.clone());
                         st.invalidate_all_layouts();
@@ -1785,12 +1789,13 @@ impl PluginCore for ChanCore {
         else {
             return None;
         };
-        let repo = self.repo.clone();
+        let site_id = self.route_site_id(route);
+        let repo = self.repo.scoped_for_site(&site_id, false);
         let board_code = board_code.clone();
         let thread_no = *thread_no;
         Some(Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let Some(thread) = repo.cached_thread_for_search(false, &board_code, thread_no)
+                let Some(thread) = repo.cached_thread_for_search(&board_code, thread_no)
                 else {
                     return Vec::new();
                 };

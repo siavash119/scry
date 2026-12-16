@@ -573,8 +573,8 @@ impl RedditClient {
             );
             return Err(format!("Media response was HTML for {url}"));
         }
-        let bytes = resp
-            .bytes()
+        const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+        let bytes = scry_plugin_sdk::http::read_response_bytes_capped(resp, MAX_MEDIA_BYTES, url)
             .await
             .map_err(|e| format!("Media read failed for {url}: {e}"))?;
         scry_plugin_sdk::http::log_http_response(
@@ -585,10 +585,8 @@ impl RedditClient {
             started.elapsed().as_millis(),
             bytes.len(),
         );
-        let trimmed = bytes.iter().copied().find(|b| !b.is_ascii_whitespace());
-        if trimmed == Some(b'<') {
-            return Err(format!("Media payload looks like HTML/XML for {url}"));
-        }
-        Ok(bytes.to_vec())
+        scry_plugin_sdk::verified_io::verify_media_payload(&bytes, None)
+            .map_err(|e| format!("Media verification failed for {url}: {e}"))?;
+        Ok(bytes)
     }
 }

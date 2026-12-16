@@ -643,7 +643,7 @@ where
 }
 
 /// Like [`autoscroll_scrollable`], but scopes middle-click auto-scroll state to `scope_key`
-/// (typically `tab_id.raw()`) so switching tabs via keyboard cancels any active auto-scroll
+/// (typically `tab_id`) so switching tabs via keyboard cancels any active auto-scroll
 /// instead of bleeding it into the newly focused tab.
 pub fn autoscroll_scrollable_keyed<'a, Message: 'a, Content>(
     scope_key: u64,
@@ -773,7 +773,12 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         let st = tree.state.downcast_mut::<ScrollableAutoScrollGuardState>();
         if st.scope_key != self.scope_key {
             st.scope_key = self.scope_key;
-            st.active = None;
+            if st.active.take().is_some() {
+                // Force a fresh inner `Scrollable` state so `Interaction::AutoScrolling`
+                // cannot survive a tab switch that bypassed `KeyPressed`.
+                tree.children.clear();
+                crate::media::bump_iced_autoscroll_cancel_epoch();
+            }
         }
         tree.diff_children(std::slice::from_mut(&mut self.child));
     }

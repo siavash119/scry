@@ -3294,6 +3294,14 @@ impl PluginCore for XCore {
                 self.yt_dlp_command = pctx.yt_dlp_command.clone();
                 self.cookie_store =
                     XCookieStore::load_from_path(pctx.plugin_data_dir.join("cookies.json"));
+                self.cookie_store
+                    .shared()
+                    .set_default_user_agent(pctx.default_user_agent.clone());
+                self.cookie_store
+                    .shared()
+                    .set_use_account_cookies_in_private_tabs(
+                        pctx.use_account_cookies_in_private_tabs,
+                    );
                 self.ops_registry
                     .set_cache_path(Some(pctx.plugin_data_dir.join("graphql_ops_cache.json")));
                 self.load_normal_draft_from_disk();
@@ -3513,7 +3521,10 @@ impl PluginCore for XCore {
             PluginEvent::AuthRecoveryResolved(res) => {
                 self.client.reset_circuit_breaker();
                 if let Some(tid) = res.tab_id {
-                    let eff_priv = res.is_private || state.is_tab_private(tid);
+                    let tab_is_private = state.is_tab_private(tid);
+                    if tab_is_private != res.is_private {
+                        return PluginOutcome::none();
+                    }
                     if res.imported_count > 0 || res.is_manual_retry {
                         let Some(route) = state.route(tid).cloned() else {
                             if let Some(tab) = state.tab_mut(tid) {
@@ -3521,10 +3532,13 @@ impl PluginCore for XCore {
                             }
                             return PluginOutcome::none();
                         };
-                        let tab = state.tab_or_default(tid, eff_priv);
+                        let tab = state.tab_or_default(tid, tab_is_private);
                         tab.auth_recovery = None;
                         return PluginOutcome::from_task(self.spawn_route_load_force_remote(
-                            tid, &route, eff_priv, tab,
+                            tid,
+                            &route,
+                            tab_is_private,
+                            tab,
                         ));
                     }
                     if let Some(tab) = state.tab_mut(tid)

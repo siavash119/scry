@@ -906,6 +906,8 @@ impl PluginCore for RssCore {
             .saved_media_dir_override
             .clone()
             .unwrap_or_else(|| self.default_saved_media_dir.clone());
+        let trimmed_ua = settings.default_user_agent.trim();
+        self.shell_user_agent = (!trimmed_ua.is_empty()).then(|| trimmed_ua.to_string());
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -2183,7 +2185,10 @@ impl PluginCore for RssCore {
                     }
                 };
                 let xml = export_opml(&subs);
-                if let Err(e) = std::fs::write(path, xml) {
+                if let Err(e) = scry_plugin_sdk::verified_io::write_atomic_0600(
+                    std::path::Path::new(path),
+                    xml.as_bytes(),
+                ) {
                     eprintln!("Failed to write OPML file '{path}': {e}");
                     return Err(1);
                 }

@@ -307,12 +307,11 @@ impl HnCore {
                     scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Hacker News Data Directory",
                         Some(self.store.root_dir().to_path_buf()),
-                        |picked| {
-                            HnMessage::SetCustomDataDirText(
-                                picked
-                                    .map(|p| p.to_string_lossy().into_owned())
-                                    .unwrap_or_default(),
-                            )
+                        |picked| match picked {
+                            Some(p) => {
+                                HnMessage::SetCustomDataDirText(p.to_string_lossy().into_owned())
+                            }
+                            None => HnMessage::Noop,
                         },
                     )
                 }),

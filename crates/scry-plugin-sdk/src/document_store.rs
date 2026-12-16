@@ -659,7 +659,9 @@ impl HashedMediaDir {
     /// extensions, falling back to the URL-derived extension path.
     pub fn probe_path(dir: &Path, url: &str) -> PathBuf {
         let (url_hash, fallback_filename) = Self::url_hash_and_filename(url);
-        for ext in ["webp", "jpg", "jpeg", "png", "gif", "mp4"] {
+        for ext in [
+            "webp", "jpg", "jpeg", "png", "gif", "bmp", "mp4", "webm", "ogg", "svg",
+        ] {
             let candidate = dir.join(format!("{url_hash}.{ext}"));
             if candidate.is_file() {
                 return candidate;

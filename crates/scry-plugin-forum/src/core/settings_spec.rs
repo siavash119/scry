@@ -359,12 +359,11 @@ impl ForumCore {
                     scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Forum Data Directory",
                         Some(self.data_dir.clone()),
-                        |picked| {
-                            ForumMessage::SetCustomDataDir(
-                                picked
-                                    .map(|p| p.to_string_lossy().into_owned())
-                                    .unwrap_or_default(),
-                            )
+                        |picked| match picked {
+                            Some(p) => ForumMessage::SetCustomDataDir(
+                                p.to_string_lossy().into_owned(),
+                            ),
+                            None => ForumMessage::Noop,
                         },
                     )
                 }),

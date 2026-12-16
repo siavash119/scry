@@ -2281,6 +2281,24 @@ impl PluginCore for ForumCore {
         Some((scroller, sess.stream.scroll_y.max(0.0)))
     }
 
+    fn tab_refresh_wave(
+        &self,
+        tab_id: TabId,
+        snapshot: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_core::RefreshWave {
+        snapshot
+            .tabs
+            .get(tab_id)
+            .map_or_else(scry_core::RefreshWave::default, |s| {
+                scry_core::RefreshWave::from_active(s.is_loading)
+            })
+    }
+
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        let eff = self.settings.effective_card_layout(self.global_card_layout);
+        Some((eff.card_width_mode, eff.max_card_width as f32))
+    }
+
     fn on_event(
         &mut self,
         ctx: PluginUpdateContext,
