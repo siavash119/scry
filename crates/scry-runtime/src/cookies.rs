@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aes::cipher::{BlockCipherDecrypt, KeyInit};
+use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
+use aes_gcm::{Aes256Gcm, KeyInit as AeadKeyInit, Nonce, aead::Aead};
 pub use scry_core::BrowserKind;
 use scry_core::{
     CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportSource, CookieImportSourceOption,
-    CookieStore, ImportedCookieEntry, StoredCookie, normalize_cookie_domain,
+    CookieStore, ImportedCookieEntry, ParsedSetCookie, StoredCookie, normalize_cookie_domain,
     parse_cookie_import_input, resolve_domain_key,
 };
 
@@ -501,6 +502,10 @@ impl SharedCookieStore {
         is_private: bool,
     ) -> bool {
         let now = current_unix_timestamp();
+        let parsed: Vec<ParsedSetCookie> = set_cookies
+            .iter()
+            .filter_map(|raw| parse_set_cookie_with_crate(raw))
+            .collect();
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let specs = guard.domain_specs.clone();
         if is_successful
@@ -509,9 +514,9 @@ impl SharedCookieStore {
             let norm = resolve_domain_key(&host, &specs);
             guard.cf_challenged_domains.remove(&norm);
         }
-        guard.store.ingest_set_cookie_headers_for_url(
+        guard.store.ingest_parsed_set_cookies_for_url(
             url,
-            set_cookies,
+            &parsed,
             is_successful,
             is_private,
             now,
@@ -839,13 +844,17 @@ pub fn browser_root_candidates_for_os(
             };
             let app_support = h.join("Library/Application Support");
             vec![
+                (BrowserKind::Firefox, app_support.join("Firefox")),
                 (BrowserKind::Firefox, app_support.join("Firefox/Profiles")),
+                (BrowserKind::LibreWolf, app_support.join("LibreWolf")),
                 (
                     BrowserKind::LibreWolf,
                     app_support.join("LibreWolf/Profiles"),
                 ),
+                (BrowserKind::Zen, app_support.join("zen")),
                 (BrowserKind::Zen, app_support.join("zen/Profiles")),
                 (BrowserKind::Chrome, app_support.join("Google/Chrome")),
+                (BrowserKind::Edge, app_support.join("Microsoft Edge")),
                 (
                     BrowserKind::Brave,
                     app_support.join("BraveSoftware/Brave-Browser"),
@@ -868,12 +877,16 @@ pub fn browser_root_candidates_for_os(
                 .map(Path::to_path_buf)
                 .or_else(|| home.map(|h| h.join("AppData/Local")));
             if let Some(roam) = roaming {
+                out.push((BrowserKind::Firefox, roam.join("Mozilla/Firefox")));
                 out.push((BrowserKind::Firefox, roam.join("Mozilla/Firefox/Profiles")));
+                out.push((BrowserKind::LibreWolf, roam.join("librewolf")));
                 out.push((BrowserKind::LibreWolf, roam.join("librewolf/Profiles")));
+                out.push((BrowserKind::Zen, roam.join("zen")));
                 out.push((BrowserKind::Zen, roam.join("zen/Profiles")));
             }
             if let Some(loc) = local {
                 out.push((BrowserKind::Chrome, loc.join("Google/Chrome/User Data")));
+                out.push((BrowserKind::Edge, loc.join("Microsoft/Edge/User Data")));
                 out.push((
                     BrowserKind::Brave,
                     loc.join("BraveSoftware/Brave-Browser/User Data"),
@@ -916,6 +929,11 @@ pub fn browser_root_candidates_for_os(
                 (
                     BrowserKind::Chrome,
                     h.join(".var/app/com.google.Chrome/config/google-chrome"),
+                ),
+                (BrowserKind::Edge, config_base.join("microsoft-edge")),
+                (
+                    BrowserKind::Edge,
+                    h.join(".var/app/com.microsoft.Edge/config/microsoft-edge"),
                 ),
                 (
                     BrowserKind::Brave,
@@ -1447,7 +1465,14 @@ fn infer_gecko_kind(path: &Path) -> BrowserKind {
 
 fn infer_chromium_kind(path: &Path) -> BrowserKind {
     let lower = path.to_string_lossy().to_ascii_lowercase();
-    if lower.contains("brave") {
+    if lower.contains("microsoft-edge")
+        || lower.contains("microsoft edge")
+        || lower.contains("microsoft/edge")
+        || lower.contains("microsoft\\edge")
+        || lower.contains("msedge")
+    {
+        BrowserKind::Edge
+    } else if lower.contains("brave") {
         BrowserKind::Brave
     } else if lower.contains("vivaldi") {
         BrowserKind::Vivaldi
@@ -2443,6 +2468,8 @@ fn import_chromium_profile<F>(
     };
 
     let db_version = read_chromium_meta_version(&conn);
+    #[cfg(target_os = "windows")]
+    let mut windows_dpapi_key: Option<Option<[u8; 32]>> = None;
     let has_creation = table_has_column(&conn, "cookies", "creation_utc");
     let has_last_access = table_has_column(&conn, "cookies", "last_access_utc");
     let has_last_update = table_has_column(&conn, "cookies", "last_update_utc");
@@ -2507,6 +2534,40 @@ fn import_chromium_profile<F>(
         let resolved_val = if !plain_val.is_empty() && enc_val.is_empty() {
             plain_val
         } else if let Some(ciphertext) = enc_val.strip_prefix(b"v10") {
+            #[cfg(target_os = "windows")]
+            let win_key_opt = *windows_dpapi_key.get_or_insert_with(|| {
+                match load_windows_chromium_dpapi_key(cookies_db) {
+                    Ok(k) => k,
+                    Err(err) => {
+                        report.push_diagnostic_unique(format!(
+                            "{} Windows DPAPI Local State key unavailable ({err}); import via Copy as cURL or Cookie-Editor.",
+                            kind.display_name()
+                        ));
+                        None
+                    }
+                }
+            });
+            #[cfg(target_os = "windows")]
+            if let Some(ref win_key) = win_key_opt {
+                match decrypt_chromium_aes_gcm(win_key, ciphertext, db_version >= 24) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        report.push_diagnostic_unique(format!(
+                            "{} Windows v10 AES-GCM decryption failed for {}: {err}",
+                            kind.display_name(),
+                            clean_name
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                report.push_diagnostic_unique(format!(
+                    "{} Windows Local State DPAPI key unavailable; import via Copy as cURL or Cookie-Editor.",
+                    kind.display_name()
+                ));
+                continue;
+            }
+            #[cfg(not(target_os = "windows"))]
             if macos_v10_keychain {
                 let secret_opt = if let Some(cached) = secret_cache.get(&kind) {
                     cached.clone()
@@ -2573,41 +2634,84 @@ fn import_chromium_profile<F>(
                 }
             }
         } else if let Some(ciphertext) = enc_val.strip_prefix(b"v11") {
-            let secret_opt = if let Some(cached) = secret_cache.get(&kind) {
-                cached.clone()
-            } else {
-                let fetched = match secret_provider(kind) {
-                    Ok(opt) => opt.filter(|s| !s.is_empty()),
-                    Err(err) => {
-                        report.push_diagnostic_unique(format!(
-                            "{} v11 keyring lookup failed ({err}); unlock keyring or import via Copy as cURL / Cookie-Editor.",
-                            kind.display_name()
-                        ));
-                        None
+            #[cfg(target_os = "windows")]
+            {
+                let win_key_opt = *windows_dpapi_key.get_or_insert_with(|| {
+                    match load_windows_chromium_dpapi_key(cookies_db) {
+                        Ok(k) => k,
+                        Err(err) => {
+                            report.push_diagnostic_unique(format!(
+                                "{} Windows DPAPI Local State key unavailable ({err}); import via Copy as cURL or Cookie-Editor.",
+                                kind.display_name()
+                            ));
+                            None
+                        }
                     }
-                };
-                secret_cache.insert(kind, fetched.clone());
-                fetched
-            };
-
-            let Some(secret) = secret_opt else {
-                report.push_diagnostic_unique(format!(
-                    "{} v11 Safe Storage secret unavailable; unlock desktop keyring or import via Copy as cURL / Cookie-Editor.",
-                    kind.display_name()
-                ));
-                continue;
-            };
-
-            match decrypt_chromium_aes_cbc(secret.as_bytes(), ciphertext, 1, db_version >= 24) {
-                Ok(v) => v,
-                Err(err) => {
+                });
+                if let Some(ref win_key) = win_key_opt {
+                    match decrypt_chromium_aes_gcm(win_key, ciphertext, db_version >= 24) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            report.push_diagnostic_unique(format!(
+                                "{} Windows v11 AES-GCM decryption failed for {}: {err}",
+                                kind.display_name(),
+                                clean_name
+                            ));
+                            continue;
+                        }
+                    }
+                } else {
                     report.push_diagnostic_unique(format!(
-                        "{} v11 cookie decryption failed ({err}); import via Copy as cURL or Cookie-Editor.",
+                        "{} Windows Local State DPAPI key unavailable; import via Copy as cURL or Cookie-Editor.",
                         kind.display_name()
                     ));
                     continue;
                 }
             }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let secret_opt = if let Some(cached) = secret_cache.get(&kind) {
+                    cached.clone()
+                } else {
+                    let fetched = match secret_provider(kind) {
+                        Ok(opt) => opt.filter(|s| !s.is_empty()),
+                        Err(err) => {
+                            report.push_diagnostic_unique(format!(
+                                "{} v11 keyring lookup failed ({err}); unlock keyring or import via Copy as cURL / Cookie-Editor.",
+                                kind.display_name()
+                            ));
+                            None
+                        }
+                    };
+                    secret_cache.insert(kind, fetched.clone());
+                    fetched
+                };
+
+                let Some(secret) = secret_opt else {
+                    report.push_diagnostic_unique(format!(
+                        "{} v11 Safe Storage secret unavailable; unlock desktop keyring or import via Copy as cURL / Cookie-Editor.",
+                        kind.display_name()
+                    ));
+                    continue;
+                };
+
+                match decrypt_chromium_aes_cbc(secret.as_bytes(), ciphertext, 1, db_version >= 24) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        report.push_diagnostic_unique(format!(
+                            "{} v11 cookie decryption failed ({err}); import via Copy as cURL or Cookie-Editor.",
+                            kind.display_name()
+                        ));
+                        continue;
+                    }
+                }
+            }
+        } else if enc_val.starts_with(b"v20") {
+            report.push_diagnostic_unique(format!(
+                "{} uses Chrome 127+ App-Bound Encryption (v20) which cannot be read externally without process injection. Use Firefox / LibreWolf / Zen, or click Paste Cookies (DevTools → Copy as cURL).",
+                kind.display_name()
+            ));
+            continue;
         } else if enc_val.is_empty() {
             plain_val
         } else {
@@ -2722,6 +2826,32 @@ fn read_chromium_meta_version(conn: &rusqlite::Connection) -> i64 {
     .unwrap_or(0)
 }
 
+/// Parses a single RFC 6265 `Set-Cookie` response header using the `cookie` crate into
+/// a toolkit/dependency-free [`ParsedSetCookie`] DTO for [`CookieStore`].
+fn parse_set_cookie_with_crate(raw: &str) -> Option<ParsedSetCookie> {
+    let parsed = cookie::Cookie::parse(raw).ok()?;
+    let name = parsed.name().trim();
+    if name.is_empty() {
+        return None;
+    }
+    let expires_unix = parsed.expires().and_then(|exp| match exp {
+        cookie::Expiration::DateTime(dt) => {
+            let ts = dt.unix_timestamp();
+            Some(if ts <= 0 { 0 } else { ts as u64 })
+        }
+        cookie::Expiration::Session => None,
+    });
+    Some(ParsedSetCookie {
+        name: name.to_string(),
+        value: parsed.value().trim().to_string(),
+        domain: parsed.domain().map(str::to_string),
+        path: parsed.path().map(str::to_string),
+        secure: parsed.secure().unwrap_or(false),
+        max_age: parsed.max_age().map(|d| d.whole_seconds()),
+        expires_unix,
+    })
+}
+
 /// Decrypts Chromium `v10` / `v11` AES-128-CBC ciphertext (`PBKDF2-HMAC-SHA1(password, "saltysalt", iterations, 16)`,
 /// `IV = [0x20; 16]`, PKCS#7 padding; `iterations = 1` on Linux, `iterations = 1003` on macOS),
 /// stripping the leading 32-byte SHA-256 host digest when `strip_v24_digest` is `true`.
@@ -2736,38 +2866,18 @@ fn decrypt_chromium_aes_cbc(
     }
     let mut key = [0u8; 16];
     pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", iterations.max(1), &mut key);
-    let cipher = aes::Aes128::new((&key).into());
-
-    let mut prev_block = [0x20u8; 16];
-    let mut plaintext = Vec::with_capacity(ciphertext.len());
-    for &cur_ct in ciphertext.as_chunks::<16>().0 {
-        let mut block = aes::Block::from(cur_ct);
-        cipher.decrypt_block(&mut block);
-        let mut dec: [u8; 16] = block.into();
-        for i in 0..16 {
-            dec[i] ^= prev_block[i];
-        }
-        plaintext.extend_from_slice(&dec);
-        prev_block = cur_ct;
-    }
-
-    let Some(&pad_byte) = plaintext.last() else {
-        return Err("empty decrypted payload".to_string());
-    };
-    let pad_len = usize::from(pad_byte);
-    if !(1..=16).contains(&pad_len) || pad_len > plaintext.len() {
-        return Err("invalid PKCS#7 padding length".to_string());
-    }
-    let unpadded_end = plaintext.len() - pad_len;
-    if !plaintext[unpadded_end..].iter().all(|&b| b == pad_byte) {
-        return Err("invalid PKCS#7 padding bytes".to_string());
-    }
-    plaintext.truncate(unpadded_end);
+    let iv = [0x20u8; 16];
+    let decryptor = cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &iv)
+        .map_err(|_| "invalid AES-128-CBC key/IV length".to_string())?;
+    let mut buf = ciphertext.to_vec();
+    let plaintext = decryptor
+        .decrypt_padded::<Pkcs7>(&mut buf)
+        .map_err(|_| "invalid PKCS#7 padding".to_string())?;
 
     let value_slice = if strip_v24_digest && plaintext.len() >= 32 {
         &plaintext[32..]
     } else {
-        &plaintext[..]
+        plaintext
     };
 
     std::str::from_utf8(value_slice)
@@ -2775,61 +2885,199 @@ fn decrypt_chromium_aes_cbc(
         .map_err(|_| "decrypted cookie value is not valid UTF-8".to_string())
 }
 
+/// Decrypts Windows Chromium `v10` / `v11` AES-256-GCM ciphertext (`12-byte nonce || ciphertext || 16-byte tag`),
+/// stripping the leading 32-byte SHA-256 host digest when `strip_v24_digest` is `true`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn decrypt_chromium_aes_gcm(
+    key: &[u8; 32],
+    payload: &[u8],
+    strip_v24_digest: bool,
+) -> Result<String, String> {
+    if payload.len() < 12 + 16 {
+        return Err("AES-256-GCM payload shorter than nonce + tag".to_string());
+    }
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| "invalid AES-256-GCM key length".to_string())?;
+    let nonce = Nonce::try_from(&payload[..12])
+        .map_err(|_| "invalid AES-256-GCM nonce length".to_string())?;
+    let plaintext = cipher
+        .decrypt(&nonce, &payload[12..])
+        .map_err(|_| "AES-256-GCM authentication failed".to_string())?;
+    let value_slice = if strip_v24_digest && plaintext.len() >= 32 {
+        &plaintext[32..]
+    } else {
+        &plaintext[..]
+    };
+    std::str::from_utf8(value_slice)
+        .map(str::to_string)
+        .map_err(|_| "decrypted cookie value is not valid UTF-8".to_string())
+}
+
+/// Extracts and DPAPI-decrypts `os_crypt.encrypted_key` from Chromium's `Local State` JSON on Windows.
+#[cfg(target_os = "windows")]
+fn load_windows_chromium_dpapi_key(cookies_db: &Path) -> Result<Option<[u8; 32]>, String> {
+    use base64::Engine as _;
+    let mut cur = cookies_db.parent();
+    let mut local_state_path = None;
+    for _ in 0..4 {
+        let Some(dir) = cur else { break };
+        let cand = dir.join("Local State");
+        if cand.is_file() {
+            local_state_path = Some(cand);
+            break;
+        }
+        cur = dir.parent();
+    }
+    let Some(path) = local_state_path else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read Local State: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("parse Local State JSON: {e}"))?;
+    let Some(enc_b64) = val
+        .get("os_crypt")
+        .and_then(|o| o.get("encrypted_key"))
+        .and_then(|v| v.as_str())
+    else {
+        return Ok(None);
+    };
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(enc_b64.trim())
+        .map_err(|e| format!("decode os_crypt.encrypted_key: {e}"))?;
+    let Some(dpapi_blob) = raw.strip_prefix(b"DPAPI") else {
+        return Err("os_crypt.encrypted_key missing DPAPI prefix".to_string());
+    };
+    let decrypted = windows_dpapi_unprotect(dpapi_blob)?;
+    let key: [u8; 32] = decrypted
+        .try_into()
+        .map_err(|_| "DPAPI-unprotected key is not 32 bytes".to_string())?;
+    Ok(Some(key))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+
+    let Ok(cb_data) = u32::try_from(blob.len()) else {
+        return Err("DPAPI blob exceeds u32 length".to_string());
+    };
+    let mut in_blob = CRYPT_INTEGER_BLOB {
+        cbData: cb_data,
+        pbData: blob.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: `in_blob` points to valid `blob` bytes for the duration of `CryptUnprotectData`,
+    // and `out_blob.pbData` is freed with `LocalFree` immediately after copying.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &mut in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err("CryptUnprotectData failed".to_string());
+    }
+    let out = if out_blob.pbData.is_null() || out_blob.cbData == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: `CryptUnprotectData` succeeded and allocated `cbData` bytes at `pbData`.
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
+        let v = slice.to_vec();
+        // SAFETY: `pbData` was allocated by `CryptUnprotectData` and must be freed via `LocalFree`.
+        unsafe {
+            LocalFree(out_blob.pbData as *mut core::ffi::c_void);
+        }
+        v
+    };
+    Ok(out)
+}
+
 fn lookup_os_chromium_safe_storage_password(kind: BrowserKind) -> Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
-        let Some(app_name) = kind.secret_tool_application() else {
-            return Ok(None);
-        };
-        let output = std::process::Command::new("secret-tool")
-            .args(["lookup", "application", app_name])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .map_err(|e| format!("secret-tool unavailable: {e}"))?;
-        if !output.status.success() {
+        let apps = kind.secret_tool_applications();
+        if apps.is_empty() {
             return Ok(None);
         }
-        let secret = String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        if secret.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(secret))
+        let mut last_err: Option<String> = None;
+        for &app_name in apps {
+            match std::process::Command::new("secret-tool")
+                .args(["lookup", "application", app_name])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    let secret = String::from_utf8_lossy(&output.stdout)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    if !secret.is_empty() {
+                        return Ok(Some(secret));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    last_err = Some(format!("secret-tool unavailable: {e}"));
+                    break;
+                }
+            }
         }
+        // Fallback for KDE Plasma / KWallet desktops when `secret-tool` is unavailable or empty.
+        if let Some((service, _)) = kind.macos_keychain_service_and_account()
+            && let Ok(output) = std::process::Command::new("kwallet-query")
+                .args(["-f", "Chrome Keys", "-r", service, "kdewallet"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+            && output.status.success()
+        {
+            let secret = String::from_utf8_lossy(&output.stdout)
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
+            if !secret.is_empty() {
+                return Ok(Some(secret));
+            }
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        Ok(None)
     }
     #[cfg(target_os = "macos")]
     {
         let Some((service, account)) = kind.macos_keychain_service_and_account() else {
             return Ok(None);
         };
-        let output = std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-w", "-s", service, "-a", account])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .map_err(|e| format!("macOS security CLI unavailable: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // Exit status 44 = errSecItemNotFound -> allow fallback to mock keychain ("peanuts").
-            if output.status.code() == Some(44)
-                || stderr.contains("could not be found")
-                || stderr.contains("SecKeychainSearchCopyNext")
-            {
-                return Ok(None);
+        match security_framework::passwords::get_generic_password(service, account) {
+            Ok(bytes) => {
+                let secret = String::from_utf8_lossy(&bytes)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                if secret.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(secret))
+                }
             }
-            return Err(stderr.trim().to_string());
-        }
-        let secret = String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        if secret.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(secret))
+            Err(err) => {
+                // errSecItemNotFound (-25300) -> allow fallback to mock keychain ("peanuts").
+                if err.code() == -25300 {
+                    Ok(None)
+                } else {
+                    Err(err.to_string())
+                }
+            }
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -4059,7 +4307,7 @@ mod tests {
         // 1. Linux native + Flatpak + Snap Gecko & Chromium roots
         let linux_roots =
             browser_root_candidates_for_os("linux", Some(home), Some(linux_cfg), None);
-        assert_eq!(linux_roots.len(), 17);
+        assert_eq!(linux_roots.len(), 19);
         assert!(
             linux_roots.contains(&(BrowserKind::Firefox, home.join(".mozilla/firefox")))
                 && linux_roots.contains(&(
@@ -4073,6 +4321,7 @@ mod tests {
                 && linux_roots.contains(&(BrowserKind::LibreWolf, home.join(".librewolf")))
                 && linux_roots.contains(&(BrowserKind::Zen, home.join(".zen")))
                 && linux_roots.contains(&(BrowserKind::Chrome, linux_cfg.join("google-chrome")))
+                && linux_roots.contains(&(BrowserKind::Edge, linux_cfg.join("microsoft-edge")))
                 && linux_roots.contains(&(
                     BrowserKind::Brave,
                     linux_cfg.join("BraveSoftware/Brave-Browser")
@@ -4086,11 +4335,23 @@ mod tests {
         let mac_expected = [
             (
                 BrowserKind::Firefox,
+                home.join("Library/Application Support/Firefox"),
+            ),
+            (
+                BrowserKind::Firefox,
                 home.join("Library/Application Support/Firefox/Profiles"),
             ),
             (
                 BrowserKind::LibreWolf,
+                home.join("Library/Application Support/LibreWolf"),
+            ),
+            (
+                BrowserKind::LibreWolf,
                 home.join("Library/Application Support/LibreWolf/Profiles"),
+            ),
+            (
+                BrowserKind::Zen,
+                home.join("Library/Application Support/zen"),
             ),
             (
                 BrowserKind::Zen,
@@ -4099,6 +4360,10 @@ mod tests {
             (
                 BrowserKind::Chrome,
                 home.join("Library/Application Support/Google/Chrome"),
+            ),
+            (
+                BrowserKind::Edge,
+                home.join("Library/Application Support/Microsoft Edge"),
             ),
             (
                 BrowserKind::Brave,
@@ -4128,18 +4393,25 @@ mod tests {
             Some(win_local),
         );
         let win_expected = [
+            (BrowserKind::Firefox, win_roaming.join("Mozilla/Firefox")),
             (
                 BrowserKind::Firefox,
                 win_roaming.join("Mozilla/Firefox/Profiles"),
             ),
+            (BrowserKind::LibreWolf, win_roaming.join("librewolf")),
             (
                 BrowserKind::LibreWolf,
                 win_roaming.join("librewolf/Profiles"),
             ),
+            (BrowserKind::Zen, win_roaming.join("zen")),
             (BrowserKind::Zen, win_roaming.join("zen/Profiles")),
             (
                 BrowserKind::Chrome,
                 win_local.join("Google/Chrome/User Data"),
+            ),
+            (
+                BrowserKind::Edge,
+                win_local.join("Microsoft/Edge/User Data"),
             ),
             (
                 BrowserKind::Brave,
@@ -4579,5 +4851,79 @@ mod tests {
         assert!(parse_safari_binarycookies(b"").is_err());
         assert!(parse_safari_binarycookies(b"nope").is_err());
         assert!(parse_safari_binarycookies(b"cook\x00\x00\x00\x05").is_err());
+    }
+
+    #[test]
+    fn windows_aes_gcm_cookie_crate_edge_and_profiles_ini_roots_work() {
+        // 1. Windows Chromium v10/v11 AES-256-GCM decryption round-trip (with and without v24 32B host digest)
+        let key = [0x42u8; 32];
+        let nonce_bytes = [0x11u8; 12];
+        let cipher = Aes256Gcm::new_from_slice(&key).expect("valid key");
+        let nonce = Nonce::from(nonce_bytes);
+        let ct = cipher.encrypt(&nonce, b"win_clearance_tok".as_ref()).expect("encrypt");
+        let mut payload = Vec::with_capacity(12 + ct.len());
+        payload.extend_from_slice(&nonce_bytes);
+        payload.extend_from_slice(&ct);
+        assert_eq!(
+            decrypt_chromium_aes_gcm(&key, &payload, false).expect("decrypt v10"),
+            "win_clearance_tok"
+        );
+
+        let mut v24_plain = vec![0xAAu8; 32];
+        v24_plain.extend_from_slice(b"v24_win_tok");
+        let ct_v24 = cipher.encrypt(&nonce, v24_plain.as_slice()).expect("encrypt v24");
+        let mut payload_v24 = Vec::with_capacity(12 + ct_v24.len());
+        payload_v24.extend_from_slice(&nonce_bytes);
+        payload_v24.extend_from_slice(&ct_v24);
+        assert_eq!(
+            decrypt_chromium_aes_gcm(&key, &payload_v24, true).expect("decrypt v24"),
+            "v24_win_tok"
+        );
+        assert!(decrypt_chromium_aes_gcm(&key, b"short", false).is_err());
+
+        // 2. `cookie` crate Set-Cookie parsing handles RFC 6265 attributes + Expires
+        let parsed = parse_set_cookie_with_crate(
+            "cf_clearance=abc123; Domain=.4chan.org; Path=/; Secure; Max-Age=3600",
+        )
+        .expect("parse Set-Cookie");
+        assert_eq!(parsed.name, "cf_clearance");
+        assert_eq!(parsed.value, "abc123");
+        assert_eq!(parsed.domain.as_deref(), Some("4chan.org"));
+        assert_eq!(parsed.path.as_deref(), Some("/"));
+        assert!(parsed.secure);
+        assert_eq!(parsed.max_age, Some(3600));
+
+        // 3. Microsoft Edge + macOS/Windows Firefox parent root (for profiles.ini)
+        let linux_roots = browser_root_candidates_for_os(
+            "linux",
+            Some(Path::new("/home/u")),
+            Some(Path::new("/home/u/.config")),
+            None,
+        );
+        assert!(linux_roots.iter().any(|(k, _)| *k == BrowserKind::Edge));
+        let mac_roots =
+            browser_root_candidates_for_os("macos", Some(Path::new("/Users/u")), None, None);
+        assert!(mac_roots.iter().any(|(k, _)| *k == BrowserKind::Edge));
+        assert!(mac_roots.contains(&(
+            BrowserKind::Firefox,
+            PathBuf::from("/Users/u/Library/Application Support/Firefox")
+        )));
+        let win_roots = browser_root_candidates_for_os(
+            "windows",
+            Some(Path::new("C:/Users/u")),
+            Some(Path::new("C:/Users/u/AppData/Roaming")),
+            Some(Path::new("C:/Users/u/AppData/Local")),
+        );
+        assert!(win_roots.iter().any(|(k, _)| *k == BrowserKind::Edge));
+        assert!(win_roots.contains(&(
+            BrowserKind::Firefox,
+            PathBuf::from("C:/Users/u/AppData/Roaming/Mozilla/Firefox")
+        )));
+        assert_eq!(
+            infer_chromium_kind(Path::new("/home/u/.config/microsoft-edge/Default/Cookies")),
+            BrowserKind::Edge
+        );
+        assert_eq!(BrowserKind::Vivaldi.secret_tool_applications(), &["vivaldi", "chrome"]);
+        assert_eq!(BrowserKind::from_slug(BrowserKind::Edge.slug()), Some(BrowserKind::Edge));
     }
 }

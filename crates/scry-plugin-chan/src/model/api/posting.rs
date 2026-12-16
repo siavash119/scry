@@ -842,17 +842,7 @@ pub fn parse_post_response_html(
 
 /// URL-encodes a single form parameter value.
 pub fn url_encode_form_value(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
+    form_urlencoded::byte_serialize(input.as_bytes()).collect()
 }
 
 /// Builds the `application/x-www-form-urlencoded` body for `mode=usrdel`.

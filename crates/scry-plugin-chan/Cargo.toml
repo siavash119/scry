@@ -21,7 +21,9 @@ chrono = "0.4"
 dirs.workspace = true
 egui = { workspace = true, optional = true }
 egui_virtual_list = { workspace = true, optional = true }
-httpdate = "1.0.3"
+form_urlencoded.workspace = true
+httpdate.workspace = true
+percent-encoding.workspace = true
 iced = { workspace = true, optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
 regex = "1.13"

@@ -645,18 +645,14 @@ fn count_tree_nodes(nodes: &[HnCommentNode]) -> usize {
     nodes.iter().map(|n| 1 + count_tree_nodes(&n.children)).sum()
 }
 
+const RFC3986_UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 fn percent_encode_param(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else if byte == b' ' {
-            out.push_str("%20");
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    percent_encoding::utf8_percent_encode(input, RFC3986_UNRESERVED).to_string()
 }
 
 fn now_unix_u64() -> u64 {

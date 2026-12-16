@@ -109,17 +109,15 @@ pub fn format_submit_regions(full_chain: &[String]) -> Option<String> {
     Some(sub.join(EXTRA_FLAGS_REGION_DIVIDER))
 }
 
+const RFC3986_UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 /// Percent-encodes a single URL path segment (preserving RFC 3986 unreserved characters only).
 pub fn percent_encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for &b in segment.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    percent_encoding::utf8_percent_encode(segment, RFC3986_UNRESERVED).to_string()
 }
 
 /// Validates and normalizes an Extra Flags API or Assets base URL (HTTPS-only in production;

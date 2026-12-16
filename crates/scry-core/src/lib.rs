@@ -59,9 +59,9 @@ pub use toolbar::{ToolbarBadgeTone, ToolbarFilterSpec, ToolbarItem, ToolbarSpec}
 pub use cookie::{
     BrowserKind, CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat,
     CookieImportSource, CookieImportSourceOption, CookieStore, ImportedCookieEntry,
-    OriginCookieJar, StoredCookie, extract_url_host, format_cookie_expiry, host_matches_domain,
-    normalize_cookie_domain, parse_cookie_import_input, resolve_bare_cookie_name,
-    resolve_domain_key,
+    OriginCookieJar, ParsedSetCookie, StoredCookie, extract_url_host, format_cookie_expiry,
+    host_matches_domain, normalize_cookie_domain, parse_cookie_import_input,
+    resolve_bare_cookie_name, resolve_domain_key,
 };
 
 pub use universal_card::{
