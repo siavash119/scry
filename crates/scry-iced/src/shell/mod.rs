@@ -1411,23 +1411,56 @@ impl BrowserShell {
                 if let Some(active_tid) = win.active_tab_id() {
                     let prev_tid = self.last_scrolled_sidebar_tabs.insert(rid, active_tid);
                     let force_reveal = fx.matched_existing_tab == Some(active_tid);
-                    if prev_tid != Some(active_tid)
-                        && let Some(saved_y) =
+                    if prev_tid != Some(active_tid) {
+                        if let Some(saved_y) =
                             self.core.unified_feed_stream(active_tid).map(|s| s.scroll_y)
-                        && saved_y > 0.0
-                    {
-                        if let Some(ctrl) = self.feed_ui.get_mut(active_tid) {
-                            ctrl.stream.scroll_y = saved_y;
-                            ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                            && saved_y.is_finite()
+                            && saved_y >= 0.0
+                        {
+                            let y = saved_y.max(0.0);
+                            if let Some(ctrl) = self.feed_ui.get_mut(active_tid) {
+                                ctrl.stream.scroll_y = y;
+                                if y > 0.0 {
+                                    ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                                }
+                            }
+                            tasks.push(iced::widget::operation::scrollable::scroll_to(
+                                unified_feed_scroller_id(active_tid),
+                                iced::widget::operation::scrollable::AbsoluteOffset {
+                                    x: None,
+                                    y: Some(y),
+                                },
+                                crate::scroll_ops::scroll_animation(false),
+                            ));
+                        } else if win.active_tab().is_some_and(|n| {
+                            matches!(&n.kind, scry_core::ShellTabKind::View(r) if r.is_archive())
+                        }) {
+                            let y = self.archive_stream.stream.scroll_y.max(0.0);
+                            if y > 0.0 {
+                                self.archive_stream.stream.suppress_next_scroll_focus_clamp = true;
+                            }
+                            tasks.push(iced::widget::operation::scrollable::scroll_to(
+                                crate::archive_explorer::archive_explorer_scroller_id(),
+                                iced::widget::operation::scrollable::AbsoluteOffset {
+                                    x: None,
+                                    y: Some(y),
+                                },
+                                crate::scroll_ops::scroll_animation(false),
+                            ));
+                        } else if win
+                            .active_tab()
+                            .is_some_and(|n| matches!(n.kind, scry_core::ShellTabKind::Container))
+                        {
+                            let y = self.core.folder_overview_scroll(active_tid).max(0.0);
+                            tasks.push(iced::widget::operation::scrollable::scroll_to(
+                                crate::default_views::folder_overview_scroller_id(active_tid),
+                                iced::widget::operation::scrollable::AbsoluteOffset {
+                                    x: None,
+                                    y: Some(y),
+                                },
+                                crate::scroll_ops::scroll_animation(false),
+                            ));
                         }
-                        tasks.push(iced::widget::operation::scrollable::scroll_to(
-                            unified_feed_scroller_id(active_tid),
-                            iced::widget::operation::scrollable::AbsoluteOffset {
-                                x: None,
-                                y: Some(saved_y),
-                            },
-                            crate::scroll_ops::scroll_animation(false),
-                        ));
                     }
                     if win.geometry.sidebar_visible && (prev_tid != Some(active_tid) || force_reveal)
                     {
@@ -2734,6 +2767,15 @@ impl BrowserShell {
                         tab_id: cid,
                     });
                 }
+                Task::none()
+            }
+            DefaultViewMessage::FolderOverviewScrolled(container_id, offset_y) => {
+                let is_private = self.core.workspace().is_tab_private(container_id);
+                let _ = self.core.dispatch(ShellAction::SetFolderOverviewScroll {
+                    container_id,
+                    is_private,
+                    offset_y,
+                });
                 Task::none()
             }
             DefaultViewMessage::CloseChild(cid) => self.close_tab_by_id(cid),

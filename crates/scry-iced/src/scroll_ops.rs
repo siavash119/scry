@@ -639,8 +639,22 @@ pub fn autoscroll_scrollable<'a, Message: 'a, Content>(
 where
     Content: iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a,
 {
+    autoscroll_scrollable_keyed(0, scroller)
+}
+
+/// Like [`autoscroll_scrollable`], but scopes middle-click auto-scroll state to `scope_key`
+/// (typically `tab_id.raw()`) so switching tabs via keyboard cancels any active auto-scroll
+/// instead of bleeding it into the newly focused tab.
+pub fn autoscroll_scrollable_keyed<'a, Message: 'a, Content>(
+    scope_key: u64,
+    scroller: iced::widget::Scrollable<'a, Message, Content>,
+) -> iced::Element<'a, Message>
+where
+    Content: iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a,
+{
     use iced::Widget as _;
     ScrollableAutoScrollGuard {
+        scope_key,
         child: scroller.auto_scroll(true).boxed(),
     }
     .boxed()
@@ -706,10 +720,12 @@ struct ActiveIcedAutoScroll {
 
 #[derive(Debug, Default, Clone, Copy)]
 struct ScrollableAutoScrollGuardState {
+    scope_key: u64,
     active: Option<ActiveIcedAutoScroll>,
 }
 
 struct ScrollableAutoScrollGuard<'a, Message> {
+    scope_key: u64,
     child: iced::Element<'a, Message>,
 }
 
@@ -754,6 +770,11 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     }
 
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        let st = tree.state.downcast_mut::<ScrollableAutoScrollGuardState>();
+        if st.scope_key != self.scope_key {
+            st.scope_key = self.scope_key;
+            st.active = None;
+        }
         tree.diff_children(std::slice::from_mut(&mut self.child));
     }
 

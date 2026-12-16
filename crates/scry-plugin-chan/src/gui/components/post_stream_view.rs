@@ -816,7 +816,8 @@ impl PostStreamView {
                     }
 
                     let scroll_filter = StreamScrollFilter::from_stream(vstream);
-                    scry_iced::autoscroll_scrollable(
+                    scry_iced::autoscroll_scrollable_keyed(
+                        ctx.tab_id,
                         scrollable(post_list.into_element())
                             .id(variant.scroller_id())
                             .smooth_scroll(ctx.smooth_wheel_scrolling)

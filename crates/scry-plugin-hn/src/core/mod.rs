@@ -1653,6 +1653,22 @@ impl PluginCore for HnCore {
         out
     }
 
+    fn tab_scroll_restore(
+        &self,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+    ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
+        let sess = state.tab(tab_id)?;
+        let scroller = if !matches!(sess.route, HnRoute::Item { .. })
+            && sess.effective_listing_view_mode(&self.settings) == ListingViewMode::Catalog
+        {
+            scry_plugin_sdk::StreamScrollerKind::Catalog
+        } else {
+            scry_plugin_sdk::StreamScrollerKind::Primary
+        };
+        Some((scroller, sess.stream.scroll_y.max(0.0)))
+    }
+
     fn on_event(
         &mut self,
         ctx: PluginUpdateContext,

@@ -304,14 +304,10 @@ impl NonVirtualScrollPlan {
                 let ty = self
                     .known_max_scroll_y
                     .map_or(raw_ty, |max_y| raw_ty.min(max_y));
-                if smooth_keyboard_scrolling {
-                    self.override_y = None;
-                    let dy = ty - self.current_scroll_y;
-                    self.smooth_delta_y = (dy.abs() > 0.5).then_some(dy);
-                } else {
-                    self.smooth_delta_y = None;
-                    self.override_y = Some(ty);
-                }
+                // Tab-switch and jump-list restores always snap instantaneously so the viewport
+                // never visibly slides from 0 or a previous tab's stale offset.
+                self.smooth_delta_y = None;
+                self.override_y = Some(ty);
             }
             ScrollOp::ScrollBy(dy) => {
                 self.snap_bottom = false;

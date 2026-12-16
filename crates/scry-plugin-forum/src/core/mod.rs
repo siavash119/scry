@@ -2265,6 +2265,22 @@ impl PluginCore for ForumCore {
         outcome
     }
 
+    fn tab_scroll_restore(
+        &self,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+    ) -> Option<(StreamScrollerKind, f32)> {
+        let sess = state.tab(tab_id)?;
+        let scroller = if sess.route.is_listing()
+            && sess.effective_listing_view_mode(&self.settings) == ListingViewMode::Catalog
+        {
+            StreamScrollerKind::Catalog
+        } else {
+            StreamScrollerKind::Primary
+        };
+        Some((scroller, sess.stream.scroll_y.max(0.0)))
+    }
+
     fn on_event(
         &mut self,
         ctx: PluginUpdateContext,

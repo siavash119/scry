@@ -1805,10 +1805,12 @@ impl PluginCore for RssCore {
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
         tab_id: TabId,
     ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
-        state
-            .tab(tab_id)
-            .filter(|s| s.stream.scroll_y > 0.0)
-            .map(|s| (scry_plugin_sdk::StreamScrollerKind::Primary, s.stream.scroll_y))
+        state.tab(tab_id).map(|s| {
+            (
+                scry_plugin_sdk::StreamScrollerKind::Primary,
+                s.stream.scroll_y.max(0.0),
+            )
+        })
     }
 
     fn tab_refresh_wave(

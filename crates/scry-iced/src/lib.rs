@@ -154,7 +154,7 @@ pub use screenshot::{
 pub use scroll_ops::{
     AUTOSCROLL_HOLD_DRAG_PX, AUTOSCROLL_HOLD_DURATION, DEFAULT_SCROLL_INSET,
     ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement, autoscroll_scrollable,
-    slim_vertical_scrollbar,
+    autoscroll_scrollable_keyed, slim_vertical_scrollbar,
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
     compute_placement_scroll_delta_with_inset, compute_placement_scroll_delta_with_options,

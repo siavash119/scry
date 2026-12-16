@@ -130,6 +130,7 @@ impl MeasuredLayoutCache {
 
 #[derive(Default)]
 struct KeyedVirtualColumnState {
+    cache_ptr: usize,
     keys: Vec<u64>,
     cached_trees: HashMap<u64, iced::advanced::widget::Tree>,
     laid_out_item_gens: HashMap<u64, u64>,
@@ -273,6 +274,20 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
         let state = tree.state.downcast_mut::<KeyedVirtualColumnState>();
+        let current_cache_ptr = Arc::as_ptr(&self.measured_cache) as usize;
+        if state.cache_ptr != current_cache_ptr {
+            // Switching tabs/views swaps the per-tab `MeasuredLayoutCache`. Purge all recycled
+            // widget subtrees and layout generations immediately so `PrivateTab` subtrees never
+            // linger in `cached_trees` across tabs and colliding `u64` keys never reuse stale sizes.
+            state.cache_ptr = current_cache_ptr;
+            state.cached_trees.clear();
+            state.keys.clear();
+            tree.children.clear();
+            state.laid_out_item_gens.clear();
+            state.seen_clear_gen = 0;
+            state.laid_out_geom_key = 0;
+            state.laid_out_max_w = 0.0;
+        }
 
         if state.keys == self.keys && tree.children.len() == self.children.len() {
             for (&key, (child_tree, child)) in self

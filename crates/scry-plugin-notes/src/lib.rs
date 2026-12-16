@@ -52,6 +52,7 @@ pub struct NotesRoute {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoteTabState {
     pub draft: String,
+    pub scroll_y: f32,
     pub search_cursor: usize,
     pub active_search_query: String,
     pub current_para_idx: Option<usize>,
@@ -99,6 +100,7 @@ pub enum NotesMessage {
     ScratchpadChanged(String),
     CommitScratchpadToActiveNote(Option<TabId>),
     ClearScratchpad,
+    Scrolled(TabId, f32),
 }
 
 /// Toolkit-independent core controller and state for Workspace Notes.
@@ -540,7 +542,25 @@ impl PluginCore for NotesCore {
                 self.scratchpad_is_private = false;
                 PluginOutcome::none()
             }
+            NotesMessage::Scrolled(tab_id, y) => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.scroll_y = y.max(0.0);
+                }
+                PluginOutcome::none()
+            }
         }
+    }
+
+    fn tab_scroll_restore(
+        &self,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+    ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
+        let tab = state.tab(tab_id)?;
+        Some((
+            scry_plugin_sdk::StreamScrollerKind::Primary,
+            tab.scroll_y.max(0.0),
+        ))
     }
 
     fn on_event(

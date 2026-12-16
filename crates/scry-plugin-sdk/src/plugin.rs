@@ -2212,9 +2212,13 @@ pub trait PluginCore: Any + Send + 'static {
 
     /// Optional read-only scroll-restoration hook consulted automatically by `RuntimeRouter` after
     /// [`PluginEvent::TabActivated`] and [`PluginEvent::TabRestored`]. When this returns
-    /// `Some((scroller, y))` with `y > 0.0` and the plugin has not already emitted a
-    /// [`ScrollOp::ScrollToY`] for `tab_id`, `RuntimeRouter` appends
+    /// `Some((scroller, y))` with finite `y >= 0.0` and the plugin has not already emitted any
+    /// [`ScrollIntent`] for `tab_id` (such as `SnapBottom` or `AlignItem`), `RuntimeRouter` appends
     /// `ScrollIntent { tab_id, scroller, op: ScrollOp::ScrollToY(y) }`.
+    ///
+    /// **Always return `Some((scroller, 0.0))` when a tab is at the top** (never filter `y > 0.0`):
+    /// in `iced`, `Tree::diff` reuses `scrollable::State` by widget position across tab switches, so
+    /// omitting `ScrollToY(0.0)` leaks the previously active tab's scroll offset into the new tab.
     fn tab_scroll_restore(
         &self,
         _state: PluginStateRef<'_, Self::Route, Self::TabState>,

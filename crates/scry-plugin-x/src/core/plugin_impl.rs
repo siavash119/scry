@@ -3693,8 +3693,10 @@ impl PluginCore for XCore {
         tab_id: TabId,
     ) -> Option<(scry_plugin_sdk::StreamScrollerKind, f32)> {
         let tab = state.tab(tab_id)?;
-        (tab.stream.scroll_y > 0.0)
-            .then_some((scry_plugin_sdk::StreamScrollerKind::Primary, tab.stream.scroll_y))
+        Some((
+            scry_plugin_sdk::StreamScrollerKind::Primary,
+            tab.stream.scroll_y.max(0.0),
+        ))
     }
 
     fn tab_refresh_wave(

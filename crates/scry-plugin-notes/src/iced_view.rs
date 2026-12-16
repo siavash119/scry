@@ -242,11 +242,18 @@ impl PluginView<NotesCore> for NotesIcedView {
         col = col.push(Space::new().height(Length::Fixed(6.0)).boxed());
         col = col.push(composer.boxed());
 
+        let prev_scroll_y = snap.tabs.get(tab_id).map(|t| t.scroll_y).unwrap_or(0.0);
         PageLayout::view(
             toolbar.view(),
-            scry_iced::autoscroll_scrollable(
+            scry_iced::autoscroll_scrollable_keyed(
+                tab_id,
                 scrollable(col)
-                    .id(Id::new(NOTES_SCROLLABLE_ID))
+                    .id(Id::from(format!("{NOTES_SCROLLABLE_ID}_{tab_id}")))
+                    .on_scroll(move |ev| {
+                        let y = ev.viewport.absolute_offset().y;
+                        ((y - prev_scroll_y).abs() > 2.0)
+                            .then_some(ViewEvent::Core(NotesMessage::Scrolled(tab_id, y)))
+                    })
                     .smooth_scroll(ctx.smooth_wheel_scrolling)
                     .height(Length::Fill),
             ),
@@ -330,7 +337,7 @@ impl PluginView<NotesCore> for NotesIcedView {
         execute_scroll_intents_with_scroll_prefs(
             scroll_intents,
             self.scroll_prefs,
-            |_, _| Id::new(NOTES_SCROLLABLE_ID),
+            |tid, _| Id::from(format!("{NOTES_SCROLLABLE_ID}_{tid}")),
             |_, item_key, _, _| Id::from(format!("note_para_{item_key}")),
         )
     }

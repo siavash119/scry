@@ -748,6 +748,7 @@ impl BrowserShell {
                 .map(|n| n.title.as_str())
                 .unwrap_or("Container");
             return view_container_overview_from_rows(
+                container_id,
                 folder_title,
                 &rows,
                 None,
@@ -760,6 +761,7 @@ impl BrowserShell {
         let Some(surface) = self.core.container_surface_view_model(wid, container_id) else {
             let rows = self.core.folder_overview_rows(wid, container_id);
             return view_container_overview_from_rows(
+                container_id,
                 "Container",
                 &rows,
                 None,
@@ -796,6 +798,7 @@ impl BrowserShell {
                 }
                 let rows = self.core.folder_overview_rows(wid, container_id);
                 view_container_overview_from_rows(
+                    container_id,
                     &surface.folder_title,
                     &rows,
                     Some(mode_bar),
@@ -845,6 +848,7 @@ impl BrowserShell {
             ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
                 let rows = self.core.folder_overview_rows(wid, container_id);
                 view_container_overview_from_rows(
+                    container_id,
                     &surface.folder_title,
                     &rows,
                     Some(mode_bar),

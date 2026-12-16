@@ -2968,6 +2968,8 @@ impl PluginView<XCore> for XEguiView {
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         if let Some(entry) = self.tabs.get_mut(tab_id) {
             entry.projection = None;
+            entry.stream.autoscroll.cancel();
+            entry.catalog_scroll.cancel_autoscroll();
         }
         self.tabs.stash(tab_id, is_private);
     }

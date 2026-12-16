@@ -1587,6 +1587,7 @@ where
             }
             if plugin_changed || site_changed || container_changed {
                 self.archive_explorer.set_focused_idx(0);
+                fx.archive_scroll_ops.push(scry_plugin_sdk::ScrollOp::ScrollToY(0.0));
             }
             self.archive_explorer.pending_delete = None;
             fx.merge(self.spawn_archive_explorer_refresh());
