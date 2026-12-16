@@ -15,13 +15,15 @@ Adopts `YYYY.M.PATCH` calendar versioning (CalVer) starting with this release.
 - **New Content Plugins (WIP):**
   - **Hacker News (`hn`, WIP):** Hybrid Firebase/Algolia browsing, `Flat` (default) / `Threaded` comment trees with true recursive `UniversalCard` nesting, `Tight` card width, `CatalogGrid` with `VimGrid` 2D navigation, and SQLite (`hn_store.sqlite`) archiving.
   - **Forums (`forum`, XenForo 2.x, WIP):** Multi-engine desktop forum reader supporting XenForo 2.x sites (e.g., `vi-control.net`, `xdaforums.com`, `ignboards.com`, `xenforo.com`), quote-backlink recursive nesting, `CatalogGrid`, imported browser `User-Agent` & Cloudflare cookie preservation, and SQLite (`forum_store.sqlite`) archiving.
-- **macOS Parity & Cookie Importers:**
+- **macOS, Windows & Linux Cookie Importers:**
   - Canonical `Ctrl+` bindings accept both `Cmd` (`⌘`) and physical `Ctrl` (`⌃`) on macOS (keeping `Ctrl+Tab` / `Ctrl+Shift+Tab` on physical `Ctrl`), with `Cmd+`/`Opt+` display in Settings and Keybind Cheat Sheets.
-  - Fixed macOS Chromium v10 Keychain cookie decryption (`PBKDF2-HMAC-SHA1` + AES-128-CBC) and added Safari `.binarycookies` import support.
-- **UI Polish, Networking & Architecture:**
-  - Floating zero-shift `TabToast` overlays for copy-URL, saved-media, and screenshot notifications, plus floating zero-shift status pill in `MediaLightbox` so Fit-zoomed images never jump.
+  - Added Microsoft Edge (`BrowserKind::Edge`) support across Linux, macOS, and Windows; native macOS Keychain lookup (`security-framework`) and Safari `.binarycookies` import; Windows DPAPI + AES-256-GCM Chromium `v10`/`v11` decryption (with actionable `v20` App-Bound Encryption diagnostics); Linux `kwallet-query` fallback alongside `secret-tool`; and macOS/Windows Firefox/LibreWolf/Zen `profiles.ini` root fixes.
+- **UI Polish, Math Rendering, Networking & Architecture:**
+  - Rendered `[math]` and `[eqn]` TeX tags as clean Unicode math on math-enabled imageboard boards (such as `/sci/`) across `iced`, `egui`, and offscreen screenshots.
+  - Floating zero-shift `TabToast` overlays for copy-URL, copy-media, saved-media, archive, bookmark, and screenshot notifications with proper text wrapping, plus floating zero-shift status pill in `MediaLightbox` so Fit-zoomed images never jump.
   - Unified card-parity reply & metadata pill colors across `chan`, `x`, and `StandardPluginView`; equalized nested/preview reply font sizes with normal posts; added `TabBlinkState` flash in `egui` when re-opening an already-open background tab.
   - Enabled HTTP/2, `system-proxy`, `charset`, and `gzip`/`brotli`/`deflate`/`zstd` across workspace `reqwest` clients to prevent Cloudflare HTTP/1.1 403 challenges.
+  - Extracted `scry-plugin-sdk` (15-crate workspace) to decouple site plugins from shell orchestration rebuilds, and adopted standard parsing/crypto crates (`cookie`, `cbc`, `aes-gcm`, `scraper`, `quick-xml`, `reqwest/multipart`, `mime_guess2`).
   - Expanded release matrix with `macos-x86_64` (`iced`, `egui`), `windows-aarch64` (`iced`, `egui`), and `linux-x86_64` (`egui-glow`) binaries.
 
 ### Known Limitations (`v2026.12.0`)
