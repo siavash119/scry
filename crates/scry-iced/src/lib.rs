@@ -57,8 +57,8 @@ pub use scry_runtime::{
 };
 pub use archive_explorer::view_archive_explorer;
 pub use standard_view::{
-    StandardIcedCallbacks, StandardIcedView, render_standard_cards_to_screenshot, standard_card_id,
-    standard_scroller_id,
+    StandardIcedCallbacks, StandardIcedView, render_standard_cards_to_screenshot,
+    render_standard_cards_to_screenshot_with_media, standard_card_id, standard_scroller_id,
 };
 pub use archive_toolbar::view_archive_toolbar_controls;
 pub use auth_recovery::{

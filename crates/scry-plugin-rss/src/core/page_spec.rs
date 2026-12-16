@@ -1,0 +1,524 @@
+//! Toolkit-free [`StreamPageSpec<RssMessage>`] projection for `RssPlugin`.
+//!
+//! Projects RSS `Subscriptions`, `Feed`, and `Article` tabs into a single declarative
+//! [`StreamPageSpec<RssMessage>`] rendered identically by `StandardIcedView` and
+//! `StandardEguiView`.
+
+use std::hash::{Hash, Hasher};
+
+use scry_core::{
+    CardWidthMode, IconId, NestedCardNode, RefreshWave, RichTextSpan, RichTextStyle,
+    StreamCardSpec, StreamChipSpec, StreamFooterPillSpec, StreamMediaGridSpec,
+    StreamMediaTileSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId, TimestampDisplayMode,
+    ToolbarItem, ToolbarSpec,
+};
+
+use crate::core::card_spec::build_rss_entry_card_model;
+use crate::core::{RssCore, RssMessage, RssTabSession, rss_media_tile_kind};
+use crate::model::{RssEntry, RssRoute};
+
+/// Projects a single [`RssEntry`] into a toolkit-free [`StreamCardSpec<RssMessage>`] shared by
+/// both live streams and offscreen screenshots.
+#[allow(clippy::too_many_arguments)]
+pub fn project_rss_entry_card_spec(
+    tab_id: TabId,
+    vis_idx: usize,
+    entry: &RssEntry,
+    sess: &RssTabSession,
+    width_mode: CardWidthMode,
+    max_width_px: u32,
+    timestamp_mode: TimestampDisplayMode,
+    is_focused: bool,
+    is_matched: bool,
+    full_article: bool,
+    for_screenshot: bool,
+) -> StreamCardSpec<RssMessage> {
+    let model = build_rss_entry_card_model(entry, 1.0, timestamp_mode, full_article);
+
+    let mut header_chips: Vec<StreamChipSpec<RssMessage>> = Vec::with_capacity(3);
+    header_chips.push(StreamChipSpec {
+        text: model.read_badge_label.to_string(),
+        tone: if model.is_unread_accent {
+            StreamTone::Accent
+        } else {
+            StreamTone::Muted
+        },
+        bold: model.is_unread_accent,
+        on_click: (!for_screenshot).then(|| RssMessage::ToggleEntryRead {
+            tab_id,
+            feed_url: entry.feed_url.clone(),
+            entry_id: entry.entry_id.clone(),
+        }),
+    });
+    if let Some(author) = model.author {
+        header_chips.push(StreamChipSpec {
+            text: author,
+            tone: StreamTone::Secondary,
+            bold: false,
+            on_click: None,
+        });
+    }
+    if let Some(ts) = model.timestamp_label {
+        header_chips.push(StreamChipSpec {
+            text: ts,
+            tone: StreamTone::Muted,
+            bold: false,
+            on_click: None,
+        });
+    }
+
+    let body_spans = if !model.body_text.trim().is_empty() {
+        vec![RichTextSpan {
+            text: model.body_text,
+            style: RichTextStyle::Plain,
+            bold: false,
+            underline: false,
+            highlight: false,
+            link: None,
+        }]
+    } else {
+        Vec::new()
+    };
+
+    let media_grid = entry
+        .media_url
+        .as_ref()
+        .and_then(|media_url| sess.media_key_for_url(media_url).map(|mk| (media_url, mk)))
+        .map(|(media_url, mk)| {
+            let exp = sess.stream.media_expansion_mode(entry.key, None);
+            let kind = rss_media_tile_kind(media_url);
+            StreamMediaGridSpec {
+                tiles: vec![StreamMediaTileSpec {
+                    thumbnail: Some(mk.clone()),
+                    full_media: Some(mk),
+                    natural_dims: None,
+                    kind,
+                    badge_label: None,
+                    on_press: (!for_screenshot).then_some(RssMessage::ToggleMediaExpand {
+                        tab_id,
+                        entry_key: entry.key,
+                    }),
+                    on_toggle_zoom: (!for_screenshot).then_some(RssMessage::ToggleMediaZoom {
+                        tab_id,
+                        entry_key: entry.key,
+                    }),
+                    on_reveal_sensitive: None,
+                }],
+                expansion_mode: exp,
+                sensitive_blurred: false,
+                max_expanded_height: 380.0,
+            }
+        });
+
+    let mut footer_pills: Vec<StreamFooterPillSpec<RssMessage>> = Vec::new();
+    if !for_screenshot {
+        if !full_article {
+            footer_pills.push(StreamFooterPillSpec {
+                label: "Read Article".to_string(),
+                tone: StreamTone::Primary,
+                on_click: Some(RssMessage::OpenArticle {
+                    tab_id,
+                    feed_url: entry.feed_url.clone(),
+                    entry_id: entry.entry_id.clone(),
+                }),
+                hint_id: Some(format!("rss:read:{}", entry.key)),
+            });
+        } else {
+            footer_pills.push(StreamFooterPillSpec {
+                label: "Back to Feed".to_string(),
+                tone: StreamTone::Primary,
+                on_click: Some(RssMessage::OpenFeed {
+                    tab_id,
+                    url: entry.feed_url.clone(),
+                }),
+                hint_id: None,
+            });
+        }
+        if let Some(ref link) = entry.link
+            && !link.trim().is_empty()
+        {
+            footer_pills.push(StreamFooterPillSpec {
+                label: if full_article {
+                    "Open in Browser".to_string()
+                } else {
+                    "Open Link".to_string()
+                },
+                tone: StreamTone::Accent,
+                on_click: Some(RssMessage::OpenExternalUrl {
+                    tab_id,
+                    url: link.clone(),
+                }),
+                hint_id: Some(format!("rss:link:{}", entry.key)),
+            });
+        }
+        footer_pills.push(StreamFooterPillSpec {
+            label: if entry.is_read {
+                "Mark Unread".to_string()
+            } else {
+                "Mark Read".to_string()
+            },
+            tone: StreamTone::Secondary,
+            on_click: Some(RssMessage::ToggleEntryRead {
+                tab_id,
+                feed_url: entry.feed_url.clone(),
+                entry_id: entry.entry_id.clone(),
+            }),
+            hint_id: None,
+        });
+    }
+
+    let is_selected = !for_screenshot && !full_article && sess.stream.is_card_selected(entry.key);
+    let effective_mode = if full_article {
+        CardWidthMode::Expand
+    } else {
+        width_mode
+    };
+
+    StreamCardSpec {
+        key: format!("rss:{}", entry.key),
+        item_key: entry.key,
+        title: Some((entry.title.clone(), None)),
+        header_chips,
+        body_spans,
+        media_grid,
+        quoted_card: None,
+        media_pills: Vec::new(),
+        embeds: Vec::new(),
+        footer_pills,
+        raw_depth: 0,
+        is_focused: is_focused && !full_article,
+        is_selected,
+        is_matched: is_matched && !full_article,
+        is_op: false,
+        is_sticky: false,
+        is_category_header: false,
+        dimmed: model.is_dimmed,
+        is_filtered_stub: false,
+        filtered_stub_label: None,
+        on_reveal_stub: None,
+        on_click: (!for_screenshot && !full_article).then_some(RssMessage::FocusEntry {
+            tab_id,
+            index: vis_idx,
+        }),
+        on_middle_click: None,
+        width_mode: effective_mode,
+        max_width_px,
+    }
+}
+
+/// Computes the deterministic layout invalidation hash for an RSS tab session.
+pub fn compute_rss_state_hash(
+    route: &RssRoute,
+    sess: &RssTabSession,
+    timestamp_mode: TimestampDisplayMode,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    route.hash(&mut h);
+    sess.unread_only.hash(&mut h);
+    sess.filter_query.hash(&mut h);
+    sess.entries.len().hash(&mut h);
+    sess.subscriptions.len().hash(&mut h);
+    let read_mask: u64 = sess
+        .entries
+        .iter()
+        .fold(0u64, |acc, e| acc.rotate_left(1) ^ u64::from(e.is_read) ^ e.key);
+    read_mask.hash(&mut h);
+    sess.stream.layout_geometry_hash().hash(&mut h);
+    timestamp_mode.hash(&mut h);
+    h.finish()
+}
+
+/// Projects an RSS tab into a complete toolkit-free [`StreamPageSpec<RssMessage>`].
+#[allow(clippy::too_many_arguments)]
+pub fn project_rss_page_spec(
+    core: &RssCore,
+    tab_id: TabId,
+    route: &RssRoute,
+    sess: &RssTabSession,
+    is_private: bool,
+    search_highlight_on: bool,
+    timestamp_mode: TimestampDisplayMode,
+) -> StreamPageSpec<RssMessage> {
+    let title = sess
+        .feed
+        .as_ref()
+        .map(|f| f.title.clone())
+        .unwrap_or_else(|| route.default_title());
+    let unread_count = sess.entries.iter().filter(|e| !e.is_read).count();
+
+    let mut tb = ToolbarSpec::new()
+        .title(title)
+        .push_pill(format!("{} entries", sess.entries.len()));
+    if unread_count > 0 {
+        tb = tb.push_pill(format!("{unread_count} unread"));
+    }
+    if let Some(refreshed) = sess.formatted_refreshed_pill(timestamp_mode) {
+        tb = tb.push_pill(refreshed);
+    }
+    tb = tb.push_refresh(
+        RefreshWave::from_active(sess.loading),
+        RssMessage::RefreshTab(tab_id),
+    );
+
+    match route {
+        RssRoute::Subscriptions => {
+            tb = tb
+                .push_left_toggle(
+                    None,
+                    "Unread Only",
+                    sess.unread_only,
+                    None,
+                    RssMessage::ToggleUnreadOnly(tab_id),
+                )
+                .push_left_button(None, "Mark All Read", RssMessage::MarkFeedAllRead(tab_id));
+            if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                let sel_n = sess.stream.selected_count();
+                tb = tb
+                    .push_left_toggle(
+                        Some(IconId::Check),
+                        format!("Selected ({sel_n})"),
+                        sess.stream.is_selected_only(),
+                        None,
+                        RssMessage::ToggleSelectedOnly(tab_id),
+                    )
+                    .push_left_button(
+                        Some(IconId::Xmark),
+                        "Clear",
+                        RssMessage::ClearEntrySelection(tab_id),
+                    );
+            }
+            if !is_private {
+                tb = tb
+                    .push_right_button(None, "Import OPML", RssMessage::RequestImportOpmlDialog)
+                    .push_right_button(None, "Export OPML", RssMessage::RequestExportOpmlDialog);
+            }
+        }
+        RssRoute::Feed { .. } => {
+            tb = tb
+                .push_left_toggle(
+                    None,
+                    "Unread Only",
+                    sess.unread_only,
+                    None,
+                    RssMessage::ToggleUnreadOnly(tab_id),
+                )
+                .push_left_button(None, "Mark All Read", RssMessage::MarkFeedAllRead(tab_id));
+            if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                let sel_n = sess.stream.selected_count();
+                tb = tb
+                    .push_left_toggle(
+                        Some(IconId::Check),
+                        format!("Selected ({sel_n})"),
+                        sess.stream.is_selected_only(),
+                        None,
+                        RssMessage::ToggleSelectedOnly(tab_id),
+                    )
+                    .push_left_button(
+                        Some(IconId::Xmark),
+                        "Clear",
+                        RssMessage::ClearEntrySelection(tab_id),
+                    );
+            }
+            if !is_private && sess.feed.is_some() {
+                tb = tb.push_left_button(
+                    None,
+                    "Subscribe",
+                    RssMessage::SubscribeCurrentFeed(tab_id),
+                );
+            }
+            tb = tb.push_right(ToolbarItem::ArchiveControls {
+                state: sess.archive_state,
+                is_private,
+                has_missing_media: sess.has_missing_archive_media(),
+                on_toggle_archive: RssMessage::ToggleArchiveFeed(tab_id),
+                on_archive_full: RssMessage::ArchiveFeedFullMedia(tab_id),
+            });
+        }
+        RssRoute::Article { feed_url, .. } => {
+            tb = tb.push_left_button(
+                None,
+                "Back to Feed",
+                RssMessage::OpenFeed {
+                    tab_id,
+                    url: feed_url.clone(),
+                },
+            );
+            if let Some(link) = sess.entries.first().and_then(|e| e.link.clone()) {
+                tb = tb.push_left_button(
+                    None,
+                    "Open in Browser",
+                    RssMessage::OpenExternalUrl { tab_id, url: link },
+                );
+            }
+        }
+    }
+
+    if !matches!(route, RssRoute::Article { .. }) {
+        tb = tb.push_right_filter(
+            Some(tab_id),
+            "Filter entries...",
+            sess.filter_query.clone(),
+            move |q| RssMessage::SetFilterQuery { tab_id, query: q },
+        );
+    }
+
+    let layout = core.settings.effective_card_layout(core.global_card_layout);
+    let width_mode = layout.card_width_mode;
+    let max_width_px = layout.max_card_width;
+
+    let mut roots: Vec<NestedCardNode<StreamCardSpec<RssMessage>>> = Vec::new();
+    let mut focus_item_key: Option<u64> = None;
+
+    if matches!(route, RssRoute::Subscriptions) && !sess.subscriptions.is_empty() {
+        let mut sub_pills: Vec<StreamFooterPillSpec<RssMessage>> = Vec::new();
+        for sub in &sess.subscriptions {
+            let label = if sub.title.trim().is_empty() {
+                sub.feed_url.clone()
+            } else {
+                sub.title.clone()
+            };
+            sub_pills.push(StreamFooterPillSpec {
+                label,
+                tone: StreamTone::Accent,
+                on_click: Some(RssMessage::OpenFeed {
+                    tab_id,
+                    url: sub.feed_url.clone(),
+                }),
+                hint_id: None,
+            });
+            if !is_private {
+                sub_pills.push(StreamFooterPillSpec {
+                    label: "×".to_string(),
+                    tone: StreamTone::Muted,
+                    on_click: Some(RssMessage::UnsubscribeFeed {
+                        tab_id,
+                        feed_url: sub.feed_url.clone(),
+                    }),
+                    hint_id: None,
+                });
+            }
+        }
+        let subs_card = StreamCardSpec {
+            key: "rss:subscriptions_strip".to_string(),
+            item_key: u64::MAX - 10,
+            title: None,
+            header_chips: vec![StreamChipSpec {
+                text: format!("Subscriptions ({})", sess.subscriptions.len()),
+                tone: StreamTone::Secondary,
+                bold: true,
+                on_click: None,
+            }],
+            body_spans: Vec::new(),
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: sub_pills,
+            raw_depth: 0,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: true,
+            dimmed: false,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Expand,
+            max_width_px,
+        };
+        roots.push(NestedCardNode {
+            card_idx: 0,
+            item_key: subs_card.item_key,
+            raw_depth: 0,
+            spec: subs_card,
+            children: Vec::new(),
+        });
+    }
+
+    let empty_message = if matches!(route, RssRoute::Article { .. }) {
+        if let Some(entry) = sess.entries.first() {
+            let card = project_rss_entry_card_spec(
+                tab_id,
+                0,
+                entry,
+                sess,
+                CardWidthMode::Expand,
+                max_width_px,
+                timestamp_mode,
+                false,
+                false,
+                true,
+                false,
+            );
+            focus_item_key = Some(card.item_key);
+            roots.push(NestedCardNode {
+                card_idx: roots.len(),
+                item_key: card.item_key,
+                raw_depth: 0,
+                spec: card,
+                children: Vec::new(),
+            });
+        }
+        "Article not loaded yet. Click Refresh to fetch.".to_string()
+    } else {
+        let visible_indices = sess.visible_entry_indices();
+        let focused_vis = (!visible_indices.is_empty())
+            .then(|| sess.stream.focused_idx.min(visible_indices.len() - 1));
+        for (vis_idx, &entry_idx) in visible_indices.iter().enumerate() {
+            if let Some(entry) = sess.entries.get(entry_idx) {
+                let is_focused = focused_vis == Some(vis_idx);
+                if is_focused {
+                    focus_item_key = Some(entry.key);
+                }
+                let is_matched =
+                    search_highlight_on && sess.search_matches.binary_search(&vis_idx).is_ok();
+                let card = project_rss_entry_card_spec(
+                    tab_id,
+                    vis_idx,
+                    entry,
+                    sess,
+                    width_mode,
+                    max_width_px,
+                    timestamp_mode,
+                    is_focused,
+                    is_matched,
+                    false,
+                    false,
+                );
+                roots.push(NestedCardNode {
+                    card_idx: roots.len(),
+                    item_key: card.item_key,
+                    raw_depth: 0,
+                    spec: card,
+                    children: Vec::new(),
+                });
+            }
+        }
+        if matches!(route, RssRoute::Subscriptions) && sess.subscriptions.is_empty() {
+            "No subscriptions yet. Open a feed URL or import an OPML file.".to_string()
+        } else {
+            "No RSS entries to display.".to_string()
+        }
+    };
+
+    StreamPageSpec {
+        plugin_prefix: "rss",
+        toolbar: tb,
+        auth_recovery: None,
+        error: sess.error_message.clone(),
+        is_loading: sess.loading,
+        loading_message: "Loading feed...".to_string(),
+        state_hash: compute_rss_state_hash(route, sess, timestamp_mode),
+        focus_item_key,
+        body: StreamPageBody::Stream {
+            roots,
+            max_visual_depth: 0,
+            load_more: None,
+            empty_message,
+        },
+    }
+}

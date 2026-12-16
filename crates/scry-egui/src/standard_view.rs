@@ -28,9 +28,9 @@ use scry_runtime::ScrollIntent;
 use crate::catalog::{CatalogLoadMoreTile, CatalogTileClickKind, ui_catalog_grid};
 use crate::toolbar::ui_toolbar_spec;
 use crate::{
-    AppPalette, AuthRecoveryBanner, CardSlotRects, EguiScrollSurface, EguiViewContext,
-    EguiVirtualStreamState, OffscreenRenderOptions, RenderedScreenshot, UniversalCard,
-    compute_egui_card_width, compute_egui_stream_geometry_key,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
+    EguiScrollSurface, EguiViewContext, EguiVirtualStreamState, OffscreenRenderOptions,
+    RenderedScreenshot, UniversalCard, compute_egui_card_width, compute_egui_stream_geometry_key,
     render_egui_offscreen_with_options, show_nested_card_rail,
 };
 
@@ -144,6 +144,10 @@ impl StandardEguiView {
         Self::default()
     }
 
+    pub fn stream_state(&self, tab_id: TabId) -> Option<&EguiVirtualStreamState<String>> {
+        self.tabs.get(tab_id).map(|t| &t.stream)
+    }
+
     fn ensure_tab_mut(&mut self, tab_id: TabId, is_private: bool) -> &mut StandardEguiTabCache {
         self.tabs
             .get_or_insert_with(tab_id, is_private, StandardEguiTabCache::default)
@@ -189,6 +193,7 @@ impl StandardEguiView {
         is_private: bool,
         layout_settings: CardLayoutSettings,
         page: StreamPageSpec<M>,
+        media: Option<&scry_runtime::MediaStore>,
         ctx: &EguiViewContext<'_>,
         callbacks: StandardEguiCallbacks<M>,
     ) -> Vec<M> {
@@ -412,6 +417,7 @@ impl StandardEguiView {
                                 node,
                                 None,
                                 prefix,
+                                tab_id,
                                 0,
                                 max_visual_depth,
                                 stream_avail_w,
@@ -419,6 +425,7 @@ impl StandardEguiView {
                                 false,
                                 &p,
                                 ctx.hint_mode,
+                                media,
                                 &mut push_msg,
                             );
                             (node.item_key, rects)
@@ -591,7 +598,13 @@ fn show_egui_standard_body<M: Clone>(
                     scry_core::RichTextStyle::Spoiler { revealed: false }
                 );
                 let color = match span.style {
-                    scry_core::RichTextStyle::Plain => p.text_primary,
+                    scry_core::RichTextStyle::Plain => {
+                        if spec.dimmed {
+                            p.text_muted
+                        } else {
+                            p.text_primary
+                        }
+                    }
                     scry_core::RichTextStyle::Muted => p.text_muted,
                     scry_core::RichTextStyle::Accent => p.accent,
                     scry_core::RichTextStyle::AccentOrange => p.accent_orange,
@@ -664,6 +677,73 @@ fn show_egui_standard_body<M: Clone>(
         });
     }
 
+    if let Some(ref q) = spec.quoted_card {
+        ui.add_space(4.0);
+        let qresp = Frame::new()
+            .fill(p.bg_input)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(&q.author_label)
+                            .size(scaled_pt(11.5, font_scale))
+                            .strong()
+                            .color(p.text_secondary),
+                    );
+                    if !q.timestamp_label.is_empty() {
+                        ui.label(
+                            RichText::new(&q.timestamp_label)
+                                .size(scaled_pt(11.0, font_scale))
+                                .color(p.text_muted),
+                        );
+                    }
+                });
+                if !q.body_spans.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for sp in &q.body_spans {
+                            let mut rt = RichText::new(&sp.text)
+                                .size(scaled_pt(12.0, font_scale))
+                                .color(p.text_primary);
+                            if sp.bold {
+                                rt = rt.strong();
+                            }
+                            if let Some(ref target) = sp.link {
+                                if for_screenshot {
+                                    ui.label(rt);
+                                } else if ui
+                                    .add(egui::Label::new(rt).sense(egui::Sense::click()))
+                                    .clicked()
+                                {
+                                    emit(target.clone());
+                                }
+                            } else {
+                                ui.label(rt);
+                            }
+                        }
+                    });
+                }
+                if let Some(ref meta) = q.meta_label
+                    && !meta.is_empty()
+                {
+                    ui.label(
+                        RichText::new(meta)
+                            .size(scaled_pt(11.0, font_scale))
+                            .color(p.text_muted),
+                    );
+                }
+            })
+            .response;
+        if !for_screenshot
+            && let Some(ref msg) = q.on_click
+            && qresp.interact(egui::Sense::click()).clicked()
+        {
+            emit(msg.clone());
+        }
+    }
+
     if !spec.media_pills.is_empty() {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -726,6 +806,7 @@ fn show_egui_standard_footer<M: Clone>(
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
+    hint_mode: Option<&HintModeState>,
     emit: &mut dyn FnMut(M),
 ) {
     if for_screenshot {
@@ -734,6 +815,22 @@ fn show_egui_standard_footer<M: Clone>(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for pill in &spec.footer_pills {
+            if let Some(ref hid) = pill.hint_id
+                && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
+            {
+                Frame::new()
+                    .fill(p.accent)
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(3, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(badge.label.to_uppercase())
+                                .size(10.0)
+                                .strong()
+                                .color(p.bg_base),
+                        );
+                    });
+            }
             let col = tone_color(pill.tone, p);
             let rt = RichText::new(&pill.label)
                 .size(scaled_pt(11.5, font_scale))
@@ -762,6 +859,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     node: &NestedCardNode<StreamCardSpec<M>>,
     width_tree: Option<&NestedCardWidthTree>,
     prefix: &str,
+    tab_id: TabId,
     visual_depth: u16,
     max_visual_depth: u16,
     avail_width: f32,
@@ -769,6 +867,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     for_screenshot: bool,
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
+    media: Option<&scry_runtime::MediaStore>,
     emit: &mut dyn FnMut(M),
 ) -> CardSlotRects {
     let avail_w = avail_width.max(MIN_NESTED_CARD_WIDTH_PX);
@@ -849,6 +948,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     let has_body = spec.is_filtered_stub
         || spec.title.is_some()
         || !spec.body_spans.is_empty()
+        || spec.quoted_card.is_some()
         || !spec.media_pills.is_empty()
         || !spec.embeds.is_empty();
     if has_body {
@@ -871,6 +971,57 @@ fn render_egui_standard_nested_node<M: Clone>(
         });
     }
 
+    if let Some(ref grid) = spec.media_grid
+        && !grid.tiles.is_empty()
+        && let Some(store) = media
+    {
+        let inner_w = (outer_w - padding.left - padding.right - 4.0).max(200.0);
+        let item_key = spec.item_key;
+        card = card.media_after_body(move |ui| {
+            let mut card_grid = CardMediaGrid::for_item(item_key)
+                .tab_id(Some(tab_id))
+                .layout_bounds(inner_w, grid.max_expanded_height.max(240.0))
+                .after_body(true);
+            for tile in grid.tiles.iter().take(4) {
+                let mut t = CardMediaGridTile::new()
+                    .thumbnail_maybe(tile.thumbnail.clone())
+                    .full_media_maybe(tile.full_media.clone())
+                    .thumbnail_dims(tile.natural_dims)
+                    .natural_dims(tile.natural_dims)
+                    .kind(tile.kind)
+                    .expansion_mode(grid.expansion_mode)
+                    .sensitive_blurred(grid.sensitive_blurred);
+                if let Some(ref badge) = tile.badge_label {
+                    t = t.badge_label(badge.clone());
+                }
+                card_grid = card_grid.push_tile(t);
+            }
+            let g_resp = card_grid.show(ui, store, p);
+            if !for_screenshot {
+                for (idx, tile_resp) in g_resp.tiles.iter().enumerate() {
+                    if let Some(tile) = grid.tiles.get(idx) {
+                        if tile_resp.reveal_sensitive_clicked
+                            && let Some(ref msg) = tile.on_reveal_sensitive
+                            && let Ok(mut q) = pending_ref.try_borrow_mut()
+                        {
+                            q.push(msg.clone());
+                        } else if tile_resp.toggle_zoom_clicked
+                            && let Some(ref msg) = tile.on_toggle_zoom
+                            && let Ok(mut q) = pending_ref.try_borrow_mut()
+                        {
+                            q.push(msg.clone());
+                        } else if tile_resp.clicked
+                            && let Some(ref msg) = tile.on_press
+                            && let Ok(mut q) = pending_ref.try_borrow_mut()
+                        {
+                            q.push(msg.clone());
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     if !spec.footer_pills.is_empty() && !for_screenshot {
         card = card.footer(move |ui| {
             let mut push = |m: M| {
@@ -878,7 +1029,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                     q.push(m);
                 }
             };
-            show_egui_standard_footer(ui, spec, font_scale, for_screenshot, p, &mut push);
+            show_egui_standard_footer(ui, spec, font_scale, for_screenshot, p, hint_mode, &mut push);
         });
     }
 
@@ -903,6 +1054,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                         child,
                         child_wt,
                         prefix,
+                        tab_id,
                         visual_depth.saturating_add(1),
                         max_visual_depth,
                         child_avail,
@@ -910,6 +1062,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                         for_screenshot,
                         p,
                         hint_mode,
+                        media,
                         &mut push,
                     )
                 });
@@ -941,6 +1094,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 child,
                 None,
                 prefix,
+                tab_id,
                 visual_depth,
                 max_visual_depth,
                 avail_w,
@@ -948,6 +1102,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 for_screenshot,
                 p,
                 hint_mode,
+                media,
                 emit,
             );
         }
@@ -980,6 +1135,9 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     let mut opts = OffscreenRenderOptions::new(width_px, palette.bg_base);
     opts.palette = Some(palette);
     opts.crop_to_content_width = crop_to_content_width;
+    let has_media = cards.iter().any(|c| c.media_grid.is_some());
+    let media_store =
+        has_media.then(|| scry_runtime::MediaStore::with_shared_private_bytes(private_bytes.clone()));
     render_egui_offscreen_with_options(&opts, private_bytes, |ui| {
         let mut sink = |_m: M| {};
         for node in &nodes {
@@ -989,12 +1147,14 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
                 None,
                 prefix,
                 0,
+                0,
                 max_visual_depth,
                 avail_w,
                 font_scale,
                 true,
                 &palette,
                 None,
+                media_store.as_ref(),
                 &mut sink,
             );
             ui.add_space(6.0);

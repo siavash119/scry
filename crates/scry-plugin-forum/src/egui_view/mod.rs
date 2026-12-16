@@ -88,6 +88,7 @@ impl PluginView<ForumCore> for ForumEguiView {
             is_private,
             layout_settings,
             page,
+            Some(snap.media),
             ctx,
             StandardEguiCallbacks {
                 on_scroll: Box::new(|tid, vp_w, vp_h, y| ForumMessage::StreamScrolled {

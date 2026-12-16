@@ -30,10 +30,10 @@ use scry_runtime::ScrollIntent;
 use crate::catalog::{CatalogGridViewSpec, CatalogLoadMoreTile, view_catalog_grid};
 use crate::toolbar::view_toolbar_spec;
 use crate::{
-    AppPalette, AuthRecoveryBanner, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
-    PageLayout, PluginViewContext, RenderedScreenshot, RwLockTabViewCache, UniversalCard,
-    VirtualSliceMountSpec, card_padding_to_iced, compute_stream_geometry_key,
-    compute_universal_card_width, mount_virtual_stream_slice,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, KeyedVirtualColumn,
+    MeasuredLayoutCache, MediaCache, PageLayout, PluginViewContext, RenderedScreenshot,
+    RwLockTabViewCache, UniversalCard, VirtualSliceMountSpec, card_padding_to_iced,
+    compute_stream_geometry_key, compute_universal_card_width, mount_virtual_stream_slice,
     render_element_to_rendered_screenshot, render_rich_text_spans, wrap_screenshot_card_column,
 };
 
@@ -479,6 +479,7 @@ impl StandardIcedView {
                                 false,
                                 &p,
                                 ctx.hint_mode,
+                                Some((media_cache, &ctx)),
                             )
                         },
                     );
@@ -604,6 +605,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     for_screenshot: bool,
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
+    media_ctx: Option<(&'a MediaCache, &PluginViewContext<'a>)>,
 ) -> UniversalCard<'a, M> {
     let palette = *p;
     let card_width = if spec.width_mode == CardWidthMode::Expand {
@@ -688,9 +690,15 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         card = card.body(el);
     } else if spec.title.is_some()
         || !spec.body_spans.is_empty()
+        || spec.quoted_card.is_some()
         || !spec.media_pills.is_empty()
         || !spec.embeds.is_empty()
     {
+        let text_color = if spec.dimmed {
+            palette.text_muted
+        } else {
+            palette.text_primary
+        };
         let mut body_col: iced::widget::Column<Element<'a, M>> =
             column![].spacing(6).width(Length::Fill);
         if let Some((ref title, ref on_title_click)) = spec.title
@@ -698,7 +706,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         {
             let lbl = text(title.clone())
                 .size(scaled_pt(13.5, font_scale))
-                .color(palette.text_primary)
+                .color(text_color)
                 .font(iced::Font {
                     weight: iced::font::Weight::Bold,
                     ..iced::Font::DEFAULT
@@ -709,7 +717,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                         .padding(0)
                         .style(move |_, _| button::Style {
                             background: None,
-                            text_color: palette.text_primary,
+                            text_color,
                             border: iced::Border::default(),
                             ..Default::default()
                         })
@@ -748,13 +756,78 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             let rt = render_rich_text_spans(
                 spans_ref,
                 scaled_pt(13.0, font_scale),
-                palette.text_primary,
+                text_color,
                 &palette,
                 !for_screenshot,
                 for_screenshot,
                 |m: M| m,
             );
             body_col = body_col.push(rt);
+        }
+        if let Some(ref q) = spec.quoted_card {
+            let mut qcol: iced::widget::Column<Element<'a, M>> =
+                column![].spacing(4).width(Length::Fill);
+            let mut qhdr = row![
+                text(q.author_label.clone())
+                    .size(scaled_pt(11.5, font_scale))
+                    .color(palette.text_secondary)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    })
+                    .boxed(),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if !q.timestamp_label.is_empty() {
+                qhdr = qhdr.push(
+                    text(q.timestamp_label.clone())
+                        .size(scaled_pt(11.0, font_scale))
+                        .color(palette.text_muted)
+                        .boxed(),
+                );
+            }
+            qcol = qcol.push(qhdr.boxed());
+            if !q.body_spans.is_empty() {
+                qcol = qcol.push(render_rich_text_spans(
+                    &q.body_spans,
+                    scaled_pt(12.0, font_scale),
+                    palette.text_primary,
+                    &palette,
+                    !for_screenshot,
+                    for_screenshot,
+                    |m: M| m,
+                ));
+            }
+            if let Some(ref meta) = q.meta_label
+                && !meta.is_empty()
+            {
+                qcol = qcol.push(
+                    text(meta.clone())
+                        .size(scaled_pt(11.0, font_scale))
+                        .color(palette.text_muted)
+                        .boxed(),
+                );
+            }
+            let qbox = container(qcol)
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(move |_| container::Style {
+                    background: Some(palette.bg_input.into()),
+                    border: iced::Border {
+                        color: palette.border_subtle,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed();
+            let qel = if !for_screenshot && let Some(ref msg) = q.on_click {
+                iced::widget::mouse_area(qbox).on_press(msg.clone()).boxed()
+            } else {
+                qbox
+            };
+            body_col = body_col.push(qel);
         }
         if !spec.media_pills.is_empty() {
             let mut mrow: iced::widget::Row<Element<'a, M>> =
@@ -824,10 +897,52 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         card = card.body(body_col.boxed());
     }
 
+    if let Some(ref grid) = spec.media_grid
+        && !grid.tiles.is_empty()
+        && let Some((media_cache, view_ctx)) = media_ctx
+    {
+        let inner_w = (outer_w - padding.left - padding.right - 4.0).max(200.0);
+        let mut card_grid = CardMediaGrid::for_item(spec.item_key)
+            .tab_id(Some(tab_id))
+            .layout_bounds(inner_w, grid.max_expanded_height.max(240.0))
+            .after_body(true)
+            .view_context(view_ctx);
+        for (tile_idx, tile) in grid.tiles.iter().take(4).enumerate() {
+            let mut t = CardMediaGridTile::for_item_tile(spec.item_key, tile_idx)
+                .thumbnail_maybe(tile.thumbnail.clone())
+                .full_media_maybe(tile.full_media.clone())
+                .natural_dims(tile.natural_dims)
+                .kind(tile.kind)
+                .expansion_mode(grid.expansion_mode)
+                .sensitive_blurred(grid.sensitive_blurred);
+            if !for_screenshot {
+                if let Some(ref msg) = tile.on_press {
+                    t = t.on_press(msg.clone());
+                }
+                if let Some(ref msg) = tile.on_toggle_zoom {
+                    t = t.on_toggle_zoom(msg.clone());
+                }
+                if let Some(ref msg) = tile.on_reveal_sensitive {
+                    t = t.on_reveal_sensitive(msg.clone());
+                }
+            }
+            if let Some(ref badge) = tile.badge_label {
+                t = t.badge_label(badge.clone());
+            }
+            card_grid = card_grid.push_tile(t);
+        }
+        card = card.media_after_body(card_grid.build(media_cache, &palette).element);
+    }
+
     if !spec.footer_pills.is_empty() && !for_screenshot {
         let mut frow: iced::widget::Row<Element<'a, M>> =
             row![].spacing(6).align_y(Alignment::Center);
         for pill in &spec.footer_pills {
+            if let Some(ref hid) = pill.hint_id
+                && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
+            {
+                frow = frow.push(crate::hint_mode::view_hint_badge(badge, &palette));
+            }
             let col = tone_color(pill.tone, &palette);
             let lbl = text(pill.label.clone())
                 .size(scaled_pt(11.5, font_scale))
@@ -879,6 +994,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
     for_screenshot: bool,
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
+    media_ctx: Option<(&'a MediaCache, &PluginViewContext<'a>)>,
 ) -> Element<'a, M> {
     let computed_tree = if width_tree.is_none() {
         Some(resolve_iced_nested_widths(
@@ -942,6 +1058,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
         for_screenshot,
         p,
         hint_mode,
+        media_ctx,
     );
 
     let mut overflow_children: Vec<Element<'a, M>> = Vec::new();
@@ -974,6 +1091,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
                 for_screenshot,
                 p,
                 hint_mode,
+                media_ctx,
             );
             if can_indent_children {
                 card = card.push_nested_child(child_el, Length::Fill, child_is_focused);
@@ -1023,11 +1141,64 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     palette: AppPalette,
     font_scale: f32,
 ) -> Result<RenderedScreenshot, String> {
+    let empty_private = crate::SharedPrivateBytes::default();
+    render_standard_cards_to_screenshot_with_media(
+        prefix,
+        cards,
+        max_visual_depth,
+        width_mode,
+        max_card_width,
+        render_width,
+        crop_to_content_width,
+        palette,
+        font_scale,
+        &empty_private,
+    )
+}
+
+/// Renders a slice of [`StreamCardSpec<M>`] (including any `media_grid` tiles backed by disk or
+/// private ephemeral bytes) into an offscreen [`RenderedScreenshot`].
+#[allow(clippy::too_many_arguments)]
+pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
+    prefix: &str,
+    cards: &[StreamCardSpec<M>],
+    max_visual_depth: u16,
+    width_mode: CardWidthMode,
+    max_card_width: f32,
+    render_width: f32,
+    crop_to_content_width: bool,
+    palette: AppPalette,
+    font_scale: f32,
+    private_bytes: &crate::SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
     let avail_w = (render_width - 32.0).max(240.0);
     let roots = scry_core::build_nested_card_tree(cards.iter().enumerate().map(|(i, spec)| {
         (i, spec.item_key, spec.raw_depth, spec.clone())
     }));
-    let mut rendered: Vec<Element<'static, M>> = Vec::with_capacity(roots.len());
+    let has_media = cards.iter().any(|c| c.media_grid.is_some());
+    let media_cache = has_media.then(|| {
+        MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async()
+    });
+    let shot_ctx = PluginViewContext {
+        is_private: false,
+        search: None,
+        hint_mode: None,
+        palette,
+        window_size: iced::Size::new(render_width.max(240.0), 900.0),
+        sidebar_width: 0.0,
+        scale_factor: 1.0,
+        post_font_size: scry_core::normalize_post_font_size(
+            (f32::from(scry_core::DEFAULT_POST_FONT_SIZE_PT) * font_scale.clamp(0.5, 3.0)).round()
+                as u16,
+        ),
+        image_scaling_mode: scry_core::ImageScalingMode::default(),
+        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+        scroll: scry_core::ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+    let mut rendered: Vec<Element<'_, M>> = Vec::with_capacity(roots.len());
     for node in &roots {
         rendered.push(render_standard_nested_node(
             node,
@@ -1041,8 +1212,10 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
             true,
             &palette,
             None,
+            media_cache.as_ref().map(|mc| (mc, &shot_ctx)),
         ));
     }
-    let root = wrap_screenshot_card_column(rendered, width_mode, max_card_width, render_width, &palette);
+    let root =
+        wrap_screenshot_card_column(rendered, width_mode, max_card_width, render_width, &palette);
     render_element_to_rendered_screenshot(root, render_width, crop_to_content_width, &palette)
 }
