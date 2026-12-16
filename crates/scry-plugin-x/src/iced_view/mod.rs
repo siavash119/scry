@@ -44,12 +44,9 @@ use crate::core::{
     X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
 };
 use crate::model::post::{
-    ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
-    build_x_rich_spans,
+    XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey, build_x_rich_spans,
 };
-use crate::model::route::{
-    ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
-};
+use crate::model::route::XRoute;
 use crate::model::timeline::{
     XUserProfile,
 };
@@ -202,7 +199,7 @@ impl XIcedView {
         is_catalog: bool,
         snap: PluginSnapshot<'a, XRoute, XTabSession>,
         ctx: PluginViewContext<'a>,
-        toolbar: Toolbar<'a, ViewEvent<XMessage, XIcedViewMsg>>,
+        toolbar_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>>,
         mut outer_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>>,
     ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
         let p = ctx.palette;
@@ -246,7 +243,7 @@ impl XIcedView {
                     .boxed(),
             );
             return PageLayout::view(
-                toolbar.view(),
+                toolbar_el,
                 column(outer_col).height(Length::Fill).boxed(),
                 &p,
             );
@@ -274,7 +271,7 @@ impl XIcedView {
                     .boxed(),
             );
             return PageLayout::view(
-                toolbar.view(),
+                toolbar_el,
                 column(outer_col).height(Length::Fill).boxed(),
                 &p,
             );
@@ -456,7 +453,7 @@ impl XIcedView {
             }
             let banner_slot = column(outer_col).width(Length::Fill).boxed();
             return PageLayout::view(
-                toolbar.view(),
+                toolbar_el,
                 column![banner_slot, stream_el]
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -751,7 +748,7 @@ impl XIcedView {
         }
         let banner_slot = column(outer_col).width(Length::Fill).boxed();
         PageLayout::view(
-            toolbar.view(),
+            toolbar_el,
             column![banner_slot, stream_el]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -2380,288 +2377,20 @@ impl PluginView<XCore> for XIcedView {
         let p = ctx.palette;
         let scale = scry_core::post_font_scale(ctx.post_font_size);
         let tab_opt = snap.tab(tab_id);
-        let mode = tab_opt
-            .map(XTabSession::display_mode)
-            .unwrap_or(core.settings.default_conversation_mode);
-
-        let mut toolbar = Toolbar::new(&p).title(format!("𝕏 {}", route.default_title()));
-        if let Some(tab) = tab_opt {
-            if let Some(th) = tab.thread() {
-                let total_posts =
-                    th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
-                toolbar = toolbar.push_pill(format!("{total_posts} posts"));
-            } else if let Some(tl) = tab.timeline() {
-                if !tl.trends.is_empty() && tl.posts.is_empty() {
-                    toolbar = toolbar.push_pill(format!("{} trends", tl.trends.len()));
-                } else {
-                    toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
-                }
-            }
-            if let Some(refreshed_lbl) = scry_runtime::format_last_refreshed_pill(
-                tab.last_refreshed_unix,
-                ctx.timestamp_display_mode,
-            )
-            {
-                toolbar = toolbar.push_pill(refreshed_lbl);
-            }
-        }
-        toolbar = toolbar.refresh_wave(
-            tab_opt.map_or_else(
-                scry_core::RefreshWave::default,
-                XTabSession::effective_manual_refresh_wave,
-            ),
-            ViewEvent::Core(XMessage::RefreshTab(tab_id)),
-        );
-        match route {
-            XRoute::ConversationThread { .. } => {
-                let is_priv = snap.is_tab_private(tab_id);
-                if let Some(archive_controls) = scry_iced::view_archive_toolbar_controls(
-                    tab_opt.map(|t| t.archive_state).unwrap_or_default(),
-                    is_priv,
-                    tab_opt.is_some_and(|t| t.has_missing_full_media()),
-                    p,
-                    ViewEvent::Core(XMessage::TogglePinThread(tab_id)),
-                    ViewEvent::Core(XMessage::ArchiveThreadFullMedia(tab_id)),
-                ) {
-                    toolbar = toolbar.push_right(archive_controls);
-                }
-                toolbar = toolbar
-                    .push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                        scry_core::IconId::Sitemap,
-                        11.5,
-                        "Nested",
-                        12.0,
-                        mode == ConversationDisplayMode::ThreadedTree,
-                        &p,
-                        ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
-                    ))
-                    .push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                        scry_core::IconId::Clock,
-                        11.5,
-                        "Flat",
-                        12.0,
-                        mode == ConversationDisplayMode::FlatChronological,
-                        &p,
-                        ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
-                    ))
-                    .push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                        scry_core::IconId::EyeSlash,
-                        11.5,
-                        "Pre-OP",
-                        12.0,
-                        core.settings.hide_posts_before_op,
-                        &p,
-                        ViewEvent::Core(XMessage::ToggleHidePostsBeforeOp(
-                            !core.settings.hide_posts_before_op,
-                        )),
-                    ));
-            }
-            XRoute::HomeTimeline { mode: hmode } => {
-                toolbar = toolbar
-                    .push_toggle_button(
-                        "Following",
-                        *hmode == HomeTimelineMode::Following,
-                        ViewEvent::Core(XMessage::SwitchHomeMode {
-                            tab_id,
-                            mode: HomeTimelineMode::Following,
-                        }),
-                    )
-                    .push_toggle_button(
-                        "For You",
-                        *hmode == HomeTimelineMode::ForYou,
-                        ViewEvent::Core(XMessage::SwitchHomeMode {
-                            tab_id,
-                            mode: HomeTimelineMode::ForYou,
-                        }),
-                    );
-            }
-            XRoute::UserProfile { tab: ptab, .. } => {
-                for (t_val, lbl) in [
-                    (UserProfileTab::Posts, "Posts"),
-                    (UserProfileTab::Replies, "Replies"),
-                    (UserProfileTab::Media, "Media"),
-                ] {
-                    toolbar = toolbar.push_toggle_button(
-                        lbl,
-                        *ptab == t_val,
-                        ViewEvent::Core(XMessage::SwitchUserProfileTab {
-                            tab_id,
-                            tab: t_val,
-                        }),
-                    );
-                }
-            }
-            XRoute::Search { tab: stab, .. } => {
-                for (s_val, lbl) in [
-                    (SearchTab::Top, "Top"),
-                    (SearchTab::Latest, "Latest"),
-                    (SearchTab::Media, "Media"),
-                ] {
-                    toolbar = toolbar.push_toggle_button(
-                        lbl,
-                        *stab == s_val,
-                        ViewEvent::Core(XMessage::SwitchSearchTab {
-                            tab_id,
-                            tab: s_val,
-                        }),
-                    );
-                }
-            }
-            XRoute::Trends { woeid, explore_tab } => {
-                if explore_tab.is_none() {
-                    let loc_name = tab_opt
-                        .and_then(|t| {
-                            t.timeline()
-                                .and_then(|tl| tl.resolved_location_name.clone())
-                                .or_else(|| {
-                                    t.trend_locations
-                                        .iter()
-                                        .find(|l| l.woeid == *woeid)
-                                        .map(|l| l.name.clone())
-                                })
-                        })
-                        .unwrap_or_else(|| {
-                            if *woeid == 1 {
-                                "Worldwide".to_string()
-                            } else {
-                                format!("WOEID {woeid}")
-                            }
-                        });
-                    toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                        scry_core::IconId::Globe,
-                        11.5,
-                        format!("Location: {loc_name}"),
-                        12.0,
-                        tab_opt.is_some_and(|t| t.location_picker_open),
-                        &p,
-                        ViewEvent::Core(XMessage::ToggleTrendLocationPicker(tab_id)),
-                    ));
-                }
-                toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                    scry_core::IconId::Thumbtack,
-                    11.5,
-                    "Regional",
-                    12.0,
-                    explore_tab.is_none(),
-                    &p,
-                    ViewEvent::Core(XMessage::SwitchExploreCategory {
-                        tab_id,
-                        category: None,
-                    }),
-                ));
-                for cat in ExploreCategory::ALL {
-                    toolbar = toolbar.push_toggle_button(
-                        cat.label(),
-                        *explore_tab == Some(cat),
-                        ViewEvent::Core(XMessage::SwitchExploreCategory {
-                            tab_id,
-                            category: Some(cat),
-                        }),
-                    );
-                }
-            }
-            XRoute::Bookmarks | XRoute::List { .. } => {}
-        }
-        if route.supports_catalog_view() {
-            let is_cat = tab_opt.is_some_and(|t| {
-                t.effective_listing_view_mode(route, &core.settings)
-                    == scry_core::ListingViewMode::Catalog
-            });
-            toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                scry_core::IconId::WindowRestore,
-                11.5,
-                "Catalog",
-                12.0,
-                is_cat,
-                &p,
-                ViewEvent::Core(XMessage::ToggleListingViewMode(tab_id)),
-            ));
-        }
-        if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
-            let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-            let mo = tab_opt.is_some_and(XTabSession::media_only);
-            toolbar = toolbar
-                .push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                    scry_core::IconId::Retweet,
-                    11.5,
-                    "Hide Reposts",
-                    12.0,
-                    hr,
-                    &p,
-                    ViewEvent::Core(XMessage::ToggleHideReposts(tab_id)),
-                ))
-                .push_right(scry_iced::icons::toolbar_icon_toggle_button(
-                    scry_core::IconId::Image,
-                    11.5,
-                    "Media Only",
-                    12.0,
-                    mo,
-                    &p,
-                    ViewEvent::Core(XMessage::ToggleMediaOnly(tab_id)),
-                ));
-        }
-        if tab_opt.is_some_and(XTabSession::has_more_focal_posts) {
-            let loading_more = tab_opt
-                .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
-            toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_label_button(
-                if loading_more {
-                    scry_core::IconId::Spinner
-                } else {
-                    scry_core::IconId::Download
-                },
-                11.5,
-                if loading_more { "More…" } else { "More" },
-                12.0,
-                &p,
-                loading_more.then_some(p.accent),
-                ViewEvent::Core(XMessage::LoadMoreFocal(tab_id)),
-            ));
-        }
-        if let Some(tab) = tab_opt
-            && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
-        {
-            let sel_n = tab.stream.selected_count();
-            toolbar = toolbar
-                .push_right(scry_iced::icons::toolbar_icon_label_button(
-                    scry_core::IconId::Check,
-                    11.0,
-                    format!("Selected ({sel_n})"),
-                    12.0,
-                    &p,
-                    tab.stream.is_selected_only().then_some(p.accent),
-                    ViewEvent::Core(XMessage::ToggleSelectedOnly(tab_id)),
-                ))
-                .push_right(scry_iced::icons::toolbar_icon_label_button(
-                    scry_core::IconId::Xmark,
-                    11.0,
-                    "Clear",
-                    12.0,
-                    &p,
-                    None,
-                    ViewEvent::Core(XMessage::ClearPostSelection(tab_id)),
-                ));
-        }
-        let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
+        let is_priv = snap.is_tab_private(tab_id);
         let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-        toolbar = toolbar
-            .push_right(scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::RotateRight,
-                11.5,
-                "Auto",
-                12.0,
-                &p,
-                auto_on.then_some(p.accent),
-                ViewEvent::Core(XMessage::ToggleAutoRefresh(tab_id)),
-            ))
-            .push_right(scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::Pen,
-                11.5,
-                "Compose",
-                12.0,
-                &p,
-                compose_open.then_some(p.accent),
-                ViewEvent::Core(XMessage::ToggleComposerPanel),
-            ));
+        let page = crate::core::page_spec::project_x_page_spec(
+            core,
+            tab_id,
+            route,
+            tab_opt,
+            is_priv,
+            compose_open,
+            ctx.timestamp_display_mode,
+        );
+        let toolbar_el = scry_iced::toolbar::view_toolbar_spec(page.toolbar, &p)
+            .map(ViewEvent::Core)
+            .boxed();
 
         let mut outer_col: Vec<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> = Vec::new();
 
@@ -2689,18 +2418,14 @@ impl PluginView<XCore> for XIcedView {
             outer_col.push(render_trend_location_picker(tab_id, *woeid, tab, scale, &p));
         }
 
-        let is_catalog = tab_opt.is_some_and(|t| {
-            t.effective_listing_view_mode(route, &core.settings)
-                == scry_core::ListingViewMode::Catalog
-        });
         self.render_stream_surface(
             core,
             tab_id,
             tab_opt,
-            is_catalog,
+            page.is_catalog,
             snap,
             ctx,
-            toolbar,
+            toolbar_el,
             outer_col,
         )
     }
@@ -2809,7 +2534,7 @@ impl PluginView<XCore> for XIcedView {
             false,
             snap,
             ctx,
-            toolbar,
+            toolbar.view(),
             Vec::new(),
         ))
     }
