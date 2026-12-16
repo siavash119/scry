@@ -21,7 +21,8 @@ use scry_core::{
     StreamCardSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId,
     TabViewCache, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
     compute_catalog_card_metrics, compute_nested_card_outer_width, nested_card_rail_overhead,
-    post_font_scale, resolve_nested_card_tree_widths, stream_span_hint_id,
+    post_font_scale, resolve_nested_card_tree_widths, stream_card_hint_id, stream_embed_hint_id,
+    stream_span_hint_id,
 };
 use scry_runtime::ScrollIntent;
 
@@ -584,6 +585,12 @@ fn show_egui_standard_body<M: Clone>(
         return;
     }
 
+    let card_hint_badge = (!for_screenshot)
+        .then(|| {
+            let hid = stream_card_hint_id(prefix, spec.item_key);
+            hint_mode.and_then(|hm| hm.badge_for(&hid))
+        })
+        .flatten();
     if let Some((ref title, ref on_title_click)) = spec.title
         && !title.is_empty()
     {
@@ -595,16 +602,23 @@ fn show_egui_standard_body<M: Clone>(
             } else {
                 p.text_primary
             });
-        if !for_screenshot && let Some(msg) = on_title_click {
-            if ui
-                .add(egui::Label::new(rt).sense(egui::Sense::click()))
-                .clicked()
-            {
-                emit(msg.clone());
+        ui.horizontal_wrapped(|ui| {
+            if let Some(badge) = card_hint_badge {
+                show_egui_hint_badge(ui, badge.label, p);
             }
-        } else {
-            ui.label(rt);
-        }
+            if !for_screenshot && let Some(msg) = on_title_click {
+                if ui
+                    .add(egui::Label::new(rt).sense(egui::Sense::click()))
+                    .clicked()
+                {
+                    emit(msg.clone());
+                }
+            } else {
+                ui.label(rt);
+            }
+        });
+    } else if let Some(badge) = card_hint_badge {
+        show_egui_hint_badge(ui, badge.label, p);
     }
 
     if !spec.body_spans.is_empty() {
@@ -839,7 +853,7 @@ fn show_egui_standard_body<M: Clone>(
     if !spec.embeds.is_empty() {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            for emb in &spec.embeds {
+            for (embed_idx, emb) in spec.embeds.iter().enumerate() {
                 let rt = RichText::new(&emb.label)
                     .size(scaled_pt(11.5, font_scale))
                     .color(p.accent);
@@ -854,12 +868,32 @@ fn show_egui_standard_body<M: Clone>(
                     {
                         emit(msg.clone());
                     }
+                    if let Some(badge) = hint_mode
+                        .and_then(|hm| hm.badge_for(&stream_embed_hint_id(prefix, spec.item_key, embed_idx)))
+                    {
+                        show_egui_hint_badge(ui, badge.label, p);
+                    }
                 } else {
                     ui.label(rt);
                 }
             }
         });
     }
+}
+
+fn show_egui_hint_badge(ui: &mut egui::Ui, label: &str, p: &AppPalette) {
+    Frame::new()
+        .fill(p.accent)
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(3, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(label.to_uppercase())
+                    .size(10.0)
+                    .strong()
+                    .color(p.bg_base),
+            );
+        });
 }
 
 fn show_egui_standard_footer<M: Clone>(
@@ -880,18 +914,7 @@ fn show_egui_standard_footer<M: Clone>(
             if let Some(ref hid) = pill.hint_id
                 && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
             {
-                Frame::new()
-                    .fill(p.accent)
-                    .corner_radius(CornerRadius::same(3))
-                    .inner_margin(Margin::symmetric(3, 1))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(badge.label.to_uppercase())
-                                .size(10.0)
-                                .strong()
-                                .color(p.bg_base),
-                        );
-                    });
+                show_egui_hint_badge(ui, badge.label, p);
             }
             let col = tone_color(pill.tone, p);
             let rt = RichText::new(&pill.label)

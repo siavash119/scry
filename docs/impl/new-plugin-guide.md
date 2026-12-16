@@ -6,7 +6,7 @@ For portable contracts, schemas, and keybind registries, see [`docs/spec/README.
 
 ---
 
-## 1. Crate Structure & Five Deep Plugin-Authoring Seams
+## 1. Crate Structure & Six Deep Plugin-Authoring Seams
 
 Before writing boilerplate, use the shared seams introduced in [ADR 0021](../adr/0021-deepen-plugin-authoring-seams.md) and [ADR 0022](../adr/0022-deepen-tab-toast-standard-views-x-and-policy-seams.md) (modeled on `crates/scry-plugin-forum`, `crates/scry-plugin-hn`, `crates/scry-plugin-reddit`, and `crates/scry-plugin-rss`):
 
