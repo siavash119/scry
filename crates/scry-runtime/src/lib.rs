@@ -15,6 +15,7 @@ pub mod media;
 pub mod media_hydration;
 pub mod player;
 pub mod plugin;
+pub mod plugin_policies;
 pub mod profile;
 pub mod rate_limiter;
 pub mod rolling_cache;
@@ -141,6 +142,10 @@ pub use plugin::{
     ScrollSlot, SearchMatchStatus, SearchStatus, StreamScreenshotIntent, StreamScrollerKind,
     TabSearchState, TabToastIntent, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID, UnifiedFeedScreenshotJob,
     default_io_worker_threads, screenshot_worker_concurrency,
+};
+pub use plugin_policies::{
+    AuthRecoveryActionEffect, AuthRecoveryResolvedSummary, apply_auth_recovery_resolved,
+    apply_plugin_archive_policy, apply_plugin_card_layout_policy, classify_auth_recovery_action,
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,

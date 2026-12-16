@@ -25,7 +25,7 @@ use scry_runtime::plugin::{
 };
 use scry_runtime::rate_limiter::{EndpointRateLimiter, RequestPriority};
 use scry_runtime::{
-    ArchiveSettingsAction, ArchiveSettingsDrafts, AuthRecoveryRequest, CardLayoutSettingsAction,
+    ArchiveSettingsAction, ArchiveSettingsDrafts, CardLayoutSettingsAction,
     CompiledTextMatcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SettingsSectionSpec, SharedCookieStore, StreamScreenshotIntent, StreamScrollerKind,
@@ -2101,8 +2101,17 @@ impl PluginCore for ForumCore {
                         (dom, url)
                     })
                     .unwrap_or_else(|| (fallback_domain, fallback_url));
-                match action {
-                    AuthRecoveryAction::Retry => {
+                match scry_runtime::classify_auth_recovery_action(
+                    Some(tab_id),
+                    None,
+                    is_private,
+                    domain,
+                    browser_url,
+                    action,
+                    Vec::new(),
+                    true,
+                ) {
+                    scry_runtime::AuthRecoveryActionEffect::RetryNow => {
                         if let Some(sess) = state.tabs.get_mut(tab_id) {
                             let route = sess.route.clone();
                             let probed = sess.probed_site.clone();
@@ -2120,16 +2129,8 @@ impl PluginCore for ForumCore {
                             }
                         }
                     }
-                    other => {
-                        outcome.auth_recovery_requests.push(AuthRecoveryRequest {
-                            tab_id: Some(tab_id),
-                            sub_key: None,
-                            is_private,
-                            domain,
-                            browser_url,
-                            action: other,
-                            sandbox_browser_dirs: Vec::new(),
-                        });
+                    scry_runtime::AuthRecoveryActionEffect::EmitRequest(req) => {
+                        outcome.auth_recovery_requests.push(req);
                     }
                 }
             }
@@ -2357,30 +2358,24 @@ impl PluginCore for ForumCore {
                 }
             }
             PluginEvent::AuthRecoveryResolved(res) => {
-                if let Some(tab_id) = res.tab_id {
-                    let is_private = state.topology.is_tab_private(tab_id);
-                    if let Some(sess) = state.tabs.get_mut(tab_id) {
-                        if res.imported_count > 0 || res.is_manual_retry {
-                            let route = sess.route.clone();
-                            let probed = sess.probed_site.clone();
-                            sess.auth_recovery = None;
-                            sess.error = None;
-                            sess.is_loading = true;
-                            if let Some(task) = self.spawn_fetch_for_route(
-                                tab_id,
-                                &route,
-                                probed.as_ref(),
-                                is_private,
-                                false,
-                            ) {
-                                outcome.tasks = task;
-                            }
-                        } else if let Some(ref fb) = res.status_feedback
-                            && let Some(ref mut ar) = sess.auth_recovery
-                        {
-                            ar.status_feedback = Some(fb.clone());
-                        }
-                    }
+                let mut retry_info: Option<(TabId, bool, ForumRoute, Option<ForumSite>)> = None;
+                let _ = scry_runtime::apply_auth_recovery_resolved(
+                    &res,
+                    state.tabs,
+                    |tid| state.topology.is_tab_private(tid),
+                    true,
+                    |s| &mut s.auth_recovery,
+                    |tid, is_priv, sess| {
+                        sess.error = None;
+                        sess.is_loading = true;
+                        retry_info = Some((tid, is_priv, sess.route.clone(), sess.probed_site.clone()));
+                    },
+                );
+                if let Some((tid, is_priv, route, probed)) = retry_info
+                    && let Some(task) =
+                        self.spawn_fetch_for_route(tid, &route, probed.as_ref(), is_priv, false)
+                {
+                    outcome.tasks = task;
                 }
             }
             _ => {}

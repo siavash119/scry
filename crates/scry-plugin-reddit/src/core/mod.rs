@@ -18,7 +18,7 @@ use scry_core::{
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::plugin::{
-    AuthRecoveryRequest, CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent,
+    CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent,
     PluginHeaderContext, PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask,
     PluginUpdateContext, PreparedStreamScreenshot, SearchStatus,
 };
@@ -3208,15 +3208,20 @@ impl PluginCore for RedditCore {
                     .and_then(|s| s.auth_recovery.as_ref().map(|r| r.browser_url.clone()))
                     .or_else(|| state.route(tab_id).map(|r| r.canonical_url()))
                     .unwrap_or_else(|| "https://www.reddit.com/".to_string());
-                out.auth_recovery_requests.push(AuthRecoveryRequest {
-                    tab_id: Some(tab_id),
-                    sub_key: None,
-                    is_private: is_priv,
-                    domain: "reddit.com".to_string(),
-                    browser_url,
-                    action,
-                    sandbox_browser_dirs: Vec::new(),
-                });
+                if let scry_runtime::AuthRecoveryActionEffect::EmitRequest(req) =
+                    scry_runtime::classify_auth_recovery_action(
+                        Some(tab_id),
+                        None,
+                        is_priv,
+                        "reddit.com",
+                        browser_url,
+                        action,
+                        Vec::new(),
+                        false,
+                    )
+                {
+                    out.auth_recovery_requests.push(req);
+                }
             }
             RedditMessage::OpenInExternalPlayer(url) => {
                 let player = scry_runtime::ExternalMediaPlayer::new();
@@ -3763,24 +3768,23 @@ impl PluginCore for RedditCore {
                 out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::AuthRecoveryResolved(res) => {
-                if let Some(tab_id) = res.tab_id {
-                    if let Some(sess) = state.tab_mut(tab_id)
-                        && let Some(rec) = sess.auth_recovery.as_mut()
-                    {
-                        rec.status_feedback = res.status_feedback.clone();
-                    }
-                    if (res.imported_count > 0 || res.is_manual_retry)
-                        && let Some(route) = state.route(tab_id).cloned()
-                        && let Some(task) = self.load_route_for_tab(
-                            tab_id,
-                            &route,
-                            &mut state,
-                            res.is_private,
-                            true,
-                        )
-                    {
-                        out.tasks = task;
-                    }
+                let mut retry_tid: Option<(TabId, bool)> = None;
+                let _ = scry_runtime::apply_auth_recovery_resolved(
+                    &res,
+                    state.tabs,
+                    |tid| state.topology.is_tab_private(tid),
+                    false,
+                    |s| &mut s.auth_recovery,
+                    |tid, is_priv, _| {
+                        retry_tid = Some((tid, is_priv));
+                    },
+                );
+                if let Some((tab_id, is_priv)) = retry_tid
+                    && let Some(route) = state.route(tab_id).cloned()
+                    && let Some(task) =
+                        self.load_route_for_tab(tab_id, &route, &mut state, is_priv, true)
+                {
+                    out.tasks = task;
                 }
             }
             PluginEvent::HeaderAction(action_id) => {
