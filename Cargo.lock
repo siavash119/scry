@@ -5295,7 +5295,7 @@ dependencies = [
 
 [[package]]
 name = "scry"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "egui 0.38.0",
  "iced",
@@ -5318,7 +5318,7 @@ dependencies = [
 
 [[package]]
 name = "scry-chan"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "mimalloc",
  "scry-core",
@@ -5330,7 +5330,7 @@ dependencies = [
 
 [[package]]
 name = "scry-core"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5338,7 +5338,7 @@ dependencies = [
 
 [[package]]
 name = "scry-egui"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -5368,7 +5368,7 @@ dependencies = [
 
 [[package]]
 name = "scry-iced"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "bytes",
  "iced",
@@ -5385,7 +5385,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-chan"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -5410,7 +5410,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-forum"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "chrono",
  "egui 0.38.0",
@@ -5432,7 +5432,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-hn"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "chrono",
  "egui 0.38.0",
@@ -5453,7 +5453,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-notes"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "egui 0.38.0",
  "iced",
@@ -5467,7 +5467,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-reddit"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "chrono",
  "egui 0.38.0",
@@ -5489,7 +5489,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-rss"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "chrono",
  "egui 0.38.0",
@@ -5512,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "scry-plugin-x"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "base64",
  "chrono",
@@ -5538,7 +5538,7 @@ dependencies = [
 
 [[package]]
 name = "scry-runtime"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "aes",
  "arboard",
@@ -5563,7 +5563,7 @@ dependencies = [
 
 [[package]]
 name = "scry-x"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "mimalloc",
  "scry-core",
