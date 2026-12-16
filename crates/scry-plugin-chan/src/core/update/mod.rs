@@ -155,16 +155,6 @@ impl ChanCore {
                         scry_core::TabToast::warning(err.to_string()),
                         Some(Duration::from_secs(4)),
                     );
-                    if let Some(state) = tabs.get_mut(tab_id) {
-                        state.set_screenshot_status(Some(format!("⚠ {err}")));
-                    }
-                    return PluginTask::perform(
-                        async move {
-                            tokio::time::sleep(Duration::from_secs(4)).await;
-                            tab_id
-                        },
-                        Message::ExpireScreenshotStatus,
-                    );
                 }
                 PluginTask::none()
             }
@@ -195,16 +185,6 @@ impl ChanCore {
                         tab_id,
                         scry_core::TabToast::warning(format!("Extra Flag: {err}")),
                         Some(Duration::from_secs(4)),
-                    );
-                    if let Some(state) = tabs.get_mut(tab_id) {
-                        state.set_screenshot_status(Some(format!("⚠ Extra Flag: {err}")));
-                    }
-                    return PluginTask::perform(
-                        async move {
-                            tokio::time::sleep(Duration::from_secs(4)).await;
-                            tab_id
-                        },
-                        Message::ExpireScreenshotStatus,
                     );
                 }
                 PluginTask::none()

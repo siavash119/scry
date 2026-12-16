@@ -68,6 +68,41 @@ pub struct HnScreenshotJob {
     pub effective_theme: CustomColors,
 }
 
+impl HnScreenshotJob {
+    /// Projects this job into the canonical [`scry_core::StandardScreenshotJob`] rendered by
+    /// `standard_screenshot_renderer()`.
+    pub fn to_standard_screenshot_job(&self) -> scry_core::StandardScreenshotJob {
+        let layout = self.settings.effective_card_layout(self.global_card_layout);
+        let cards = self
+            .captured_cards
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                crate::core::page_spec::hn_card_to_stream_card(
+                    spec,
+                    self.tab_id,
+                    i,
+                    false,
+                    false,
+                    false,
+                )
+                .into_unit()
+            })
+            .collect();
+        scry_core::StandardScreenshotJob {
+            plugin_prefix: "hn",
+            cards,
+            max_visual_depth: self.settings.max_comment_indent_depth,
+            width_mode: layout.card_width_mode,
+            max_card_width: layout.max_card_width as f32,
+            render_width: self.render_width,
+            font_scale: self.font_scale,
+            crop_to_content_width: self.crop_to_content_width,
+            effective_theme: self.effective_theme.clone(),
+        }
+    }
+}
+
 /// Per-tab state owned by [`HnCore`] for an open [`HnRoute`].
 #[derive(Debug, Clone)]
 pub struct HnTabSession {
@@ -1556,30 +1591,26 @@ impl PluginCore for HnCore {
                 out.save_settings = true;
             }
             HnMessage::CardLayoutSettings(action) => {
-                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                scry_runtime::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
                     action,
+                    &mut out,
                 );
-                if changed {
-                    out.save_settings = true;
-                }
             }
             HnMessage::ArchiveSettings(action) => {
                 let mut drafts = scry_runtime::ArchiveSettingsDrafts::from_settings(
                     self.settings
                         .effective_archive_settings(self.global_archive_settings),
                 );
-                let changed = scry_runtime::apply_plugin_archive_override_action(
+                scry_runtime::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut drafts,
                     self.global_archive_settings,
                     action,
+                    &mut out,
                 );
-                if changed {
-                    out.save_settings = true;
-                }
             }
             HnMessage::ClearRollingCache => {
                 let _ = self.store.clear_rolling_cache();
@@ -1816,7 +1847,7 @@ impl PluginCore for HnCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job),
+            payload: Box::new(job.to_standard_screenshot_job()),
         })
     }
 

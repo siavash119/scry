@@ -405,7 +405,23 @@ impl StandardEguiView {
                     page.state_hash,
                     total_items,
                     |idx| roots.get(idx).map_or(LOAD_MORE_ITEM_KEY, |n| n.item_key),
-                    |_idx, _| 120.0,
+                    |idx, _| {
+                        roots.get(idx).map_or(72.0, |n| {
+                            let mut h = 96.0f32;
+                            if let Some(ref grid) = n.spec.media_grid
+                                && !grid.tiles.is_empty()
+                            {
+                                h += match grid.expansion_mode {
+                                    scry_core::MediaExpansionMode::Thumbnail => 150.0,
+                                    _ => grid.max_expanded_height.clamp(180.0, 420.0),
+                                };
+                            }
+                            if n.spec.quoted_card.is_some() {
+                                h += 64.0;
+                            }
+                            h + (n.children.len().min(6) as f32) * 80.0
+                        })
+                    },
                     16.0,
                     16.0,
                     8.0,
@@ -574,7 +590,11 @@ fn show_egui_standard_body<M: Clone>(
         let rt = RichText::new(title)
             .size(scaled_pt(13.5, font_scale))
             .strong()
-            .color(p.text_primary);
+            .color(if spec.dimmed {
+                p.text_muted
+            } else {
+                p.text_primary
+            });
         if !for_screenshot && let Some(msg) = on_title_click {
             if ui
                 .add(egui::Label::new(rt).sense(egui::Sense::click()))
@@ -703,11 +723,54 @@ fn show_egui_standard_body<M: Clone>(
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for sp in &q.body_spans {
-                            let mut rt = RichText::new(&sp.text)
+                            let is_hidden_spoiler = matches!(
+                                sp.style,
+                                scry_core::RichTextStyle::Spoiler { revealed: false }
+                            );
+                            let color = match sp.style {
+                                scry_core::RichTextStyle::Plain => {
+                                    if spec.dimmed {
+                                        p.text_muted
+                                    } else {
+                                        p.text_primary
+                                    }
+                                }
+                                scry_core::RichTextStyle::Muted
+                                | scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
+                                scry_core::RichTextStyle::Accent
+                                | scry_core::RichTextStyle::Callout => p.accent,
+                                scry_core::RichTextStyle::AccentOrange => p.accent_orange,
+                                scry_core::RichTextStyle::Quote => p.accent_green,
+                                scry_core::RichTextStyle::PinkQuote
+                                | scry_core::RichTextStyle::Danger => p.danger,
+                                scry_core::RichTextStyle::InlineCode
+                                | scry_core::RichTextStyle::BlockCode => p.text_secondary,
+                            };
+                            let display_text = if is_hidden_spoiler {
+                                "[spoiler]"
+                            } else {
+                                sp.text.as_str()
+                            };
+                            let mut rt = RichText::new(display_text)
                                 .size(scaled_pt(12.0, font_scale))
-                                .color(p.text_primary);
+                                .color(color);
                             if sp.bold {
                                 rt = rt.strong();
+                            }
+                            if sp.underline {
+                                rt = rt.underline();
+                            }
+                            if is_hidden_spoiler {
+                                rt = rt.background_color(p.bg_surface);
+                            } else if sp.highlight {
+                                rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
+                            }
+                            if matches!(
+                                sp.style,
+                                scry_core::RichTextStyle::InlineCode
+                                    | scry_core::RichTextStyle::BlockCode
+                            ) {
+                                rt = rt.monospace();
                             }
                             if let Some(ref target) = sp.link {
                                 if for_screenshot {
@@ -981,7 +1044,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 .tab_id(Some(tab_id))
                 .layout_bounds(inner_w, grid.max_expanded_height.max(240.0))
                 .after_body(true);
-            for tile in grid.tiles.iter().take(4) {
+            for tile in grid.tiles.iter().take(scry_core::MAX_CARD_MEDIA_GRID_TILES) {
                 let mut t = CardMediaGridTile::new()
                     .thumbnail_maybe(tile.thumbnail.clone())
                     .full_media_maybe(tile.full_media.clone())

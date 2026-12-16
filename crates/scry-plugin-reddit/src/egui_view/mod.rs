@@ -4,18 +4,16 @@
 //! [`crate::core::page_spec::project_reddit_page_spec`].
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use scry_core::TabId;
 use scry_egui::{
-    CustomColorsExt, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
-    OffscreenScreenshotRenderer, PluginSnapshot, PluginView, RegisteredPluginBundle,
-    RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
-    render_standard_cards_to_screenshot,
+    EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, OffscreenScreenshotRenderer,
+    PluginSnapshot, PluginView, RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks,
+    StandardEguiView,
 };
 use scry_runtime::{ScrollIntent, SharedPrivateBytes};
 
-use crate::core::page_spec::{project_reddit_page_spec, project_reddit_screenshot_cards};
+use crate::core::page_spec::project_reddit_page_spec;
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::RedditRoute;
 
@@ -112,12 +110,7 @@ impl PluginView<RedditCore> for RedditEguiView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, private_bytes| {
-            let job = payload
-                .downcast_ref::<RedditScreenshotJob>()
-                .ok_or_else(|| "Invalid RedditScreenshotJob payload".to_string())?;
-            render_reddit_screenshot_job(job, private_bytes)
-        }))
+        Some(scry_egui::standard_screenshot_renderer())
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -154,17 +147,5 @@ pub fn render_reddit_screenshot_job(
     if job.captured_cards.is_empty() {
         return Err("No Reddit items to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let stream_cards =
-        project_reddit_screenshot_cards(job.tab_id, &job.captured_cards, &job.tab_state);
-    render_standard_cards_to_screenshot(
-        "reddit",
-        &stream_cards,
-        6,
-        (job.render_width.round() as u32).clamp(240, 8192),
-        job.crop_to_content_width,
-        palette,
-        job.font_scale.clamp(0.5, 3.0),
-        private_bytes.clone(),
-    )
+    scry_egui::render_standard_screenshot_job(&job.to_standard_screenshot_job(), private_bytes)
 }

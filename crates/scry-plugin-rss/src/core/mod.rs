@@ -26,7 +26,7 @@ use scry_runtime::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, FileDialogRequest, PluginContext,
     PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, ScrollAlignMode, ScrollIntent,
     ScrollOp, ScrollSlot, SettingsSectionSpec, SettingsStatus, StreamScrollerKind,
-    apply_plugin_archive_override_action, format_post_timestamp, run_agent_async_blocking,
+    format_post_timestamp, run_agent_async_blocking,
 };
 
 use crate::client::{RssClient, RssClientError};
@@ -199,6 +199,51 @@ pub struct RssScreenshotJob {
     pub effective_theme: CustomColors,
 }
 
+impl RssScreenshotJob {
+    /// Projects this job into the canonical [`scry_core::StandardScreenshotJob`] rendered by
+    /// `standard_screenshot_renderer()`.
+    pub fn to_standard_screenshot_job(&self) -> scry_core::StandardScreenshotJob {
+        let width_mode = if self.full_article {
+            CardWidthMode::Expand
+        } else {
+            self.settings.card_width_mode
+        };
+        let max_card_w = self.settings.max_card_width;
+        let cards = self
+            .captured_entries
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                crate::core::page_spec::project_rss_entry_card_spec(
+                    self.tab_id,
+                    idx,
+                    entry,
+                    &self.tab_state,
+                    width_mode,
+                    max_card_w,
+                    scry_core::TimestampDisplayMode::SystemTime,
+                    false,
+                    false,
+                    self.full_article,
+                    true,
+                )
+                .into_unit()
+            })
+            .collect();
+        scry_core::StandardScreenshotJob {
+            plugin_prefix: "rss",
+            cards,
+            max_visual_depth: 0,
+            width_mode,
+            max_card_width: max_card_w as f32,
+            render_width: self.render_width.max(240.0),
+            font_scale: self.font_scale.clamp(0.5, 3.0),
+            crop_to_content_width: self.crop_to_content_width,
+            effective_theme: self.effective_theme.clone(),
+        }
+    }
+}
+
 impl Default for RssTabSession {
     fn default() -> Self {
         Self::new(RssRoute::Subscriptions, false)
@@ -311,6 +356,7 @@ impl RssTabSession {
 /// Messages processed by [`RssCore::update`].
 #[derive(Debug, Clone)]
 pub enum RssMessage {
+    Noop,
     RefreshTab(TabId),
     FeedFetched {
         tab_id: TabId,
@@ -955,6 +1001,7 @@ impl PluginCore for RssCore {
         let mut out = PluginOutcome::none();
 
         match msg {
+            RssMessage::Noop => {}
             RssMessage::RefreshTab(tab_id) => {
                 if state.tab(tab_id).is_some_and(|s| s.loading) {
                     return out;
@@ -1559,28 +1606,26 @@ impl PluginCore for RssCore {
                 out.save_settings = true;
             }
             RssMessage::ArchiveSettings(action) => {
-                if apply_plugin_archive_override_action(
+                if scry_runtime::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive,
                     action,
+                    &mut out,
                 ) {
                     self.sync_flat_archive_fields();
-                    out.save_settings = true;
                 }
             }
             RssMessage::CardLayoutSettings(action) => {
-                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                scry_runtime::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
                     action,
+                    &mut out,
                 );
                 self.settings
                     .sync_effective_card_layout(self.global_card_layout);
-                if changed {
-                    out.save_settings = true;
-                }
             }
             RssMessage::RequestImportOpmlDialog => {
                 if !self.is_sandboxed {
@@ -2043,7 +2088,7 @@ impl PluginCore for RssCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job),
+            payload: Box::new(job.to_standard_screenshot_job()),
         })
     }
 

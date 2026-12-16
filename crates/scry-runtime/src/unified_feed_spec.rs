@@ -644,8 +644,7 @@ pub fn project_unified_feed_stream_card(
 }
 
 /// Converts a [`crate::UnifiedFeedScreenshotJob`] into a canonical [`StandardScreenshotJob`]
-/// directly renderable by `scry_iced::render_standard_screenshot_job` and
-/// `scry_egui::render_standard_screenshot_job`.
+/// directly renderable by any frontend's standard offscreen screenshot renderer.
 pub fn project_unified_feed_screenshot_job(
     job: &crate::UnifiedFeedScreenshotJob,
 ) -> StandardScreenshotJob {

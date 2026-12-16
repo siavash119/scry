@@ -3,18 +3,16 @@
 //! [`scry_egui::StandardEguiView`].
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use egui::RichText;
-use scry_core::{StreamCardSpec, TabId};
+use scry_core::TabId;
 use scry_egui::{
-    CustomColorsExt, EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer,
-    PluginSnapshot, PluginView, RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks,
-    StandardEguiView, render_standard_cards_to_screenshot,
+    EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
+    RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
 };
 use scry_runtime::{ScrollIntent, SharedPrivateBytes};
 
-use crate::core::page_spec::{hn_card_to_stream_card, project_hn_page_spec};
+use crate::core::page_spec::project_hn_page_spec;
 use crate::core::{HnCore, HnMessage, HnScreenshotJob, HnTabSession};
 use crate::model::route::HnRoute;
 
@@ -113,39 +111,14 @@ impl PluginView<HnCore> for HnEguiView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, private_bytes| {
-            let job = payload
-                .downcast_ref::<HnScreenshotJob>()
-                .ok_or_else(|| "Invalid HnScreenshotJob payload".to_string())?;
-            render_hn_screenshot_job_with_private(job, private_bytes.clone())
-        }))
+        Some(scry_egui::standard_screenshot_renderer())
     }
 }
 
 /// Renders an [`HnScreenshotJob`] to a chrome-free offscreen PNG via `StandardEguiView`.
 pub fn render_hn_screenshot_job(job: &HnScreenshotJob) -> Result<RenderedScreenshot, String> {
-    render_hn_screenshot_job_with_private(job, SharedPrivateBytes::default())
-}
-
-fn render_hn_screenshot_job_with_private(
-    job: &HnScreenshotJob,
-    private_bytes: SharedPrivateBytes,
-) -> Result<RenderedScreenshot, String> {
-    let p = job.effective_theme.to_palette();
-    let stream_cards: Vec<StreamCardSpec<HnMessage>> = job
-        .captured_cards
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| hn_card_to_stream_card(spec, job.tab_id, i, false, false, false))
-        .collect();
-    render_standard_cards_to_screenshot(
-        "hn",
-        &stream_cards,
-        job.settings.max_comment_indent_depth,
-        job.render_width.round().max(320.0) as u32,
-        job.crop_to_content_width,
-        p,
-        job.font_scale,
-        private_bytes,
+    scry_egui::render_standard_screenshot_job(
+        &job.to_standard_screenshot_job(),
+        &SharedPrivateBytes::default(),
     )
 }

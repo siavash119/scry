@@ -26,7 +26,7 @@ use scry_runtime::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, MediaBytesFetcher, PluginContext,
     PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, SavedMediaExportRequest,
     ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec,
-    StreamScreenshotIntent, StreamScrollerKind, apply_plugin_archive_override_action,
+    StreamScreenshotIntent, StreamScrollerKind,
     format_last_refreshed_pill, is_cache_stale, sanitize_saved_media_filename,
 };
 
@@ -1268,6 +1268,32 @@ pub struct RedditScreenshotJob {
     pub effective_theme: CustomColors,
 }
 
+impl RedditScreenshotJob {
+    /// Projects this job into the canonical [`scry_core::StandardScreenshotJob`] rendered by
+    /// `standard_screenshot_renderer()`.
+    pub fn to_standard_screenshot_job(&self) -> scry_core::StandardScreenshotJob {
+        let cards = crate::core::page_spec::project_reddit_screenshot_cards(
+            self.tab_id,
+            &self.captured_cards,
+            &self.tab_state,
+        )
+        .into_iter()
+        .map(scry_core::StreamCardSpec::into_unit)
+        .collect();
+        scry_core::StandardScreenshotJob {
+            plugin_prefix: "reddit",
+            cards,
+            max_visual_depth: 6,
+            width_mode: self.settings.card_width_mode,
+            max_card_width: self.settings.max_card_width_px as f32,
+            render_width: self.render_width.max(240.0),
+            font_scale: self.font_scale.clamp(0.5, 3.0),
+            crop_to_content_width: self.crop_to_content_width,
+            effective_theme: self.effective_theme.clone(),
+        }
+    }
+}
+
 /// Builds the canonical [`ScreenshotFilenameContext`] for a Reddit stream or thread capture
 /// (shared between interactive GUI screenshots and headless CLI screenshots).
 pub fn build_screenshot_filename_context(
@@ -1350,6 +1376,7 @@ pub fn reddit_card_filename_item_id(card_key: &str) -> u64 {
 
 #[derive(Debug, Clone)]
 pub enum RedditMessage {
+    Noop,
     RefreshTab(TabId),
     LoadMoreListing(TabId),
     LoadMoreComments {
@@ -2490,6 +2517,7 @@ impl PluginCore for RedditCore {
     ) -> PluginOutcome<Self::Route, Self::Message> {
         let mut out = PluginOutcome::none();
         match msg {
+            RedditMessage::Noop => {}
             RedditMessage::RefreshTab(tab_id) => {
                 if state.tab(tab_id).is_some_and(|s| s.loading) {
                     return out;
@@ -3133,17 +3161,15 @@ impl PluginCore for RedditCore {
                 out.save_settings = true;
             }
             RedditMessage::CardLayoutSettings(action) => {
-                let changed = scry_runtime::apply_plugin_card_layout_override_action(
+                scry_runtime::apply_plugin_card_layout_policy(
                     &mut self.settings.card_layout_override,
                     self.global_card_layout,
                     &mut self.max_card_width_draft,
                     action,
+                    &mut out,
                 );
                 self.settings
                     .sync_effective_card_layout(self.global_card_layout);
-                if changed {
-                    out.save_settings = true;
-                }
             }
             RedditMessage::OpenSubmissionThread {
                 tab_id,
@@ -3526,14 +3552,13 @@ impl PluginCore for RedditCore {
                 out.save_settings = true;
             }
             RedditMessage::ArchiveSettings(action) => {
-                if apply_plugin_archive_override_action(
+                scry_runtime::apply_plugin_archive_policy(
                     &mut self.settings.archive_override,
                     &mut self.archive_drafts,
                     self.global_archive,
                     action,
-                ) {
-                    out.save_settings = true;
-                }
+                    &mut out,
+                );
             }
             RedditMessage::PruneRollingCache => {
                 let effective = self.effective_archive();
@@ -4113,7 +4138,7 @@ impl PluginCore for RedditCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job),
+            payload: Box::new(job.to_standard_screenshot_job()),
         })
     }
 

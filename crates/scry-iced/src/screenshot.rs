@@ -13,9 +13,7 @@ use iced::{Element, Length, Rectangle, Size, Widget as _};
 use scry_core::CardWidthMode;
 use scry_runtime::{RenderedScreenshot, SharedPrivateBytes, UnifiedFeedScreenshotJob};
 
-use crate::default_views::build_unified_feed_screenshot_cards;
-use crate::media::MediaCache;
-use crate::theme::{AppPalette, CustomColorsExt};
+use crate::theme::AppPalette;
 
 /// Renders an arbitrary `Element<'_, M>` offscreen at `width` using `iced`'s CPU `vello-cpu`
 /// [`Headless`] renderer and encodes the resulting RGBA buffer as a PNG image.
@@ -138,11 +136,12 @@ pub fn wrap_screenshot_card_column<'a, M: 'a>(
         .boxed()
 }
 
-/// Renders a prepared [`UnifiedFeedScreenshotJob`] offscreen via `vello-cpu`.
+/// Renders a prepared [`UnifiedFeedScreenshotJob`] offscreen via `vello-cpu` through
+/// `StandardScreenshotJob`.
 pub fn render_unified_feed_screenshot(
     payload: &(dyn Any + Send + Sync),
     private_bytes: &SharedPrivateBytes,
-    fallback_palette: AppPalette,
+    _fallback_palette: AppPalette,
 ) -> Result<RenderedScreenshot, String> {
     let job = payload
         .downcast_ref::<UnifiedFeedScreenshotJob>()
@@ -150,19 +149,8 @@ pub fn render_unified_feed_screenshot(
     if job.items.is_empty() {
         return Err("No UnifiedFeed items to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let _ = fallback_palette;
-    let media_cache =
-        MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
-    let (cards, max_outer_w) = build_unified_feed_screenshot_cards(job, &media_cache, &palette);
-    let root = wrap_screenshot_card_column(
-        cards,
-        job.card_width_mode,
-        max_outer_w,
-        job.render_width,
-        &palette,
-    );
-    render_element_to_rendered_screenshot(root, job.render_width, job.crop_to_content_width, &palette)
+    let std_job = scry_runtime::project_unified_feed_screenshot_job(job);
+    crate::standard_view::render_standard_screenshot_job(&std_job, private_bytes)
 }
 
 #[cfg(test)]

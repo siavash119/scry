@@ -37,7 +37,7 @@ use scry_runtime::{
     PluginTimerSpec, PluginUpdateContext, PreparedStreamScreenshot, RequestPriority,
     SavedMediaExportRequest, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchStatus,
     SettingsSectionSpec, SettingsStatus, SharedCookieStore, StreamScrollerKind,
-    apply_plugin_archive_override_action, open_ephemeral_media_player_with, open_local_folder,
+    open_ephemeral_media_player_with, open_local_folder,
     stream_scroll_target_to_intent,
 };
 

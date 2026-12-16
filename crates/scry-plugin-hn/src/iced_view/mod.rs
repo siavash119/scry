@@ -7,17 +7,16 @@ use std::sync::{Arc, RwLock};
 
 use iced::widget::{Id, Space, container, text};
 use iced::{Element, Task, Widget};
-use scry_core::{StreamCardSpec, TabId};
+use scry_core::TabId;
 use scry_iced::{
-    CoreUpdateContext, CustomColorsExt, IntoRegisteredPlugin, MeasuredLayoutCache,
-    OffscreenScreenshotRenderer, PageLayout, PluginSnapshot, PluginStateRef, PluginView,
-    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, StandardIcedCallbacks,
-    StandardIcedView, ViewEvent, render_standard_cards_to_screenshot, standard_card_id,
-    standard_scroller_id,
+    CoreUpdateContext, IntoRegisteredPlugin, MeasuredLayoutCache, OffscreenScreenshotRenderer,
+    PageLayout, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
+    RegisteredPluginBundle, RenderedScreenshot, StandardIcedCallbacks, StandardIcedView, ViewEvent,
+    standard_card_id, standard_scroller_id,
 };
 use scry_runtime::ScrollIntent;
 
-use crate::core::page_spec::{hn_card_to_stream_card, project_hn_page_spec};
+use crate::core::page_spec::project_hn_page_spec;
 use crate::core::{HnCore, HnMessage, HnScreenshotJob, HnTabSession};
 use crate::model::route::HnRoute;
 
@@ -141,35 +140,15 @@ impl PluginView<HnCore> for HnIcedView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, _private_bytes, _fallback_palette| {
-            let job = payload
-                .downcast_ref::<HnScreenshotJob>()
-                .ok_or_else(|| "Invalid HnScreenshotJob payload".to_string())?;
-            render_hn_screenshot_job(job)
-        }))
+        Some(scry_iced::standard_screenshot_renderer())
     }
 }
 
 /// Renders an [`HnScreenshotJob`] to a chrome-free offscreen PNG via `StandardIcedView`.
 pub fn render_hn_screenshot_job(job: &HnScreenshotJob) -> Result<RenderedScreenshot, String> {
-    let p = job.effective_theme.to_palette();
-    let layout = job.settings.effective_card_layout(job.global_card_layout);
-    let stream_cards: Vec<StreamCardSpec<HnMessage>> = job
-        .captured_cards
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| hn_card_to_stream_card(spec, job.tab_id, i, false, false, false))
-        .collect();
-    render_standard_cards_to_screenshot(
-        "hn",
-        &stream_cards,
-        job.settings.max_comment_indent_depth,
-        layout.card_width_mode,
-        layout.max_card_width as f32,
-        job.render_width,
-        job.crop_to_content_width,
-        p,
-        job.font_scale,
+    scry_iced::render_standard_screenshot_job(
+        &job.to_standard_screenshot_job(),
+        &scry_runtime::SharedPrivateBytes::default(),
     )
 }
 

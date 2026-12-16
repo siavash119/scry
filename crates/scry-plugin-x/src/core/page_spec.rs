@@ -79,14 +79,22 @@ pub fn build_x_toolbar_spec(
                     "Nested",
                     mode == ConversationDisplayMode::ThreadedTree,
                     None,
-                    XMessage::ToggleConversationMode(tab_id),
+                    if mode == ConversationDisplayMode::ThreadedTree {
+                        XMessage::Noop
+                    } else {
+                        XMessage::ToggleConversationMode(tab_id)
+                    },
                 )
                 .push_right_toggle(
                     Some(IconId::Clock),
                     "Flat",
                     mode == ConversationDisplayMode::FlatChronological,
                     None,
-                    XMessage::ToggleConversationMode(tab_id),
+                    if mode == ConversationDisplayMode::FlatChronological {
+                        XMessage::Noop
+                    } else {
+                        XMessage::ToggleConversationMode(tab_id)
+                    },
                 )
                 .push_right_toggle(
                     Some(IconId::EyeSlash),

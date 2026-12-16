@@ -3,18 +3,16 @@
 //! screenshots to [`scry_egui::StandardEguiView`].
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use egui::RichText;
-use scry_core::{StreamCardSpec, TabId};
+use scry_core::TabId;
 use scry_egui::{
-    CustomColorsExt, EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer,
-    PluginSnapshot, PluginView, RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks,
-    StandardEguiView, render_standard_cards_to_screenshot,
+    EguiViewContext, IntoRegisteredPlugin, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
+    RegisteredPluginBundle, RenderedScreenshot, StandardEguiCallbacks, StandardEguiView,
 };
 use scry_runtime::{ScrollIntent, SharedPrivateBytes};
 
-use crate::core::page_spec::{forum_card_to_stream_card, project_forum_page_spec};
+use crate::core::page_spec::project_forum_page_spec;
 use crate::core::{ForumCore, ForumMessage, ForumScreenshotJob, ForumTabSession};
 use crate::model::route::ForumRoute;
 
@@ -120,12 +118,7 @@ impl PluginView<ForumCore> for ForumEguiView {
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
-        Some(Arc::new(|payload, private_bytes| {
-            let job = payload
-                .downcast_ref::<ForumScreenshotJob>()
-                .ok_or_else(|| "Invalid ForumScreenshotJob payload".to_string())?;
-            render_forum_screenshot_job_with_private(job, private_bytes.clone())
-        }))
+        Some(scry_egui::standard_screenshot_renderer())
     }
 }
 
@@ -133,28 +126,8 @@ impl PluginView<ForumCore> for ForumEguiView {
 pub fn render_forum_screenshot_job(
     job: &ForumScreenshotJob,
 ) -> Result<RenderedScreenshot, String> {
-    render_forum_screenshot_job_with_private(job, SharedPrivateBytes::default())
-}
-
-fn render_forum_screenshot_job_with_private(
-    job: &ForumScreenshotJob,
-    private_bytes: SharedPrivateBytes,
-) -> Result<RenderedScreenshot, String> {
-    let p = job.effective_theme.to_palette();
-    let stream_cards: Vec<StreamCardSpec<ForumMessage>> = job
-        .captured_cards
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| forum_card_to_stream_card(spec, job.tab_id, i, false, false, false, None))
-        .collect();
-    render_standard_cards_to_screenshot(
-        "forum",
-        &stream_cards,
-        job.settings.max_nested_indent_depth,
-        job.render_width.round().max(320.0) as u32,
-        job.crop_to_content_width,
-        p,
-        job.font_scale,
-        private_bytes,
+    scry_egui::render_standard_screenshot_job(
+        &job.to_standard_screenshot_job(),
+        &SharedPrivateBytes::default(),
     )
 }

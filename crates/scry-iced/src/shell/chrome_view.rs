@@ -628,6 +628,14 @@ impl BrowserShell {
                 "Dismiss",
                 ShellMessage::DismissTabScreenshotStatus(active_id),
             );
+            let toast_label_w = (crate::universal_card::measure_exact_text_size(
+                &toast.message,
+                12.0,
+                460.0,
+            )
+            .width
+                + 26.0)
+                .clamp(64.0, 486.0);
             let toast_pill = container(
                 row![
                     container(crate::icons::icon_label(
@@ -638,6 +646,7 @@ impl BrowserShell {
                         12.0,
                         fg,
                     ))
+                    .width(Length::Fixed(toast_label_w))
                     .clip(true),
                     dismiss_btn,
                 ]

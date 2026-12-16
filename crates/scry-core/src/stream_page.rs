@@ -39,6 +39,17 @@ pub const STANDARD_NESTED_CARD_PADDING: CardPadding = CardPadding {
 /// Canonical `HintMode` target ID for the `cat:load_more` tile in a `CatalogGrid`.
 pub const STREAM_CATALOG_LOAD_MORE_HINT_ID: &str = "cat:load_more";
 
+/// Canonical `HintMode` target ID for a card-level click target (`"{prefix}:card:{item_key}"`).
+pub fn stream_card_hint_id(prefix: &str, item_key: u64) -> String {
+    format!("{prefix}:card:{item_key}")
+}
+
+/// Canonical `HintMode` target ID for an embed link inside a [`StreamCardSpec`]
+/// (`"{prefix}:embed:{item_key}:{embed_idx}"`).
+pub fn stream_embed_hint_id(prefix: &str, item_key: u64, embed_idx: usize) -> String {
+    format!("{prefix}:embed:{item_key}:{embed_idx}")
+}
+
 /// Canonical `HintMode` target ID for a rich-text span link inside a [`StreamCardSpec`], shared by
 /// [`StreamPageSpec::collect_visible_hints`] and `StandardPluginView` badge lookup so IDs cannot drift.
 pub fn stream_span_hint_id(prefix: &str, item_key: u64, link_idx: usize) -> String {
@@ -390,8 +401,8 @@ impl<M> StreamCardSpec<M> {
     }
 }
 
-/// Typed, toolkit-free offscreen screenshot job rendered directly by `StandardIcedView` and
-/// `StandardEguiView` without per-plugin screenshot job structs or `Any` downcasts.
+/// Typed, toolkit-free offscreen screenshot job rendered directly by each frontend's
+/// standard view renderer without per-plugin screenshot job structs or `Any` downcasts.
 #[derive(Debug, Clone)]
 pub struct StandardScreenshotJob {
     pub plugin_prefix: &'static str,
@@ -524,6 +535,12 @@ fn collect_node_hints<M>(
     out: &mut Vec<HintCandidate>,
 ) {
     let item_key = node.spec.item_key;
+    if let Some(ref msg) = node.spec.on_click {
+        let hid = stream_card_hint_id(prefix, item_key);
+        if let Some(cand) = map_message(msg, hid, item_key) {
+            out.push(cand);
+        }
+    }
     let mut link_idx = 0usize;
     for span in &node.spec.body_spans {
         if let Some(ref msg) = span.link {
@@ -532,6 +549,14 @@ fn collect_node_hints<M>(
                 out.push(cand);
             }
             link_idx += 1;
+        }
+    }
+    for (embed_idx, emb) in node.spec.embeds.iter().enumerate() {
+        if let Some(ref msg) = emb.on_click {
+            let hid = stream_embed_hint_id(prefix, item_key, embed_idx);
+            if let Some(cand) = map_message(msg, hid, item_key) {
+                out.push(cand);
+            }
         }
     }
     for pill in &node.spec.footer_pills {
