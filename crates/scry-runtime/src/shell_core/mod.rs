@@ -1722,18 +1722,12 @@ where
                 if let Some(wid) = eff_wid
                     && let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
                 {
-                    let ws_fx = self.workspace.modify_tab(
-                        wid,
-                        TabModifyOp::StepHistory {
-                            tab_id: active_id,
-                            direction: if forward {
-                                HistoryDirection::Forward
-                            } else {
-                                HistoryDirection::Back
-                            },
-                        },
-                    );
-                    fx.merge(self.commit_workspace_effects(ws_fx));
+                    let direction = if forward {
+                        HistoryDirection::Forward
+                    } else {
+                        HistoryDirection::Back
+                    };
+                    fx.merge(self.step_tab_route_history(wid, active_id, direction));
                 }
                 fx
             }

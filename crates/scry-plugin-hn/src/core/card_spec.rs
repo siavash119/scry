@@ -130,6 +130,51 @@ pub struct HnCardSpec {
 }
 
 impl HnCardSpec {
+    /// Concatenates title, header chips, and plain body text for in-page `/` search matching.
+    pub fn searchable_text(&self) -> String {
+        let mut out = String::new();
+        if let Some(ref title) = self.title {
+            out.push_str(title);
+            out.push(' ');
+        }
+        for chip in &self.header_chips {
+            out.push_str(&chip.text);
+            out.push(' ');
+        }
+        for span in &self.body_spans {
+            out.push_str(&span.text);
+        }
+        out
+    }
+
+    /// Plain-text representation copied by `SharedStreamAction::CopyText`.
+    pub fn copyable_text(&self) -> String {
+        let mut body = String::new();
+        for span in &self.body_spans {
+            body.push_str(&span.text);
+        }
+        let body = body.trim();
+        match self.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(title) if body.is_empty() => title.to_string(),
+            Some(title) => format!("{title}\n\n{body}"),
+            None => body.to_string(),
+        }
+    }
+
+    /// Primary HN route for this card (its story or comment item page).
+    pub fn item_route(&self) -> Option<crate::model::route::HnRoute> {
+        self.story_id
+            .or(self.comment_id)
+            .map(|id| crate::model::route::HnRoute::Item { id })
+    }
+
+    /// Best external or canonical HN URL for `SharedStreamAction::CopyUrl`.
+    pub fn item_url(&self) -> Option<String> {
+        self.external_url
+            .clone()
+            .or_else(|| self.item_route().map(|r| r.canonical_url()))
+    }
+
     /// Computes the outer card width for this card in `Expand`, `Fixed`, or `Tight` mode,
     /// accounting for its visual nesting indentation.
     pub fn outer_width_px(&self, stream_avail_w: f32, font_scale: f32) -> f32 {

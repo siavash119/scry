@@ -214,6 +214,15 @@ impl XClient {
         }
     }
 
+    pub(crate) fn check_sandbox_url(&self, url: &str) -> Result<(), XClientError> {
+        if self.is_sandboxed() && !scry_plugin_sdk::is_loopback_url(url) {
+            return Err(XClientError::Network(format!(
+                "Sandboxed XClient refused non-loopback request to {url}"
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn ensure_guest_token(&self) -> Result<String, XClientError> {
         self.ensure_guest_token_with_priority(RequestPriority::Interactive)
             .await
@@ -227,6 +236,7 @@ impl XClient {
             return Ok(tok);
         }
         let url = self.endpoints.guest_activate_url();
+        self.check_sandbox_url(&url)?;
         self.limiter.acquire("GuestActivate", priority).await;
         log_x_request("POST", &url);
         let resp = self
@@ -247,10 +257,14 @@ impl XClient {
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| XClientError::Network(e.to_string()))?;
+        let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+            resp,
+            2 * 1024 * 1024,
+            &url,
+        )
+        .await
+        .map_err(XClientError::Network)?;
+        let body = String::from_utf8_lossy(&body_bytes).into_owned();
         if is_cloudflare_challenge_html(status, &body) {
             self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
             return Err(XClientError::CloudflareChallenge { url });
@@ -324,6 +338,7 @@ impl XClient {
                 .append_pair("features", &features_json)
                 .append_pair("fieldToggles", &toggles_json);
 
+            self.check_sandbox_url(&base_url)?;
             let bucket = format!("Guest:{operation_name}");
             self.limiter.acquire(&bucket, priority).await;
             log_x_request("GET", &base_url);
@@ -350,10 +365,14 @@ impl XClient {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            let body_text = resp
-                .text()
-                .await
-                .map_err(|e| XClientError::Network(e.to_string()))?;
+            let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                resp,
+                16 * 1024 * 1024,
+                &base_url,
+            )
+            .await
+            .map_err(XClientError::Network)?;
+            let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
 
             if is_cloudflare_challenge_html(status, &body_text) {
                 self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
@@ -581,6 +600,7 @@ impl XClient {
                 req = req.header("x-csrf-token", csrf);
             }
 
+            self.check_sandbox_url(&base_url)?;
             log_x_request(method, &base_url);
             let resp = req
                 .send()
@@ -612,10 +632,14 @@ impl XClient {
                 .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
                 .map(|(_, v)| v.as_str());
 
-            let body_text = resp
-                .text()
-                .await
-                .map_err(|e| XClientError::Network(e.to_string()))?;
+            let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                resp,
+                16 * 1024 * 1024,
+                &base_url,
+            )
+            .await
+            .map_err(XClientError::Network)?;
+            let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
 
             if is_cloudflare_challenge_html(status, &body_text) {
                 self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
@@ -713,6 +737,7 @@ impl XClient {
         media_url: &str,
         priority: RequestPriority,
     ) -> Result<Vec<u8>, XClientError> {
+        self.check_sandbox_url(media_url)?;
         let _permit = self.limiter.acquire_media_permit("twimg", priority).await;
         log_x_request("GET", media_url);
         let ua = self.cookies.user_agent(false);
@@ -746,11 +771,14 @@ impl XClient {
                 body: format!("Media HTTP {status}"),
             });
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| XClientError::Network(e.to_string()))?;
-        Ok(bytes.to_vec())
+        let bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+            resp,
+            64 * 1024 * 1024,
+            media_url,
+        )
+        .await
+        .map_err(XClientError::Network)?;
+        Ok(bytes)
     }
 
     fn inspect_graphql_errors(&self, json: &serde_json::Value) -> Option<XClientError> {

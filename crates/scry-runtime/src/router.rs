@@ -22,6 +22,7 @@ use crate::plugin::{
     PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginSnapshot, PluginStateRef,
     PluginSubscriptions, PluginTask, PluginTopology, PluginUpdateContext, PreparedStreamScreenshot,
     RegisteredPluginTypes, RouteInPlaceUpdate, ScrollIntent, ScrollOp, SearchStatus,
+    StreamScrollerKind,
 };
 use crate::profile::{PluginContext, ShellProfile, persist_file_nonblocking};
 use crate::route::{PluginHeaderAction, PluginRoute, PluginSettingsSection, SYSTEM_PLUGIN_ID};
@@ -731,6 +732,13 @@ trait ErasedPluginCore: Send + 'static {
         payload: Box<dyn DynPluginMessage>,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
+    fn tab_scroll_restore_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        media: &mut MediaStore,
+        tab_id: TabId,
+    ) -> Option<(StreamScrollerKind, f32)>;
+
     fn dispatch_event_erased(
         &mut self,
         workspace: &ShellWorkspace,
@@ -1297,6 +1305,26 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         };
         let out = self.core.update(ctx, state, *typed_msg);
         self.map_outcome(out)
+    }
+
+    fn tab_scroll_restore_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        media: &mut MediaStore,
+        tab_id: TabId,
+    ) -> Option<(StreamScrollerKind, f32)> {
+        let topology = PluginTopology::new(
+            workspace,
+            self.core.id(),
+            Some(tab_id),
+            &self.open_panels_cache,
+        );
+        let state_ref = PluginStateRef {
+            tabs: &mut self.tabs,
+            topology,
+            media,
+        };
+        self.core.tab_scroll_restore(state_ref, tab_id)
     }
 
     fn dispatch_event_erased(
@@ -3607,6 +3635,36 @@ impl RuntimeRouter {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Queries the owning plugin's saved scroll position for `tab_id` (used to stamp
+    /// `RouteHistoryEntry::scroll_y_px` before stepping Back/Forward).
+    pub fn tab_scroll_restore_for_plugin(
+        &mut self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        tab_id: TabId,
+        media: &mut MediaStore,
+    ) -> Option<(StreamScrollerKind, f32)> {
+        self.entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.tab_scroll_restore_erased(workspace, media, tab_id))
+    }
+
+    /// Queries the current tab's saved scroll position by resolving its owning plugin from `workspace`.
+    pub fn tab_scroll_restore_y(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        media: &mut MediaStore,
+    ) -> Option<f32> {
+        let plugin_id = workspace.get_tab(tab_id).and_then(|n| match &n.kind {
+            ShellTabKind::View(r) if r.plugin_id != SYSTEM_PLUGIN_ID => Some(r.plugin_id.clone()),
+            _ => None,
+        })?;
+        self.tab_scroll_restore_for_plugin(workspace, &plugin_id, tab_id, media)
+            .map(|(_, y)| y)
+    }
+
     pub fn reconcile(
         &mut self,
         workspace: &ShellWorkspace,
@@ -3854,13 +3912,34 @@ impl RuntimeRouter {
                             route: route.clone(),
                             is_private: *is_priv,
                         };
-                        let (out, tab_reset) = self.dispatch_event_with_meta(
+                        let (mut out, tab_reset) = self.dispatch_event_with_meta(
                             workspace,
                             &route.plugin_id,
                             ctx,
                             media,
                             event.clone(),
                         );
+                        if let Some(&(_, restored_y)) = fx
+                            .restored_history_scrolls
+                            .iter()
+                            .find(|(id, y)| *id == *tid && y.is_finite() && *y > 0.0)
+                        {
+                            let scroller = self
+                                .tab_scroll_restore_for_plugin(
+                                    workspace,
+                                    &route.plugin_id,
+                                    *tid,
+                                    media,
+                                )
+                                .map(|(s, _)| s)
+                                .unwrap_or(StreamScrollerKind::Primary);
+                            out.scroll_intents.retain(|i| i.tab_id != *tid);
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id: *tid,
+                                scroller,
+                                op: ScrollOp::ScrollToY(restored_y),
+                            });
+                        }
                         steps.push(ReconciledPluginStep {
                             plugin_id: route.plugin_id.clone(),
                             ctx,

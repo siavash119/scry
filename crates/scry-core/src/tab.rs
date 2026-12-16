@@ -148,12 +148,18 @@ fn default_empty_vec<T>() -> Vec<T> {
     Vec::new()
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 /// Single step in a tab's per-tab in-place navigation history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(serialize = "R: Serialize", deserialize = "R: DeserializeOwned"))]
 pub struct RouteHistoryEntry<R> {
     pub title: String,
     pub kind: ShellTabKind<R>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub scroll_y_px: u32,
 }
 
 /// Bounded per-tab Back/Forward route stack recorded when a tab's route changes in-place.
@@ -2141,6 +2147,25 @@ impl<R: Clone> TabTree<R> {
         self.active_tab_id = Some(visible[0].id);
     }
 
+    /// Stamps the most recently pushed `back_stack` or `forward_stack` entry on tab `id`
+    /// with the tab's saved scroll offset (`scroll_y_px`) so Back/Forward restores scroll position.
+    pub fn set_latest_history_scroll_y(&mut self, id: TabId, forward_stack: bool, scroll_y: f32) {
+        if !scroll_y.is_finite() || scroll_y <= 0.0 {
+            return;
+        }
+        let px = scroll_y.round().clamp(0.0, u32::MAX as f32) as u32;
+        if let Some(node) = self.nodes.get_mut(&id) {
+            let stack = if forward_stack {
+                &mut node.route_history.forward_stack
+            } else {
+                &mut node.route_history.back_stack
+            };
+            if let Some(last) = stack.last_mut() {
+                last.scroll_y_px = px;
+            }
+        }
+    }
+
     /// Steps backward one entry in `id`'s per-tab [`RouteHistory`], moving the current `(title, kind)`
     /// onto `forward_stack` and activating `id`.
     pub fn go_back(&mut self, id: TabId) -> Option<RouteHistoryEntry<R>> {
@@ -2150,6 +2175,7 @@ impl<R: Clone> TabTree<R> {
             node.route_history.forward_stack.push(RouteHistoryEntry {
                 title: node.title.clone(),
                 kind: node.kind.clone(),
+                scroll_y_px: 0,
             });
             while node.route_history.forward_stack.len() > MAX_ROUTE_HISTORY {
                 node.route_history.forward_stack.remove(0);
@@ -2172,6 +2198,7 @@ impl<R: Clone> TabTree<R> {
             node.route_history.back_stack.push(RouteHistoryEntry {
                 title: node.title.clone(),
                 kind: node.kind.clone(),
+                scroll_y_px: 0,
             });
             while node.route_history.back_stack.len() > MAX_ROUTE_HISTORY {
                 node.route_history.back_stack.remove(0);
@@ -2201,6 +2228,7 @@ impl<R: Clone + PartialEq> TabTree<R> {
                 node.route_history.push_back(RouteHistoryEntry {
                     title: node.title.clone(),
                     kind: node.kind.clone(),
+                    scroll_y_px: 0,
                 });
             }
             node.title = clean_title;

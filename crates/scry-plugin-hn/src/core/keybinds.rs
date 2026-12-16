@@ -184,18 +184,49 @@ impl HnCore {
             }
             SharedStreamAction::Top => {
                 if let Some(sess) = state.tab_mut(tab_id) {
-                    sess.stream.focused_idx = 0;
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    let cur_key = cards
+                        .get(sess.stream.focused_idx)
+                        .map(|(k, _)| *k)
+                        .unwrap_or(0);
+                    sess.stream.jump_list.record_jump(scry_core::StreamJumpEntry {
+                        item_key: cur_key,
+                        sub_key: None,
+                        scroll_y: sess.stream.scroll_y,
+                    });
+                    let target_idx = count
+                        .map(|c| (c as usize).saturating_sub(1).min(cards.len().saturating_sub(1)))
+                        .unwrap_or(0);
+                    sess.stream.focused_idx = target_idx;
                     sess.load_more_focused = false;
-                }
-                out.scroll_intents.push(ScrollIntent {
-                    tab_id,
-                    scroller: if is_catalog {
+                    let scroller = if is_catalog {
                         StreamScrollerKind::Catalog
                     } else {
                         StreamScrollerKind::Primary
-                    },
-                    op: ScrollOp::SnapTop,
-                });
+                    };
+                    if let Some((target_key, _)) = (target_idx > 0).then(|| cards.get(target_idx)).flatten() {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller,
+                            op: ScrollOp::AlignItem {
+                                item_key: *target_key,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top: true },
+                            },
+                        });
+                    } else {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller,
+                            op: ScrollOp::SnapTop,
+                        });
+                    }
+                }
             }
             SharedStreamAction::Bottom => {
                 let len = state
@@ -220,6 +251,42 @@ impl HnCore {
                     })
                     .unwrap_or(0);
                 if let Some(sess) = state.tab_mut(tab_id) {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    let cur_key = cards
+                        .get(sess.stream.focused_idx)
+                        .map(|(k, _)| *k)
+                        .unwrap_or(0);
+                    sess.stream.jump_list.record_jump(scry_core::StreamJumpEntry {
+                        item_key: cur_key,
+                        sub_key: None,
+                        scroll_y: sess.stream.scroll_y,
+                    });
+                    if let Some(c) = count {
+                        let target_idx = (c as usize).saturating_sub(1).min(len.saturating_sub(1));
+                        sess.stream.focused_idx = target_idx;
+                        sess.load_more_focused = false;
+                        if let Some((target_key, _)) = cards.get(target_idx) {
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: if is_catalog {
+                                    StreamScrollerKind::Catalog
+                                } else {
+                                    StreamScrollerKind::Primary
+                                },
+                                op: ScrollOp::AlignItem {
+                                    item_key: *target_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                            return out;
+                        }
+                    }
                     if is_catalog && sess.has_more_listing() {
                         sess.load_more_focused = true;
                         sess.stream.focused_idx = len.saturating_sub(1);
@@ -237,6 +304,32 @@ impl HnCore {
                     },
                     op: ScrollOp::SnapBottom,
                 });
+            }
+            SharedStreamAction::AlignTop | SharedStreamAction::AlignBottom => {
+                let align_top = matches!(shared, SharedStreamAction::AlignTop);
+                if let Some(sess) = state.tab(tab_id) {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: if is_catalog {
+                                StreamScrollerKind::Catalog
+                            } else {
+                                StreamScrollerKind::Primary
+                            },
+                            op: ScrollOp::AlignItem {
+                                item_key: *key,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top },
+                            },
+                        });
+                    }
+                }
             }
             SharedStreamAction::ScrollDown | SharedStreamAction::PageDown => {
                 let vp_h = state
@@ -502,6 +595,70 @@ impl HnCore {
                     );
                     if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
                         sess.stream.selection.toggle(*key);
+                        if sess.stream.selection.is_empty() {
+                            sess.selected_only_filter = false;
+                        }
+                    }
+                }
+            }
+            SharedStreamAction::CopyUrl => {
+                if let Some(sess) = state.tab(tab_id) {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    let url = cards
+                        .get(sess.stream.focused_idx)
+                        .and_then(|(_, spec)| spec.item_url())
+                        .unwrap_or_else(|| sess.route.canonical_url());
+                    out.clipboard_write = Some(scry_plugin_sdk::ClipboardPayload::Text(url));
+                    out.push_tab_toast(
+                        tab_id,
+                        scry_core::TabToast::success("Copied link to clipboard"),
+                        None,
+                    );
+                }
+            }
+            SharedStreamAction::CopyText => {
+                if let Some(sess) = state.tab(tab_id) {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    if let Some((_, spec)) = cards.get(sess.stream.focused_idx) {
+                        let text = spec.copyable_text();
+                        if !text.is_empty() {
+                            out.clipboard_write =
+                                Some(scry_plugin_sdk::ClipboardPayload::Text(text));
+                            out.push_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Copied text to clipboard"),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+            SharedStreamAction::OpenPrivate | SharedStreamAction::OpenPrivateBackground => {
+                let background = matches!(shared, SharedStreamAction::OpenPrivateBackground);
+                if let Some(sess) = state.tab(tab_id) {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    if let Some((_, spec)) = cards.get(sess.stream.focused_idx)
+                        && let Some(route) = spec.item_route()
+                    {
+                        let title = self.route_meta(&route).default_title;
+                        let nav = if background {
+                            scry_core::NavAction::OpenBackground { title, route }
+                        } else {
+                            scry_core::NavAction::OpenNew { title, route }
+                        };
+                        return PluginOutcome::none().with_private_nav(Some(tab_id), nav);
                     }
                 }
             }

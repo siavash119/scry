@@ -241,10 +241,15 @@ impl ChanClient {
 
     pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
         let sandbox_guard = scry_plugin_sdk::SandboxRedirectGuard::new(false, 10);
-        let client = scry_plugin_sdk::http::build_origin_http_client(None, Some(sandbox_guard.clone()))
-            .unwrap_or_default();
-        let no_redirect = scry_plugin_sdk::http::build_origin_http_client(None, None)
-            .unwrap_or_else(|_| client.clone());
+        let default_timeout = Some(std::time::Duration::from_secs(30));
+        let client = scry_plugin_sdk::http::build_origin_http_client(
+            default_timeout,
+            Some(sandbox_guard.clone()),
+        )
+        .unwrap_or_default();
+        let no_redirect =
+            scry_plugin_sdk::http::build_origin_http_client(default_timeout, None)
+                .unwrap_or_else(|_| client.clone());
         let default_archives = default_external_archive_providers();
         let specs = site.all_cookie_domain_specs(&default_archives);
         let fallback_dom = site.primary_cookie_domain();

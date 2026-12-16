@@ -192,6 +192,34 @@ impl ForumClient {
         Ok((final_url, html))
     }
 
+    /// Fetches and magic-byte-verifies remote media bytes for `MediaLightbox` / `SavedMedia` export,
+    /// reusing the forum origin's `CookieStore`, imported `User-Agent`, and `EndpointRateLimiter`.
+    pub async fn fetch_media_bytes(&self, url: &str, is_private: bool) -> Result<Vec<u8>, String> {
+        let parsed = Url::parse(url).map_err(|e| format!("Invalid media URL '{url}': {e}"))?;
+        let host = parsed
+            .host_str()
+            .unwrap_or("forum.invalid")
+            .to_ascii_lowercase();
+        const MAX_FORUM_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+        let req = scry_plugin_sdk::OriginHttpRequest::new(
+            url,
+            &host,
+            "forum_media",
+            MAX_FORUM_MEDIA_BYTES,
+        )
+        .accept(scry_plugin_sdk::OriginHttpAccept::Custom("*/*"))
+        .priority(RequestPriority::Interactive)
+        .is_private(is_private);
+        let resp = self
+            .session
+            .get(req)
+            .await
+            .map_err(|e| format!("Failed to fetch forum media {url}: {e}"))?;
+        scry_plugin_sdk::verified_io::verify_media_payload(&resp.bytes, None)
+            .map_err(|e| format!("Invalid forum media payload for {url}: {e}"))?;
+        Ok(resp.bytes)
+    }
+
     pub async fn fetch_site_index(
         &self,
         site: &ForumSite,

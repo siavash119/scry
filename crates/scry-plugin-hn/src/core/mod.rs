@@ -127,6 +127,10 @@ pub struct HnTabSession {
     pub catalog_scroll_y: f32,
     pub load_more_focused: bool,
     pub selected_only_filter: bool,
+    pub search_query: String,
+    pub search_matches: Vec<u64>,
+    pub search_cursor: usize,
+    pub search_highlight: bool,
 }
 
 impl Default for HnTabSession {
@@ -164,6 +168,10 @@ impl HnTabSession {
             catalog_scroll_y: 0.0,
             load_more_focused: false,
             selected_only_filter: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_cursor: 0,
+            search_highlight: true,
         }
     }
 
@@ -1740,9 +1748,170 @@ impl PluginCore for HnCore {
             PluginEvent::CountedKeybindAction { action_id, count } => {
                 return self.handle_keybind_action(ctx, state, &action_id, Some(count));
             }
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_query = query.clone();
+                    sess.search_matches.clear();
+                    sess.search_cursor = 0;
+                    if !query.trim().is_empty() {
+                        let matcher =
+                            scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
+                        let cards = sess.project_cards(
+                            &self.settings,
+                            self.global_card_layout,
+                            TimestampDisplayMode::Relative,
+                        );
+                        for (key, spec) in &cards {
+                            let haystack = spec.searchable_text();
+                            if matcher.is_match(&haystack) {
+                                sess.search_matches.push(*key);
+                            }
+                        }
+                        if let Some(&first_key) = sess.search_matches.first() {
+                            if let Some(idx) = cards.iter().position(|(k, _)| *k == first_key) {
+                                sess.stream.focused_idx = idx;
+                            }
+                            let scroller = if !matches!(sess.route, HnRoute::Item { .. })
+                                && sess.effective_listing_view_mode(&self.settings)
+                                    == ListingViewMode::Catalog
+                            {
+                                scry_plugin_sdk::StreamScrollerKind::Catalog
+                            } else {
+                                scry_plugin_sdk::StreamScrollerKind::Primary
+                            };
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller,
+                                op: ScrollOp::AlignItem {
+                                    item_key: first_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    if sess.search_query != query {
+                        sess.search_query = query.clone();
+                        sess.search_matches.clear();
+                        sess.search_cursor = 0;
+                        if !query.trim().is_empty() {
+                            let matcher =
+                                scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
+                            let cards = sess.project_cards(
+                                &self.settings,
+                                self.global_card_layout,
+                                TimestampDisplayMode::Relative,
+                            );
+                            for (key, spec) in &cards {
+                                let haystack = spec.searchable_text();
+                                if matcher.is_match(&haystack) {
+                                    sess.search_matches.push(*key);
+                                }
+                            }
+                        }
+                    }
+                    let total = sess.search_matches.len();
+                    if total > 0 {
+                        sess.search_cursor = if forward {
+                            (sess.search_cursor + 1) % total
+                        } else if sess.search_cursor == 0 {
+                            total - 1
+                        } else {
+                            sess.search_cursor - 1
+                        };
+                        if let Some(&target_key) = sess.search_matches.get(sess.search_cursor) {
+                            let cards = sess.project_cards(
+                                &self.settings,
+                                self.global_card_layout,
+                                TimestampDisplayMode::Relative,
+                            );
+                            if let Some(idx) = cards.iter().position(|(k, _)| *k == target_key) {
+                                sess.stream.focused_idx = idx;
+                            }
+                            let scroller = if !matches!(sess.route, HnRoute::Item { .. })
+                                && sess.effective_listing_view_mode(&self.settings)
+                                    == ListingViewMode::Catalog
+                            {
+                                scry_plugin_sdk::StreamScrollerKind::Catalog
+                            } else {
+                                scry_plugin_sdk::StreamScrollerKind::Primary
+                            };
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller,
+                                op: ScrollOp::AlignItem {
+                                    item_key: target_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+            PluginEvent::SearchToggleHighlight { tab_id, enabled } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_highlight = enabled;
+                }
+            }
+            PluginEvent::SearchClosed { tab_id } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_query.clear();
+                    sess.search_matches.clear();
+                    sess.search_cursor = 0;
+                }
+            }
             _ => {}
         }
         out
+    }
+
+    fn search_status(
+        &self,
+        tab_id: TabId,
+        query: &str,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_plugin_sdk::SearchStatus {
+        let Some(sess) = snap.tab(tab_id) else {
+            return scry_plugin_sdk::SearchStatus::default();
+        };
+        if query.trim().is_empty() {
+            return scry_plugin_sdk::SearchStatus::default();
+        }
+        if sess.search_query == query {
+            return scry_plugin_sdk::SearchStatus {
+                match_count: sess.search_matches.len(),
+                current_match_idx: if sess.search_matches.is_empty() {
+                    None
+                } else {
+                    Some(sess.search_cursor)
+                },
+            };
+        }
+        let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(query);
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let count = cards
+            .iter()
+            .filter(|(_, spec)| matcher.is_match(&spec.searchable_text()))
+            .count();
+        scry_plugin_sdk::SearchStatus {
+            match_count: count,
+            current_match_idx: (count > 0).then_some(0),
+        }
     }
 
     fn feed_items(

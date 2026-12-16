@@ -669,14 +669,25 @@ impl ForumCore {
                         .media
                         .iter()
                         .map(|m| {
-                            let filename = m
-                                .url
-                                .rsplit('/')
-                                .next()
-                                .and_then(|s| s.split('?').next())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("image.jpg")
-                                .to_string();
+                            let raw_name = if !m.filename.is_empty() {
+                                m.filename.as_str()
+                            } else {
+                                m.url
+                                    .rsplit('/')
+                                    .next()
+                                    .and_then(|s| s.split('?').next())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("image.jpg")
+                            };
+                            let filename =
+                                scry_plugin_sdk::sanitize_saved_media_filename(raw_name);
+                            let fetcher_client = self.client.clone();
+                            let fetcher_url = m.url.clone();
+                            let fetcher = scry_plugin_sdk::MediaBytesFetcher::new(move || {
+                                let client = fetcher_client.clone();
+                                let u = fetcher_url.clone();
+                                async move { client.fetch_media_bytes(&u, is_private).await }
+                            });
                             MediaLightboxItem {
                                 media_key: MediaKey::ephemeral(m.url.clone()),
                                 fallback_thumbnail: None,
@@ -690,7 +701,7 @@ impl ForumCore {
                                 suggested_filename: filename,
                                 external_url: Some(m.url.clone()),
                                 natural_dims: None,
-                                original_fetcher: None,
+                                original_fetcher: Some(fetcher),
                             }
                         })
                         .collect();
