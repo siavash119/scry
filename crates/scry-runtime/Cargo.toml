@@ -7,12 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-chrono = "0.4"
-dirs.workspace = true
 image.workspace = true
-regex = "1.13"
-reqwest = { workspace = true }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
 scry-core.workspace = true
 scry-plugin-sdk.workspace = true
 serde.workspace = true
@@ -23,4 +18,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 tokio = { workspace = true, features = ["test-util"] }
