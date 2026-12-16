@@ -1767,6 +1767,12 @@ pub enum ShellCommand {
     MoveTabDown,
     IncreaseIndent,
     DecreaseIndent,
+    PromoteChildTabs,
+    ToggleTabSelection,
+    SelectNextTabExtend,
+    SelectPrevTabExtend,
+    SelectAllTabs,
+    ClearTabSelection,
     CollapseActiveTab,
     ExpandActiveTab,
     RenameActiveTab,
@@ -1819,6 +1825,12 @@ impl ShellCommand {
         Self::MoveTabDown,
         Self::IncreaseIndent,
         Self::DecreaseIndent,
+        Self::PromoteChildTabs,
+        Self::ToggleTabSelection,
+        Self::SelectNextTabExtend,
+        Self::SelectPrevTabExtend,
+        Self::SelectAllTabs,
+        Self::ClearTabSelection,
         Self::CollapseActiveTab,
         Self::ExpandActiveTab,
         Self::RenameActiveTab,
@@ -1871,6 +1883,12 @@ impl ShellCommand {
             Self::MoveTabDown => "move_tab_down",
             Self::IncreaseIndent => "increase_indent",
             Self::DecreaseIndent => "decrease_indent",
+            Self::PromoteChildTabs => "promote_child_tabs",
+            Self::ToggleTabSelection => "toggle_tab_selection",
+            Self::SelectNextTabExtend => "select_next_tab_extend",
+            Self::SelectPrevTabExtend => "select_prev_tab_extend",
+            Self::SelectAllTabs => "select_all_tabs",
+            Self::ClearTabSelection => "clear_tab_selection",
             Self::CollapseActiveTab => "collapse_active_tab",
             Self::ExpandActiveTab => "expand_active_tab",
             Self::RenameActiveTab => "rename_active_tab",
@@ -1924,6 +1942,12 @@ impl ShellCommand {
             Self::MoveTabDown => "Move Tab Down",
             Self::IncreaseIndent => "Indent Tab (Make Child)",
             Self::DecreaseIndent => "Outdent Tab (Promote)",
+            Self::PromoteChildTabs => "Promote All Children",
+            Self::ToggleTabSelection => "Toggle Active Tab Selection",
+            Self::SelectNextTabExtend => "Extend Tab Selection Down",
+            Self::SelectPrevTabExtend => "Extend Tab Selection Up",
+            Self::SelectAllTabs => "Select All Visible Tabs",
+            Self::ClearTabSelection => "Clear Tab Selection",
             Self::CollapseActiveTab => "Collapse Tree Branch",
             Self::ExpandActiveTab => "Expand Tree Branch",
             Self::RenameActiveTab => "Rename Active Tab",
@@ -1973,6 +1997,11 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::CloseSubtreeDeadTabs
         | ShellCommand::CloseWindowDeadTabs
         | ShellCommand::MoveTabToNewWindow
+        | ShellCommand::ToggleTabSelection
+        | ShellCommand::SelectNextTabExtend
+        | ShellCommand::SelectPrevTabExtend
+        | ShellCommand::SelectAllTabs
+        | ShellCommand::ClearTabSelection
         | ShellCommand::RenameActiveTab => "Tabs & Windows",
         ShellCommand::SwitchParentTab
         | ShellCommand::SwitchChildTab
@@ -1982,6 +2011,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::MoveTabDown
         | ShellCommand::IncreaseIndent
         | ShellCommand::DecreaseIndent
+        | ShellCommand::PromoteChildTabs
         | ShellCommand::CollapseActiveTab
         | ShellCommand::ExpandActiveTab => "Tree Structure",
         ShellCommand::OpenSearch
@@ -2008,11 +2038,19 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert(
         "select_next_tab".to_string(),
-        vec!["Ctrl+Tab".to_string(), "Ctrl+PageDown".to_string()],
+        vec![
+            "Ctrl+Tab".to_string(),
+            "Ctrl+PageDown".to_string(),
+            "Ctrl+Alt+j".to_string(),
+        ],
     );
     m.insert(
         "select_prev_tab".to_string(),
-        vec!["Ctrl+Shift+Tab".to_string(), "Ctrl+PageUp".to_string()],
+        vec![
+            "Ctrl+Shift+Tab".to_string(),
+            "Ctrl+PageUp".to_string(),
+            "Ctrl+Alt+k".to_string(),
+        ],
     );
     m.insert(
         "tab_jump_back".to_string(),
@@ -2122,6 +2160,30 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
             "Alt+ArrowLeft".to_string(),
         ],
     );
+    m.insert(
+        "promote_child_tabs".to_string(),
+        vec!["Ctrl+Alt+[".to_string()],
+    );
+    m.insert(
+        "toggle_tab_selection".to_string(),
+        vec!["Ctrl+Alt+Shift+Space".to_string()],
+    );
+    m.insert(
+        "select_next_tab_extend".to_string(),
+        vec![
+            "Ctrl+Alt+Shift+j".to_string(),
+            "Ctrl+Shift+PageDown".to_string(),
+        ],
+    );
+    m.insert(
+        "select_prev_tab_extend".to_string(),
+        vec![
+            "Ctrl+Alt+Shift+k".to_string(),
+            "Ctrl+Shift+PageUp".to_string(),
+        ],
+    );
+    m.insert("select_all_tabs".to_string(), Vec::new());
+    m.insert("clear_tab_selection".to_string(), Vec::new());
     m.insert(
         "collapse_active_tab".to_string(),
         vec!["Ctrl+Alt+h".to_string(), "ArrowLeft".to_string()],
@@ -3038,6 +3100,12 @@ impl KeybindAction for ShellCommand {
             "move_tab_down" => Some(Self::MoveTabDown),
             "increase_indent" => Some(Self::IncreaseIndent),
             "decrease_indent" => Some(Self::DecreaseIndent),
+            "promote_child_tabs" => Some(Self::PromoteChildTabs),
+            "toggle_tab_selection" => Some(Self::ToggleTabSelection),
+            "select_next_tab_extend" => Some(Self::SelectNextTabExtend),
+            "select_prev_tab_extend" => Some(Self::SelectPrevTabExtend),
+            "select_all_tabs" => Some(Self::SelectAllTabs),
+            "clear_tab_selection" => Some(Self::ClearTabSelection),
             "collapse_active_tab" => Some(Self::CollapseActiveTab),
             "expand_active_tab" => Some(Self::ExpandActiveTab),
             "rename_active_tab" => Some(Self::RenameActiveTab),

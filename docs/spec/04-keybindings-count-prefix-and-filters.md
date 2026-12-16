@@ -46,12 +46,12 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 3. All 47 `ShellCommand` Actions
+## 3. All 54 `ShellCommand` Actions
 
 | # | Action ID | Label | Category | Default Sequences |
 |---|---|---|---|---|
-| 1 | `select_next_tab` | Next Tab | Navigation & History | `Ctrl+Tab`, `Ctrl+PageDown` |
-| 2 | `select_prev_tab` | Previous Tab | Navigation & History | `Ctrl+Shift+Tab`, `Ctrl+PageUp` |
+| 1 | `select_next_tab` | Next Tab | Navigation & History | `Ctrl+Tab`, `Ctrl+PageDown`, `Ctrl+Alt+j` |
+| 2 | `select_prev_tab` | Previous Tab | Navigation & History | `Ctrl+Shift+Tab`, `Ctrl+PageUp`, `Ctrl+Alt+k` |
 | 3 | `tab_jump_back` | Jump Back in Tab Jump List | Navigation & History | `Ctrl+Shift+o` |
 | 4 | `tab_jump_forward` | Jump Forward in Tab Jump List | Navigation & History | `Ctrl+Shift+i` |
 | 5 | `switch_last_active_tab` | Switch to Last Active Tab | Navigation & History | `Ctrl+6` |
@@ -98,6 +98,12 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 | 46 | `toggle_bookmark` | Bookmark / Unbookmark Active Tab | Search & Appearance | `Ctrl+Shift+d` |
 | 47 | `next_unread_tab` | Jump to Next Unread / Highlighted Tab | Search & Appearance | `Ctrl+Alt+u` |
 | 48 | `close_overlay` | Close Overlay / Cancel | Search & Appearance | `Escape` |
+| 49 | `promote_child_tabs` | Promote All Children | Tree Structure | `Ctrl+Alt+[` |
+| 50 | `toggle_tab_selection` | Toggle Active Tab Selection | Tabs & Windows | `Ctrl+Alt+Shift+Space` |
+| 51 | `select_next_tab_extend` | Extend Tab Selection Down | Tabs & Windows | `Ctrl+Alt+Shift+j`, `Ctrl+Shift+PageDown` |
+| 52 | `select_prev_tab_extend` | Extend Tab Selection Up | Tabs & Windows | `Ctrl+Alt+Shift+k`, `Ctrl+Shift+PageUp` |
+| 53 | `select_all_tabs` | Select All Visible Tabs | Tabs & Windows | *(unbound)* |
+| 54 | `clear_tab_selection` | Clear Tab Selection | Tabs & Windows | *(unbound)* |
 
 ### `HintMode` (`enter_hint_mode`, Pre-Stage-1 Modal Interception)
 

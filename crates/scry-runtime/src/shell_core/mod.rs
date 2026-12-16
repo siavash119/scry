@@ -680,6 +680,8 @@ pub enum ShellAction {
         op: TabModifyOp<PluginRoute>,
     },
     CloseTab(TabId),
+    /// Closes multiple tabs (e.g. a `TabSelection` batch close).
+    CloseTabs(Vec<TabId>),
     CloseChildTabs(TabId),
     CloseSubtreeDeadTabs(TabId),
     CloseWindowDeadTabs(RuntimeWindowId),
@@ -688,7 +690,15 @@ pub enum ShellAction {
         target_window: RuntimeWindowId,
         pos: SubtreeDropPos,
     },
+    /// Moves multiple selected subtrees together in visible order.
+    MoveSubtrees {
+        tab_ids: Vec<TabId>,
+        target_window: RuntimeWindowId,
+        pos: SubtreeDropPos,
+    },
     MoveTabToNewWindow(TabId),
+    /// Moves multiple selected subtrees together into one new window.
+    MoveTabsToNewWindow(Vec<TabId>),
     ReopenClosedEntry {
         window_id: Option<RuntimeWindowId>,
         index: usize,
@@ -1902,6 +1912,10 @@ where
                 let ws_fx = self.workspace.close_tab(id);
                 self.commit_workspace_effects(ws_fx)
             }
+            ShellAction::CloseTabs(ids) => {
+                let ws_fx = self.workspace.close_tabs(&ids);
+                self.commit_workspace_effects(ws_fx)
+            }
             ShellAction::CloseChildTabs(id) => {
                 let ws_fx = self.workspace.close_child_tabs(id);
                 self.commit_workspace_effects(ws_fx)
@@ -1922,6 +1936,14 @@ where
                 let ws_fx = self.workspace.move_subtree(tab_id, target_window, pos);
                 self.commit_workspace_effects(ws_fx)
             }
+            ShellAction::MoveSubtrees {
+                tab_ids,
+                target_window,
+                pos,
+            } => {
+                let ws_fx = self.workspace.move_subtrees(&tab_ids, target_window, pos);
+                self.commit_workspace_effects(ws_fx)
+            }
             ShellAction::MoveTabToNewWindow(id) => {
                 if !self.capabilities.multi_window {
                     return HostEffects::none();
@@ -1929,6 +1951,19 @@ where
                 let ws_fx = self
                     .workspace
                     .tear_off_subtree(id, RuntimeWindowId::unique);
+                if ws_fx.opened_windows.is_empty() {
+                    HostEffects::none()
+                } else {
+                    self.commit_workspace_effects(ws_fx)
+                }
+            }
+            ShellAction::MoveTabsToNewWindow(ids) => {
+                if !self.capabilities.multi_window {
+                    return HostEffects::none();
+                }
+                let ws_fx = self
+                    .workspace
+                    .tear_off_subtrees(&ids, RuntimeWindowId::unique);
                 if ws_fx.opened_windows.is_empty() {
                     HostEffects::none()
                 } else {

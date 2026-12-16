@@ -38,10 +38,20 @@ impl BrowserShell {
                 Task::none()
             }
             SidebarMessage::CloseTab(id) => {
+                let mut target_id = id;
                 if let Some(wid) = self.core.workspace().focused_id() {
                     self.core.window_chrome_mut(wid).context_menu_tab = None;
+                    if let Some(win) = self.core.workspace().window(wid) {
+                        let targets = win.tab_tree().effective_row_target_tabs(id);
+                        if targets.len() > 1 {
+                            return self.dispatch_core(ShellAction::CloseTabs(targets));
+                        }
+                        if let Some(&first) = targets.first() {
+                            target_id = first;
+                        }
+                    }
                 }
-                self.close_tab_by_id(id)
+                self.close_tab_by_id(target_id)
             }
             SidebarMessage::CloseChildTabs(id) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
@@ -212,15 +222,36 @@ impl BrowserShell {
                 })
             }
             SidebarMessage::MoveTabToNewWindow(id) => {
-                if let Some(wid) = self.core.workspace().focused_id() {
-                    self.core.window_chrome_mut(wid).context_menu_tab = None;
-                }
+                let targets = self
+                    .core
+                    .workspace()
+                    .focused_id()
+                    .and_then(|wid| {
+                        self.core.window_chrome_mut(wid).context_menu_tab = None;
+                        self.core
+                            .workspace()
+                            .window(wid)
+                            .map(|w| w.tab_tree().effective_row_target_tabs(id))
+                    })
+                    .unwrap_or_else(|| vec![id]);
                 self.cancel_drag_state();
-                self.move_tab_subtree_to_new_window(id)
+                if targets.len() > 1 {
+                    return self.dispatch_core(ShellAction::MoveTabsToNewWindow(targets));
+                }
+                let target_id = targets.first().copied().unwrap_or(id);
+                self.move_tab_subtree_to_new_window(target_id)
             }
             SidebarMessage::TabPressed(id) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
                     self.core.window_chrome_mut(wid).context_menu_tab = None;
+                }
+                if self.current_modifiers.command() || self.current_modifiers.control() {
+                    let (_, task) = self.modify_focused_tab(TabModifyOp::ToggleTabSelection(id));
+                    return task;
+                }
+                if self.current_modifiers.shift() {
+                    let (_, task) = self.modify_focused_tab(TabModifyOp::SelectTabRangeTo(id));
+                    return task;
                 }
                 self.pending_drag_tab = Some(id);
                 self.pending_drag_origin = None;
@@ -246,12 +277,33 @@ impl BrowserShell {
                 self.query_all_app_window_positions()
             }
             SidebarMessage::DragOver(target) => {
-                if let Some(dragged_id) = self.dragged_tab
-                    && (target.position == DropPosition::RootEnd || dragged_id != target.target_id)
-                {
-                    self.drop_target = Some(target);
-                    self.drop_target_window = self.focused_window_id();
-                    self.drag_outside_sidebar = false;
+                if let Some(dragged_id) = self.dragged_tab {
+                    let is_blocked = target.position != DropPosition::RootEnd
+                        && self
+                            .dragged_source_window
+                            .and_then(|iid| self.to_runtime_wid(iid))
+                            .or_else(|| self.core.workspace().window_containing_tab(dragged_id))
+                            .and_then(|wid| self.core.workspace().window(wid))
+                            .is_some_and(|w| {
+                                let dragged_targets =
+                                    w.tab_tree().effective_row_target_tabs(dragged_id);
+                                if dragged_targets.len() > 1 {
+                                    w.tab_tree().is_target_within_subtrees(
+                                        &dragged_targets,
+                                        target.target_id,
+                                    )
+                                } else {
+                                    dragged_targets.first().copied().unwrap_or(dragged_id)
+                                        == target.target_id
+                                }
+                            });
+                    if is_blocked {
+                        self.drop_target = None;
+                    } else {
+                        self.drop_target = Some(target);
+                        self.drop_target_window = self.focused_window_id();
+                        self.drag_outside_sidebar = false;
+                    }
                 }
                 Task::none()
             }
@@ -266,6 +318,15 @@ impl BrowserShell {
             }
             SidebarMessage::TabContextMenu(id) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
+                    let should_clear = self.core.workspace().window(wid).is_some_and(|w| {
+                        w.tab_tree().has_tab_selection() && !w.tab_tree().is_tab_selected(id)
+                    });
+                    if should_clear {
+                        let _ = self.dispatch_core(ShellAction::ModifyTab {
+                            window_id: wid,
+                            op: TabModifyOp::ClearTabSelection,
+                        });
+                    }
                     let ch = self.core.window_chrome_mut(wid);
                     ch.context_menu_tab = if ch.context_menu_tab == Some(id) {
                         None
@@ -342,6 +403,21 @@ impl BrowserShell {
                 }
                 let (_, task) =
                     self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::DecreaseIndent(id)));
+                task
+            }
+            SidebarMessage::PromoteChildTabs(id) => {
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                }
+                let (_, task) =
+                    self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::PromoteChildren(id)));
+                task
+            }
+            SidebarMessage::ClearTabSelection => {
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                }
+                let (_, task) = self.modify_focused_tab(TabModifyOp::ClearTabSelection);
                 task
             }
         }
@@ -443,12 +519,28 @@ impl BrowserShell {
                 if (is_mapped_cross_window || switched_window || self.drop_target.is_none())
                     && let Some(target_tree) = self.tab_tree_for_window(target_win_id)
                 {
-                    self.drop_target = Sidebar::hit_test_drop_target(
+                    let candidate = Sidebar::hit_test_drop_target(
                         target_tree,
                         dragged_id,
                         local_pos.y,
                         self.core.settings().tab_font_size,
                     );
+                    let same_window = self.dragged_source_window == Some(target_win_id);
+                    let is_blocked = same_window
+                        && candidate.as_ref().is_some_and(|dt| {
+                            dt.position != DropPosition::RootEnd && {
+                                let dragged_targets =
+                                    target_tree.effective_row_target_tabs(dragged_id);
+                                if dragged_targets.len() > 1 {
+                                    target_tree
+                                        .is_target_within_subtrees(&dragged_targets, dt.target_id)
+                                } else {
+                                    dragged_targets.first().copied().unwrap_or(dragged_id)
+                                        == dt.target_id
+                                }
+                            }
+                        });
+                    self.drop_target = if is_blocked { None } else { candidate };
                 }
             } else {
                 let target_has_screen_pos = self
@@ -494,6 +586,14 @@ impl BrowserShell {
             return Task::none();
         };
 
+        let dragged_targets: Vec<scry_core::TabId> = dragged_src_win
+            .and_then(|iid| self.to_runtime_wid(iid))
+            .or_else(|| self.core.workspace().window_containing_tab(dragged_id))
+            .and_then(|wid| self.core.workspace().window(wid))
+            .map(|w| w.tab_tree().effective_row_target_tabs(dragged_id))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| vec![dragged_id]);
+
         if let Some(drop_target) = drop_target_opt {
             let target_win_id = if drop_target.position == DropPosition::RootEnd {
                 drop_target_win
@@ -515,15 +615,27 @@ impl BrowserShell {
                 DropPosition::After => SubtreeDropPos::After(drop_target.target_id),
                 DropPosition::RootEnd => SubtreeDropPos::RootEnd,
             };
+            if dragged_targets.len() > 1 {
+                return self.dispatch_core(ShellAction::MoveSubtrees {
+                    tab_ids: dragged_targets,
+                    target_window: target_wid,
+                    pos,
+                });
+            }
+            let target_id = dragged_targets.first().copied().unwrap_or(dragged_id);
             return self.dispatch_core(ShellAction::MoveSubtree {
-                tab_id: dragged_id,
+                tab_id: target_id,
                 target_window: target_wid,
                 pos,
             });
         }
 
         if outside_sidebar {
-            return self.move_tab_subtree_to_new_window(dragged_id);
+            if dragged_targets.len() > 1 {
+                return self.dispatch_core(ShellAction::MoveTabsToNewWindow(dragged_targets));
+            }
+            let target_id = dragged_targets.first().copied().unwrap_or(dragged_id);
+            return self.move_tab_subtree_to_new_window(target_id);
         }
         Task::none()
     }

@@ -38,18 +38,34 @@ Each window owns a forest of `TabNode`s ordered by `root_tabs: uint64[]` and per
    - `switch_child_tab`: Expand `active` if collapsed, then focus `active.children[0]` if present.
    - `switch_prev_sibling_tab` / `switch_next_sibling_tab`: Move to adjacent sibling in the same parent's `children` (or `root_tabs`).
 3. **Structural Edits:**
-   - `move_tab_up` / `move_tab_down`: Swap with previous/next sibling (preserving entire subtree).
-   - `increase_indent`: Reparent `active` as the last child of its immediately preceding sibling.
-   - `decrease_indent`: Reparent `active` as the immediate next sibling of its current `parent_id`.
-   - **Drag-and-drop:** Supports dropping a tab *before*, *after*, or *inside* (as child of) another tab. Dropping a node onto itself or any of its descendants **MUST** be rejected.
-4. **Closing & Subtree Promotion:**
-   - `close_active_tab`: Closes the active tab and its descendants (or promotes children if configured; default closes subtree as a unit and records a single `ClosedTabEntry` for non-private subtrees).
+   - `move_tab_up` / `move_tab_down`: Swap with previous/next sibling (preserving entire subtree). When a `TabSelection` is active, moves all maximal selected roots together in visible order without scrambling relative order at edges.
+   - `increase_indent`: Reparent `active` as the last child of its immediately preceding sibling. When a `TabSelection` is active, reparents all maximal selected roots (contiguous or non-contiguous) as direct children of the immediately preceding sibling above the topmost selected root, preserving visible order; no-op when the topmost selected root has no preceding sibling.
+   - `decrease_indent`: Reparent `active` as the immediate next sibling of its current `parent_id`. When a `TabSelection` is active, promotes all maximal selected roots by one level while preserving sibling order.
+   - `promote_child_tabs` (**Promote All Children**, `Ctrl+Alt+[`, also in the tab context menu): Outdents every direct child `[C1..Cn]` of the target tab `T` by one level so they become immediate next siblings of `T` under `T`'s parent in their original order, preserving all grandchildren under each `Ci` and keeping `T` itself in place (works on `Container` folders and on multi-selection in bottom-to-top order).
+   - **Drag-and-drop:** Supports dropping a tab (or all maximal selected roots when dragging a selected tab, showing an `"N tabs"` badge) *before*, *after*, or *inside* (as child of) another tab, or at the root end, within the same window or across windows. Dropping onto any dragged node or any descendant of a dragged node **MUST** be rejected.
+4. **Multi-Tab Selection (`TabSelection`):**
+   - Each window's `TabTree` maintains an ephemeral, RAM-only `selected_tabs` set and `selection_anchor` (never persisted to `tab_tree_session.json`).
+   - **Mouse selection:**
+     - `Ctrl/Cmd+Click` toggles the clicked tab in `selected_tabs` (seeding `{active_tab, clicked_tab}` when starting from an empty selection) and updates `selection_anchor`.
+     - `Shift+Click` selects the inclusive visible range between `selection_anchor` (falling back to `active_tab`) and the clicked tab, skipping collapsed descendants, while keeping `selection_anchor` anchored.
+     - Plain click activates the tab and clears `TabSelection`; pressing on an already-selected tab preserves `TabSelection` so dragging moves the whole batch, clearing only on release without drag.
+     - Right-clicking a selected tab when `selected_tabs.len() >= 2` opens a batch context menu (Move Up/Down, Indent, Outdent, Promote All Children, Move N Tabs to New Window, Close N Selected Tabs, Clear Selection); right-clicking an unselected tab clears `TabSelection` and opens the single-tab menu.
+   - **Keyboard selection:**
+     - `toggle_tab_selection` (`Ctrl+Alt+Shift+Space`): Toggles `active_tab` in `selected_tabs` and updates `selection_anchor`.
+     - `select_next_tab_extend` (`Ctrl+Alt+Shift+j`, `Ctrl+Shift+PageDown`) / `select_prev_tab_extend` (`Ctrl+Alt+Shift+k`, `Ctrl+Shift+PageUp`): Steps `active_tab` across visible rows and extends `selected_tabs` inclusively from `selection_anchor`.
+     - `select_next_tab` (`Ctrl+Tab`, `Ctrl+PageDown`, `Ctrl+Alt+j`) / `select_prev_tab` (`Ctrl+Shift+Tab`, `Ctrl+PageUp`, `Ctrl+Alt+k`) preserve `TabSelection` so keyboard users can step through tabs and toggle non-contiguous items.
+     - `select_all_tabs` and `clear_tab_selection` are unbound by default; `Escape` (`close_overlay`) clears `TabSelection` after modals/rename/search and before dockable panels or `StreamSelection`.
+   - **Batch deduplication & sidebar chrome:**
+     - All batch operations (arrange, drag/drop, close, tear-off, and `collapse_active_tab` / `expand_active_tab`) deduplicate `selected_tabs` to **maximal selected roots** (dropping any selected tab whose ancestor is also selected) in visible DFS pre-order.
+     - Selected rows render an accent tint + border; when `selected_tab_count > 0`, the sidebar header displays a clickable `"N selected"` clear pill.
+5. **Closing & Subtree Promotion:**
+   - `close_active_tab`: Closes the active tab (or all maximal selected roots when a `TabSelection` is active) and its descendants (or promotes children if configured; default closes subtree as a unit and records `ClosedTabEntry` undo snapshots for non-private subtrees).
    - `close_child_tabs`: Closes all direct and indirect descendants of the active tab while keeping the active tab open.
    - **Dead-Tab Promotion (`close_subtree_dead_tabs` / `close_window_dead_tabs`):**
      - A tab is "dead" when its `badge.alert_label` indicates a 404/archived-dead terminal state (e.g., 4chan 404 thread).
      - Closing dead tabs **MUST** promote any living children of a closed dead tab up to the dead tab's parent so living sub-threads are never accidentally lost.
-5. **Move to New Window (`move_tab_to_new_window`):**
-   - Detaches `active` and its entire subtree from the current window and inserts it as the root of a newly created window. If the moved root is a `PrivateTab`, the new window inherits `is_private_window = true`.
+6. **Move to New Window (`move_tab_to_new_window`):**
+   - Detaches `active` (or all maximal selected roots when a `TabSelection` is active) and their entire subtrees from the current window and inserts them as roots of a newly created window. If all moved roots are `PrivateTab`s (or the single moved root is private), the new window inherits `is_private_window = true`; per-tab privacy is always preserved.
 
 ---
 

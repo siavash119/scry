@@ -284,6 +284,7 @@ pub enum TreeArrange {
     MoveDown(TabId),
     IncreaseIndent(TabId),
     DecreaseIndent(TabId),
+    PromoteChildren(TabId),
 }
 
 /// Direction for per-tab [`crate::tab::RouteHistory`] navigation.
@@ -333,6 +334,18 @@ pub enum TabModifyOp<R> {
         tab_id: TabId,
         mode: ContainerViewMode,
     },
+    /// Toggles `tab_id` in `TabSelection` (`Ctrl/Cmd+Click` semantics).
+    ToggleTabSelection(TabId),
+    /// Toggles the active tab in/out of `TabSelection` (`Ctrl+Alt+Shift+Space`).
+    ToggleActiveTabSelection,
+    /// Selects inclusive visible range from anchor to `tab_id` (`Shift+Click`).
+    SelectTabRangeTo(TabId),
+    /// Steps active tab (`Next`/`Prev`) and extends `TabSelection` inclusively from anchor.
+    StepExtendSelection(TabStep),
+    /// Selects all currently visible sidebar tabs.
+    SelectAllVisibleTabs,
+    /// Clears `TabSelection` and anchor.
+    ClearTabSelection,
     StepHistory {
         tab_id: TabId,
         direction: HistoryDirection,
@@ -1131,6 +1144,44 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
     }
 
     pub fn close_tab(&mut self, tab_id: TabId) -> WorkspaceEffects<W, R> {
+        let fx = self.close_tab_internal(tab_id);
+        for win in self.windows.values_mut() {
+            win.tab_tree.prune_tab_selection();
+        }
+        fx
+    }
+
+    /// Closes multiple tabs (deduplicated to maximal roots in reverse order so `Ctrl+Shift+t`
+    /// restores them in top-to-bottom order) and clears `TabSelection`.
+    pub fn close_tabs(&mut self, ids: &[TabId]) -> WorkspaceEffects<W, R> {
+        let mut fx = WorkspaceEffects::default();
+        let Some(&first) = ids.first() else {
+            return fx;
+        };
+        let Some(src_wid) = self.window_containing_tab(first) else {
+            return fx;
+        };
+        let (prev_active, roots) = match self.windows.get(&src_wid) {
+            Some(w) => (w.tab_tree.active_tab_id, w.tab_tree.maximal_roots_from(ids)),
+            None => return fx,
+        };
+        if roots.is_empty() {
+            return fx;
+        }
+        if let Some(win) = self.windows.get_mut(&src_wid) {
+            win.tab_tree.clear_tab_selection();
+        }
+        for tid in roots.into_iter().rev() {
+            fx.merge(self.close_tab_internal(tid));
+        }
+        self.finalize_batch_close_effects(src_wid, prev_active, None, &mut fx);
+        for win in self.windows.values_mut() {
+            win.tab_tree.prune_tab_selection();
+        }
+        fx
+    }
+
+    fn close_tab_internal(&mut self, tab_id: TabId) -> WorkspaceEffects<W, R> {
         let mut fx = WorkspaceEffects::default();
         let Some(wid) = self.window_containing_tab(tab_id) else {
             return fx;
@@ -1639,6 +1690,262 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
         }
         fx
     }
+
+    /// Moves one or more maximal selected subtrees (in visible tree order) to `(target_win, pos)`.
+    /// Rejects cycle drops where `pos` targets any dragged tab or its descendants.
+    pub fn move_subtrees(
+        &mut self,
+        dragged_ids: &[TabId],
+        target_win: W,
+        pos: SubtreeDropPos,
+    ) -> WorkspaceEffects<W, R> {
+        let mut fx = WorkspaceEffects::default();
+        let Some(&first_id) = dragged_ids.first() else {
+            return fx;
+        };
+        let Some(src_wid) = self.window_containing_tab(first_id) else {
+            return fx;
+        };
+        if !self.windows.contains_key(&target_win) {
+            return fx;
+        }
+        let roots = self
+            .windows
+            .get(&src_wid)
+            .map(|w| w.tab_tree.maximal_roots_from(dragged_ids))
+            .unwrap_or_default();
+        if roots.is_empty() {
+            return fx;
+        }
+        if roots.len() == 1 {
+            return self.move_subtree(roots[0], target_win, pos);
+        }
+
+        // Cycle guard for same-window drops.
+        if src_wid == target_win
+            && let Some(target_tab) = match pos {
+                SubtreeDropPos::Before(t)
+                | SubtreeDropPos::Into(t)
+                | SubtreeDropPos::After(t) => Some(t),
+                SubtreeDropPos::RootEnd => None,
+            }
+            && self
+                .windows
+                .get(&src_wid)
+                .is_some_and(|w| w.tab_tree.is_target_within_subtrees(&roots, target_tab))
+        {
+            return fx;
+        }
+
+        let focus_fx = self.focus_window(target_win);
+        fx.merge(focus_fx);
+
+        if src_wid == target_win {
+            if let Some(win) = self.windows.get_mut(&target_win) {
+                let mut any_moved = false;
+                match pos {
+                    SubtreeDropPos::Before(sib) => {
+                        for &rid in &roots {
+                            if win.tab_tree.drop_before(rid, sib) {
+                                any_moved = true;
+                            }
+                        }
+                    }
+                    SubtreeDropPos::Into(parent) => {
+                        for &rid in &roots {
+                            if win.tab_tree.drop_into(rid, parent) {
+                                any_moved = true;
+                            }
+                        }
+                    }
+                    SubtreeDropPos::After(sib) => {
+                        for &rid in roots.iter().rev() {
+                            if win.tab_tree.drop_after(rid, sib) {
+                                any_moved = true;
+                            }
+                        }
+                    }
+                    SubtreeDropPos::RootEnd => {
+                        for &rid in &roots {
+                            if win.tab_tree.move_to_root_end(rid) {
+                                any_moved = true;
+                            }
+                        }
+                    }
+                }
+                if any_moved {
+                    if let Some(act) = win.tab_tree.get_active_tab()
+                        && act.is_container()
+                    {
+                        fx.dirty_containers.push((
+                            target_win,
+                            act.id,
+                            win.tab_tree.is_private_window || act.is_private,
+                        ));
+                    }
+                    if !win.is_private_window() {
+                        fx.session_dirty = true;
+                    }
+                }
+            }
+            return fx;
+        }
+
+        // Cross-window multi-subtree transfer
+        let (subtrees, src_empty) = if let Some(src_win) = self.windows.get_mut(&src_wid) {
+            let src_prev = src_win.tab_tree.active_tab_id;
+            src_win.tab_tree.clear_tab_selection();
+            let mut extracted = Vec::with_capacity(roots.len());
+            for &rid in &roots {
+                if let Some(sub) = src_win.tab_tree.extract_subtree(rid) {
+                    extracted.push((rid, sub));
+                }
+            }
+            let empty = src_win.tab_tree.nodes.is_empty();
+            src_win.sync_focus_history(src_prev, true);
+            (extracted, empty)
+        } else {
+            (Vec::new(), false)
+        };
+        if subtrees.is_empty() {
+            return fx;
+        }
+
+        let first_moved = subtrees[0].0;
+        let moved_ids: Vec<TabId> = subtrees.iter().map(|(id, _)| *id).collect();
+        if let Some(dst_win) = self.windows.get_mut(&target_win) {
+            let dst_prev = dst_win.tab_tree.active_tab_id;
+            dst_win.tab_tree.bump_next_id(self.next_tab_id);
+            for (_, sub) in subtrees {
+                dst_win.tab_tree.insert_subtree(sub, None, None);
+            }
+            match pos {
+                SubtreeDropPos::Before(sib) => {
+                    for &rid in &moved_ids {
+                        dst_win.tab_tree.drop_before(rid, sib);
+                    }
+                }
+                SubtreeDropPos::Into(parent) => {
+                    for &rid in &moved_ids {
+                        dst_win.tab_tree.drop_into(rid, parent);
+                    }
+                }
+                SubtreeDropPos::After(sib) => {
+                    for &rid in moved_ids.iter().rev() {
+                        dst_win.tab_tree.drop_after(rid, sib);
+                    }
+                }
+                SubtreeDropPos::RootEnd => {
+                    for &rid in &moved_ids {
+                        dst_win.tab_tree.move_to_root_end(rid);
+                    }
+                }
+            }
+            dst_win.tab_tree.select_tab(first_moved);
+            dst_win.sync_focus_history(dst_prev, true);
+            if let Some(node) = dst_win.tab_tree.nodes.get(&first_moved) {
+                let is_priv = dst_win.tab_tree.is_private_window || node.is_private;
+                fx.activated_tabs
+                    .push((target_win, first_moved, node.kind.clone(), is_priv));
+                fx.affected_tab = Some(first_moved);
+            }
+        }
+        self.sync_next_tab_id();
+
+        if src_empty && self.windows.len() > 1 {
+            let close_fx = self.close_window(src_wid);
+            fx.merge(close_fx);
+            if self.windows.contains_key(&target_win) {
+                self.focused_id = Some(target_win);
+                fx.focused_window = Some(target_win);
+            }
+        }
+        fx.session_dirty = true;
+        fx
+    }
+
+    /// Tears off one or more maximal selected subtrees into a single new window in visible order.
+    /// Opens a `PrivateWindow` if the source window is private or every moved subtree is private;
+    /// otherwise opens a normal window preserving per-tab `is_private` flags.
+    pub fn tear_off_subtrees(
+        &mut self,
+        ids: &[TabId],
+        alloc_win_id: impl FnOnce() -> W,
+    ) -> WorkspaceEffects<W, R> {
+        let mut fx = WorkspaceEffects::default();
+        let Some(&first) = ids.first() else {
+            return fx;
+        };
+        let Some(src_wid) = self.window_containing_tab(first) else {
+            return fx;
+        };
+        let roots = self
+            .windows
+            .get(&src_wid)
+            .map(|w| w.tab_tree.maximal_roots_from(ids))
+            .unwrap_or_default();
+        if roots.is_empty() {
+            return fx;
+        }
+        if roots.len() == 1 {
+            return self.tear_off_subtree(roots[0], alloc_win_id);
+        }
+
+        // Prevent tearing off every single root tab if nothing would remain in the source window.
+        let leaves_remaining = self.windows.get(&src_wid).is_some_and(|w| {
+            let root_set: std::collections::HashSet<TabId> = roots.iter().copied().collect();
+            w.tab_tree
+                .root_tabs
+                .iter()
+                .any(|r| !root_set.contains(r))
+        });
+        if !leaves_remaining {
+            return fx;
+        }
+
+        let (subtrees, geom, src_priv_win) =
+            if let Some(src_win) = self.windows.get_mut(&src_wid) {
+                let src_prev = src_win.tab_tree.active_tab_id;
+                let g = src_win.geometry;
+                let pw = src_win.tab_tree.is_private_window;
+                src_win.tab_tree.clear_tab_selection();
+                let mut extracted = Vec::with_capacity(roots.len());
+                for &rid in &roots {
+                    if let Some(sub) = src_win.tab_tree.extract_subtree(rid) {
+                        extracted.push((rid, sub));
+                    }
+                }
+                src_win.sync_focus_history(src_prev, true);
+                (extracted, g, pw)
+            } else {
+                return fx;
+            };
+        if subtrees.is_empty() {
+            return fx;
+        }
+
+        let all_private = subtrees.iter().all(|(_, s)| s.is_private());
+        let make_private_win = src_priv_win || all_private;
+        let mut new_tree = if make_private_win {
+            TabTree::new_private_window()
+        } else {
+            TabTree::new()
+        };
+        new_tree.bump_next_id(self.next_tab_id);
+        let first_id = subtrees[0].0;
+        for (_, sub) in subtrees {
+            new_tree.insert_subtree(sub, None, None);
+        }
+        new_tree.select_tab(first_id);
+
+        let new_wid = alloc_win_id();
+        let open_fx = self.open_window(new_wid, new_tree, geom, true);
+        fx.merge(open_fx);
+        if !src_priv_win {
+            fx.session_dirty = true;
+        }
+        fx
+    }
 }
 
 impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
@@ -2059,6 +2366,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
 
         match op {
             TabModifyOp::Select(tid) => {
+                win.tab_tree.clear_tab_selection();
                 activate_tab(win, &mut fx, tid);
             }
             TabModifyOp::StepTabJumpList { direction, steps } => {
@@ -2110,10 +2418,51 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
             }
             TabModifyOp::Arrange(arr) => {
                 let (changed, indent_changed) = match arr {
-                    TreeArrange::MoveUp(tid) => (win.tab_tree.move_up(tid), false),
-                    TreeArrange::MoveDown(tid) => (win.tab_tree.move_down(tid), false),
-                    TreeArrange::IncreaseIndent(tid) => (win.tab_tree.increase_indent(tid), true),
-                    TreeArrange::DecreaseIndent(tid) => (win.tab_tree.decrease_indent(tid), true),
+                    TreeArrange::MoveUp(tid) => {
+                        let targets = win.tab_tree.effective_target_tabs(tid);
+                        if targets.len() > 1 {
+                            (win.tab_tree.move_tabs_up(&targets), false)
+                        } else {
+                            let target = targets.first().copied().unwrap_or(tid);
+                            (win.tab_tree.move_up(target), false)
+                        }
+                    }
+                    TreeArrange::MoveDown(tid) => {
+                        let targets = win.tab_tree.effective_target_tabs(tid);
+                        if targets.len() > 1 {
+                            (win.tab_tree.move_tabs_down(&targets), false)
+                        } else {
+                            let target = targets.first().copied().unwrap_or(tid);
+                            (win.tab_tree.move_down(target), false)
+                        }
+                    }
+                    TreeArrange::IncreaseIndent(tid) => {
+                        let targets = win.tab_tree.effective_target_tabs(tid);
+                        if targets.len() > 1 {
+                            (win.tab_tree.increase_indent_tabs(&targets), true)
+                        } else {
+                            let target = targets.first().copied().unwrap_or(tid);
+                            (win.tab_tree.increase_indent(target), true)
+                        }
+                    }
+                    TreeArrange::DecreaseIndent(tid) => {
+                        let targets = win.tab_tree.effective_target_tabs(tid);
+                        if targets.len() > 1 {
+                            (win.tab_tree.decrease_indent_tabs(&targets), true)
+                        } else {
+                            let target = targets.first().copied().unwrap_or(tid);
+                            (win.tab_tree.decrease_indent(target), true)
+                        }
+                    }
+                    TreeArrange::PromoteChildren(tid) => {
+                        let targets = win.tab_tree.effective_target_tabs(tid);
+                        if targets.len() > 1 {
+                            (win.tab_tree.promote_children_batch(&targets), true)
+                        } else {
+                            let target = targets.first().copied().unwrap_or(tid);
+                            (win.tab_tree.promote_children(target), true)
+                        }
+                    }
                 };
                 if changed {
                     if indent_changed
@@ -2145,7 +2494,24 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                 }
             }
             TabModifyOp::CollapseOrSelectParent => {
-                if let Some(id) = win.tab_tree.active_tab_id {
+                if win.tab_tree.selected_tabs.len() >= 2 {
+                    let roots = win.tab_tree.maximal_selected_roots();
+                    let mut changed = false;
+                    for tid in roots {
+                        if win
+                            .tab_tree
+                            .nodes
+                            .get(&tid)
+                            .is_some_and(|n| !n.children.is_empty() && !n.is_collapsed)
+                        {
+                            win.tab_tree.set_collapsed(tid, true);
+                            changed = true;
+                        }
+                    }
+                    if changed && !is_priv_win {
+                        fx.session_dirty = true;
+                    }
+                } else if let Some(id) = win.tab_tree.active_tab_id {
                     let can_collapse = win
                         .tab_tree
                         .nodes
@@ -2173,7 +2539,24 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                 }
             }
             TabModifyOp::ExpandOrSelectChild => {
-                if let Some(id) = win.tab_tree.active_tab_id
+                if win.tab_tree.selected_tabs.len() >= 2 {
+                    let roots = win.tab_tree.maximal_selected_roots();
+                    let mut changed = false;
+                    for tid in roots {
+                        if win
+                            .tab_tree
+                            .nodes
+                            .get(&tid)
+                            .is_some_and(|n| !n.children.is_empty() && n.is_collapsed)
+                        {
+                            win.tab_tree.set_collapsed(tid, false);
+                            changed = true;
+                        }
+                    }
+                    if changed && !is_priv_win {
+                        fx.session_dirty = true;
+                    }
+                } else if let Some(id) = win.tab_tree.active_tab_id
                     && let Some(is_collapsed) = win
                         .tab_tree
                         .nodes
@@ -2240,6 +2623,54 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                         ));
                     }
                 }
+            }
+            TabModifyOp::ToggleTabSelection(tid) => {
+                win.tab_tree.toggle_tab_selected(tid);
+            }
+            TabModifyOp::ToggleActiveTabSelection => {
+                win.tab_tree.toggle_active_tab_selected();
+            }
+            TabModifyOp::SelectTabRangeTo(tid) => {
+                win.tab_tree.select_tab_range_to(tid);
+            }
+            TabModifyOp::StepExtendSelection(step) => {
+                // Seed anchor on current active tab if no selection/anchor yet.
+                if win.tab_tree.selected_tabs.is_empty() || win.tab_tree.selection_anchor.is_none()
+                {
+                    win.tab_tree.selection_anchor = prev_active;
+                }
+                let moved = match step {
+                    TabStep::NextVisible => {
+                        win.tab_tree.select_next();
+                        win.tab_tree.active_tab_id.is_some()
+                    }
+                    TabStep::PrevVisible => {
+                        win.tab_tree.select_prev();
+                        win.tab_tree.active_tab_id.is_some()
+                    }
+                    TabStep::NextSibling => win.tab_tree.select_next_sibling(),
+                    TabStep::PrevSibling => win.tab_tree.select_prev_sibling(),
+                    TabStep::Parent => win.tab_tree.select_parent(),
+                    TabStep::FirstChild => win.tab_tree.select_child(),
+                };
+                if moved && let Some(act_id) = win.tab_tree.active_tab_id {
+                    win.tab_tree.select_tab_range_to(act_id);
+                    if let Some(act) = win.tab_tree.nodes.get(&act_id) {
+                        fx.activated_tabs.push((
+                            wid,
+                            act.id,
+                            act.kind.clone(),
+                            is_priv_win || act.is_private,
+                        ));
+                        fx.affected_tab = Some(act.id);
+                    }
+                }
+            }
+            TabModifyOp::SelectAllVisibleTabs => {
+                win.tab_tree.select_all_visible_tabs();
+            }
+            TabModifyOp::ClearTabSelection => {
+                win.tab_tree.clear_tab_selection();
             }
             TabModifyOp::StepHistory { tab_id, direction } => {
                 let stepped = match direction {
@@ -3072,5 +3503,527 @@ mod tests {
         assert_eq!(jl.entries().len(), DEFAULT_MAX_TAB_JUMP_LIST_LEN);
         assert_eq!(jl.entries().first(), Some(&37));
         assert_eq!(jl.entries().last(), Some(&100));
+    }
+
+    #[test]
+    fn tab_selection_toggle_range_maximal_roots_and_session_ephemerality() {
+        let mut ws: WindowWorkspace<u64, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let t1 = tree.add_tab(None, "T1".into(), ShellTabKind::View("t1".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+        let t2 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T2".into(),
+                    kind: ShellTabKind::View("t2".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t2a = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(t2),
+                    title: "T2a".into(),
+                    kind: ShellTabKind::View("t2a".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t3 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T3".into(),
+                    kind: ShellTabKind::View("t3".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t4 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T4".into(),
+                    kind: ShellTabKind::View("t4".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+
+        // Active is t1. Ctrl+Click t3 seeds {t1, t3}.
+        let _ = ws.modify_tab(1, TabModifyOp::ToggleTabSelection(t3));
+        {
+            let tree = &ws.window(1).unwrap().tab_tree;
+            assert!(tree.is_tab_selected(t1));
+            assert!(tree.is_tab_selected(t3));
+            assert_eq!(tree.selected_tab_count(), 2);
+            assert_eq!(tree.maximal_selected_roots(), vec![t1, t3]);
+        }
+
+        // Ctrl+Click t2 and t2a -> maximal_selected_roots drops t2a because t2 is selected.
+        let _ = ws.modify_tab(1, TabModifyOp::ToggleTabSelection(t2));
+        let _ = ws.modify_tab(1, TabModifyOp::ToggleTabSelection(t2a));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.maximal_selected_roots(),
+            vec![t1, t2, t3]
+        );
+
+        // Collapse t2, then Shift+Click from t1 to t4 must skip hidden child t2a.
+        let _ = ws.modify_tab(1, TabModifyOp::Select(t1));
+        assert!(!ws.window(1).unwrap().tab_tree.has_tab_selection());
+        let _ = ws.modify_tab(
+            1,
+            TabModifyOp::SetCollapsed {
+                tab_id: t2,
+                collapsed: true,
+            },
+        );
+        let _ = ws.modify_tab(1, TabModifyOp::SelectTabRangeTo(t4));
+        {
+            let tree = &ws.window(1).unwrap().tab_tree;
+            assert!(tree.is_tab_selected(t1));
+            assert!(tree.is_tab_selected(t2));
+            assert!(!tree.is_tab_selected(t2a), "Collapsed descendant must be skipped");
+            assert!(tree.is_tab_selected(t3));
+            assert!(tree.is_tab_selected(t4));
+            assert_eq!(tree.active_tab_id, Some(t1));
+            assert_eq!(tree.selection_anchor, Some(t1));
+        }
+
+        // Session snapshot round-trip must never persist TabSelection.
+        let snap = ws
+            .window(1)
+            .unwrap()
+            .tab_tree
+            .to_window_snapshot(1280, 840, true);
+        let restored: TabTree<String> = TabTree::from_window_snapshot(snap, 100);
+        assert!(!restored.has_tab_selection());
+        assert_eq!(restored.selection_anchor, None);
+    }
+
+    #[test]
+    fn promote_children_preserves_order_grandchildren_container_and_batch() {
+        let mut ws: WindowWorkspace<u64, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let _initial = tree.add_tab(None, "Init".into(), ShellTabKind::View("init".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+        let folder = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "Folder".into(),
+                    kind: ShellTabKind::Container,
+                    force_private: false,
+                    select: true,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let c1 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(folder),
+                    title: "C1".into(),
+                    kind: ShellTabKind::View("c1".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let gc1 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(c1),
+                    title: "GC1".into(),
+                    kind: ShellTabKind::View("gc1".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let c2 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(folder),
+                    title: "C2".into(),
+                    kind: ShellTabKind::View("c2".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let tail = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "Tail".into(),
+                    kind: ShellTabKind::View("tail".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+
+        assert!(ws.window(1).unwrap().tab_tree.can_promote_children(folder));
+        assert!(!ws.window(1).unwrap().tab_tree.can_promote_children(c2));
+
+        let fx = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::PromoteChildren(folder)));
+        assert!(fx.session_dirty);
+
+        let tree = &ws.window(1).unwrap().tab_tree;
+        assert!(tree.nodes[&folder].children.is_empty());
+        assert_eq!(tree.nodes[&c1].parent_id, None);
+        assert_eq!(tree.nodes[&c2].parent_id, None);
+        assert_eq!(tree.nodes[&gc1].parent_id, Some(c1));
+        // Order: [initial, folder, c1, c2, tail]
+        let pos_folder = tree.root_tabs.iter().position(|&id| id == folder).unwrap();
+        assert_eq!(tree.root_tabs[pos_folder + 1], c1);
+        assert_eq!(tree.root_tabs[pos_folder + 2], c2);
+        assert_eq!(tree.root_tabs[pos_folder + 3], tail);
+    }
+
+    #[test]
+    fn batch_indent_outdent_move_up_down_and_non_contiguous_indent() {
+        let mut ws: WindowWorkspace<u64, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let t1 = tree.add_tab(None, "T1".into(), ShellTabKind::View("t1".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+        let t2 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T2".into(),
+                    kind: ShellTabKind::View("t2".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t3 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T3".into(),
+                    kind: ShellTabKind::View("t3".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t4 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T4".into(),
+                    kind: ShellTabKind::View("t4".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+
+        // Select non-contiguous {t2, t4}: indent puts BOTH as children of t1 (preceding sibling of top target t2).
+        let _ = ws.modify_tab(1, TabModifyOp::Select(t2));
+        let _ = ws.modify_tab(1, TabModifyOp::ToggleTabSelection(t4));
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::IncreaseIndent(t2)));
+        {
+            let tree = &ws.window(1).unwrap().tab_tree;
+            assert_eq!(tree.nodes[&t1].children, vec![t2, t4]);
+            assert_eq!(tree.root_tabs, vec![t1, t3]);
+            // TabSelection stays active across repeated arrange commands.
+            assert!(tree.is_tab_selected(t2) && tree.is_tab_selected(t4));
+        }
+
+        // Repeating IncreaseIndent when top selected (t2) has no preceding sibling under t1 is a safe no-op.
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::IncreaseIndent(t2)));
+        assert_eq!(ws.window(1).unwrap().tab_tree.nodes[&t1].children, vec![t2, t4]);
+
+        // Outdent promotes {t2, t4} back to root right after t1 in original order [t1, t2, t4, t3].
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::DecreaseIndent(t2)));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.root_tabs,
+            vec![t1, t2, t4, t3]
+        );
+
+        // Move Up moves {t2, t4} to [t2, t4, t1, t3]; Move Up again at top edge must not scramble!
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::MoveUp(t2)));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.root_tabs,
+            vec![t2, t4, t1, t3]
+        );
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::MoveUp(t2)));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.root_tabs,
+            vec![t2, t4, t1, t3]
+        );
+
+        // Move Down moves {t2, t4} down to [t1, t2, t4, t3], then [t1, t3, t2, t4], then clamps.
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::MoveDown(t2)));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.root_tabs,
+            vec![t1, t2, t4, t3]
+        );
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::MoveDown(t2)));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.root_tabs,
+            vec![t1, t3, t2, t4]
+        );
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::MoveDown(t2)));
+        assert_eq!(
+            ws.window(1).unwrap().tab_tree.root_tabs,
+            vec![t1, t3, t2, t4]
+        );
+    }
+
+    #[test]
+    fn batch_close_move_subtrees_cycle_guard_and_tear_off_privacy() {
+        let mut ws: WindowWorkspace<u64, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let t1 = tree.add_tab(None, "T1".into(), ShellTabKind::View("t1".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+        let t2 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T2".into(),
+                    kind: ShellTabKind::View("t2".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t2c = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(t2),
+                    title: "T2c".into(),
+                    kind: ShellTabKind::View("t2c".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t3 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T3".into(),
+                    kind: ShellTabKind::View("t3".into()),
+                    force_private: true,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let t4 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "T4".into(),
+                    kind: ShellTabKind::View("t4".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+
+        // Cycle guard: moving [t2, t4] inside t2c must be rejected cleanly.
+        let cycle_fx = ws.move_subtrees(&[t2, t4], 1, SubtreeDropPos::Into(t2c));
+        assert!(!cycle_fx.session_dirty);
+        assert_eq!(ws.window(1).unwrap().tab_tree.nodes[&t2].parent_id, None);
+
+        // Valid batch move: move [t2, t4] inside t1.
+        let move_fx = ws.move_subtrees(&[t2, t4], 1, SubtreeDropPos::Into(t1));
+        assert!(move_fx.session_dirty);
+        assert_eq!(ws.window(1).unwrap().tab_tree.nodes[&t1].children, vec![t2, t4]);
+        assert_eq!(ws.window(1).unwrap().tab_tree.nodes[&t2c].parent_id, Some(t2));
+
+        // Tear off mixed private + normal [t3 (private), t4 (normal)] -> new window is normal, t3 stays private!
+        let tear_fx = ws.tear_off_subtrees(&[t3, t4], || 2);
+        assert!(!tear_fx.opened_windows.is_empty());
+        assert!(!ws.window(2).unwrap().is_private_window());
+        assert!(ws.window(2).unwrap().tab_tree.nodes[&t3].is_private);
+        assert!(!ws.window(2).unwrap().tab_tree.nodes[&t4].is_private);
+
+        // Tear off all-private [t3] -> new window inherits PrivateWindow = true!
+        let priv_tear_fx = ws.tear_off_subtrees(&[t3], || 3);
+        assert!(!priv_tear_fx.opened_windows.is_empty());
+        assert!(ws.window(3).unwrap().is_private_window());
+
+        // Batch close [t2, t2c] on window 1
+        let close_fx = ws.close_tabs(&[t2, t2c]);
+        assert!(close_fx.stashed_tabs.iter().any(|(id, _, _)| *id == t2));
+        assert!(close_fx.stashed_tabs.iter().any(|(id, _, _)| *id == t2c));
+        assert!(ws.get_tab(t2).is_none());
+        // Undo restores t2 + t2c subtree
+        let reopen_fx = ws.reopen_closed_tab(1, None);
+        assert!(reopen_fx.affected_tab.is_some());
+        assert!(ws.get_tab(t2).is_some());
+        assert!(ws.get_tab(t2c).is_some());
+    }
+
+    #[test]
+    fn tab_selection_single_root_dedup_row_targeting_edge_clamping_and_anchor_reset() {
+        let mut ws: WindowWorkspace<u64, String> = WindowWorkspace::new();
+        let mut tree = TabTree::new();
+        let p1 = tree.add_tab(None, "P1".into(), ShellTabKind::View("p1".into()));
+        let _ = ws.open_window(1, tree, WindowGeometry::default(), true);
+        let p2 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "P2".into(),
+                    kind: ShellTabKind::View("p2".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let c1 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(p2),
+                    title: "C1".into(),
+                    kind: ShellTabKind::View("c1".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let p3 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "P3".into(),
+                    kind: ShellTabKind::View("p3".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+
+        // Select {p2, c1} with active tab on c1 -> maximal root is [p2] (len == 1).
+        let _ = ws.modify_tab(1, TabModifyOp::Select(p2));
+        let _ = ws.modify_tab(1, TabModifyOp::StepExtendSelection(TabStep::NextVisible));
+        {
+            let t = &ws.window(1).unwrap().tab_tree;
+            assert_eq!(t.active_tab_id, Some(c1));
+            assert!(t.is_tab_selected(p2) && t.is_tab_selected(c1));
+            assert_eq!(t.effective_target_tabs(c1), vec![p2]);
+            // Row-targeted action on unselected p3 must target ONLY [p3], never hijack {p2, c1}.
+            assert_eq!(t.effective_row_target_tabs(p3), vec![p3]);
+            // Row-targeted action on selected c1 expands to maximal root [p2].
+            assert_eq!(t.effective_row_target_tabs(c1), vec![p2]);
+        }
+
+        // Arrange MoveUp(c1) must move maximal root p2 up before p1 (not no-op on c1!).
+        let _ = ws.modify_tab(1, TabModifyOp::Arrange(TreeArrange::MoveUp(c1)));
+        assert_eq!(ws.window(1).unwrap().tab_tree.root_tabs, vec![p2, p1, p3]);
+
+        // can_move_tabs_up / can_move_tabs_down respect sibling-group edge clamping.
+        {
+            let t = &ws.window(1).unwrap().tab_tree;
+            assert!(!t.can_move_tabs_up(&[p2, p1]));
+            assert!(t.can_move_tabs_down(&[p2, p1]));
+            assert!(!t.can_move_tabs_down(&[p1, p3]));
+            assert!(t.can_move_tabs_up(&[p1, p3]));
+        }
+
+        // extract_subtree / tear_off_subtree prunes moved tabs from source TabSelection.
+        let _ = ws.tear_off_subtrees(&[p2], || 2);
+        assert!(
+            !ws.window(1).unwrap().tab_tree.has_tab_selection(),
+            "Source window TabSelection must be pruned after single-root tear-off"
+        );
+
+        // Select(p1) -> Step(NextVisible) to p3 -> StepExtendSelection(PrevVisible) anchors at p3, not stale p1.
+        let _ = ws.modify_tab(1, TabModifyOp::Select(p1));
+        let _ = ws.modify_tab(1, TabModifyOp::Step(TabStep::NextVisible));
+        assert_eq!(ws.window(1).unwrap().tab_tree.active_tab_id, Some(p3));
+        assert_eq!(ws.window(1).unwrap().tab_tree.selection_anchor, None);
+        let _ = ws.modify_tab(1, TabModifyOp::StepExtendSelection(TabStep::PrevVisible));
+        {
+            let t = &ws.window(1).unwrap().tab_tree;
+            assert!(t.is_tab_selected(p3) && t.is_tab_selected(p1));
+            assert_eq!(t.selection_anchor, Some(p3));
+        }
+
+        // Batch Collapse / Expand across multiple selected parent branches.
+        let _c_p1 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(p1),
+                    title: "C-P1".into(),
+                    kind: ShellTabKind::View("cp1".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let _c_p3 = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(p3),
+                    title: "C-P3".into(),
+                    kind: ShellTabKind::View("cp3".into()),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let _ = ws.modify_tab(1, TabModifyOp::Select(p1));
+        let _ = ws.modify_tab(1, TabModifyOp::ToggleTabSelection(p3));
+        let _ = ws.modify_tab(1, TabModifyOp::CollapseOrSelectParent);
+        assert!(ws.get_tab(p1).unwrap().is_collapsed);
+        assert!(ws.get_tab(p3).unwrap().is_collapsed);
+        let _ = ws.modify_tab(1, TabModifyOp::ExpandOrSelectChild);
+        assert!(!ws.get_tab(p1).unwrap().is_collapsed);
+        assert!(!ws.get_tab(p3).unwrap().is_collapsed);
     }
 }

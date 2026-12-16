@@ -34,6 +34,10 @@ _Avoid_: TabManager, TabWorkspace, SidebarState
 A detached root tab and all of its recursive descendants with parent-child links intact, used for cross-window drag-and-drop, tear-off to a new window, and closed-tab snapshots.
 _Avoid_: DetachedBranch, TabFragment
 
+**TabSelection**:
+A transient, per-window set of marked tabs and an inclusive-range anchor inside a `TabTree` used for batch tree operations (drag-and-drop, indent, outdent, move up/down, close, collapse/expand, and tear-off to a new window), deduplicated to maximal selected roots in visible tree order and cleared on plain tab activation or `Escape`.
+_Avoid_: MultiTabSet, HighlightedTabs, SelectedTabGroup
+
 **TabBadge**:
 A domain-neutral status indicator on a tab row representing primary unread counts, highlighted activity counts, or an alert label, rolled up across collapsed ancestor tabs and Container folders.
 _Avoid_: UnreadPill, RowCounter

@@ -178,6 +178,8 @@ pub enum SidebarMessage<A = ()> {
     MoveTabDown(TabId),
     IncreaseIndent(TabId),
     DecreaseIndent(TabId),
+    PromoteChildTabs(TabId),
+    ClearTabSelection,
 }
 
 pub struct SidebarViewParams<'a, R, A = ()> {
@@ -253,6 +255,7 @@ struct RenderedSidebarSpec<A> {
     url_placeholder: String,
     header_buttons: Vec<SidebarHeaderButton<A>>,
     rows: Vec<SidebarRowModel>,
+    selected_tab_count: usize,
     context_menu: Option<SidebarContextMenuModel>,
     closed_history: Option<SidebarClosedHistoryModel>,
     dragged_tab: Option<TabId>,
@@ -392,6 +395,7 @@ impl Sidebar {
                 url_placeholder: model.url_placeholder.clone(),
                 header_buttons: header_buttons_from_model(&model.header_buttons),
                 rows: model.rows.clone(),
+                selected_tab_count: model.selected_tab_count,
                 context_menu: model.context_menu,
                 closed_history: model.closed_history.clone(),
                 dragged_tab,
@@ -454,6 +458,7 @@ impl Sidebar {
                 url_placeholder: params.url_placeholder.to_string(),
                 header_buttons: params.header_buttons,
                 rows,
+                selected_tab_count: tab_tree.selected_tab_count(),
                 context_menu,
                 closed_history,
                 dragged_tab: params.dragged_tab,
@@ -773,6 +778,7 @@ impl Sidebar {
                 p.text_secondary
             };
 
+            let is_selected = tab.is_selected;
             let show_close_btn = !is_dragging && !is_renaming;
             let trailing_badge: Option<Element<'_, SidebarMessage<A>>> = if is_drag_root {
                 let desc_count = if is_targeting_own_descendant {
@@ -780,16 +786,15 @@ impl Sidebar {
                 } else {
                     tab.descendant_count
                 };
+                let drag_label = if is_selected && spec.selected_tab_count >= 2 {
+                    format!("{} tabs", spec.selected_tab_count)
+                } else if desc_count > 0 {
+                    format!("+{} moving", desc_count)
+                } else {
+                    "moving".to_string()
+                };
                 Some(
-                    container(
-                        text(if desc_count > 0 {
-                            format!("+{} moving", desc_count)
-                        } else {
-                            "moving".to_string()
-                        })
-                        .size(9)
-                        .color(p.accent),
-                    )
+                    container(text(drag_label).size(9).color(p.accent))
                     .padding([1, 4])
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(p.bg_input.into()),
@@ -901,6 +906,8 @@ impl Sidebar {
                         Some(p.bg_card.into())
                     } else if is_target_before || is_target_after {
                         Some(iced::Color { a: 0.14, ..p.accent }.into())
+                    } else if is_selected {
+                        Some(iced::Color { a: 0.18, ..p.accent }.into())
                     } else {
                         match tab_style {
                             SidebarTabStyle::Minimal => {
@@ -938,6 +945,12 @@ impl Sidebar {
                         iced::Border {
                             color: p.accent,
                             width: 2.0,
+                            radius: 4.0.into(),
+                        }
+                    } else if is_selected && !is_active {
+                        iced::Border {
+                            color: p.accent,
+                            width: 1.0,
                             radius: 4.0.into(),
                         }
                     } else {
@@ -1664,17 +1677,53 @@ impl Sidebar {
             SidebarMessage::NewPrivateTab(None),
             &p,
         );
-        let tabs_header_row = row![
-            text(tabs_header_label).size(10).color(p.text_muted),
-            Space::new().width(Length::Fill),
-            new_tab_btn,
-            new_container_btn,
-            new_private_btn,
-        ]
-        .spacing(3)
-        .height(Length::Fixed(TABS_HEADER_HEIGHT))
-        .width(Length::Fill)
-        .align_y(Alignment::Center);
+        let mut tabs_header_row: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
+            row![text(tabs_header_label).size(10).color(p.text_muted).boxed()]
+                .spacing(3)
+                .height(Length::Fixed(TABS_HEADER_HEIGHT))
+                .width(Length::Fill)
+                .align_y(Alignment::Center);
+        if spec.selected_tab_count > 0 {
+            let sel_pill = button(
+                row![
+                    text(format!("{} selected", spec.selected_tab_count))
+                        .size(10)
+                        .color(p.accent),
+                    crate::icons::icon(scry_core::IconId::Xmark, 9.0, p.accent),
+                ]
+                .spacing(3)
+                .align_y(Alignment::Center),
+            )
+            .padding([1, 5])
+            .style(move |_theme, status| {
+                let hov = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if hov {
+                            p.bg_card_hover
+                        } else {
+                            iced::Color { a: 0.16, ..p.accent }
+                        }
+                        .into(),
+                    ),
+                    text_color: p.accent,
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(SidebarMessage::ClearTabSelection)
+            .boxed();
+            tabs_header_row = tabs_header_row.push(sel_pill);
+        }
+        tabs_header_row = tabs_header_row
+            .push(Space::new().width(Length::Fill).boxed())
+            .push(new_tab_btn)
+            .push(new_container_btn)
+            .push(new_private_btn);
 
         content = content
             .push(Space::new().height(Length::Fixed(TABS_HEADER_SPACE_TOP)).boxed())
@@ -1763,7 +1812,7 @@ fn build_tab_context_menu_popup<'a, A: Clone + 'a>(
 ) -> Element<'a, SidebarMessage<A>> {
     let id = menu.tab_id;
     let p = *palette;
-    let make_item = |label: &'static str,
+    let make_item = |label: &str,
                      enabled: bool,
                      danger: bool,
                      msg: Option<SidebarMessage<A>>|
@@ -1776,7 +1825,7 @@ fn build_tab_context_menu_popup<'a, A: Clone + 'a>(
             p.text_primary
         };
         let b = button(
-            text(label)
+            text(label.to_string())
                 .size(font_pt)
                 .wrapping(iced::widget::text::Wrapping::None)
                 .color(fg),
@@ -1823,85 +1872,151 @@ fn build_tab_context_menu_popup<'a, A: Clone + 'a>(
         .boxed()
     };
 
-    let items = column![
-        make_item(
-            "New Child Tab",
-            menu.can_new_child_tab,
-            false,
-            Some(SidebarMessage::NewTab(Some(id))),
-        ),
-        make_item(
-            "New Private Child Tab",
-            menu.can_new_private_child_tab,
-            false,
-            Some(SidebarMessage::NewPrivateTab(Some(id))),
-        ),
-        make_item(
-            "New Private Window",
-            menu.can_new_private_window,
-            false,
-            Some(SidebarMessage::NewPrivateWindow),
-        ),
-        make_item(
-            "Rename Tab",
-            menu.can_rename,
-            false,
-            Some(SidebarMessage::StartRename(id)),
-        ),
-        make_item(
-            "Move Subtree to New Window",
-            menu.can_move_to_new_window,
-            false,
-            Some(SidebarMessage::MoveTabToNewWindow(id)),
-        ),
-        make_sep(),
-        make_item(
-            "Move Up",
-            menu.can_move_up,
-            false,
-            Some(SidebarMessage::MoveTabUp(id)),
-        ),
-        make_item(
-            "Move Down",
-            menu.can_move_down,
-            false,
-            Some(SidebarMessage::MoveTabDown(id)),
-        ),
-        make_item(
-            "Indent (Make Child)",
-            menu.can_increase_indent,
-            false,
-            Some(SidebarMessage::IncreaseIndent(id)),
-        ),
-        make_item(
-            "Outdent",
-            menu.can_decrease_indent,
-            false,
-            Some(SidebarMessage::DecreaseIndent(id)),
-        ),
-        make_sep(),
-        make_item(
-            "Close Child Tabs",
-            menu.can_close_child_tabs,
-            true,
-            Some(SidebarMessage::CloseChildTabs(id)),
-        ),
-        make_item(
-            "Close 404'd Threads",
-            menu.can_close_dead_tabs,
-            true,
-            Some(SidebarMessage::CloseSubtreeDeadTabs(id)),
-        ),
-        make_item(
-            "Close Tab",
-            menu.can_close_tab,
-            true,
-            Some(SidebarMessage::CloseTab(id)),
-        ),
-    ]
-    .spacing(2)
-    .padding(4)
-    .width(Length::Fill);
+    let is_batch = menu.selected_count >= 2;
+    let n = menu.selected_count;
+    let items: iced::widget::Column<Element<'_, SidebarMessage<A>>> = if is_batch {
+        column![
+            make_item(
+                &format!("Move {n} Tabs to New Window"),
+                menu.can_move_to_new_window,
+                false,
+                Some(SidebarMessage::MoveTabToNewWindow(id)),
+            ),
+            make_sep(),
+            make_item(
+                "Move Up",
+                menu.can_move_up,
+                false,
+                Some(SidebarMessage::MoveTabUp(id)),
+            ),
+            make_item(
+                "Move Down",
+                menu.can_move_down,
+                false,
+                Some(SidebarMessage::MoveTabDown(id)),
+            ),
+            make_item(
+                &format!("Indent {n} Tabs"),
+                menu.can_increase_indent,
+                false,
+                Some(SidebarMessage::IncreaseIndent(id)),
+            ),
+            make_item(
+                &format!("Promote {n} Tabs"),
+                menu.can_decrease_indent,
+                false,
+                Some(SidebarMessage::DecreaseIndent(id)),
+            ),
+            make_item(
+                "Promote All Children",
+                menu.can_promote_children,
+                false,
+                Some(SidebarMessage::PromoteChildTabs(id)),
+            ),
+            make_sep(),
+            make_item(
+                "Clear Selection",
+                true,
+                false,
+                Some(SidebarMessage::ClearTabSelection),
+            ),
+            make_item(
+                &format!("Close {n} Selected Tabs"),
+                menu.can_close_tab,
+                true,
+                Some(SidebarMessage::CloseTab(id)),
+            ),
+        ]
+        .spacing(2)
+        .padding(4)
+        .width(Length::Fill)
+    } else {
+        column![
+            make_item(
+                "New Child Tab",
+                menu.can_new_child_tab,
+                false,
+                Some(SidebarMessage::NewTab(Some(id))),
+            ),
+            make_item(
+                "New Private Child Tab",
+                menu.can_new_private_child_tab,
+                false,
+                Some(SidebarMessage::NewPrivateTab(Some(id))),
+            ),
+            make_item(
+                "New Private Window",
+                menu.can_new_private_window,
+                false,
+                Some(SidebarMessage::NewPrivateWindow),
+            ),
+            make_item(
+                "Rename Tab",
+                menu.can_rename,
+                false,
+                Some(SidebarMessage::StartRename(id)),
+            ),
+            make_item(
+                "Move Subtree to New Window",
+                menu.can_move_to_new_window,
+                false,
+                Some(SidebarMessage::MoveTabToNewWindow(id)),
+            ),
+            make_sep(),
+            make_item(
+                "Move Up",
+                menu.can_move_up,
+                false,
+                Some(SidebarMessage::MoveTabUp(id)),
+            ),
+            make_item(
+                "Move Down",
+                menu.can_move_down,
+                false,
+                Some(SidebarMessage::MoveTabDown(id)),
+            ),
+            make_item(
+                "Indent (Make Child)",
+                menu.can_increase_indent,
+                false,
+                Some(SidebarMessage::IncreaseIndent(id)),
+            ),
+            make_item(
+                "Outdent",
+                menu.can_decrease_indent,
+                false,
+                Some(SidebarMessage::DecreaseIndent(id)),
+            ),
+            make_item(
+                "Promote All Children",
+                menu.can_promote_children,
+                false,
+                Some(SidebarMessage::PromoteChildTabs(id)),
+            ),
+            make_sep(),
+            make_item(
+                "Close Child Tabs",
+                menu.can_close_child_tabs,
+                true,
+                Some(SidebarMessage::CloseChildTabs(id)),
+            ),
+            make_item(
+                "Close 404'd Threads",
+                menu.can_close_dead_tabs,
+                true,
+                Some(SidebarMessage::CloseSubtreeDeadTabs(id)),
+            ),
+            make_item(
+                "Close Tab",
+                menu.can_close_tab,
+                true,
+                Some(SidebarMessage::CloseTab(id)),
+            ),
+        ]
+        .spacing(2)
+        .padding(4)
+        .width(Length::Fill)
+    };
 
     container(items)
         .id(Id::new(SIDEBAR_TAB_CONTEXT_MENU_ID))
@@ -2929,6 +3044,78 @@ mod tests {
         assert!(
             !msgs.iter().any(|m| matches!(m, SidebarMessage::TabPressed(_))),
             "Clicking collapse arrow must NOT trigger TabPressed, got: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn iced_sidebar_multi_selection_pill_drag_badge_and_batch_context_menu() {
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("vello-cpu"),
+            ),
+        )
+        .expect("vello-cpu renderer");
+
+        let mut tab_tree: TabTree<DummyRoute> = TabTree::new();
+        let t1 = tab_tree.add_tab(
+            None,
+            "Alpha".into(),
+            scry_core::ShellTabKind::View(DummyRoute),
+        );
+        let t2 = tab_tree.add_tab(
+            None,
+            "Beta".into(),
+            scry_core::ShellTabKind::View(DummyRoute),
+        );
+        let _t2c = tab_tree.add_tab(
+            Some(t2),
+            "Beta Child".into(),
+            scry_core::ShellTabKind::View(DummyRoute),
+        );
+        tab_tree.select_tab(t1);
+        tab_tree.toggle_tab_selected(t2);
+        assert_eq!(tab_tree.selected_tab_count(), 2);
+
+        let closed_history = scry_core::ClosedHistorySlice {
+            tabs: &[],
+            windows: &[],
+            is_private_scope: false,
+        };
+        let window_size = Size::new(250.0, 600.0);
+        let mut sidebar_el: Element<'_, SidebarMessage<()>> = Sidebar::view_for_window(
+            SidebarViewParams {
+                window_id: None,
+                tab_tree: &tab_tree,
+                closed_history,
+                url_input: "",
+                url_placeholder: "Enter URL...",
+                header_buttons: vec![SidebarHeaderButton::HistoryToggle],
+                dragged_tab: Some(t2),
+                drop_target: None,
+                context_menu_tab: Some(t2),
+                renaming_tab: None,
+                renaming_title: "",
+                is_history_open: false,
+                smooth_wheel_scrolling: false,
+                ui_font_size: 13,
+                tab_font_size: 12,
+                tab_style: SidebarTabStyle::Filled,
+                palette: DARK_PALETTE,
+                tab_blink: None,
+            },
+            250.0,
+        );
+        let mut tree = Tree::empty();
+        tree.diff(&mut sidebar_el);
+        sidebar_el.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, window_size),
+        );
+        assert!(
+            !tree.children.is_empty(),
+            "Headless scry-iced sidebar with multi-selection pill, drag badge, and batch menu must build widget tree cleanly"
         );
     }
 }
