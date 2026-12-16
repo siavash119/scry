@@ -53,6 +53,7 @@ pub fn render_reply_backlink_pills(
     replies: &[u64],
     current_path: &[u64],
     you_posts: &HashMap<u64, String>,
+    pill_bg: egui::Color32,
     font_size: f32,
     palette: &AppPalette,
     for_screenshot: bool,
@@ -107,13 +108,18 @@ pub fn render_reply_backlink_pills(
             let desired_size = galley.size() + pad * 2.0;
             let (pill_rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
 
+            let rest_border = if is_you_reply {
+                p.accent_orange
+            } else {
+                p.border_subtle
+            };
             if for_screenshot {
                 if ui.is_rect_visible(pill_rect) {
                     ui.painter().rect(
                         pill_rect,
                         CornerRadius::same(3),
-                        p.bg_input,
-                        Stroke::new(1.0, p.border_subtle),
+                        pill_bg,
+                        Stroke::new(1.0, rest_border),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().galley(pill_rect.min + pad, galley, fg);
@@ -123,14 +129,14 @@ pub fn render_reply_backlink_pills(
                 let resp = ui.interact(pill_rect, btn_id, egui::Sense::click());
                 if ui.is_rect_visible(pill_rect) {
                     let bg = if resp.hovered() {
-                        p.bg_card_alt
+                        p.bg_card_hover
                     } else {
-                        p.bg_input
+                        pill_bg
                     };
                     let border = if resp.hovered() {
                         p.accent
                     } else {
-                        p.border_subtle
+                        rest_border
                     };
                     ui.painter().rect(
                         pill_rect,
@@ -659,6 +665,11 @@ pub fn render_stream_post_card(
 
         if !replies_to_this.is_empty() {
             let path_for_pills = current_path.clone();
+            let reply_pill_bg = if idx % 2 == 1 {
+                p.bg_card
+            } else {
+                p.bg_card_alt
+            };
             card = card.pills_row(move |ui| {
                 if let Some(act) = render_reply_backlink_pills(
                     ui,
@@ -666,6 +677,7 @@ pub fn render_stream_post_card(
                     replies_to_this,
                     &path_for_pills,
                     env.session.you_posts(),
+                    reply_pill_bg,
                     (11.0 * scale).round(),
                     &p,
                     for_screenshot,
@@ -1341,6 +1353,7 @@ fn render_projected_nested_replies(
                                     replies_slice,
                                     &path_for_pills,
                                     child_you_map,
+                                    p.bg_card_alt,
                                     (11.0 * scale).round(),
                                     &p,
                                     for_screenshot,

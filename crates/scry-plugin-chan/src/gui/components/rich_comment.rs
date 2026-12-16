@@ -640,14 +640,15 @@ pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
         } else {
             format!(">>{}", disp)
         };
+        let fg = if is_you { p.accent_orange } else { p.accent };
         let border_col = if is_you {
-            p.accent_green
+            p.accent_orange
         } else {
-            p.border_color
+            p.border_subtle
         };
         let path = current_path.to_vec();
         let reply_btn = mouse_area(
-            container(text(label).size(text_size).color(p.accent))
+            container(text(label).size(text_size).color(fg))
                 .padding([1, 4])
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(bg_color.into()),

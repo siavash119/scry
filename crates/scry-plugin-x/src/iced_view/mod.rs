@@ -945,16 +945,23 @@ fn render_poll_element<'a>(
     column(rows).spacing(4).width(Length::Fill).boxed()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_iced_reply_to_chip<'a>(
     tab_id: TabId,
     parent_path: XNestedPath,
     parent_status_id: u64,
     reply_handle: &str,
     is_open: bool,
+    is_alt_card: bool,
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
+    let rest_bg = if is_alt_card {
+        p_copy.bg_card
+    } else {
+        p_copy.bg_card_alt
+    };
     let lbl = if is_open {
         format!("↩ @{reply_handle} ▾")
     } else {
@@ -965,18 +972,11 @@ fn render_iced_reply_to_chip<'a>(
         .style(move |_theme, status| {
             let hov = matches!(status, iced::widget::button::Status::Hovered);
             iced::widget::button::Style {
-                background: Some(
-                    if hov {
-                        p_copy.bg_card_hover
-                    } else {
-                        p_copy.bg_input
-                    }
-                    .into(),
-                ),
+                background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
                 text_color: if is_open || hov {
-                    p_copy.accent_hover
-                } else {
                     p_copy.accent
+                } else {
+                    p_copy.text_secondary
                 },
                 border: iced::Border {
                     color: if is_open || hov {
@@ -998,16 +998,23 @@ fn render_iced_reply_to_chip<'a>(
         .boxed()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_iced_reply_pills_row<'a>(
     tab_id: TabId,
     parent_path: XNestedPath,
     backlinks: &[XReplyBacklink],
     unloaded_replies: u64,
     tab: &XTabSession,
+    is_alt_card: bool,
     scale: f32,
     p: &AppPalette,
 ) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
     let p_copy = *p;
+    let rest_bg = if is_alt_card {
+        p_copy.bg_card
+    } else {
+        p_copy.bg_card_alt
+    };
     if backlinks.is_empty() {
         if unloaded_replies == 0 {
             return None;
@@ -1023,15 +1030,12 @@ fn render_iced_reply_pills_row<'a>(
             .style(move |_theme, status| {
                 let hov = matches!(status, iced::widget::button::Status::Hovered);
                 iced::widget::button::Style {
-                    background: Some(
-                        if hov {
-                            p_copy.bg_card_hover
-                        } else {
-                            p_copy.bg_input
-                        }
-                        .into(),
-                    ),
-                    text_color: p_copy.accent,
+                    background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
+                    text_color: if hov {
+                        p_copy.accent_hover
+                    } else {
+                        p_copy.accent
+                    },
                     border: iced::Border {
                         color: if hov {
                             p_copy.accent
@@ -1076,14 +1080,7 @@ fn render_iced_reply_pills_row<'a>(
             .style(move |_theme, status| {
                 let hov = matches!(status, iced::widget::button::Status::Hovered);
                 iced::widget::button::Style {
-                    background: Some(
-                        if hov {
-                            p_copy.bg_card_hover
-                        } else {
-                            p_copy.bg_card_alt
-                        }
-                        .into(),
-                    ),
+                    background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
                     text_color: if is_open || hov {
                         p_copy.accent
                     } else {
@@ -1127,15 +1124,12 @@ fn render_iced_reply_pills_row<'a>(
             .style(move |_theme, status| {
                 let hov = matches!(status, iced::widget::button::Status::Hovered);
                 iced::widget::button::Style {
-                    background: Some(
-                        if hov {
-                            p_copy.bg_card_hover
-                        } else {
-                            p_copy.bg_input
-                        }
-                        .into(),
-                    ),
-                    text_color: p_copy.accent,
+                    background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
+                    text_color: if hov {
+                        p_copy.accent_hover
+                    } else {
+                        p_copy.accent
+                    },
                     border: iced::Border {
                         color: if hov {
                             p_copy.accent
@@ -1432,6 +1426,7 @@ fn render_iced_post_card<'a>(
                 parent_sid,
                 r_handle,
                 is_parent_open,
+                !idx.is_multiple_of(2),
                 scale,
                 p,
             ));
@@ -1457,6 +1452,7 @@ fn render_iced_post_card<'a>(
         backlinks,
         unloaded_replies,
         tab,
+        !idx.is_multiple_of(2),
         scale,
         p,
     ) {
@@ -1836,6 +1832,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
                     parent_sid,
                     r_handle,
                     is_open,
+                    !depth.is_multiple_of(2),
                     scale,
                     p,
                 ));
@@ -1856,6 +1853,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 &node.backlinks,
                 unloaded_replies,
                 tab,
+                !depth.is_multiple_of(2),
                 scale,
                 p,
             ) {

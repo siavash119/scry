@@ -1066,10 +1066,15 @@ impl PostStreamView {
 
         let empty_replies = Vec::new();
         let replies_to_this = replies_map.get(&post_key).unwrap_or(&empty_replies);
+        let reply_pill_bg = if idx % 2 == 1 {
+            p.bg_card
+        } else {
+            p.bg_card_alt
+        };
         let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_hints(
             replies_to_this.clone(),
             &current_path,
-            p.bg_input,
+            reply_pill_bg,
             11.0,
             palette,
             ctx.tab_state.you_posts(),
