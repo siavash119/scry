@@ -106,19 +106,12 @@ fn js_round(v: f64) -> f64 {
 }
 
 fn extract_site_verification_key(html: &str) -> Option<Vec<u8>> {
-    let re_a = Regex::new(
-        r#"<meta[^>]*name=["']twitter-site-verification["'][^>]*content=["']([^"']+)["']"#,
-    )
-    .ok()?;
-    let re_b = Regex::new(
-        r#"<meta[^>]*content=["']([^"']+)["'][^>]*name=["']twitter-site-verification["']"#,
-    )
-    .ok()?;
-    let raw = re_a
-        .captures(html)
-        .or_else(|| re_b.captures(html))
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().trim())?;
+    let doc = scraper::Html::parse_document(html);
+    let sel = scraper::Selector::parse(r#"meta[name="twitter-site-verification"]"#).ok()?;
+    let raw = doc
+        .select(&sel)
+        .find_map(|el| el.value().attr("content"))
+        .map(str::trim)?;
     base64::engine::general_purpose::STANDARD
         .decode(raw)
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(raw))
@@ -127,19 +120,15 @@ fn extract_site_verification_key(html: &str) -> Option<Vec<u8>> {
 }
 
 fn extract_svg_frames(html: &str) -> Option<Vec<String>> {
-    let path_re = Regex::new(r#"<path[^>]*\bd=["']([^"']+)["']"#).ok()?;
+    let doc = scraper::Html::parse_document(html);
     let mut frames = Vec::with_capacity(4);
     for idx in 0..4 {
-        let marker = format!("loading-x-anim-{idx}");
-        let pos = html.find(&marker)?;
-        let tail = &html[pos..];
-        let end = tail.find("</svg>").unwrap_or(tail.len());
-        let svg_block = &tail[..end];
-        let second_d = path_re
-            .captures_iter(svg_block)
+        let sel = scraper::Selector::parse(&format!("[id=\"loading-x-anim-{idx}\"] path[d]")).ok()?;
+        let second_d = doc
+            .select(&sel)
             .nth(1)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().to_string())?;
+            .and_then(|el| el.value().attr("d"))
+            .map(str::to_string)?;
         frames.push(second_d);
     }
     Some(frames)

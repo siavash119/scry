@@ -462,125 +462,63 @@ fn find_html_attr_value(tag_body: &str, target_attr: &str) -> Option<String> {
     None
 }
 
+fn walk_html_element_to_plain_text(el: scraper::ElementRef<'_>, out: &mut String) {
+    let tag = el.value().name();
+    if tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style") {
+        return;
+    }
+    if tag.eq_ignore_ascii_case("br") {
+        out.push('\n');
+        return;
+    }
+    let is_block = matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "tr"
+    );
+    let is_li = tag.eq_ignore_ascii_case("li");
+    if is_li {
+        if !out.ends_with('\n') && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("• ");
+    } else if is_block && !out.ends_with('\n') && !out.is_empty() {
+        out.push('\n');
+    }
+    for child in el.children() {
+        if let Some(child_el) = scraper::ElementRef::wrap(child) {
+            walk_html_element_to_plain_text(child_el, out);
+        } else if let scraper::Node::Text(t) = child.value() {
+            out.push_str(&t.text);
+        }
+    }
+    if (is_block || is_li) && !out.ends_with('\n') && !out.is_empty() {
+        out.push('\n');
+    }
+}
+
 /// Converts HTML fragments into clean, readable plain text (stripping `<script>`/`<style>`,
-/// preserving paragraph/line breaks, decoding HTML entities, and collapsing excess whitespace).
+/// preserving paragraph/line breaks, decoding HTML entities via `scraper`/`html5ever`, and
+/// collapsing excess whitespace).
 pub fn html_to_plain_text(html: &str) -> String {
     if html.trim().is_empty() {
         return String::new();
     }
+    // Preserve an unclosed trailing `<tag ...` (no `>` anywhere after `<`) as literal text
+    // instead of letting HTML5's EOF-in-tag-name state drop it.
+    let prepared: std::borrow::Cow<'_, str> = if let Some(lt) = html.rfind('<')
+        && !html[lt..].contains('>')
+    {
+        let mut s = String::with_capacity(html.len() + 3);
+        s.push_str(&html[..lt]);
+        s.push_str("&lt;");
+        s.push_str(&html[lt + 1..]);
+        std::borrow::Cow::Owned(s)
+    } else {
+        std::borrow::Cow::Borrowed(html)
+    };
+    let frag = scraper::Html::parse_fragment(&prepared);
     let mut out = String::with_capacity(html.len());
-    let bytes = html.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    let mut skip_tag: Option<&'static str> = None;
-
-    while i < len {
-        if bytes[i] == b'<' {
-            let tag_start = i + 1;
-            let starts_tag_like = tag_start < len
-                && (bytes[tag_start].is_ascii_alphabetic()
-                    || matches!(bytes[tag_start], b'/' | b'!' | b'?'));
-            if !starts_tag_like {
-                if skip_tag.is_none() {
-                    out.push('<');
-                }
-                i += 1;
-                continue;
-            }
-            let mut j = tag_start;
-            let mut in_quote: Option<u8> = None;
-            while j < len {
-                let b = bytes[j];
-                if let Some(q) = in_quote {
-                    if b == q {
-                        in_quote = None;
-                    }
-                } else if b == b'"' || b == b'\'' {
-                    in_quote = Some(b);
-                } else if b == b'>' {
-                    break;
-                }
-                j += 1;
-            }
-            if j >= len {
-                // No closing `>` exists anywhere in the remainder; emit tail verbatim in O(N).
-                if skip_tag.is_none()
-                    && let Some(tail) = html.get(i..)
-                {
-                    out.push_str(tail);
-                }
-                break;
-            }
-            let tag_end = j;
-            i = j + 1;
-
-            if !html.is_char_boundary(tag_start) || !html.is_char_boundary(tag_end) {
-                continue;
-            }
-            let raw_tag = html[tag_start..tag_end].trim();
-            let is_closing = raw_tag.starts_with('/');
-            let name_part = raw_tag.trim_start_matches('/').trim_end_matches('/');
-            let tag_name = name_part
-                .split(|c: char| c.is_whitespace() || c == '/')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-
-            if let Some(skip) = skip_tag {
-                if is_closing && tag_name == skip {
-                    skip_tag = None;
-                }
-                continue;
-            }
-
-            if !is_closing {
-                match tag_name.as_str() {
-                    "script" => {
-                        skip_tag = Some("script");
-                        continue;
-                    }
-                    "style" => {
-                        skip_tag = Some("style");
-                        continue;
-                    }
-                    "br" => out.push('\n'),
-                    "li" => {
-                        if !out.ends_with('\n') && !out.is_empty() {
-                            out.push('\n');
-                        }
-                        out.push_str("• ");
-                    }
-                    "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote"
-                    | "pre" | "tr"
-                        if !out.ends_with('\n') && !out.is_empty() =>
-                    {
-                        out.push('\n');
-                    }
-                    _ => {}
-                }
-            } else {
-                match tag_name.as_str() {
-                    "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-                    | "blockquote" | "pre" | "tr"
-                        if !out.ends_with('\n') && !out.is_empty() =>
-                    {
-                        out.push('\n');
-                    }
-                    _ => {}
-                }
-            }
-        } else {
-            let next_lt = html[i..].find('<').map(|rel| i + rel).unwrap_or(len);
-            if skip_tag.is_none()
-                && html.is_char_boundary(i)
-                && html.is_char_boundary(next_lt)
-            {
-                let decoded = decode_html_entities(&html[i..next_lt]);
-                out.push_str(&decoded);
-            }
-            i = next_lt;
-        }
-    }
+    walk_html_element_to_plain_text(frag.root_element(), &mut out);
 
     // Normalize whitespace per line and collapse >2 consecutive newlines.
     let mut normalized = String::with_capacity(out.len());
