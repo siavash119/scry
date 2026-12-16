@@ -213,24 +213,36 @@ where
             }
             ShellCommand::MoveTabToNewWindow => {
                 if self.capabilities.multi_window
-                    && let Some(active_id) = eff_wid
-                        .and_then(|w| self.workspace.window(w))
-                        .and_then(|w| w.active_tab_id())
+                    && let Some(wid) = eff_wid
+                    && let Some(win) = self.workspace.window(wid)
+                    && let Some(active_id) = win.active_tab_id()
                 {
-                    let ws_fx = self
-                        .workspace
-                        .tear_off_subtree(active_id, RuntimeWindowId::unique);
+                    let targets = win.tab_tree().effective_target_tabs(active_id);
+                    let ws_fx = if targets.len() > 1 {
+                        self.workspace
+                            .tear_off_subtrees(&targets, RuntimeWindowId::unique)
+                    } else {
+                        let target = targets.first().copied().unwrap_or(active_id);
+                        self.workspace
+                            .tear_off_subtree(target, RuntimeWindowId::unique)
+                    };
                     if !ws_fx.opened_windows.is_empty() {
                         fx.merge(self.commit_workspace_effects(ws_fx));
                     }
                 }
             }
             ShellCommand::CloseActiveTab => {
-                if let Some(active_id) = eff_wid
-                    .and_then(|w| self.workspace.window(w))
-                    .and_then(|w| w.active_tab_id())
+                if let Some(wid) = eff_wid
+                    && let Some(win) = self.workspace.window(wid)
+                    && let Some(active_id) = win.active_tab_id()
                 {
-                    let ws_fx = self.workspace.close_tab(active_id);
+                    let targets = win.tab_tree().effective_target_tabs(active_id);
+                    let ws_fx = if targets.len() > 1 {
+                        self.workspace.close_tabs(&targets)
+                    } else {
+                        let target = targets.first().copied().unwrap_or(active_id);
+                        self.workspace.close_tab(target)
+                    };
                     fx.merge(self.commit_workspace_effects(ws_fx));
                 }
             }
@@ -379,6 +391,58 @@ where
                     let ws_fx = self
                         .workspace
                         .modify_tab(wid, TabModifyOp::Arrange(TreeArrange::DecreaseIndent(id)));
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
+            ShellCommand::PromoteChildTabs => {
+                if let Some(wid) = eff_wid
+                    && let Some(id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
+                {
+                    let ws_fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Arrange(TreeArrange::PromoteChildren(id)));
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
+            ShellCommand::ToggleTabSelection => {
+                if let Some(wid) = eff_wid {
+                    let ws_fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::ToggleActiveTabSelection);
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
+            ShellCommand::SelectNextTabExtend => {
+                if let Some(wid) = eff_wid {
+                    let ws_fx = self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::StepExtendSelection(TabStep::NextVisible),
+                    );
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
+            ShellCommand::SelectPrevTabExtend => {
+                if let Some(wid) = eff_wid {
+                    let ws_fx = self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::StepExtendSelection(TabStep::PrevVisible),
+                    );
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
+            ShellCommand::SelectAllTabs => {
+                if let Some(wid) = eff_wid {
+                    let ws_fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::SelectAllVisibleTabs);
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+            }
+            ShellCommand::ClearTabSelection => {
+                if let Some(wid) = eff_wid {
+                    let ws_fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::ClearTabSelection);
                     fx.merge(self.commit_workspace_effects(ws_fx));
                 }
             }
@@ -635,6 +699,17 @@ where
             if ch.is_search_open {
                 return self.close_search_internal(wid);
             }
+        }
+        if let Some(wid) = target_wid.or_else(|| self.workspace.focused_id())
+            && self
+                .workspace
+                .window(wid)
+                .is_some_and(|win| win.tab_tree().has_tab_selection())
+        {
+            let ws_fx = self
+                .workspace
+                .modify_tab(wid, TabModifyOp::ClearTabSelection);
+            return self.commit_workspace_effects(ws_fx);
         }
         let is_archive_tab = target_wid
             .and_then(|w| self.workspace.window(w))

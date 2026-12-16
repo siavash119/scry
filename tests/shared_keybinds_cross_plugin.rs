@@ -213,8 +213,8 @@ fn assert_no_cross_scope_conflicts(
 
 #[test]
 fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_all_plugins() {
-    // 1. Browser Shell (`ShellCommand` - 48 actions): zero internal sequence/prefix conflicts
-    assert_eq!(ShellCommand::ALL.len(), 48);
+    // 1. Browser Shell (`ShellCommand` - 54 actions): zero internal sequence/prefix conflicts
+    assert_eq!(ShellCommand::ALL.len(), 54);
     let shell_defaults = default_shell_keybinds();
     let shell_items: Vec<(String, Vec<String>)> = ShellCommand::ALL
         .iter()
@@ -3374,4 +3374,134 @@ async fn test_chan_hint_mode_second_activation_after_quote_jump() {
         "3rd HintMode activation after Shift quote jump should succeed (active_modal={:?})",
         core.active_modal()
     );
+}
+
+#[test]
+fn test_tab_selection_and_promote_children_keybinds_and_sidebar_models_in_shell_core() {
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("tab_selection_shell_core", build_all_plugins_router());
+    let wid = core.workspace().focused_id().expect("focused window");
+
+    let t1 = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("initial tab");
+    let r2 = parse_plugin_route(&mut core, "https://x.com/home");
+    let t2 = add_plugin_tab(&mut core, wid, None, "Tab 2", r2, false);
+    let r3 = parse_plugin_route(&mut core, "rss://subscriptions");
+    let t3 = add_plugin_tab(&mut core, wid, Some(t2), "Tab 3", r3, false);
+    let r4 = parse_plugin_route(&mut core, "https://www.reddit.com/r/rust");
+    let t4 = add_plugin_tab(&mut core, wid, Some(t2), "Tab 4", r4, false);
+
+    // 1. Ctrl+Alt+j steps active tab from t1 -> t2 without clearing selection
+    let fx_next = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    assert!(fx_next.key_consumed);
+    assert_eq!(core.workspace().window(wid).and_then(|w| w.active_tab_id()), Some(t2));
+
+    // 2. Ctrl+Alt+[ promotes t2's direct children [t3, t4] to root after t2
+    let fx_promote = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("[", DomainKeyCode::BracketLeft)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    assert!(fx_promote.key_consumed);
+    {
+        let tree = core.workspace().window(wid).expect("win").tab_tree();
+        assert!(tree.nodes[&t2].children.is_empty());
+        assert_eq!(tree.root_tabs, vec![t1, t2, t3, t4]);
+    }
+
+    // 3. Non-contiguous keyboard toggle: Ctrl+Alt+Shift+Space selects t2; Ctrl+Alt+j twice steps
+    //    to t4 preserving t2 in selection; Ctrl+Alt+Shift+Space toggles t4 -> {t2, t4}.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Space, DomainKeyCode::Space)
+            .with_ctrl()
+            .with_alt()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    for _ in 0..2 {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ)
+                .with_ctrl()
+                .with_alt(),
+            is_input_focused: false,
+        });
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Space, DomainKeyCode::Space)
+            .with_ctrl()
+            .with_alt()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    {
+        let tree = core.workspace().window(wid).expect("win").tab_tree();
+        assert_eq!(tree.active_tab_id, Some(t4));
+        assert_eq!(tree.selected_tab_count(), 2);
+        assert!(tree.is_tab_selected(t2) && tree.is_tab_selected(t4));
+        assert!(!tree.is_tab_selected(t3));
+    }
+
+    // 4. Contiguous keyboard extend: Escape clears, step up to t2, then Ctrl+Alt+Shift+j twice -> {t2, t3, t4}
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    for _ in 0..2 {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("k", DomainKeyCode::KeyK)
+                .with_ctrl()
+                .with_alt(),
+            is_input_focused: false,
+        });
+    }
+    for _ in 0..2 {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("J", DomainKeyCode::KeyJ)
+                .with_ctrl()
+                .with_alt()
+                .with_shift(),
+            is_input_focused: false,
+        });
+    }
+    {
+        let tree = core.workspace().window(wid).expect("win").tab_tree();
+        assert_eq!(tree.active_tab_id, Some(t4));
+        assert!(tree.is_tab_selected(t2) && tree.is_tab_selected(t3) && tree.is_tab_selected(t4));
+    }
+
+    // 5. SidebarViewModel and SidebarContextMenuModel reflect multi-selection
+    let sb = core.sidebar_view_model(wid).expect("sidebar model");
+    assert_eq!(sb.selected_tab_count, 3);
+    assert!(sb.rows.iter().any(|r| r.id == t2 && r.is_selected));
+    assert!(sb.rows.iter().any(|r| r.id == t1 && !r.is_selected));
+    let ctx_batch = core.tab_context_menu_model(wid, t2).expect("batch ctx");
+    assert_eq!(ctx_batch.selected_count, 3);
+    let ctx_single = core.tab_context_menu_model(wid, t1).expect("single ctx");
+    assert_eq!(ctx_single.selected_count, 0);
+
+    // 6. Escape clears TabSelection
+    let fx_esc = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(fx_esc.key_consumed);
+    assert!(!core.workspace().window(wid).expect("win").tab_tree().has_tab_selection());
 }

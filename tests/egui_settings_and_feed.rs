@@ -2105,6 +2105,9 @@ fn test_egui_open_background_existing_tab_triggers_sidebar_tab_blink() {
         "Initial background open must not blink"
     );
 
+    // Warm up egui font atlas before starting the time-sensitive blink phase.
+    let _ = shell.run_headless_frame(&ctx, raw());
+
     // Opening the already-open background tab again must blink `beta_tid` without stealing focus.
     shell.dispatch_shell(scry_runtime::ShellAction::CrossUrl(
         scry_runtime::CrossUrlRequest {
@@ -2123,14 +2126,82 @@ fn test_egui_open_background_existing_tab_triggers_sidebar_tab_blink() {
         Some(beta_tid),
         "Re-opening existing background tab must trigger TabBlinkState on beta_tid"
     );
-
-    // Headless sidebar frame paints cleanly with the blink active and schedules repaint.
-    let out = shell.run_headless_frame(&ctx, raw());
-    assert!(!out.shapes.is_empty());
     assert!(
         shell.tab_blink().is_some_and(|b| b.is_lit_for(beta_tid)),
         "TabBlinkState must be lit immediately on first phase"
     );
+
+    // Headless sidebar frame paints cleanly with the blink active and schedules repaint.
+    let out = shell.run_headless_frame(&ctx, raw());
+    assert!(!out.shapes.is_empty());
+}
+
+#[test]
+fn test_egui_sidebar_multi_tab_selection_pill_and_promote_children_headless() {
+    let sandbox = TestSandbox::new("egui_tab_selection_headless");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
+    let router = ViewRouter::new().with_plugin(NotesPlugin::new());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 840.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+
+    let wid = shell.workspace().focused_id().expect("focused window");
+    let t1 = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("initial tab");
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::ModifyTab {
+        window_id: wid,
+        op: scry_core::TabModifyOp::AddBlankTab {
+            parent_id: None,
+            force_private: false,
+            select: false,
+        },
+    });
+    let t2 = shell
+        .focused_tree()
+        .expect("tree")
+        .root_tabs
+        .last()
+        .copied()
+        .expect("t2");
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::ModifyTab {
+        window_id: wid,
+        op: scry_core::TabModifyOp::AddBlankTab {
+            parent_id: Some(t2),
+            force_private: false,
+            select: false,
+        },
+    });
+    let t2c = shell
+        .focused_tree()
+        .expect("tree")
+        .nodes[&t2]
+        .children[0];
+
+    // Toggle t2 into selection alongside active t1 -> {t1, t2}
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::ModifyTab {
+        window_id: wid,
+        op: scry_core::TabModifyOp::ToggleTabSelection(t2),
+    });
+    assert_eq!(shell.focused_tree().expect("tree").selected_tab_count(), 2);
+
+    // Headless frame renders multi-selection tint + "2 selected" pill cleanly.
+    let out = shell.run_headless_frame(&ctx, raw());
+    assert!(!out.shapes.is_empty());
+
+    // Promote All Children on {t1, t2} promotes t2c to root after t2.
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::ModifyTab {
+        window_id: wid,
+        op: scry_core::TabModifyOp::Arrange(scry_core::TreeArrange::PromoteChildren(t2)),
+    });
+    let tree = shell.focused_tree().expect("tree");
+    assert!(tree.nodes[&t2].children.is_empty());
+    assert_eq!(tree.root_tabs, vec![t1, t2, t2c]);
 }
 
 }

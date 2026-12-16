@@ -82,6 +82,7 @@ pub struct SidebarRowModel {
     pub prefix: String,
     pub display_label: String,
     pub is_active: bool,
+    pub is_selected: bool,
     pub is_private: bool,
     pub is_container: bool,
     pub has_children: bool,
@@ -129,6 +130,7 @@ pub fn project_sidebar_rows<R: RouteMeta + Clone>(tab_tree: &TabTree<R>) -> Vec<
             prefix,
             display_label,
             is_active: item.is_active,
+            is_selected: tab_tree.is_tab_selected(item.id),
             is_private: item.is_private,
             is_container: item.is_container,
             has_children: item.has_children,
@@ -145,6 +147,8 @@ pub fn project_sidebar_rows<R: RouteMeta + Clone>(tab_tree: &TabTree<R>) -> Vec<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SidebarContextMenuModel {
     pub tab_id: TabId,
+    /// Number of tabs in `TabSelection` when right-clicking a selected tab (`>= 2` = batch mode).
+    pub selected_count: usize,
     pub can_new_child_tab: bool,
     pub can_new_private_child_tab: bool,
     pub can_new_private_window: bool,
@@ -154,6 +158,7 @@ pub struct SidebarContextMenuModel {
     pub can_move_down: bool,
     pub can_increase_indent: bool,
     pub can_decrease_indent: bool,
+    pub can_promote_children: bool,
     pub can_close_child_tabs: bool,
     pub can_close_dead_tabs: bool,
     pub can_close_tab: bool,
@@ -166,10 +171,41 @@ pub fn project_tab_context_menu<R>(
     multi_window: bool,
 ) -> Option<SidebarContextMenuModel> {
     let node = tab_tree.nodes.get(&tab_id)?;
+    let is_batch = tab_tree.selected_tabs.len() >= 2 && tab_tree.is_tab_selected(tab_id);
+    if is_batch {
+        let roots = tab_tree.maximal_selected_roots();
+        let root_set: std::collections::HashSet<TabId> = roots.iter().copied().collect();
+        let leaves_remaining = tab_tree.root_tabs.iter().any(|r| !root_set.contains(r));
+        let can_indent = roots
+            .first()
+            .is_some_and(|&first| tab_tree.can_increase_indent(first));
+        let can_outdent = roots.iter().any(|&r| tab_tree.can_decrease_indent(r));
+        let can_promote_children = roots.iter().any(|&r| tab_tree.can_promote_children(r));
+        let can_move_up = tab_tree.can_move_tabs_up(&roots);
+        let can_move_down = tab_tree.can_move_tabs_down(&roots);
+        return Some(SidebarContextMenuModel {
+            tab_id,
+            selected_count: tab_tree.selected_tab_count(),
+            can_new_child_tab: false,
+            can_new_private_child_tab: false,
+            can_new_private_window: false,
+            can_rename: false,
+            can_move_to_new_window: multi_window && leaves_remaining,
+            can_move_up,
+            can_move_down,
+            can_increase_indent: can_indent,
+            can_decrease_indent: can_outdent,
+            can_promote_children,
+            can_close_child_tabs: false,
+            can_close_dead_tabs: false,
+            can_close_tab: true,
+        });
+    }
     let has_children = !node.children.is_empty();
     let has_dead_in_subtree = tab_tree.has_dead_tabs_in_subtree(tab_id);
     Some(SidebarContextMenuModel {
         tab_id,
+        selected_count: 0,
         can_new_child_tab: true,
         can_new_private_child_tab: true,
         can_new_private_window: multi_window,
@@ -179,6 +215,7 @@ pub fn project_tab_context_menu<R>(
         can_move_down: tab_tree.can_move_down(tab_id),
         can_increase_indent: tab_tree.can_increase_indent(tab_id),
         can_decrease_indent: tab_tree.can_decrease_indent(tab_id),
+        can_promote_children: has_children,
         can_close_child_tabs: has_children,
         can_close_dead_tabs: has_dead_in_subtree,
         can_close_tab: true,
@@ -338,6 +375,7 @@ pub struct SidebarViewModel {
     pub is_history_open: bool,
     pub closed_history: Option<SidebarClosedHistoryModel>,
     pub rows: Vec<SidebarRowModel>,
+    pub selected_tab_count: usize,
     pub context_menu: Option<SidebarContextMenuModel>,
     pub renaming_tab: Option<TabId>,
     pub renaming_title: String,

@@ -248,6 +248,7 @@ where
             is_history_open: chrome.is_history_open,
             closed_history,
             rows,
+            selected_tab_count: tree.selected_tab_count(),
             context_menu,
             renaming_tab: chrome.renaming_tab,
             renaming_title: chrome.renaming_title.clone(),

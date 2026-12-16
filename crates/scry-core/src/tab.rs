@@ -465,6 +465,12 @@ pub struct TabTree<R> {
     next_id: u64,
     #[serde(default)]
     pub is_private_window: bool,
+    /// Transient per-window multi-tab selection (`TabSelection`); never persisted to disk.
+    #[serde(skip)]
+    pub selected_tabs: HashSet<TabId>,
+    /// Inclusive range anchor for `Shift+Click` / keyboard extend selection; never persisted.
+    #[serde(skip)]
+    pub selection_anchor: Option<TabId>,
 }
 
 impl<R> Default for TabTree<R> {
@@ -481,6 +487,8 @@ impl<R> TabTree<R> {
             active_tab_id: None,
             next_id: 1,
             is_private_window: false,
+            selected_tabs: HashSet::new(),
+            selection_anchor: None,
         }
     }
 
@@ -1154,6 +1162,503 @@ impl<R> TabTree<R> {
         self.drop_after(id, parent_id)
     }
 
+    // -------------------------------------------------------------------------
+    // TabSelection (Multi-Tab Selection) & Batch Tree Operations
+    // -------------------------------------------------------------------------
+
+    pub fn is_tab_selected(&self, id: TabId) -> bool {
+        self.selected_tabs.contains(&id)
+    }
+
+    pub fn selected_tab_count(&self) -> usize {
+        self.selected_tabs.len()
+    }
+
+    pub fn has_tab_selection(&self) -> bool {
+        !self.selected_tabs.is_empty()
+    }
+
+    pub fn clear_tab_selection(&mut self) {
+        self.selected_tabs.clear();
+        self.selection_anchor = None;
+    }
+
+    /// Removes any tab IDs from `selected_tabs` / `selection_anchor` that are no longer live.
+    pub fn prune_tab_selection(&mut self) {
+        self.selected_tabs.retain(|id| self.nodes.contains_key(id));
+        if self.selected_tabs.is_empty() {
+            self.selection_anchor = None;
+        } else if let Some(anchor) = self.selection_anchor
+            && !self.nodes.contains_key(&anchor)
+        {
+            self.selection_anchor = self.active_tab_id;
+        }
+    }
+
+    /// Toggles `id` in `TabSelection` (`Ctrl/Cmd+Click` file-explorer semantics):
+    /// if `selected_tabs` was empty and `active_tab_id` differs from `id`, seeds `{active, id}`
+    /// before updating the range anchor to `id`.
+    pub fn toggle_tab_selected(&mut self, id: TabId) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        if self.selected_tabs.is_empty()
+            && let Some(active) = self.active_tab_id
+            && active != id
+            && self.nodes.contains_key(&active)
+        {
+            self.selected_tabs.insert(active);
+            self.selected_tabs.insert(id);
+            self.selection_anchor = Some(id);
+            return true;
+        }
+        if !self.selected_tabs.remove(&id) {
+            self.selected_tabs.insert(id);
+        }
+        self.selection_anchor = if self.selected_tabs.is_empty() {
+            None
+        } else {
+            Some(id)
+        };
+        true
+    }
+
+    /// Toggles the active tab in/out of `TabSelection` (`Ctrl+Alt+Shift+Space`).
+    pub fn toggle_active_tab_selected(&mut self) -> bool {
+        let Some(active) = self.active_tab_id else {
+            return false;
+        };
+        if !self.nodes.contains_key(&active) {
+            return false;
+        }
+        if !self.selected_tabs.remove(&active) {
+            self.selected_tabs.insert(active);
+        }
+        self.selection_anchor = if self.selected_tabs.is_empty() {
+            None
+        } else {
+            Some(active)
+        };
+        true
+    }
+
+    /// Returns the flat DFS order of all currently visible sidebar tab IDs (skipping hidden
+    /// descendants inside collapsed branches).
+    pub fn visible_tab_ids(&self) -> Vec<TabId> {
+        let mut out = Vec::with_capacity(self.nodes.len());
+        for &root_id in &self.root_tabs {
+            self.collect_visible_ids_dfs(root_id, &mut out);
+        }
+        out
+    }
+
+    fn collect_visible_ids_dfs(&self, id: TabId, out: &mut Vec<TabId>) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        out.push(id);
+        if !node.is_collapsed {
+            for &child in &node.children {
+                self.collect_visible_ids_dfs(child, out);
+            }
+        }
+    }
+
+    /// Returns the full DFS order of every live tab ID (including collapsed descendants).
+    pub fn all_tab_ids_dfs(&self) -> Vec<TabId> {
+        let mut out = Vec::with_capacity(self.nodes.len());
+        for &root_id in &self.root_tabs {
+            self.collect_all_ids_dfs(root_id, &mut out);
+        }
+        out
+    }
+
+    fn collect_all_ids_dfs(&self, id: TabId, out: &mut Vec<TabId>) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        out.push(id);
+        for &child in &node.children {
+            self.collect_all_ids_dfs(child, out);
+        }
+    }
+
+    /// Selects the inclusive contiguous range of visible sidebar tabs between `selection_anchor`
+    /// (falling back to `active_tab_id` or `target`) and `target` (`Shift+Click` / keyboard extend).
+    pub fn select_tab_range_to(&mut self, target: TabId) -> bool {
+        if !self.nodes.contains_key(&target) {
+            return false;
+        }
+        let visible = self.visible_tab_ids();
+        let Some(target_pos) = visible.iter().position(|&id| id == target) else {
+            return false;
+        };
+        let anchor = self
+            .selection_anchor
+            .filter(|a| visible.contains(a))
+            .or_else(|| self.active_tab_id.filter(|a| visible.contains(a)))
+            .unwrap_or(target);
+        let Some(anchor_pos) = visible.iter().position(|&id| id == anchor) else {
+            return false;
+        };
+        let (lo, hi) = if anchor_pos <= target_pos {
+            (anchor_pos, target_pos)
+        } else {
+            (target_pos, anchor_pos)
+        };
+        self.selected_tabs.clear();
+        for &id in &visible[lo..=hi] {
+            self.selected_tabs.insert(id);
+        }
+        self.selection_anchor = Some(anchor);
+        true
+    }
+
+    /// Selects all currently visible sidebar tabs.
+    pub fn select_all_visible_tabs(&mut self) -> bool {
+        let visible = self.visible_tab_ids();
+        if visible.is_empty() {
+            return false;
+        }
+        self.selected_tabs.clear();
+        for id in visible {
+            self.selected_tabs.insert(id);
+        }
+        self.selection_anchor = self.active_tab_id;
+        true
+    }
+
+    /// Returns true if any ancestor of `id` is in `set`.
+    fn has_ancestor_in(&self, id: TabId, set: &HashSet<TabId>) -> bool {
+        let mut cursor = self.nodes.get(&id).and_then(|n| n.parent_id);
+        let mut hops = 0usize;
+        while let Some(pid) = cursor {
+            if set.contains(&pid) {
+                return true;
+            }
+            hops += 1;
+            if hops > self.nodes.len() {
+                break;
+            }
+            cursor = self.nodes.get(&pid).and_then(|n| n.parent_id);
+        }
+        false
+    }
+
+    /// Deduplicates `selected_tabs` to **maximal selected roots** (dropping any tab whose
+    /// ancestor is also selected) in top-to-bottom DFS tree order.
+    pub fn maximal_selected_roots(&self) -> Vec<TabId> {
+        if self.selected_tabs.is_empty() {
+            return Vec::new();
+        }
+        let ordered = self.all_tab_ids_dfs();
+        let mut roots = Vec::new();
+        for id in ordered {
+            if self.selected_tabs.contains(&id) && !self.has_ancestor_in(id, &self.selected_tabs) {
+                roots.push(id);
+            }
+        }
+        roots
+    }
+
+    /// Deduplicates an arbitrary list of tab IDs to maximal roots in top-to-bottom DFS tree order.
+    pub fn maximal_roots_from(&self, ids: &[TabId]) -> Vec<TabId> {
+        let set: HashSet<TabId> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.nodes.contains_key(id))
+            .collect();
+        if set.is_empty() {
+            return Vec::new();
+        }
+        let ordered = self.all_tab_ids_dfs();
+        let mut roots = Vec::new();
+        for id in ordered {
+            if set.contains(&id) && !self.has_ancestor_in(id, &set) {
+                roots.push(id);
+            }
+        }
+        roots
+    }
+
+    /// Returns the effective maximal target roots for an operation invoked on `fallback`:
+    /// uses `maximal_selected_roots()` when `selected_tabs` has 2+ items (or contains `fallback`),
+    /// otherwise `vec![fallback]`.
+    pub fn effective_target_tabs(&self, fallback: TabId) -> Vec<TabId> {
+        if self.selected_tabs.len() >= 2
+            || (!self.selected_tabs.is_empty() && self.selected_tabs.contains(&fallback))
+        {
+            let roots = self.maximal_selected_roots();
+            if !roots.is_empty() {
+                return roots;
+            }
+        }
+        if self.nodes.contains_key(&fallback) {
+            vec![fallback]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Returns the effective maximal target roots for a **row-targeted pointer action**
+    /// (drag, row close `×`, middle-click, row context menu) on `row_id`:
+    /// expands to `maximal_selected_roots()` ONLY when `row_id` is part of a multi-selection
+    /// (`selected_tabs.len() >= 2 && selected_tabs.contains(&row_id)`); otherwise targets `[row_id]`
+    /// so acting on an unselected row never hijacks the current `TabSelection`.
+    pub fn effective_row_target_tabs(&self, row_id: TabId) -> Vec<TabId> {
+        if self.selected_tabs.len() >= 2 && self.selected_tabs.contains(&row_id) {
+            let roots = self.maximal_selected_roots();
+            if !roots.is_empty() {
+                return roots;
+            }
+        }
+        if self.nodes.contains_key(&row_id) {
+            vec![row_id]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Returns `true` if `parent_id` has at least one direct child that can be promoted.
+    pub fn can_promote_children(&self, parent_id: TabId) -> bool {
+        self.nodes
+            .get(&parent_id)
+            .is_some_and(|n| !n.children.is_empty())
+    }
+
+    /// Outdents every direct child `[C1, C2, ..., Cn]` of `parent_id` by 1 level so they become
+    /// siblings immediately following `parent_id` under `parent_id`'s parent, preserving their
+    /// order `[C1..Cn]` and each child's own grandchildren intact.
+    pub fn promote_children(&mut self, parent_id: TabId) -> bool {
+        let children: Vec<TabId> = match self.nodes.get(&parent_id) {
+            Some(node) if !node.children.is_empty() => node.children.clone(),
+            _ => return false,
+        };
+        let mut changed = false;
+        // Iterate in reverse so each `drop_after(child, parent_id)` inserts right after
+        // `parent_id`, yielding `[parent_id, C1, C2, ..., Cn]`.
+        for child_id in children.into_iter().rev() {
+            if self.drop_after(child_id, parent_id) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Runs [`Self::promote_children`] across multiple maximal target tabs in bottom-to-top order.
+    pub fn promote_children_batch(&mut self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let mut changed = false;
+        for tid in roots.into_iter().rev() {
+            if self.promote_children(tid) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Batch **Indent**: moves all maximal `targets` (contiguous or non-contiguous) to become
+    /// direct children of the preceding sibling immediately above `targets[0]` in their original
+    /// top-to-bottom order. Returns `false` if `targets[0]` has no preceding sibling.
+    pub fn increase_indent_tabs(&mut self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let Some(&first) = roots.first() else {
+            return false;
+        };
+        let parent_id = self.nodes.get(&first).and_then(|n| n.parent_id);
+        let prev_sibling = if let Some(pid) = parent_id {
+            let Some(parent) = self.nodes.get(&pid) else {
+                return false;
+            };
+            let Some(pos) = parent.children.iter().position(|&c| c == first) else {
+                return false;
+            };
+            if pos == 0 {
+                return false;
+            }
+            parent.children[pos - 1]
+        } else {
+            let Some(pos) = self.root_tabs.iter().position(|&r| r == first) else {
+                return false;
+            };
+            if pos == 0 {
+                return false;
+            }
+            self.root_tabs[pos - 1]
+        };
+
+        // Guard against dropping into a target itself or a descendant of any target.
+        let root_set: HashSet<TabId> = roots.iter().copied().collect();
+        if root_set.contains(&prev_sibling) || self.has_ancestor_in(prev_sibling, &root_set) {
+            return false;
+        }
+
+        let mut changed = false;
+        for tid in roots {
+            if self.drop_into(tid, prev_sibling) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Batch **Outdent (Promote)**: outdents all maximal `targets` by 1 level in bottom-to-top
+    /// order so contiguous selected children `[C1, C2]` of parent `P` land immediately after `P`
+    /// in their original order `[P, C1, C2]`.
+    pub fn decrease_indent_tabs(&mut self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let mut changed = false;
+        for tid in roots.into_iter().rev() {
+            if self.decrease_indent(tid) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Returns `true` if `move_tabs_up(targets)` would move at least one sibling group.
+    pub fn can_move_tabs_up(&self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let root_set: HashSet<TabId> = roots.iter().copied().collect();
+        let mut parents_seen: Vec<Option<TabId>> = Vec::new();
+        for &tid in &roots {
+            let pid = self.nodes.get(&tid).and_then(|n| n.parent_id);
+            if !parents_seen.contains(&pid) {
+                parents_seen.push(pid);
+            }
+        }
+        for pid in parents_seen {
+            let siblings: &[TabId] = if let Some(p) = pid {
+                self.nodes.get(&p).map_or(&[], |n| n.children.as_slice())
+            } else {
+                self.root_tabs.as_slice()
+            };
+            if let Some(first_pos) = siblings.iter().position(|id| root_set.contains(id))
+                && first_pos > 0
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` if `move_tabs_down(targets)` would move at least one sibling group.
+    pub fn can_move_tabs_down(&self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let root_set: HashSet<TabId> = roots.iter().copied().collect();
+        let mut parents_seen: Vec<Option<TabId>> = Vec::new();
+        for &tid in &roots {
+            let pid = self.nodes.get(&tid).and_then(|n| n.parent_id);
+            if !parents_seen.contains(&pid) {
+                parents_seen.push(pid);
+            }
+        }
+        for pid in parents_seen {
+            let siblings: &[TabId] = if let Some(p) = pid {
+                self.nodes.get(&p).map_or(&[], |n| n.children.as_slice())
+            } else {
+                self.root_tabs.as_slice()
+            };
+            if let Some(last_pos) = siblings.iter().rposition(|id| root_set.contains(id))
+                && last_pos + 1 < siblings.len()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Batch **Move Up**: moves each parent's selected children up by 1 without scrambling
+    /// relative order when the top selected sibling in a group is already at index 0.
+    pub fn move_tabs_up(&mut self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let root_set: HashSet<TabId> = roots.iter().copied().collect();
+        let mut parents_seen: Vec<Option<TabId>> = Vec::new();
+        for &tid in &roots {
+            let pid = self.nodes.get(&tid).and_then(|n| n.parent_id);
+            if !parents_seen.contains(&pid) {
+                parents_seen.push(pid);
+            }
+        }
+        let mut changed = false;
+        for pid in parents_seen {
+            let siblings = if let Some(p) = pid {
+                self.nodes
+                    .get(&p)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default()
+            } else {
+                self.root_tabs.clone()
+            };
+            let positions: Vec<usize> = siblings
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, id)| root_set.contains(id).then_some(idx))
+                .collect();
+            if positions.first().copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            for idx in positions {
+                if let Some(&tid) = siblings.get(idx)
+                    && self.move_up(tid)
+                {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Batch **Move Down**: moves each parent's selected children down by 1 without scrambling
+    /// relative order when the bottom selected sibling in a group is already last.
+    pub fn move_tabs_down(&mut self, targets: &[TabId]) -> bool {
+        let roots = self.maximal_roots_from(targets);
+        let root_set: HashSet<TabId> = roots.iter().copied().collect();
+        let mut parents_seen: Vec<Option<TabId>> = Vec::new();
+        for &tid in &roots {
+            let pid = self.nodes.get(&tid).and_then(|n| n.parent_id);
+            if !parents_seen.contains(&pid) {
+                parents_seen.push(pid);
+            }
+        }
+        let mut changed = false;
+        for pid in parents_seen {
+            let siblings = if let Some(p) = pid {
+                self.nodes
+                    .get(&p)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default()
+            } else {
+                self.root_tabs.clone()
+            };
+            let positions: Vec<usize> = siblings
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, id)| root_set.contains(id).then_some(idx))
+                .collect();
+            if positions
+                .last()
+                .is_none_or(|&last| last + 1 >= siblings.len())
+            {
+                continue;
+            }
+            for idx in positions.into_iter().rev() {
+                if let Some(&tid) = siblings.get(idx)
+                    && self.move_down(tid)
+                {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Returns `true` if `target_id` is either in `dragged` or a descendant of any tab in `dragged`.
+    pub fn is_target_within_subtrees(&self, dragged: &[TabId], target_id: TabId) -> bool {
+        let set: HashSet<TabId> = dragged.iter().copied().collect();
+        set.contains(&target_id) || self.has_ancestor_in(target_id, &set)
+    }
+
     pub fn extract_subtree(&mut self, id: TabId) -> Option<TabSubtree<R>> {
         if !self.nodes.contains_key(&id) {
             return None;
@@ -1227,6 +1732,8 @@ impl<R> TabTree<R> {
                     .or_else(|| self.root_tabs.first().copied())
             });
         }
+
+        self.prune_tab_selection();
 
         Some(TabSubtree {
             root_id: id,
@@ -1524,6 +2031,8 @@ impl<R: Clone> TabTree<R> {
             active_tab_id: snapshot.active_tab_id,
             next_id: next_id.max(max_node_id + 1),
             is_private_window: snapshot.is_private_window,
+            selected_tabs: HashSet::new(),
+            selection_anchor: None,
         }
     }
 

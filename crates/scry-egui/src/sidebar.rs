@@ -44,6 +44,9 @@ enum DeferredSidebarOp {
     PluginHeaderAction { plugin_id: String, action_id: String },
     ToggleHistory,
     SelectTab(TabId),
+    ToggleTabSelection(TabId),
+    SelectTabRangeTo(TabId),
+    ClearTabSelection,
     ToggleCollapse(TabId),
     CloseTab(TabId),
     CloseChildTabs(TabId),
@@ -418,6 +421,26 @@ pub fn ui_sidebar_for_window(
                 .size(10.0)
                 .color(p.text_muted),
         );
+        if sb_model.selected_tab_count > 0 {
+            let pill_resp = ui.add(
+                egui::Button::new(
+                    RichText::new(format!("{} selected   ", sb_model.selected_tab_count))
+                        .size(10.0)
+                        .color(p.accent),
+                )
+                .fill(p.accent.gamma_multiply(0.16))
+                .stroke(Stroke::new(1.0, p.accent))
+                .corner_radius(CornerRadius::same(4)),
+            );
+            let x_rect = egui::Rect::from_center_size(
+                egui::pos2(pill_resp.rect.max.x - 8.0, pill_resp.rect.center().y),
+                egui::vec2(8.0, 8.0),
+            );
+            crate::icons::paint_icon(ui, x_rect, scry_core::IconId::Xmark, p.accent);
+            if pill_resp.clicked() {
+                ops.push(DeferredSidebarOp::ClearTabSelection);
+            }
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let mini_btn_style = crate::icons::IconButtonStyle {
@@ -667,6 +690,20 @@ pub fn ui_sidebar_for_window(
                                     p.match_highlight
                                 },
                             )
+                        } else if item.is_selected {
+                            (
+                                Some(p.accent.gamma_multiply(0.18)),
+                                if item.is_active {
+                                    Stroke::new(1.5, p.accent)
+                                } else {
+                                    Stroke::new(1.0, p.accent)
+                                },
+                                if item.is_active {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                },
+                            )
                         } else {
                             match tab_style {
                                 SidebarTabStyle::Minimal => {
@@ -833,7 +870,14 @@ pub fn ui_sidebar_for_window(
                                 if clicked_chevron {
                                     ops.push(DeferredSidebarOp::ToggleCollapse(item.id));
                                 } else {
-                                    ops.push(DeferredSidebarOp::SelectTab(item.id));
+                                    let mods = ui.input(|i| i.modifiers);
+                                    if mods.ctrl || mods.command {
+                                        ops.push(DeferredSidebarOp::ToggleTabSelection(item.id));
+                                    } else if mods.shift {
+                                        ops.push(DeferredSidebarOp::SelectTabRangeTo(item.id));
+                                    } else {
+                                        ops.push(DeferredSidebarOp::SelectTab(item.id));
+                                    }
                                 }
                             }
                         }
@@ -857,6 +901,9 @@ pub fn ui_sidebar_for_window(
                                     i.pointer.button_pressed(egui::PointerButton::Secondary)
                                 }))
                         {
+                            if !item.is_selected && sb_model.selected_tab_count > 0 {
+                                ops.push(DeferredSidebarOp::ClearTabSelection);
+                            }
                             let menu_pos =
                                 pointer_pos.unwrap_or_else(|| row_rect.left_bottom());
                             shell.context_menus.insert(wid, (item.id, Some(menu_pos)));
@@ -919,149 +966,261 @@ pub fn ui_sidebar_for_window(
                     Frame::popup(area_ui.style()).show(area_ui, |menu_ui| {
                         menu_ui.set_min_width(180.0);
                         menu_ui.with_layout(Layout::top_down_justified(Align::Min), |menu_ui| {
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_new_child_tab,
-                                    egui::Button::new("New Child Tab"),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::AddChildBlank {
-                                    parent: Some(ctx_item.id),
-                                    is_private: false,
-                                });
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_new_private_child_tab,
-                                    egui::Button::new("New Private Child Tab"),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::AddChildBlank {
-                                    parent: Some(ctx_item.id),
-                                    is_private: true,
-                                });
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_new_private_window,
-                                    egui::Button::new("New Private Window"),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::ShellCmd(
-                                    ShellCommand::NewPrivateWindow,
-                                ));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_rename,
-                                    egui::Button::new("Rename Tab"),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::StartRename(
-                                    ctx_item.id,
-                                    ctx_item.title.clone(),
-                                ));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_move_to_new_window,
-                                    egui::Button::new("Move Subtree to New Window"),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::TearOffSubtree(ctx_item.id));
-                                close_menu = true;
-                            }
-                            menu_ui.separator();
-                            if menu_ui
-                                .add_enabled(ctx_menu.can_move_up, egui::Button::new("Move Up"))
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveUp(
-                                    ctx_item.id,
-                                )));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(ctx_menu.can_move_down, egui::Button::new("Move Down"))
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveDown(
-                                    ctx_item.id,
-                                )));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_increase_indent,
-                                    egui::Button::new("Indent (Make Child)"),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::IncreaseIndent(
-                                    ctx_item.id,
-                                )));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(ctx_menu.can_decrease_indent, egui::Button::new("Outdent"))
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::DecreaseIndent(
-                                    ctx_item.id,
-                                )));
-                                close_menu = true;
-                            }
-                            menu_ui.separator();
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_close_child_tabs,
-                                    egui::Button::new(RichText::new("Close Child Tabs").color(
-                                        if ctx_menu.can_close_child_tabs {
-                                            p.danger
-                                        } else {
-                                            p.text_muted
-                                        },
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::CloseChildTabs(ctx_item.id));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_close_dead_tabs,
-                                    egui::Button::new(RichText::new("Close 404'd Threads").color(
-                                        if ctx_menu.can_close_dead_tabs {
-                                            p.danger
-                                        } else {
-                                            p.text_muted
-                                        },
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::CloseSubtreeDeadTabs(ctx_item.id));
-                                close_menu = true;
-                            }
-                            if menu_ui
-                                .add_enabled(
-                                    ctx_menu.can_close_tab,
-                                    egui::Button::new(RichText::new("Close Tab").color(p.danger)),
-                                )
-                                .clicked()
-                            {
-                                ops.push(DeferredSidebarOp::CloseTab(ctx_item.id));
-                                close_menu = true;
+                            if ctx_menu.selected_count >= 2 {
+                                let n = ctx_menu.selected_count;
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_move_to_new_window,
+                                        egui::Button::new(format!("Move {n} Tabs to New Window")),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::TearOffSubtree(ctx_item.id));
+                                    close_menu = true;
+                                }
+                                menu_ui.separator();
+                                if menu_ui
+                                    .add_enabled(ctx_menu.can_move_up, egui::Button::new("Move Up"))
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveUp(
+                                        ctx_item.id,
+                                    )));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_move_down,
+                                        egui::Button::new("Move Down"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveDown(
+                                        ctx_item.id,
+                                    )));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_increase_indent,
+                                        egui::Button::new(format!("Indent {n} Tabs")),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(
+                                        TreeArrange::IncreaseIndent(ctx_item.id),
+                                    ));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_decrease_indent,
+                                        egui::Button::new(format!("Promote {n} Tabs")),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(
+                                        TreeArrange::DecreaseIndent(ctx_item.id),
+                                    ));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_promote_children,
+                                        egui::Button::new("Promote All Children"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(
+                                        TreeArrange::PromoteChildren(ctx_item.id),
+                                    ));
+                                    close_menu = true;
+                                }
+                                menu_ui.separator();
+                                if menu_ui.add(egui::Button::new("Clear Selection")).clicked() {
+                                    ops.push(DeferredSidebarOp::ClearTabSelection);
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_close_tab,
+                                        egui::Button::new(
+                                            RichText::new(format!("Close {n} Selected Tabs"))
+                                                .color(p.danger),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::CloseTab(ctx_item.id));
+                                    close_menu = true;
+                                }
+                            } else {
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_new_child_tab,
+                                        egui::Button::new("New Child Tab"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::AddChildBlank {
+                                        parent: Some(ctx_item.id),
+                                        is_private: false,
+                                    });
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_new_private_child_tab,
+                                        egui::Button::new("New Private Child Tab"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::AddChildBlank {
+                                        parent: Some(ctx_item.id),
+                                        is_private: true,
+                                    });
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_new_private_window,
+                                        egui::Button::new("New Private Window"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::ShellCmd(
+                                        ShellCommand::NewPrivateWindow,
+                                    ));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_rename,
+                                        egui::Button::new("Rename Tab"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::StartRename(
+                                        ctx_item.id,
+                                        ctx_item.title.clone(),
+                                    ));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_move_to_new_window,
+                                        egui::Button::new("Move Subtree to New Window"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::TearOffSubtree(ctx_item.id));
+                                    close_menu = true;
+                                }
+                                menu_ui.separator();
+                                if menu_ui
+                                    .add_enabled(ctx_menu.can_move_up, egui::Button::new("Move Up"))
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveUp(
+                                        ctx_item.id,
+                                    )));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_move_down,
+                                        egui::Button::new("Move Down"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveDown(
+                                        ctx_item.id,
+                                    )));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_increase_indent,
+                                        egui::Button::new("Indent (Make Child)"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(
+                                        TreeArrange::IncreaseIndent(ctx_item.id),
+                                    ));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_decrease_indent,
+                                        egui::Button::new("Outdent"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(
+                                        TreeArrange::DecreaseIndent(ctx_item.id),
+                                    ));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_promote_children,
+                                        egui::Button::new("Promote All Children"),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::Arrange(
+                                        TreeArrange::PromoteChildren(ctx_item.id),
+                                    ));
+                                    close_menu = true;
+                                }
+                                menu_ui.separator();
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_close_child_tabs,
+                                        egui::Button::new(RichText::new("Close Child Tabs").color(
+                                            if ctx_menu.can_close_child_tabs {
+                                                p.danger
+                                            } else {
+                                                p.text_muted
+                                            },
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::CloseChildTabs(ctx_item.id));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_close_dead_tabs,
+                                        egui::Button::new(
+                                            RichText::new("Close 404'd Threads").color(
+                                                if ctx_menu.can_close_dead_tabs {
+                                                    p.danger
+                                                } else {
+                                                    p.text_muted
+                                                },
+                                            ),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::CloseSubtreeDeadTabs(ctx_item.id));
+                                    close_menu = true;
+                                }
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_close_tab,
+                                        egui::Button::new(
+                                            RichText::new("Close Tab").color(p.danger),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::CloseTab(ctx_item.id));
+                                    close_menu = true;
+                                }
                             }
                         });
                     });
@@ -1086,11 +1245,45 @@ pub fn ui_sidebar_for_window(
     }
 
     let mut computed_drop: Option<SubtreeDropPos> = None;
+    let mut drag_badge_count: Option<usize> = None;
     if let Some(drag_tid) = dragged_id
         && let Some(pos) = pointer_pos
     {
+        let drag_src_win = shell
+            .drag_state
+            .as_ref()
+            .map(|d| d.source_window)
+            .unwrap_or(wid);
+        let dragged_targets: Vec<TabId> = shell
+            .core
+            .workspace()
+            .window(drag_src_win)
+            .map(|w| w.tab_tree().effective_row_target_tabs(drag_tid))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| vec![drag_tid]);
+        drag_badge_count = shell
+            .core
+            .workspace()
+            .window(drag_src_win)
+            .filter(|w| {
+                w.tab_tree().selected_tab_count() >= 2 && w.tab_tree().is_tab_selected(drag_tid)
+            })
+            .map(|w| w.tab_tree().selected_tab_count());
         for &(row_tid, rect) in &row_rects {
-            if row_tid == drag_tid {
+            let is_blocked = drag_src_win == wid
+                && if dragged_targets.len() > 1 {
+                    shell
+                        .core
+                        .workspace()
+                        .window(wid)
+                        .is_some_and(|w| {
+                            w.tab_tree()
+                                .is_target_within_subtrees(&dragged_targets, row_tid)
+                        })
+                } else {
+                    dragged_targets.first().copied().unwrap_or(drag_tid) == row_tid
+                };
+            if is_blocked {
                 continue;
             }
             if rect.expand2(egui::vec2(12.0, 2.0)).contains(pos) {
@@ -1141,8 +1334,37 @@ pub fn ui_sidebar_for_window(
 
     if let Some(ref mut drag) = shell.drag_state {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        if let Some(sel_count) = drag_badge_count
+            && let Some(pos) = pointer_pos
+        {
+            let badge_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                Order::Tooltip,
+                Id::unique("scry_tab_drag_badge"),
+            ));
+            let label = format!("{} tabs", sel_count);
+            let galley = badge_painter.layout_no_wrap(
+                label,
+                egui::FontId::proportional(10.0),
+                p.accent,
+            );
+            let badge_pos = pos + egui::vec2(14.0, -10.0);
+            let badge_rect = egui::Rect::from_min_size(
+                badge_pos,
+                galley.size() + egui::vec2(10.0, 6.0),
+            );
+            badge_painter.rect(
+                badge_rect,
+                CornerRadius::same(4),
+                p.bg_input,
+                Stroke::new(1.0, p.accent),
+                StrokeKind::Inside,
+            );
+            badge_painter.galley(badge_rect.min + egui::vec2(5.0, 3.0), galley, p.accent);
+        }
         if let Some(drop_pos) = computed_drop {
             drag.hover_drop = Some((wid, drop_pos));
+        } else if drag.hover_drop.is_some_and(|(hwid, _)| hwid == wid) {
+            drag.hover_drop = None;
         }
         if ui.input(|i| i.pointer.any_released()) {
             if let Some((target_win, drop_pos)) = drag.hover_drop {
@@ -1308,13 +1530,44 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
                 tab_id: tid,
             });
         }
+        DeferredSidebarOp::ToggleTabSelection(tid) => {
+            let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                window_id: wid,
+                op: TabModifyOp::ToggleTabSelection(tid),
+            });
+        }
+        DeferredSidebarOp::SelectTabRangeTo(tid) => {
+            let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                window_id: wid,
+                op: TabModifyOp::SelectTabRangeTo(tid),
+            });
+        }
+        DeferredSidebarOp::ClearTabSelection => {
+            let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                window_id: wid,
+                op: TabModifyOp::ClearTabSelection,
+            });
+        }
         DeferredSidebarOp::ToggleCollapse(tid) => {
             let _ = shell.dispatch_shell(ShellAction::ModifyTab {
                 window_id: wid,
                 op: TabModifyOp::ToggleCollapse(tid),
             });
         }
-        DeferredSidebarOp::CloseTab(tid) => shell.close_tab_by_id(tid),
+        DeferredSidebarOp::CloseTab(tid) => {
+            let targets = shell
+                .core
+                .workspace()
+                .window(wid)
+                .map(|w| w.tab_tree().effective_row_target_tabs(tid))
+                .unwrap_or_default();
+            if targets.len() > 1 {
+                let _ = shell.dispatch_shell(ShellAction::CloseTabs(targets));
+            } else {
+                let target = targets.first().copied().unwrap_or(tid);
+                shell.close_tab_by_id(target);
+            }
+        }
         DeferredSidebarOp::CloseChildTabs(tid) => shell.close_child_tabs_by_id(tid),
         DeferredSidebarOp::CloseSubtreeDeadTabs(tid) => shell.close_subtree_dead_tabs_by_id(tid),
         DeferredSidebarOp::StartRename(tid, _title) => {
@@ -1357,7 +1610,20 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
         DeferredSidebarOp::ShellCmd(cmd) => {
             shell.execute_shell_command(Some(wid), cmd);
         }
-        DeferredSidebarOp::TearOffSubtree(tid) => shell.move_tab_subtree_to_new_window(tid),
+        DeferredSidebarOp::TearOffSubtree(tid) => {
+            let targets = shell
+                .core
+                .workspace()
+                .window(wid)
+                .map(|w| w.tab_tree().effective_row_target_tabs(tid))
+                .unwrap_or_default();
+            if targets.len() > 1 {
+                let _ = shell.dispatch_shell(ShellAction::MoveTabsToNewWindow(targets));
+            } else {
+                let target = targets.first().copied().unwrap_or(tid);
+                shell.move_tab_subtree_to_new_window(target);
+            }
+        }
         DeferredSidebarOp::Arrange(arrange) => {
             let _ = shell.dispatch_shell(ShellAction::ModifyTab {
                 window_id: wid,
@@ -1400,25 +1666,43 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
         }
         DeferredSidebarOp::FinishDrop(target_win, drop_pos) => {
             if let Some(drag) = shell.drag_state.take() {
+                let targets = shell
+                    .core
+                    .workspace()
+                    .window(drag.source_window)
+                    .map(|w| w.tab_tree().effective_row_target_tabs(drag.dragged_tab))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| vec![drag.dragged_tab]);
                 let valid = match drop_pos {
                     SubtreeDropPos::RootEnd => true,
                     SubtreeDropPos::Before(t)
                     | SubtreeDropPos::Into(t)
                     | SubtreeDropPos::After(t) => {
-                        drag.dragged_tab != t
-                            && !shell
-                                .core
-                                .workspace()
-                                .window(target_win)
-                                .is_some_and(|w| w.tab_tree().is_descendant(drag.dragged_tab, t))
+                        drag.source_window != target_win
+                            || if targets.len() > 1 {
+                                !shell.core.workspace().window(target_win).is_some_and(|w| {
+                                    w.tab_tree().is_target_within_subtrees(&targets, t)
+                                })
+                            } else {
+                                targets.first().copied().unwrap_or(drag.dragged_tab) != t
+                            }
                     }
                 };
                 if valid {
-                    let _ = shell.dispatch_shell(ShellAction::MoveSubtree {
-                        tab_id: drag.dragged_tab,
-                        target_window: target_win,
-                        pos: drop_pos,
-                    });
+                    if targets.len() > 1 {
+                        let _ = shell.dispatch_shell(ShellAction::MoveSubtrees {
+                            tab_ids: targets,
+                            target_window: target_win,
+                            pos: drop_pos,
+                        });
+                    } else {
+                        let target = targets.first().copied().unwrap_or(drag.dragged_tab);
+                        let _ = shell.dispatch_shell(ShellAction::MoveSubtree {
+                            tab_id: target,
+                            target_window: target_win,
+                            pos: drop_pos,
+                        });
+                    }
                 }
             }
         }
