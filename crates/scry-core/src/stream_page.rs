@@ -535,6 +535,9 @@ fn collect_node_hints<M>(
     map_message: &mut impl FnMut(&M, String, u64) -> Option<HintCandidate>,
     out: &mut Vec<HintCandidate>,
 ) {
+    if node.spec.is_filtered_stub {
+        return;
+    }
     let item_key = node.spec.item_key;
     if let Some(ref msg) = node.spec.on_click {
         let hid = stream_card_hint_id(prefix, item_key);

@@ -694,25 +694,27 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             lbl.boxed()
         };
         card = card.body(el);
-    } else if spec.title.is_some()
-        || !spec.body_spans.is_empty()
-        || spec.quoted_card.is_some()
-        || !spec.media_pills.is_empty()
-        || !spec.embeds.is_empty()
-    {
-        let text_color = if spec.dimmed {
-            palette.text_muted
-        } else {
-            palette.text_primary
-        };
-        let mut body_col: iced::widget::Column<Element<'a, M>> =
-            column![].spacing(6).width(Length::Fill);
+    } else {
         let card_hint_badge = (!for_screenshot)
             .then(|| {
                 let hid = stream_card_hint_id(prefix, spec.item_key);
                 hint_mode.and_then(|hm| hm.badge_for(&hid))
             })
             .flatten();
+        if card_hint_badge.is_some()
+            || spec.title.is_some()
+            || !spec.body_spans.is_empty()
+            || spec.quoted_card.is_some()
+            || !spec.media_pills.is_empty()
+            || !spec.embeds.is_empty()
+        {
+            let text_color = if spec.dimmed {
+                palette.text_muted
+            } else {
+                palette.text_primary
+            };
+            let mut body_col: iced::widget::Column<Element<'a, M>> =
+                column![].spacing(6).width(Length::Fill);
         if let Some((ref title, ref on_title_click)) = spec.title
             && !title.is_empty()
         {
@@ -943,6 +945,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             body_col = body_col.push(erow.boxed());
         }
         card = card.body(body_col.boxed());
+        }
     }
 
     if let Some(ref grid) = spec.media_grid

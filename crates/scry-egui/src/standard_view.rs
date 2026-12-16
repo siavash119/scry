@@ -605,7 +605,7 @@ fn show_egui_standard_body<M: Clone>(
             });
         ui.horizontal_wrapped(|ui| {
             if let Some(badge) = card_hint_badge {
-                show_egui_hint_badge(ui, badge.label, p);
+                crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
             }
             if !for_screenshot && let Some(msg) = on_title_click {
                 if ui
@@ -619,7 +619,7 @@ fn show_egui_standard_body<M: Clone>(
             }
         });
     } else if let Some(badge) = card_hint_badge {
-        show_egui_hint_badge(ui, badge.label, p);
+        crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
     }
 
     if !spec.body_spans.is_empty() {
@@ -872,7 +872,7 @@ fn show_egui_standard_body<M: Clone>(
                     if let Some(badge) = hint_mode
                         .and_then(|hm| hm.badge_for(&stream_embed_hint_id(prefix, spec.item_key, embed_idx)))
                     {
-                        show_egui_hint_badge(ui, badge.label, p);
+                        crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
                     }
                 } else {
                     ui.label(rt);
@@ -880,21 +880,6 @@ fn show_egui_standard_body<M: Clone>(
             }
         });
     }
-}
-
-fn show_egui_hint_badge(ui: &mut egui::Ui, label: &str, p: &AppPalette) {
-    Frame::new()
-        .fill(p.accent)
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::symmetric(3, 1))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label.to_uppercase())
-                    .size(10.0)
-                    .strong()
-                    .color(p.bg_base),
-            );
-        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -917,7 +902,7 @@ fn show_egui_standard_footer<M: Clone>(
             if let Some(ref hid) = pill.hint_id
                 && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
             {
-                show_egui_hint_badge(ui, badge.label, p);
+                crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
             }
             let col = tone_color(pill.tone, p);
             let rt = RichText::new(&pill.label)
@@ -1033,7 +1018,12 @@ fn render_egui_standard_nested_node<M: Clone>(
         });
     }
 
+    let has_card_hint = !for_screenshot
+        && hint_mode
+            .and_then(|hm| hm.badge_for(&stream_card_hint_id(prefix, spec.item_key)))
+            .is_some();
     let has_body = spec.is_filtered_stub
+        || has_card_hint
         || spec.title.is_some()
         || !spec.body_spans.is_empty()
         || spec.quoted_card.is_some()
