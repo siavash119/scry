@@ -5612,10 +5612,8 @@ dependencies = [
  "base64",
  "cbc",
  "chrono",
- "cipher",
  "cookie",
  "dirs",
- "hmac",
  "httpdate",
  "image",
  "pbkdf2",
@@ -5630,7 +5628,6 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "unicodeit",
  "windows-sys 0.61.2",
 ]
@@ -5668,11 +5665,7 @@ dependencies = [
 name = "scry-runtime"
 version = "2026.12.0"
 dependencies = [
- "chrono",
- "dirs",
  "image",
- "regex",
- "reqwest",
  "rusqlite",
  "scry-core",
  "scry-plugin-sdk",

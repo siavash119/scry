@@ -14,9 +14,7 @@ cbc.workspace = true
 chrono = "0.4"
 cookie.workspace = true
 scry-core.workspace = true
-cipher = "0.5"
 dirs.workspace = true
-hmac = "0.13"
 httpdate.workspace = true
 image.workspace = true
 pbkdf2 = "0.13"
@@ -29,7 +27,6 @@ sha1 = "0.11"
 sha2 = "0.11"
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 unicodeit.workspace = true
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
