@@ -2429,6 +2429,7 @@ fn import_gecko_sessionstore_cookies(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_os = "windows", allow(unused_variables))]
 fn import_chromium_profile<F>(
     kind: BrowserKind,
     browser_root: &Path,
@@ -2855,6 +2856,7 @@ fn parse_set_cookie_with_crate(raw: &str) -> Option<ParsedSetCookie> {
 /// Decrypts Chromium `v10` / `v11` AES-128-CBC ciphertext (`PBKDF2-HMAC-SHA1(password, "saltysalt", iterations, 16)`,
 /// `IV = [0x20; 16]`, PKCS#7 padding; `iterations = 1` on Linux, `iterations = 1003` on macOS),
 /// stripping the leading 32-byte SHA-256 host digest when `strip_v24_digest` is `true`.
+#[cfg(any(test, not(target_os = "windows")))]
 fn decrypt_chromium_aes_cbc(
     password: &[u8],
     ciphertext: &[u8],
