@@ -292,6 +292,15 @@ impl BrowserShell {
                 builder = builder.with_always_on_top();
             }
 
+            if let Some(pos) = self
+                .pending_focus_detached_panels
+                .iter()
+                .position(|p| p == &panel_id)
+            {
+                self.pending_focus_detached_panels.remove(pos);
+                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
+            }
+
             if ctx.embed_viewports() {
                 ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
                     self.render_detached_panel_viewport_contents(

@@ -204,6 +204,11 @@ impl BrowserShell {
             }
         }
 
+        if !fx.opened_auxiliary_panels.is_empty() {
+            self.pending_focus_detached_panels
+                .extend(fx.opened_auxiliary_panels);
+        }
+
         for freq in fx.focus_requests {
             match freq {
                 ShellFocusRequest::Unfocus => {
