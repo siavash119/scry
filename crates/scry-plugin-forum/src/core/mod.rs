@@ -1175,6 +1175,49 @@ impl ForumCore {
     }
 }
 
+impl ForumCore {
+    pub(crate) fn build_lightbox_item(
+        &self,
+        url: &str,
+        filename_hint: &str,
+        title_hint: &str,
+        is_private: bool,
+    ) -> MediaLightboxItem {
+        let raw_name = if !filename_hint.is_empty() {
+            filename_hint
+        } else {
+            url.rsplit('/')
+                .next()
+                .and_then(|s| s.split('?').next())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("image.jpg")
+        };
+        let filename = scry_plugin_sdk::sanitize_saved_media_filename(raw_name);
+        let fetcher_client = self.client.clone();
+        let fetcher_url = url.to_string();
+        let fetcher = scry_plugin_sdk::MediaBytesFetcher::new(move || {
+            let client = fetcher_client.clone();
+            let u = fetcher_url.clone();
+            async move { client.fetch_media_bytes(&u, is_private).await }
+        });
+        MediaLightboxItem {
+            media_key: MediaKey::ephemeral(url.to_string()),
+            fallback_thumbnail: None,
+            kind: CardMediaTileKind::Image,
+            title: if title_hint.is_empty() {
+                filename.clone()
+            } else {
+                title_hint.to_string()
+            },
+            subtitle: url.to_string(),
+            suggested_filename: filename,
+            external_url: Some(url.to_string()),
+            natural_dims: None,
+            original_fetcher: Some(fetcher),
+        }
+    }
+}
+
 impl PluginCore for ForumCore {
     type Route = ForumRoute;
     type TabState = ForumTabSession;
@@ -1949,35 +1992,7 @@ impl PluginCore for ForumCore {
             }
             ForumMessage::OpenMediaLightbox { tab_id, url, alt } => {
                 let is_private = state.topology.is_tab_private(tab_id);
-                let raw_name = url
-                    .rsplit('/')
-                    .next()
-                    .and_then(|s| s.split('?').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("image.jpg");
-                let filename = scry_plugin_sdk::sanitize_saved_media_filename(raw_name);
-                let fetcher_client = self.client.clone();
-                let fetcher_url = url.clone();
-                let fetcher = scry_plugin_sdk::MediaBytesFetcher::new(move || {
-                    let client = fetcher_client.clone();
-                    let u = fetcher_url.clone();
-                    async move { client.fetch_media_bytes(&u, is_private).await }
-                });
-                let item = MediaLightboxItem {
-                    media_key: MediaKey::ephemeral(url.clone()),
-                    fallback_thumbnail: None,
-                    kind: CardMediaTileKind::Image,
-                    title: if alt.is_empty() {
-                        filename.clone()
-                    } else {
-                        alt
-                    },
-                    subtitle: url.clone(),
-                    suggested_filename: filename,
-                    external_url: Some(url),
-                    natural_dims: None,
-                    original_fetcher: Some(fetcher),
-                };
+                let item = self.build_lightbox_item(&url, "", &alt, is_private);
                 outcome.open_lightbox = Some(MediaLightboxRequest {
                     items: vec![item],
                     initial_index: 0,

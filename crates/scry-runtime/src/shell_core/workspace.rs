@@ -793,15 +793,28 @@ where
         source_tab: Option<TabId>,
         nav: NavAction<PluginRoute>,
     ) -> WorkspaceEffects<RuntimeWindowId, PluginRoute> {
+        let replace_prev = if matches!(nav, NavAction::ReplaceActive { .. }) {
+            let tid =
+                source_tab.or_else(|| self.workspace.window(wid).and_then(|w| w.active_tab_id()));
+            tid.and_then(|id| self.capture_tab_kind_and_scroll(id).map(|p| (id, p)))
+        } else {
+            None
+        };
         let update_matched = Self::should_update_matched_in_place(&nav);
         let router_ref = self.router.as_ref();
-        self.workspace.navigate_in_window(
+        let fx = self.workspace.navigate_in_window(
             wid,
             source_tab,
             nav,
             |a, b| router_ref.routes_match(a, b),
             update_matched,
-        )
+        );
+        if let Some((tid, prev)) = replace_prev
+            && fx.affected_tab == Some(tid)
+        {
+            self.stamp_back_history_scroll_if_kind_changed(wid, tid, Some(prev));
+        }
+        fx
     }
 
     pub(super) fn exec_nav_workspace(
@@ -812,9 +825,17 @@ where
         if !self.capabilities.multi_window
             && let Some(wid) = self.workspace.focused_id()
         {
+            let replace_prev = if matches!(nav, NavAction::ReplaceActive { .. }) {
+                self.workspace
+                    .window(wid)
+                    .and_then(|w| w.active_tab_id())
+                    .and_then(|id| self.capture_tab_kind_and_scroll(id).map(|p| (id, p)))
+            } else {
+                None
+            };
             let update_matched = Self::should_update_matched_in_place(&nav);
             let router_ref = self.router.as_ref();
-            return self.workspace.navigate_in_window_with_privacy(
+            let fx = self.workspace.navigate_in_window_with_privacy(
                 wid,
                 None,
                 is_private,
@@ -822,6 +843,12 @@ where
                 |a, b| router_ref.routes_match(a, b),
                 update_matched,
             );
+            if let Some((tid, prev)) = replace_prev
+                && fx.affected_tab == Some(tid)
+            {
+                self.stamp_back_history_scroll_if_kind_changed(wid, tid, Some(prev));
+            }
+            return fx;
         }
         let update_matched = Self::should_update_matched_in_place(&nav);
         let default_geom = self.default_window_geometry();

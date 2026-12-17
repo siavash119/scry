@@ -75,7 +75,7 @@ Each `TabNode` maintains `back_stack` and `forward_stack` of `RouteHistoryEntry 
 
 - **Navigate to new route:** Push the current `{ title, kind, scroll_y_px }` onto `back_stack` (evicting oldest if `len == 64`) and clear `forward_stack`.
 - **Navigate Back (`Alt+[`):** Pop from `back_stack`, push current (with its current `scroll_y_px`) onto `forward_stack`, restore popped `{ title, kind, scroll_y_px }`.
-- **Navigate Forward (`Alt+]`):** Pop from `forward_stack`, push current onto `back_stack`, restore popped `{ title, kind }`.
+- **Navigate Forward (`Alt+]`):** Pop from `forward_stack`, push current (with its current `scroll_y_px`) onto `back_stack`, restore popped `{ title, kind, scroll_y_px }`.
 - Navigating to the exact same canonical `uri` is a no-op (does not duplicate history entries).
 
 ---

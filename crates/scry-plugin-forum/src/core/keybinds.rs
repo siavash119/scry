@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use scry_core::{
-    CardMediaTileKind, KeybindScope, ListingViewMode, MediaKey, PluginKeybindSpec,
+    KeybindScope, ListingViewMode, PluginKeybindSpec,
     ScreenshotCaptureScope, SharedStreamAction, TimestampDisplayMode,
 };
 use scry_plugin_sdk::plugin::{
@@ -669,40 +669,7 @@ impl ForumCore {
                         .media
                         .iter()
                         .map(|m| {
-                            let raw_name = if !m.filename.is_empty() {
-                                m.filename.as_str()
-                            } else {
-                                m.url
-                                    .rsplit('/')
-                                    .next()
-                                    .and_then(|s| s.split('?').next())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("image.jpg")
-                            };
-                            let filename =
-                                scry_plugin_sdk::sanitize_saved_media_filename(raw_name);
-                            let fetcher_client = self.client.clone();
-                            let fetcher_url = m.url.clone();
-                            let fetcher = scry_plugin_sdk::MediaBytesFetcher::new(move || {
-                                let client = fetcher_client.clone();
-                                let u = fetcher_url.clone();
-                                async move { client.fetch_media_bytes(&u, is_private).await }
-                            });
-                            MediaLightboxItem {
-                                media_key: MediaKey::ephemeral(m.url.clone()),
-                                fallback_thumbnail: None,
-                                kind: CardMediaTileKind::Image,
-                                title: if m.filename.is_empty() {
-                                    filename.clone()
-                                } else {
-                                    m.filename.clone()
-                                },
-                                subtitle: m.url.clone(),
-                                suggested_filename: filename,
-                                external_url: Some(m.url.clone()),
-                                natural_dims: None,
-                                original_fetcher: Some(fetcher),
-                            }
+                            self.build_lightbox_item(&m.url, &m.filename, &m.filename, is_private)
                         })
                         .collect();
                     outcome.open_lightbox = Some(MediaLightboxRequest {

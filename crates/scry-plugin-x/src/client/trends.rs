@@ -218,6 +218,7 @@ pub async fn fetch_available_trend_locations_with_priority(
     }
 
     let url = client.endpoints.trends_available_url();
+    client.check_sandbox_url(&url)?;
     client.limiter.acquire("TrendsAvailable", priority).await;
     log_x_request("GET", &url);
 
@@ -240,10 +241,12 @@ pub async fn fetch_available_trend_locations_with_priority(
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let body = crate::client::read_x_text_capped(
+        resp,
+        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+        &url,
+    )
+    .await?;
 
     if is_cloudflare_challenge_html(status, &body) {
         client.trip_breaker_internal(scry_core::AuthRecoveryKind::CloudflareChallenge);
@@ -306,6 +309,7 @@ pub async fn fetch_place_trends_with_priority(
     }
 
     let url = client.endpoints.trends_place_url(woeid.max(1));
+    client.check_sandbox_url(&url)?;
     client.limiter.acquire("TrendsPlace", priority).await;
     log_x_request("GET", &url);
 
@@ -336,10 +340,12 @@ pub async fn fetch_place_trends_with_priority(
         .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
         .map(|(_, v)| v.as_str());
 
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let body = crate::client::read_x_text_capped(
+        resp,
+        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+        &url,
+    )
+    .await?;
 
     if is_cloudflare_challenge_html(status, &body) {
         client.trip_breaker_internal(scry_core::AuthRecoveryKind::CloudflareChallenge);

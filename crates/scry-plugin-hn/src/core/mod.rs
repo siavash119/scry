@@ -129,7 +129,7 @@ pub struct HnTabSession {
     pub selected_only_filter: bool,
     pub search_query: String,
     pub search_matches: Vec<u64>,
-    pub search_cursor: usize,
+    pub search_cursor: Option<usize>,
     pub search_highlight: bool,
 }
 
@@ -170,7 +170,7 @@ impl HnTabSession {
             selected_only_filter: false,
             search_query: String::new(),
             search_matches: Vec::new(),
-            search_cursor: 0,
+            search_cursor: None,
             search_highlight: true,
         }
     }
@@ -970,6 +970,69 @@ pub fn build_screenshot_filename_context(
     }
 }
 
+impl HnCore {
+    pub(crate) fn recompute_search_matches(&self, sess: &mut HnTabSession) {
+        sess.search_matches.clear();
+        let query = sess.search_query.trim();
+        if query.is_empty() {
+            sess.search_cursor = None;
+            return;
+        }
+        let matcher = scry_plugin_sdk::CompiledTextMatcher::compile_search(query);
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        for (key, spec) in &cards {
+            if matcher.is_match(&spec.searchable_text()) {
+                sess.search_matches.push(*key);
+            }
+        }
+        if sess.search_matches.is_empty() {
+            sess.search_cursor = None;
+        } else if let Some(cur) = sess.search_cursor
+            && cur >= sess.search_matches.len()
+        {
+            sess.search_cursor = Some(0);
+        }
+    }
+
+    fn align_search_match(
+        &self,
+        tab_id: TabId,
+        sess: &mut HnTabSession,
+        target_key: u64,
+        out: &mut PluginOutcome<HnRoute, HnMessage>,
+    ) {
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        if let Some(idx) = cards.iter().position(|(k, _)| *k == target_key) {
+            sess.stream.focused_idx = idx;
+        }
+        let scroller = if !matches!(sess.route, HnRoute::Item { .. })
+            && sess.effective_listing_view_mode(&self.settings) == ListingViewMode::Catalog
+        {
+            StreamScrollerKind::Catalog
+        } else {
+            StreamScrollerKind::Primary
+        };
+        out.scroll_intents.push(ScrollIntent {
+            tab_id,
+            scroller,
+            op: ScrollOp::AlignItem {
+                item_key: target_key,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::AlignEdge { align_top: true },
+            },
+        });
+    }
+}
+
 impl PluginCore for HnCore {
     type Route = HnRoute;
     type TabState = HnTabSession;
@@ -1183,6 +1246,7 @@ impl PluginCore for HnCore {
                                 self.cached_store_stats = self.store.stats();
                             }
                             sess.listing = Some(page);
+                            self.recompute_search_matches(sess);
                             out.badge_updates.push((tab_id, TabBadge::default()));
                         }
                         Err(e) => {
@@ -1261,6 +1325,7 @@ impl PluginCore for HnCore {
                                 }
                             }
                             sess.load_more_focused = false;
+                            self.recompute_search_matches(sess);
                         }
                         Err(e) => {
                             sess.error = Some(e);
@@ -1290,6 +1355,7 @@ impl PluginCore for HnCore {
                                 }
                             }
                             sess.thread = Some(tree);
+                            self.recompute_search_matches(sess);
                             if let Some(pending_key) = self.pending_open_tab_focus.remove(&tab_id) {
                                 let cards = sess.project_cards(
                                     &self.settings,
@@ -1342,6 +1408,7 @@ impl PluginCore for HnCore {
             HnMessage::SelectThreadSort { tab_id, sort } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.thread_sort = sort;
+                    self.recompute_search_matches(sess);
                 }
             }
             HnMessage::SelectSearchSort { tab_id, sort } => {
@@ -1374,6 +1441,7 @@ impl PluginCore for HnCore {
                 {
                     let cur = sess.effective_thread_view_mode(&self.settings);
                     sess.thread_view_mode_override = Some(cur.toggle());
+                    self.recompute_search_matches(sess);
                 }
             }
             HnMessage::ToggleListingViewMode(tab_id) => {
@@ -1443,6 +1511,7 @@ impl PluginCore for HnCore {
             HnMessage::RevealStub { tab_id, card_key } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.revealed_stubs.insert(card_key);
+                    self.recompute_search_matches(sess);
                 }
             }
             HnMessage::OpenLink {
@@ -1543,17 +1612,20 @@ impl PluginCore for HnCore {
                     sess.filter_query = query;
                     sess.stream.focused_idx = 0;
                     sess.load_more_focused = false;
+                    self.recompute_search_matches(sess);
                 }
             }
             HnMessage::ToggleSelectedOnly(tab_id) => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.selected_only_filter = !sess.selected_only_filter;
+                    self.recompute_search_matches(sess);
                 }
             }
             HnMessage::ClearSelection(tab_id) => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.stream.selection.clear();
                     sess.selected_only_filter = false;
+                    self.recompute_search_matches(sess);
                 }
             }
             HnMessage::ScreenshotSelected(tab_id) => {
@@ -1605,6 +1677,9 @@ impl PluginCore for HnCore {
             }
             HnMessage::SetDefaultThreadViewMode(mode) => {
                 self.settings.thread_view_mode = mode;
+                for (_, sess) in state.tabs.iter_live_mut() {
+                    self.recompute_search_matches(sess);
+                }
                 out.save_settings = true;
             }
             HnMessage::SetDefaultThreadSort(sort) => {
@@ -1613,6 +1688,9 @@ impl PluginCore for HnCore {
             }
             HnMessage::ToggleHideDeadComments(enabled) => {
                 self.settings.hide_dead_comments = enabled;
+                for (_, sess) in state.tabs.iter_live_mut() {
+                    self.recompute_search_matches(sess);
+                }
                 out.save_settings = true;
             }
             HnMessage::StepMaxCommentIndentDepth(delta) => {
@@ -1683,6 +1761,9 @@ impl PluginCore for HnCore {
             HnMessage::SetFilterRulesText(text) => {
                 self.settings.filter_rules = parse_hn_filter_rules_text(&text);
                 self.filter_rules_draft = Some(text);
+                for (_, sess) in state.tabs.iter_live_mut() {
+                    self.recompute_search_matches(sess);
+                }
                 out.save_settings = true;
             }
         }
@@ -1750,46 +1831,12 @@ impl PluginCore for HnCore {
             }
             PluginEvent::SearchQueryChanged { tab_id, query } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
-                    sess.search_query = query.clone();
-                    sess.search_matches.clear();
-                    sess.search_cursor = 0;
-                    if !query.trim().is_empty() {
-                        let matcher =
-                            scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
-                        let cards = sess.project_cards(
-                            &self.settings,
-                            self.global_card_layout,
-                            TimestampDisplayMode::Relative,
-                        );
-                        for (key, spec) in &cards {
-                            let haystack = spec.searchable_text();
-                            if matcher.is_match(&haystack) {
-                                sess.search_matches.push(*key);
-                            }
-                        }
-                        if let Some(&first_key) = sess.search_matches.first() {
-                            if let Some(idx) = cards.iter().position(|(k, _)| *k == first_key) {
-                                sess.stream.focused_idx = idx;
-                            }
-                            let scroller = if !matches!(sess.route, HnRoute::Item { .. })
-                                && sess.effective_listing_view_mode(&self.settings)
-                                    == ListingViewMode::Catalog
-                            {
-                                scry_plugin_sdk::StreamScrollerKind::Catalog
-                            } else {
-                                scry_plugin_sdk::StreamScrollerKind::Primary
-                            };
-                            out.scroll_intents.push(ScrollIntent {
-                                tab_id,
-                                scroller,
-                                op: ScrollOp::AlignItem {
-                                    item_key: first_key,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                },
-                            });
-                        }
+                    sess.search_query = query;
+                    sess.search_cursor = None;
+                    self.recompute_search_matches(sess);
+                    if let Some(&first_key) = sess.search_matches.first() {
+                        sess.search_cursor = Some(0);
+                        self.align_search_match(tab_id, sess, first_key, &mut out);
                     }
                 }
             }
@@ -1800,61 +1847,33 @@ impl PluginCore for HnCore {
             } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     if sess.search_query != query {
-                        sess.search_query = query.clone();
-                        sess.search_matches.clear();
-                        sess.search_cursor = 0;
-                        if !query.trim().is_empty() {
-                            let matcher =
-                                scry_plugin_sdk::CompiledTextMatcher::compile_search(&query);
-                            let cards = sess.project_cards(
-                                &self.settings,
-                                self.global_card_layout,
-                                TimestampDisplayMode::Relative,
-                            );
-                            for (key, spec) in &cards {
-                                let haystack = spec.searchable_text();
-                                if matcher.is_match(&haystack) {
-                                    sess.search_matches.push(*key);
-                                }
-                            }
-                        }
+                        sess.search_query = query;
+                        sess.search_cursor = None;
+                        self.recompute_search_matches(sess);
                     }
                     let total = sess.search_matches.len();
                     if total > 0 {
-                        sess.search_cursor = if forward {
-                            (sess.search_cursor + 1) % total
-                        } else if sess.search_cursor == 0 {
-                            total - 1
-                        } else {
-                            sess.search_cursor - 1
-                        };
-                        if let Some(&target_key) = sess.search_matches.get(sess.search_cursor) {
-                            let cards = sess.project_cards(
-                                &self.settings,
-                                self.global_card_layout,
-                                TimestampDisplayMode::Relative,
-                            );
-                            if let Some(idx) = cards.iter().position(|(k, _)| *k == target_key) {
-                                sess.stream.focused_idx = idx;
+                        let next_idx = match sess.search_cursor {
+                            None => {
+                                if forward {
+                                    0
+                                } else {
+                                    total - 1
+                                }
                             }
-                            let scroller = if !matches!(sess.route, HnRoute::Item { .. })
-                                && sess.effective_listing_view_mode(&self.settings)
-                                    == ListingViewMode::Catalog
-                            {
-                                scry_plugin_sdk::StreamScrollerKind::Catalog
-                            } else {
-                                scry_plugin_sdk::StreamScrollerKind::Primary
-                            };
-                            out.scroll_intents.push(ScrollIntent {
-                                tab_id,
-                                scroller,
-                                op: ScrollOp::AlignItem {
-                                    item_key: target_key,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                },
-                            });
+                            Some(cur) => {
+                                if forward {
+                                    (cur + 1) % total
+                                } else if cur == 0 {
+                                    total - 1
+                                } else {
+                                    cur - 1
+                                }
+                            }
+                        };
+                        sess.search_cursor = Some(next_idx);
+                        if let Some(&target_key) = sess.search_matches.get(next_idx) {
+                            self.align_search_match(tab_id, sess, target_key, &mut out);
                         }
                     }
                 }
@@ -1868,7 +1887,7 @@ impl PluginCore for HnCore {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.search_query.clear();
                     sess.search_matches.clear();
-                    sess.search_cursor = 0;
+                    sess.search_cursor = None;
                 }
             }
             _ => {}
@@ -1894,7 +1913,7 @@ impl PluginCore for HnCore {
                 current_match_idx: if sess.search_matches.is_empty() {
                     None
                 } else {
-                    Some(sess.search_cursor)
+                    sess.search_cursor
                 },
             };
         }

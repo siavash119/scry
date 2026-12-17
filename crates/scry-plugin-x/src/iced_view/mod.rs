@@ -405,6 +405,7 @@ impl XIcedView {
                     cache: &measured_cache,
                     geometry_key: cat_geom_key,
                     scroller_id: x_scroller_id(tab_id),
+                    autoscroll_scope_key: tab_id,
                     viewport_height: vp_h,
                     focused_item_idx: focused_tile_idx,
                     smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,

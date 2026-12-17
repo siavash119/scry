@@ -407,6 +407,7 @@ impl XTransactionSigner {
         endpoints: &XEndpoints,
         method: &str,
         path: &str,
+        is_sandboxed: bool,
     ) -> Result<String, SignerError> {
         if let Ok(guard) = self.cached.read()
             && let Some((ref boot, fetched_at)) = *guard
@@ -415,7 +416,7 @@ impl XTransactionSigner {
             return Ok(boot.generate_token(method, path));
         }
 
-        let boot = self.fetch_bootstrap(http, endpoints).await?;
+        let boot = self.fetch_bootstrap(http, endpoints, is_sandboxed).await?;
         let token = boot.generate_token(method, path);
         if let Ok(mut guard) = self.cached.write() {
             *guard = Some((boot, Instant::now()));
@@ -427,16 +428,23 @@ impl XTransactionSigner {
         &self,
         http: &reqwest::Client,
         endpoints: &XEndpoints,
+        is_sandboxed: bool,
     ) -> Result<TransactionBootstrap, SignerError> {
         let candidate_pages = [
             endpoints.web_home_url(),
             format!("{}/i/embed", endpoints.web_origin.trim_end_matches('/')),
         ];
         let abs = endpoints.abs_origin.trim_end_matches('/');
+        let sandbox_loopback_only =
+            is_sandboxed || scry_plugin_sdk::is_loopback_url(&endpoints.web_origin);
 
         let mut last_err = "unable to bootstrap x-client-transaction-id".to_string();
         for page_url in candidate_pages {
             let safe_page = scry_plugin_sdk::http::redact_url_for_log(&page_url);
+            if sandbox_loopback_only && !scry_plugin_sdk::is_loopback_url(&page_url) {
+                last_err = format!("Sandboxed signer refused non-loopback page URL {safe_page}");
+                continue;
+            }
             crate::client::log_x_request("GET", &safe_page);
             let resp = match http
                 .get(&page_url)
@@ -458,10 +466,16 @@ impl XTransactionSigner {
                 }
             };
             let status = resp.status().as_u16();
-            let html = match resp.text().await {
+            let html = match crate::client::read_x_text_capped(
+                resp,
+                crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+                &safe_page,
+            )
+            .await
+            {
                 Ok(t) => t,
                 Err(e) => {
-                    last_err = format!("reading {page_url} body failed: {e}");
+                    last_err = format!("reading {page_url} body failed: {e:?}");
                     continue;
                 }
             };
@@ -489,6 +503,9 @@ impl XTransactionSigner {
                     if !visited.insert(bundle_url.clone()) {
                         continue;
                     }
+                    if sandbox_loopback_only && !scry_plugin_sdk::is_loopback_url(&bundle_url) {
+                        continue;
+                    }
                     let safe_bundle = scry_plugin_sdk::http::redact_url_for_log(&bundle_url);
                     crate::client::log_x_request("GET", &safe_bundle);
                     let js_resp = match http.get(&bundle_url).send().await {
@@ -504,7 +521,13 @@ impl XTransactionSigner {
                     if !js_resp.status().is_success() {
                         continue;
                     }
-                    let Ok(js_text) = js_resp.text().await else {
+                    let Ok(js_text) = crate::client::read_x_text_capped(
+                        js_resp,
+                        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+                        &safe_bundle,
+                    )
+                    .await
+                    else {
                         continue;
                     };
                     if extract_key_indices_from_js(&js_text).is_some()

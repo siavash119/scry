@@ -235,7 +235,12 @@ where
                         .workspace
                         .window(wid)
                         .is_some_and(|w| w.active_tab_id() == Some(upd.tab_id));
-                    ws_fx.merge(self.workspace.modify_tab(
+                    let prev = if upd.record_history {
+                        self.capture_tab_kind_and_scroll(upd.tab_id)
+                    } else {
+                        None
+                    };
+                    let upd_fx = self.workspace.modify_tab(
                         wid,
                         TabModifyOp::UpdateRouteInPlace {
                             tab_id: upd.tab_id,
@@ -243,7 +248,11 @@ where
                             kind: new_kind,
                             record_history: upd.record_history,
                         },
-                    ));
+                    );
+                    if upd.record_history {
+                        self.stamp_back_history_scroll_if_kind_changed(wid, upd.tab_id, prev);
+                    }
+                    ws_fx.merge(upd_fx);
                     if is_active && let Some(uri) = new_uri {
                         self.chrome.entry(wid).or_default().sidebar_url_input = uri;
                     }

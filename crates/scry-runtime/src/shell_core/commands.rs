@@ -544,6 +544,37 @@ where
         fx
     }
 
+    pub(super) fn capture_tab_kind_and_scroll(
+        &mut self,
+        tab_id: TabId,
+    ) -> Option<(ShellTabKind<crate::route::PluginRoute>, f32)> {
+        let kind = self.workspace.get_tab(tab_id)?.kind.clone();
+        let scroll_y = self
+            .router
+            .as_mut()
+            .tab_scroll_restore_y(&self.workspace, tab_id, &mut self.media)
+            .unwrap_or(0.0);
+        Some((kind, scroll_y))
+    }
+
+    pub(super) fn stamp_back_history_scroll_if_kind_changed(
+        &mut self,
+        wid: RuntimeWindowId,
+        tab_id: TabId,
+        prev: Option<(ShellTabKind<crate::route::PluginRoute>, f32)>,
+    ) {
+        if let Some((prev_kind, prev_y)) = prev
+            && prev_y > 0.0
+            && self
+                .workspace
+                .get_tab(tab_id)
+                .is_some_and(|n| n.kind != prev_kind)
+        {
+            self.workspace
+                .set_latest_history_scroll_y(wid, tab_id, false, prev_y);
+        }
+    }
+
     pub(super) fn step_tab_route_history(
         &mut self,
         wid: RuntimeWindowId,

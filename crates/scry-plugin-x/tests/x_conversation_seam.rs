@@ -1049,7 +1049,13 @@ async fn x_signer_extracts_both_ondemand_16hex_and_x_web_vite_sign_o_bundles_and
     let vite_signer = XTransactionSigner::new();
     let http = reqwest::Client::new();
     let vite_tok = vite_signer
-        .sign_request(&http, &vite_endpoints, "GET", "/i/api/graphql/xyz/TweetDetail")
+        .sign_request(
+            &http,
+            &vite_endpoints,
+            "GET",
+            "/i/api/graphql/xyz/TweetDetail",
+            true,
+        )
         .await
         .expect("sign via 2-hop x-web sign.o bundle");
     let decoded_vite = base64::engine::general_purpose::STANDARD_NO_PAD

@@ -149,6 +149,7 @@ pub async fn upload_media_chunked(
         init_req = init_req.header("x-csrf-token", csrf);
     }
 
+    client.check_sandbox_url(init_url.as_str())?;
     log_x_request("POST", &upload_base);
     let init_resp = init_req
         .send()
@@ -164,10 +165,12 @@ pub async fn upload_media_chunked(
         .iter()
         .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
         .collect();
-    let init_body = init_resp
-        .text()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let init_body = crate::client::read_x_text_capped(
+        init_resp,
+        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+        &upload_base,
+    )
+    .await?;
 
     check_upload_http_response(
         client,
@@ -226,6 +229,7 @@ pub async fn upload_media_chunked(
             append_req = append_req.header("x-csrf-token", csrf);
         }
 
+        client.check_sandbox_url(append_url.as_str())?;
         log_x_request("POST", &upload_base);
         let append_resp = append_req.send().await.map_err(|e| {
             log_x_network_error("POST", &upload_base, &e);
@@ -238,10 +242,12 @@ pub async fn upload_media_chunked(
             .iter()
             .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
             .collect();
-        let append_body = append_resp
-            .text()
-            .await
-            .map_err(|e| XClientError::Network(e.to_string()))?;
+        let append_body = crate::client::read_x_text_capped(
+            append_resp,
+            crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+            &upload_base,
+        )
+        .await?;
 
         check_upload_http_response(
             client,
@@ -280,6 +286,7 @@ pub async fn upload_media_chunked(
         fin_req = fin_req.header("x-csrf-token", csrf);
     }
 
+    client.check_sandbox_url(fin_url.as_str())?;
     log_x_request("POST", &upload_base);
     let fin_resp = fin_req
         .send()
@@ -295,10 +302,12 @@ pub async fn upload_media_chunked(
         .iter()
         .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
         .collect();
-    let fin_body = fin_resp
-        .text()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let fin_body = crate::client::read_x_text_capped(
+        fin_resp,
+        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+        &upload_base,
+    )
+    .await?;
 
     check_upload_http_response(
         client,
@@ -371,6 +380,7 @@ pub async fn upload_media_chunked(
                     st_req = st_req.header("x-csrf-token", csrf);
                 }
 
+                client.check_sandbox_url(st_url.as_str())?;
                 log_x_request("GET", &upload_base);
                 let st_resp = st_req.send().await.map_err(|e| {
                     log_x_network_error("GET", &upload_base, &e);
@@ -385,10 +395,12 @@ pub async fn upload_media_chunked(
                         v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string()))
                     })
                     .collect();
-                let st_body = st_resp
-                    .text()
-                    .await
-                    .map_err(|e| XClientError::Network(e.to_string()))?;
+                let st_body = crate::client::read_x_text_capped(
+                    st_resp,
+                    crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+                    &upload_base,
+                )
+                .await?;
 
                 check_upload_http_response(
                     client,
@@ -438,6 +450,7 @@ pub async fn set_media_alt_text(
             &client.endpoints,
             "POST",
             "/i/api/1.1/media/metadata/create.json",
+            client.is_sandboxed(),
         )
         .await
     {
@@ -474,6 +487,7 @@ pub async fn set_media_alt_text(
         req = req.header("x-csrf-token", csrf);
     }
 
+    client.check_sandbox_url(&meta_url)?;
     log_x_request("POST", &meta_url);
     let resp = req
         .send()
@@ -489,10 +503,12 @@ pub async fn set_media_alt_text(
         .iter()
         .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
         .collect();
-    let body_text = resp
-        .text()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let body_text = crate::client::read_x_text_capped(
+        resp,
+        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+        &meta_url,
+    )
+    .await?;
 
     check_upload_http_response(
         client,

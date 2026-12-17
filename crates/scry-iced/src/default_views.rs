@@ -1207,7 +1207,8 @@ pub fn view_container_unified_feed<'a>(
             .focused_idx()
             .min(items.len().saturating_sub(1));
         let mut cfg = VirtualStreamConfig::new(unified_feed_scroller_id(container_id))
-            .focused(Some(focused_idx));
+            .focused(Some(focused_idx))
+            .with_autoscroll_scope_key(container_id);
         cfg.width_mode = card_width_mode;
         cfg.max_card_width = max_card_width;
         let hint_hash = ctx
