@@ -203,59 +203,31 @@ impl HnCore {
                         .unwrap_or(0);
                     sess.stream.focused_idx = target_idx;
                     sess.load_more_focused = false;
-                    let scroller = if is_catalog {
-                        StreamScrollerKind::Catalog
-                    } else {
-                        StreamScrollerKind::Primary
-                    };
-                    if let Some((target_key, _)) = (target_idx > 0).then(|| cards.get(target_idx)).flatten() {
-                        out.scroll_intents.push(ScrollIntent {
+                    if let Some((target_key, _)) =
+                        (target_idx > 0).then(|| cards.get(target_idx)).flatten()
+                    {
+                        out.scroll_intents.push(align_card_intent(
                             tab_id,
-                            scroller,
-                            op: ScrollOp::AlignItem {
-                                item_key: *target_key,
-                                sub_path: None,
-                                slot: ScrollSlot::Card,
-                                mode: ScrollAlignMode::AlignEdge { align_top: true },
-                            },
-                        });
+                            *target_key,
+                            ScrollAlignMode::AlignEdge { align_top: true },
+                        ));
                     } else {
                         out.scroll_intents.push(ScrollIntent {
                             tab_id,
-                            scroller,
+                            scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::SnapTop,
                         });
                     }
                 }
             }
             SharedStreamAction::Bottom => {
-                let len = state
-                    .tab(tab_id)
-                    .map(|s| {
-                        if is_catalog {
-                            let empty = std::collections::HashSet::new();
-                            s.project_catalog_tiles(
-                                &self.settings,
-                                TimestampDisplayMode::Relative,
-                                &empty,
-                            )
-                            .len()
-                        } else {
-                            s.project_cards(
-                                &self.settings,
-                                self.global_card_layout,
-                                TimestampDisplayMode::Relative,
-                            )
-                            .len()
-                        }
-                    })
-                    .unwrap_or(0);
                 if let Some(sess) = state.tab_mut(tab_id) {
                     let cards = sess.project_cards(
                         &self.settings,
                         self.global_card_layout,
                         TimestampDisplayMode::Relative,
                     );
+                    let len = cards.len();
                     let cur_key = cards
                         .get(sess.stream.focused_idx)
                         .map(|(k, _)| *k)
@@ -270,38 +242,20 @@ impl HnCore {
                         sess.stream.focused_idx = target_idx;
                         sess.load_more_focused = false;
                         if let Some((target_key, _)) = cards.get(target_idx) {
-                            out.scroll_intents.push(ScrollIntent {
+                            out.scroll_intents.push(align_card_intent(
                                 tab_id,
-                                scroller: if is_catalog {
-                                    StreamScrollerKind::Catalog
-                                } else {
-                                    StreamScrollerKind::Primary
-                                },
-                                op: ScrollOp::AlignItem {
-                                    item_key: *target_key,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                },
-                            });
+                                *target_key,
+                                ScrollAlignMode::AlignEdge { align_top: true },
+                            ));
                             return out;
                         }
                     }
-                    if is_catalog && sess.has_more_listing() {
-                        sess.load_more_focused = true;
-                        sess.stream.focused_idx = len.saturating_sub(1);
-                    } else {
-                        sess.load_more_focused = false;
-                        sess.stream.focused_idx = len.saturating_sub(1);
-                    }
+                    sess.load_more_focused = false;
+                    sess.stream.focused_idx = len.saturating_sub(1);
                 }
                 out.scroll_intents.push(ScrollIntent {
                     tab_id,
-                    scroller: if is_catalog {
-                        StreamScrollerKind::Catalog
-                    } else {
-                        StreamScrollerKind::Primary
-                    },
+                    scroller: StreamScrollerKind::Primary,
                     op: ScrollOp::SnapBottom,
                 });
             }
@@ -343,11 +297,7 @@ impl HnCore {
                 };
                 out.scroll_intents.push(ScrollIntent {
                     tab_id,
-                    scroller: if is_catalog {
-                        StreamScrollerKind::Catalog
-                    } else {
-                        StreamScrollerKind::Primary
-                    },
+                    scroller: StreamScrollerKind::Primary,
                     op: ScrollOp::ScrollBy(delta),
                 });
             }
@@ -363,11 +313,7 @@ impl HnCore {
                 };
                 out.scroll_intents.push(ScrollIntent {
                     tab_id,
-                    scroller: if is_catalog {
-                        StreamScrollerKind::Catalog
-                    } else {
-                        StreamScrollerKind::Primary
-                    },
+                    scroller: StreamScrollerKind::Primary,
                     op: ScrollOp::ScrollBy(-delta),
                 });
             }

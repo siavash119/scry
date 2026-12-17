@@ -222,6 +222,22 @@ impl XClient {
         }
         Ok(())
     }
+}
+
+pub(crate) const X_MAX_TEXT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) async fn read_x_text_capped(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<String, XClientError> {
+    let bytes = scry_plugin_sdk::http::read_response_bytes_capped(resp, max_bytes, context)
+        .await
+        .map_err(XClientError::Network)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+impl XClient {
 
     pub async fn ensure_guest_token(&self) -> Result<String, XClientError> {
         self.ensure_guest_token_with_priority(RequestPriority::Interactive)
@@ -393,7 +409,12 @@ impl XClient {
                         .apply_missing_features_error(operation_name, &body_text, is_private);
                 let refreshed = self
                     .ops
-                    .refresh_from_web_bundles(&self.http, &self.endpoints, is_private)
+                    .refresh_from_web_bundles(
+                        &self.http,
+                        &self.endpoints,
+                        is_private,
+                        self.is_sandboxed(),
+                    )
                     .await
                     .unwrap_or(0);
                 if patched || refreshed > 0 {
@@ -540,7 +561,13 @@ impl XClient {
 
             let tx_id = match self
                 .signer
-                .sign_request(&self.http, &self.endpoints, method, &sign_path)
+                .sign_request(
+                    &self.http,
+                    &self.endpoints,
+                    method,
+                    &sign_path,
+                    self.is_sandboxed(),
+                )
                 .await
             {
                 Ok(tok) => tok,
@@ -686,7 +713,12 @@ impl XClient {
                         .apply_missing_features_error(operation_name, &body_text, is_private);
                 let refreshed = self
                     .ops
-                    .refresh_from_web_bundles(&self.http, &self.endpoints, is_private)
+                    .refresh_from_web_bundles(
+                        &self.http,
+                        &self.endpoints,
+                        is_private,
+                        self.is_sandboxed(),
+                    )
                     .await
                     .unwrap_or(0);
                 if patched || refreshed > 0 {

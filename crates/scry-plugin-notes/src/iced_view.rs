@@ -251,7 +251,7 @@ impl PluginView<NotesCore> for NotesIcedView {
                     .id(Id::from(format!("{NOTES_SCROLLABLE_ID}_{tab_id}")))
                     .on_scroll(move |ev| {
                         let y = ev.viewport.absolute_offset().y;
-                        ((y - prev_scroll_y).abs() > 2.0)
+                        ((y - prev_scroll_y).abs() > 2.0 || (y == 0.0 && prev_scroll_y > 0.0))
                             .then_some(ViewEvent::Core(NotesMessage::Scrolled(tab_id, y)))
                     })
                     .smooth_scroll(ctx.smooth_wheel_scrolling)

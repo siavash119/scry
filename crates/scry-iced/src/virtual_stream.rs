@@ -606,6 +606,7 @@ pub struct VirtualStreamConfig {
     pub cache_item_layouts: bool,
     pub unvirtualized: bool,
     pub focused_vis_idx: Option<usize>,
+    pub autoscroll_scope_key: u64,
 }
 
 impl VirtualStreamConfig {
@@ -622,11 +623,17 @@ impl VirtualStreamConfig {
             cache_item_layouts: false,
             unvirtualized: false,
             focused_vis_idx: None,
+            autoscroll_scope_key: 0,
         }
     }
 
     pub fn focused(mut self, focused_vis_idx: Option<usize>) -> Self {
         self.focused_vis_idx = focused_vis_idx;
+        self
+    }
+
+    pub fn with_autoscroll_scope_key(mut self, scope_key: u64) -> Self {
+        self.autoscroll_scope_key = scope_key;
         self
     }
 
@@ -766,6 +773,7 @@ pub struct VirtualGridSpec<'s, 'a, Message, SubKey = ()> {
     pub cache: &'s Arc<RwLock<MeasuredLayoutCache>>,
     pub geometry_key: u64,
     pub scroller_id: iced::widget::Id,
+    pub autoscroll_scope_key: u64,
     pub viewport_height: f32,
     pub overscan_px: f32,
     pub padding: f32,
@@ -967,7 +975,8 @@ pub fn view_virtual_grid<'s, 'a, Message: 'a, SubKey>(
     };
 
     let scroll_filter = StreamScrollFilter::from_stream(spec.stream);
-    crate::scroll_ops::autoscroll_scrollable(
+    crate::scroll_ops::autoscroll_scrollable_keyed(
+        spec.autoscroll_scope_key,
         iced::widget::scrollable(scroll_content)
             .id(spec.scroller_id)
             .smooth_scroll(spec.smooth_wheel_scrolling)
@@ -2580,7 +2589,13 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             .on_post_layout_maybe(post_layout_msg);
 
         push_virtual_plan_items(&mut col, &vplan, render_item);
-        self.finish_stream_element(col, config.scroller_id, config.unvirtualized, map_msg)
+        self.finish_stream_element(
+            col,
+            config.scroller_id,
+            config.autoscroll_scope_key,
+            config.unvirtualized,
+            map_msg,
+        )
     }
 
     /// Renders a virtualized stream of [`crate::universal_card::UniversalCard`]s, automatically
@@ -2685,13 +2700,20 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             },
         );
 
-        self.finish_stream_element(col, config.scroller_id, config.unvirtualized, map_msg)
+        self.finish_stream_element(
+            col,
+            config.scroller_id,
+            config.autoscroll_scope_key,
+            config.unvirtualized,
+            map_msg,
+        )
     }
 
     fn finish_stream_element<'a, Message: 'a>(
         &self,
         col: KeyedVirtualColumn<'a, Message>,
         scroller_id: Id,
+        autoscroll_scope_key: u64,
         unvirtualized: bool,
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + 'a,
     ) -> Element<'a, Message>
@@ -2704,7 +2726,8 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
 
         let scroll_filter = StreamScrollFilter::from_stream(&self.stream);
 
-        crate::scroll_ops::autoscroll_scrollable(
+        crate::scroll_ops::autoscroll_scrollable_keyed(
+            autoscroll_scope_key,
             scrollable(col.into_element())
                 .id(scroller_id)
                 .smooth_scroll(self.smooth_wheel_scrolling)
@@ -3072,6 +3095,7 @@ mod tests {
                 cache: &cache,
                 geometry_key: 7,
                 scroller_id: iced::widget::Id::new("test_virtual_grid"),
+                autoscroll_scope_key: 0,
                 viewport_height: 800.0,
                 overscan_px: 400.0,
                 padding: 16.0,
@@ -3127,6 +3151,7 @@ mod tests {
                 cache: &cache,
                 geometry_key: 7,
                 scroller_id: iced::widget::Id::new("test_virtual_grid"),
+                autoscroll_scope_key: 0,
                 viewport_height: 800.0,
                 overscan_px: 400.0,
                 padding: 16.0,

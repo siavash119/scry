@@ -477,102 +477,6 @@ impl CatalogView {
             .boxed()
     }
 
-    pub fn view<'a>(
-        board_code: &str,
-        threads: Vec<&'a CatalogThread>,
-        ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, CatalogMessage> {
-        let palette = ctx.palette;
-        let p = *palette;
-        let search_filter = ctx.tab_state.search_filter();
-        let active_sort = ctx.tab_state.catalog_sort();
-        let is_refreshing = ctx.is_refreshing;
-        let focused_idx = ctx.tab_state.focused_idx();
-        let highlight_matches = ctx.highlight_matches;
-
-        // 1. Sort buttons in toolbar
-        let sort_btn = |sort_type: CatalogSort, label: &'static str| {
-            toolbar_toggle_button(
-                label,
-                active_sort == sort_type,
-                palette,
-                CatalogMessage::SortChanged(sort_type),
-            )
-        };
-
-        let total_count = threads.len();
-
-        let new_thread_btn = scry_iced::icons::toolbar_icon_label_button(
-            scry_core::IconId::Pen,
-            11.5,
-            "New Thread",
-            12.0,
-            palette,
-            ctx.tab_state.draft().is_open.then_some(palette.accent),
-            CatalogMessage::ToggleQuickReply,
-        );
-
-        let mut toolbar_builder = Toolbar::new(palette)
-            .title(format!("/{}/ - Catalog", board_code))
-            .push_pill(format!("{} threads", total_count));
-        if let Some(refreshed_lbl) = scry_plugin_sdk::format_last_refreshed_pill(
-            ctx.tab_state.last_refreshed_unix(),
-            ctx.timestamp_display_mode,
-        ) {
-            toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
-        }
-        let toolbar = toolbar_builder
-            .refresh(is_refreshing, CatalogMessage::Refresh)
-            .push_left(toolbar_button("Index", palette, CatalogMessage::BackToBoard))
-            .push_left(new_thread_btn)
-            .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
-            .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
-            .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))
-            .push_right(sort_btn(CatalogSort::Images, "Image Count"))
-            .search_for_tab(ctx.tab_id, "Filter", search_filter, CatalogMessage::FilterChanged)
-            .view();
-
-        // 3. Build Card Grid
-        let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::with_capacity(threads.len());
-
-        for (idx, thread) in threads.iter().enumerate() {
-            let is_focused = idx == focused_idx;
-            let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-            cards.push(Self::card(board_code, thread, is_focused, is_matched, &ctx));
-        }
-
-        let body_content: Element<'a, CatalogMessage> = if cards.is_empty() {
-            container(
-                column![
-                    text("No catalog threads found matching filter.").size(14).color(p.text_muted)
-                ]
-                .align_x(Alignment::Center)
-            )
-            .padding(40)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .boxed()
-        } else {
-            let grid = row(cards)
-                .spacing(GRID_CARD_GAP)
-                .wrap()
-                .vertical_spacing(GRID_CARD_GAP);
-            scry_iced::autoscroll_scrollable_keyed(
-                ctx.tab_id,
-                scrollable(container(grid).padding(GRID_VIEWPORT_PADDING).center_x(Length::Fill))
-                    .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
-                    .smooth_scroll(ctx.smooth_wheel_scrolling)
-                    .height(Length::Fill),
-            )
-        };
-
-        PageLayout::view(
-            toolbar,
-            body_content,
-            palette,
-        )
-    }
-
     pub fn view_iced<'a>(
         board_code: &str,
         threads: Vec<&'a CatalogThread>,
@@ -756,6 +660,7 @@ impl CatalogView {
                     cache: &ctx.view_cache.measured_layout_cache,
                     geometry_key: cat_geom_key,
                     scroller_id: iced::widget::Id::new(CATALOG_SCROLLABLE_ID),
+                    autoscroll_scope_key: ctx.tab_id,
                     viewport_height: ctx.viewport_height,
                     overscan_px: 600.0,
                     padding: GRID_VIEWPORT_PADDING,

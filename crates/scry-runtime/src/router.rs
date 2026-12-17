@@ -1756,6 +1756,9 @@ pub struct RuntimeRouter {
     entries: Vec<RuntimePluginSlot>,
     initial_routes: Vec<(Option<usize>, String, PluginRoute)>,
     last_clipboard_payload: Option<ClipboardPayload>,
+    /// Deferred `RouteHistory` Back/Forward scroll restores waiting for an async route load
+    /// to hydrate after `TabActivated` reset the tab session.
+    pending_history_scrolls: HashMap<TabId, (StreamScrollerKind, f32)>,
 }
 
 impl AsRef<RuntimeRouter> for RuntimeRouter {
@@ -3537,9 +3540,44 @@ impl RuntimeRouter {
         else {
             return PluginOutcome::none();
         };
-        entry
+        let mut out = entry
             .plugin
-            .update_erased(workspace, ctx, media, msg.payload)
+            .update_erased(workspace, ctx, media, msg.payload);
+        if !self.pending_history_scrolls.is_empty() {
+            let matching_tabs: Vec<TabId> = self
+                .pending_history_scrolls
+                .keys()
+                .copied()
+                .filter(|tid| {
+                    workspace
+                        .get_tab(*tid)
+                        .and_then(|n| n.kind.as_view())
+                        .is_some_and(|r| r.plugin_id == msg.plugin_id)
+                })
+                .collect();
+            for tid in matching_tabs {
+                let already_scrolled = self
+                    .tab_scroll_restore_for_plugin(workspace, &msg.plugin_id, tid, media)
+                    .is_some_and(|(_, y)| y > 1.0);
+                if already_scrolled || out.scroll_intents.iter().any(|i| i.tab_id == tid) {
+                    self.pending_history_scrolls.remove(&tid);
+                } else {
+                    let tab_hydrated = out.title_updates.iter().any(|(id, _)| *id == tid)
+                        || out.badge_updates.iter().any(|(id, _)| *id == tid);
+                    if tab_hydrated
+                        && let Some((scroller, restored_y)) =
+                            self.pending_history_scrolls.remove(&tid)
+                    {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id: tid,
+                            scroller,
+                            op: ScrollOp::ScrollToY(restored_y),
+                        });
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn send_plugin_message<P: RegisteredPluginTypes>(
@@ -3919,6 +3957,7 @@ impl RuntimeRouter {
                             media,
                             event.clone(),
                         );
+                        self.pending_history_scrolls.remove(tid);
                         if let Some(&(_, restored_y)) = fx
                             .restored_history_scrolls
                             .iter()
@@ -3936,9 +3975,13 @@ impl RuntimeRouter {
                             out.scroll_intents.retain(|i| i.tab_id != *tid);
                             out.scroll_intents.push(ScrollIntent {
                                 tab_id: *tid,
-                                scroller,
+                                scroller: scroller.clone(),
                                 op: ScrollOp::ScrollToY(restored_y),
                             });
+                            if !out.tasks.is_empty() {
+                                self.pending_history_scrolls
+                                    .insert(*tid, (scroller, restored_y));
+                            }
                         }
                         steps.push(ReconciledPluginStep {
                             plugin_id: route.plugin_id.clone(),
@@ -3980,11 +4023,16 @@ impl RuntimeRouter {
                     }
                 }
                 ShellTabKind::Blank => {
+                    self.pending_history_scrolls.remove(tid);
                     for entry in &mut self.entries {
                         entry.plugin.remove_tab(*tid);
                     }
                 }
             }
+        }
+        if !self.pending_history_scrolls.is_empty() {
+            self.pending_history_scrolls
+                .retain(|tid, _| workspace.get_tab(*tid).is_some());
         }
 
         for (wid, cid, is_priv) in &fx.dirty_containers {

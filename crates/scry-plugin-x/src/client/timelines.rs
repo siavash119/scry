@@ -557,6 +557,7 @@ async fn fetch_syndication_profile_fallback(
     priority: scry_plugin_sdk::RequestPriority,
 ) -> Result<UserProfileFetchOutcome, XClientError> {
     let url = client.endpoints.syndication_profile_url(handle);
+    client.check_sandbox_url(&url)?;
     client.limiter.acquire("SyndicationProfile", priority).await;
     let safe_url = scry_plugin_sdk::http::redact_url_for_log(&url);
     crate::client::log_x_request("GET", &safe_url);
@@ -568,10 +569,12 @@ async fn fetch_syndication_profile_fallback(
     if !resp.status().is_success() {
         return Err(XClientError::RateLimited);
     }
-    let html = resp
-        .text()
-        .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+    let html = crate::client::read_x_text_capped(
+        resp,
+        crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+        &safe_url,
+    )
+    .await?;
     let marker = r#"id="__NEXT_DATA__" type="application/json">"#;
     let Some(start) = html.find(marker) else {
         return Err(XClientError::RateLimited);

@@ -34,6 +34,7 @@
   - Supports `c` / `C` / `J` / `K` / `h` / `l` / `H` / `L` / `CloseNested` / `JumpToNestedPost`: in `Flat` mode, `c` expands/collapses a comment's direct replies inline nested underneath (and on OP toggles all top-level replies), `C` toggles the root comment's inline reply branch, `l`/`h`/`H`/`J`/`K` navigate inline nested replies, and `L` expands the full local subtree; in `Threaded` mode, `c`/`C` collapse/expand comment subtrees. Also supports `^ parent` and `^^ root` in-thread jumps recorded in `StreamJumpList` (`Ctrl+o`/`Ctrl+i`), `HintMode` badges, `StreamSelection`, and chrome-free offscreen PNG `StreamScreenshot`s.
   - HN HTML comments (`<p>`, `<i>`, `<code>`, `<pre><code>`, `<a href>`, HTML entities, and `>`-prefixed quote lines) **MUST** parse into `RichTextSpan`s.
   - `[dead]`, `[flagged]`, and `[deleted]` comments are hidden by default (`hide_dead_comments = true`) and configurable in Settings.
+- **In-Page Search (`/`):** Supports incremental `/` query matching across titles, authors/metadata, and bodies (`n`/`N` stepping, highlight toggle, and automatic match recomputation on pagination/sort/filter changes).
 
 ## 4. Persistence (`HnStore` in `hn_store.sqlite`) & Privacy
 

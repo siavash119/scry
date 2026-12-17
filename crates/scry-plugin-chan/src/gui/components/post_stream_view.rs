@@ -615,6 +615,7 @@ impl PostStreamView {
                             cache: &ctx.view_cache.gallery_layout_cache,
                             geometry_key: gal_geom_key,
                             scroller_id: variant.scroller_id(),
+                            autoscroll_scope_key: ctx.tab_id,
                             viewport_height: ctx.viewport_height,
                             overscan_px: 600.0,
                             padding: crate::core::geometry::GRID_VIEWPORT_PADDING,

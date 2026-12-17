@@ -1898,10 +1898,40 @@ where
                 fx.merge(self.commit_workspace_effects(ws_fx));
                 fx
             }
-            ShellAction::ModifyTab { window_id, op } => {
-                let ws_fx = self.workspace.modify_tab(window_id, op);
-                self.commit_workspace_effects(ws_fx)
-            }
+            ShellAction::ModifyTab { window_id, op } => match op {
+                TabModifyOp::StepHistory { tab_id, direction } => {
+                    self.step_tab_route_history(window_id, tab_id, direction)
+                }
+                TabModifyOp::UpdateRouteInPlace {
+                    tab_id,
+                    title,
+                    kind,
+                    record_history,
+                } => {
+                    let prev = if record_history {
+                        self.capture_tab_kind_and_scroll(tab_id)
+                    } else {
+                        None
+                    };
+                    let ws_fx = self.workspace.modify_tab(
+                        window_id,
+                        TabModifyOp::UpdateRouteInPlace {
+                            tab_id,
+                            title,
+                            kind,
+                            record_history,
+                        },
+                    );
+                    if record_history {
+                        self.stamp_back_history_scroll_if_kind_changed(window_id, tab_id, prev);
+                    }
+                    self.commit_workspace_effects(ws_fx)
+                }
+                other => {
+                    let ws_fx = self.workspace.modify_tab(window_id, other);
+                    self.commit_workspace_effects(ws_fx)
+                }
+            },
             ShellAction::CloseTab(id) => {
                 let ws_fx = self.workspace.close_tab(id);
                 self.commit_workspace_effects(ws_fx)

@@ -364,6 +364,7 @@ impl StandardIcedView {
                                 ^ 0x574D_CA7A
                                 ^ ((layout_mode as u64) << 4),
                             scroller_id,
+                            autoscroll_scope_key: tab_id,
                             viewport_height: vp_h,
                             focused_item_idx,
                             smooth_wheel_scrolling: self.scroll_prefs.smooth_wheel,

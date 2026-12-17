@@ -211,6 +211,9 @@ fn compute_state_hash(
     sess.revealed_stubs.len().hash(&mut h);
     sess.selected_only_filter.hash(&mut h);
     sess.stream.selection.len().hash(&mut h);
+    sess.search_query.hash(&mut h);
+    sess.search_highlight.hash(&mut h);
+    sess.search_matches.hash(&mut h);
     ts_mode.hash(&mut h);
     if let Some(ref tree) = sess.thread {
         tree.story.id.hash(&mut h);
@@ -323,7 +326,12 @@ pub fn project_hn_page_spec(
 ) -> StreamPageSpec<HnMessage> {
     let toolbar = build_toolbar_spec(core, tab_id, route, sess);
     let state_hash = compute_state_hash(core, route, sess, ts_mode);
-    let matched_set: HashSet<u64> = HashSet::new();
+    let matched_set: HashSet<u64> =
+        if sess.search_highlight && !sess.search_query.trim().is_empty() {
+            sess.search_matches.iter().copied().collect()
+        } else {
+            HashSet::new()
+        };
 
     let is_catalog = route.is_listing()
         && sess.effective_listing_view_mode(&core.settings) == ListingViewMode::Catalog;

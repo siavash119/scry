@@ -257,6 +257,7 @@ impl GraphQlOpsRegistry {
         http: &reqwest::Client,
         endpoints: &XEndpoints,
         is_private: bool,
+        is_sandboxed: bool,
     ) -> Result<usize, String> {
         let pages = [
             endpoints.web_home_url(),
@@ -277,7 +278,12 @@ impl GraphQlOpsRegistry {
         let mut feature_defaults = BTreeMap::new();
         let mut bundle_urls = Vec::new();
 
+        let sandbox_loopback_only =
+            is_sandboxed || scry_plugin_sdk::is_loopback_url(&endpoints.web_origin);
         for page_url in pages {
+            if sandbox_loopback_only && !scry_plugin_sdk::is_loopback_url(&page_url) {
+                continue;
+            }
             let safe_page = scry_plugin_sdk::http::redact_url_for_log(&page_url);
             crate::client::log_x_request("GET", &safe_page);
             let resp = match http.get(&page_url).send().await {
@@ -293,7 +299,13 @@ impl GraphQlOpsRegistry {
             if !resp.status().is_success() {
                 continue;
             }
-            let Ok(html) = resp.text().await else {
+            let Ok(html) = crate::client::read_x_text_capped(
+                resp,
+                crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+                &safe_page,
+            )
+            .await
+            else {
                 continue;
             };
             for (k, v) in extract_feature_defaults_from_html(&html) {
@@ -333,6 +345,9 @@ impl GraphQlOpsRegistry {
         let mut discovered: Vec<DiscoveredOpDescriptor> = Vec::new();
 
         for bundle_url in bundle_urls {
+            if sandbox_loopback_only && !scry_plugin_sdk::is_loopback_url(&bundle_url) {
+                continue;
+            }
             let safe_bundle = scry_plugin_sdk::http::redact_url_for_log(&bundle_url);
             crate::client::log_x_request("GET", &safe_bundle);
             let resp = match http.get(&bundle_url).send().await {
@@ -348,7 +363,13 @@ impl GraphQlOpsRegistry {
             if !resp.status().is_success() {
                 continue;
             };
-            let Ok(js) = resp.text().await else {
+            let Ok(js) = crate::client::read_x_text_capped(
+                resp,
+                crate::client::X_MAX_TEXT_RESPONSE_BYTES,
+                &safe_bundle,
+            )
+            .await
+            else {
                 continue;
             };
 
