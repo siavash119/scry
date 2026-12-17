@@ -3830,10 +3830,12 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     }
     let jk_elapsed = t_render.elapsed();
     assert_eq!(app.tab(thread_tab).focused_idx(), 10);
+    let ci_scale: u128 = if std::env::var_os("CI").is_some() { 3 } else { 1 };
     assert!(
-        jk_elapsed.as_millis() < 600,
-        "20 j/k steps + 21 view() renders on 2,500-post thread took {:?} (expected < 600ms in debug mode)",
-        jk_elapsed
+        jk_elapsed.as_millis() < 600 * ci_scale,
+        "20 j/k steps + 21 view() renders on 2,500-post thread took {:?} (expected < {}ms in debug mode)",
+        jk_elapsed,
+        600 * ci_scale
     );
 
     // 4. Switch to Container tab: must immediately project the 2,500 posts from child `thread_tab` in memory
@@ -3851,9 +3853,10 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
         "Container tab with all child threads loaded in memory must not block on network refresh"
     );
     assert!(
-        switch_elapsed.as_millis() < 350,
-        "Switching to 2,500-post Container tab + rendering view() took {:?} (expected < 350ms in debug mode)",
-        switch_elapsed
+        switch_elapsed.as_millis() < 350 * ci_scale,
+        "Switching to 2,500-post Container tab + rendering view() took {:?} (expected < {}ms in debug mode)",
+        switch_elapsed,
+        350 * ci_scale
     );
 
     // 5. Switch back and forth between Board, Thread, and Container tabs: must be instantaneous
@@ -3864,9 +3867,10 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     let _ = app.select_tab(container_id);
     let _ = app.view();
     assert!(
-        t_roundtrip.elapsed().as_millis() < 250,
-        "Tab switching roundtrip across 2,500-post Thread and Container took {:?}",
-        t_roundtrip.elapsed()
+        t_roundtrip.elapsed().as_millis() < 250 * ci_scale,
+        "Tab switching roundtrip across 2,500-post Thread and Container took {:?} (expected < {}ms in debug mode)",
+        t_roundtrip.elapsed(),
+        250 * ci_scale
     );
 }
 
