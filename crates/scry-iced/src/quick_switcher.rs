@@ -52,6 +52,19 @@ pub fn view_quick_switcher<'a>(
     state: &'a QuickSwitcherState,
     palette: AppPalette,
 ) -> Element<'a, QuickSwitcherAction> {
+    view_quick_switcher_with_scroll(window_id, state, palette, 0.0, std::convert::identity, |_| None)
+}
+
+/// Renders the centered `QuickSwitcher` modal overlay with virtualized result slicing driven
+/// by `scroll_y` (keeping `state.selected_idx` mounted for keyboard scroll-into-view).
+pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
+    window_id: impl Into<Option<iced::window::Id>>,
+    state: &'a QuickSwitcherState,
+    palette: AppPalette,
+    scroll_y: f32,
+    map_action: impl Fn(QuickSwitcherAction) -> M + Copy + 'static,
+    on_scroll: impl Fn(f32) -> Option<M> + 'a,
+) -> Element<'a, M> {
     let p = palette;
     let wid = window_id.into();
     let input = text_input(
@@ -59,16 +72,16 @@ pub fn view_quick_switcher<'a>(
         &state.query,
     )
     .id(quick_switcher_input_id(wid))
-    .on_input(QuickSwitcherAction::SetQuery)
-    .on_submit(QuickSwitcherAction::Activate(None))
+    .on_input(move |q| map_action(QuickSwitcherAction::SetQuery(q)))
+    .on_submit(map_action(QuickSwitcherAction::Activate(None)))
     .padding([10, 12])
     .width(Length::Fill)
     .style(move |_theme, status| text_input_style(&p, status));
 
-    let body: Element<'a, QuickSwitcherAction> = if state.items.is_empty() {
-        build_empty_state(state, &p)
+    let body: Element<'a, M> = if state.items.is_empty() {
+        build_empty_state(state, &p).map(map_action).boxed()
     } else {
-        build_results_list(wid, &state.items, state.selected_idx, &p)
+        build_results_list(wid, &state.items, state.selected_idx, scroll_y, &p, map_action, on_scroll)
     };
 
     let modal_card = container(
@@ -104,7 +117,7 @@ pub fn view_quick_switcher<'a>(
                 ..Default::default()
             }),
     )
-    .on_press(QuickSwitcherAction::Close)
+    .on_press(map_action(QuickSwitcherAction::Close))
     .boxed();
 
     let centered_modal = container(opaque(capture_focused_keyboard(modal_card.boxed())))
@@ -149,18 +162,75 @@ fn build_empty_state<'a>(
     .boxed()
 }
 
-fn build_results_list<'a>(
+fn build_results_list<'a, M: Clone + 'static>(
     window_id: Option<iced::window::Id>,
     items: &'a [QuickSwitcherItem],
     selected_idx: usize,
+    scroll_y: f32,
     palette: &AppPalette,
-) -> Element<'a, QuickSwitcherAction> {
+    map_action: impl Fn(QuickSwitcherAction) -> M + Copy + 'static,
+    on_scroll: impl Fn(f32) -> Option<M> + 'a,
+) -> Element<'a, M> {
+    let est_heights: Vec<f32> = items
+        .iter()
+        .map(|it| {
+            if it.subtitle.trim().is_empty() {
+                38.0
+            } else {
+                52.0
+            }
+        })
+        .collect();
+    let plan = scry_core::compute_virtual_stream_plan_with_params(
+        &est_heights,
+        scroll_y,
+        MODAL_MAX_HEIGHT - 64.0,
+        (selected_idx < items.len()).then_some(selected_idx),
+        scry_core::VirtualStreamPlanParams {
+            card_spacing: 4.0,
+            threshold: 24,
+            overscan_px: 300.0,
+            min_viewport_height: 240.0,
+            min_mounted_items: 10,
+            chunk_size: 4,
+        },
+    );
+
+    let make_row = |idx: usize| -> Element<'a, M> {
+        let item = &items[idx];
+        container(
+            build_result_row(idx, item, idx == selected_idx, palette)
+                .map(map_action)
+                .boxed(),
+        )
+        .id(quick_switcher_row_id(window_id, idx))
+        .width(Length::Fill)
+        .boxed()
+    };
+
     let mut list = column![].spacing(4).width(Length::Fill);
-    for (idx, item) in items.iter().enumerate() {
+    if plan.top_spacer_px > 0.5 {
+        list = list.push(Space::new().height(Length::Fixed(plan.top_spacer_px)).boxed());
+    }
+    for idx in plan.first_range {
+        list = list.push(make_row(idx));
+    }
+    if let Some(second) = plan.second_range {
+        if plan.middle_spacer_px > 0.5 {
+            list = list.push(
+                Space::new()
+                    .height(Length::Fixed(plan.middle_spacer_px))
+                    .boxed(),
+            );
+        }
+        for idx in second {
+            list = list.push(make_row(idx));
+        }
+    }
+    if plan.bottom_spacer_px > 0.5 {
         list = list.push(
-            container(build_result_row(idx, item, idx == selected_idx, palette))
-                .id(quick_switcher_row_id(window_id, idx))
-                .width(Length::Fill)
+            Space::new()
+                .height(Length::Fixed(plan.bottom_spacer_px))
                 .boxed(),
         );
     }
@@ -169,6 +239,14 @@ fn build_results_list<'a>(
         .id(quick_switcher_scroll_id(window_id))
         .direction(crate::scroll_ops::slim_vertical_scrollbar())
         .auto_scroll(true)
+        .on_scroll(move |ev| {
+            let y = ev.viewport.absolute_offset().y;
+            if (y - scroll_y).abs() > 8.0 || (y == 0.0 && scroll_y > 0.0) {
+                on_scroll(y)
+            } else {
+                None
+            }
+        })
         .width(Length::Fill)
         .height(Length::Shrink)
         .boxed()

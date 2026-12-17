@@ -88,7 +88,9 @@ pub enum ShellMessage {
     ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
     ArchiveExplorerStream(crate::virtual_stream::VirtualStreamMessage<()>),
     QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
+    QuickSwitcherScrolled(f32),
     OpenTabsSearch(Option<iced::window::Id>, OpenTabsSearchAction),
+    OpenTabsSearchScrolled(f32),
     CancelHintMode,
     KeybindHelp(Option<iced::window::Id>, scry_runtime::KeybindCheatSheetAction),
     MediaLightbox(MediaLightboxAction),
@@ -188,8 +190,11 @@ pub struct BrowserShell {
     pub(crate) settings_chrome: IcedSettingsChrome,
     pub(crate) last_quick_switcher_selection_rev: u64,
     pub(crate) last_quick_switcher_selected_idx: usize,
+    pub(crate) quick_switcher_scroll_y: f32,
     pub(crate) last_open_tabs_search_selection_rev: u64,
     pub(crate) last_open_tabs_search_selected_idx: usize,
+    pub(crate) open_tabs_search_scroll_y: f32,
+    pub(crate) sidebar_scroll_viewports: HashMap<RuntimeWindowId, crate::sidebar::SidebarScrollViewport>,
     pub(crate) window_ids: WindowIdBijection,
     pub(crate) window_positions: HashMap<RuntimeWindowId, iced::Point>,
     pub(crate) window_scale_factors: HashMap<iced::window::Id, f32>,
@@ -448,8 +453,11 @@ impl BrowserShell {
             settings_chrome,
             last_quick_switcher_selection_rev: 0,
             last_quick_switcher_selected_idx: 0,
+            quick_switcher_scroll_y: 0.0,
             last_open_tabs_search_selection_rev: 0,
             last_open_tabs_search_selected_idx: 0,
+            open_tabs_search_scroll_y: 0.0,
+            sidebar_scroll_viewports: HashMap::new(),
             window_ids: WindowIdBijection::default(),
             window_positions: HashMap::new(),
             window_scale_factors: HashMap::new(),
@@ -1329,6 +1337,9 @@ impl BrowserShell {
         };
 
         let qs = self.core.quick_switcher();
+        if !qs.is_open {
+            self.quick_switcher_scroll_y = 0.0;
+        }
         sync_modal_scroll(
             qs.is_open,
             qs.window_id,
@@ -1342,6 +1353,9 @@ impl BrowserShell {
         );
 
         let ots = self.core.open_tabs_search();
+        if !ots.is_open {
+            self.open_tabs_search_scroll_y = 0.0;
+        }
         sync_modal_scroll(
             ots.is_open,
             ots.window_id,
@@ -1358,6 +1372,7 @@ impl BrowserShell {
         for wid in &fx.closed_windows {
             self.window_positions.remove(wid);
             self.last_scrolled_sidebar_tabs.remove(wid);
+            self.sidebar_scroll_viewports.remove(wid);
             if let Some(iid) = self.window_ids.to_iced(*wid) {
                 self.window_scale_factors.remove(&iid);
                 if emit_os_window_close {
@@ -2215,6 +2230,9 @@ impl BrowserShell {
             }
             ShellMessage::WindowClosed(window_id) => {
                 self.window_scale_factors.remove(&window_id);
+                if let Some(rid) = self.window_ids.to_runtime(window_id) {
+                    self.sidebar_scroll_viewports.remove(&rid);
+                }
                 if self
                     .settings_chrome
                     .on_window_closed(self.core.settings_mut(), window_id)
@@ -2493,20 +2511,42 @@ impl BrowserShell {
                 task
             }
             ShellMessage::QuickSwitcher(wid, action) => {
+                if matches!(
+                    action,
+                    QuickSwitcherAction::SetQuery(_) | QuickSwitcherAction::Close
+                ) {
+                    self.quick_switcher_scroll_y = 0.0;
+                }
                 self.dispatch_core(ShellAction::QuickSwitcher {
                     window_id: self.to_runtime_wid_opt(wid),
                     action,
                 })
+            }
+            ShellMessage::QuickSwitcherScrolled(y) => {
+                self.quick_switcher_scroll_y = y.max(0.0);
+                Task::none()
             }
             ShellMessage::CancelHintMode => {
                 self.core.cancel_hint_mode();
                 Task::none()
             }
             ShellMessage::OpenTabsSearch(wid, action) => {
+                if matches!(
+                    action,
+                    OpenTabsSearchAction::SetQuery(_)
+                        | OpenTabsSearchAction::ToggleAllWindows
+                        | OpenTabsSearchAction::Close
+                ) {
+                    self.open_tabs_search_scroll_y = 0.0;
+                }
                 self.dispatch_core(ShellAction::OpenTabsSearch {
                     window_id: self.to_runtime_wid_opt(wid),
                     action,
                 })
+            }
+            ShellMessage::OpenTabsSearchScrolled(y) => {
+                self.open_tabs_search_scroll_y = y.max(0.0);
+                Task::none()
             }
             ShellMessage::KeybindHelp(wid, action) => {
                 self.dispatch_core(ShellAction::KeybindHelp {

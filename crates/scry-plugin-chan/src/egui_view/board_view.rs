@@ -165,13 +165,13 @@ pub fn ui_board_view(
         tab_cache.board_animating_until = now_time + 0.32;
     }
 
-    let surf = tab_cache.board_scroll.show(
+    let surf = tab_cache.board_scroll.show_viewport(
         ui,
         ("chan_egui_board_scroll", tab_id, page),
         ctx.smooth_keyboard_scrolling,
         ctx.scroll.focus_alignment,
         &p,
-        |ui, scroll_plan| {
+        |ui, viewport, scroll_plan| {
         Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
 
@@ -243,25 +243,103 @@ pub fn ui_board_view(
             let avail_stream_w = ui.available_width().max(240.0);
             let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
 
-            for (idx, thread) in index_page.threads.iter().enumerate() {
-                if !is_thread_visible(
-                    thread,
-                    board_code,
-                    session.search_filter(),
-                    &core.compiled_filters,
-                ) {
-                    continue;
+            let board_geom_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                board_code.hash(&mut h);
+                page.hash(&mut h);
+                (avail_stream_w.round() as u32).hash(&mut h);
+                ((scale * 100.0).round() as u32).hash(&mut h);
+                ((ui.ctx().pixels_per_point() * 100.0).round() as u32).hash(&mut h);
+                core.settings.post_card_width_mode.hash(&mut h);
+                (core.settings.effective_post_card_max_width().round() as u32).hash(&mut h);
+                session.dirty_all_epoch().hash(&mut h);
+                session.search_filter().hash(&mut h);
+                h.finish()
+            };
+            if tab_cache.board_geom_key != board_geom_key {
+                tab_cache.board_measured_heights.clear();
+                tab_cache.board_geom_key = board_geom_key;
+            }
+
+            let visible_threads: Vec<_> = index_page
+                .threads
+                .iter()
+                .enumerate()
+                .filter(|(_, thread)| {
+                    is_thread_visible(
+                        thread,
+                        board_code,
+                        session.search_filter(),
+                        &core.compiled_filters,
+                    )
+                })
+                .filter_map(|(idx, thread)| {
+                    let op = thread.op()?;
+                    let eff_board = op.effective_board(board_code);
+                    let key = stream_item_cache_key(is_multiboard, eff_board, op.no);
+                    Some((idx, thread, op, key))
+                })
+                .collect();
+
+            let est_heights: Vec<f32> = visible_threads
+                .iter()
+                .map(|(_, thread, _, key)| {
+                    tab_cache
+                        .board_measured_heights
+                        .get(key)
+                        .copied()
+                        .unwrap_or_else(|| 220.0 + (thread.replies().len() as f32) * 130.0)
+                })
+                .collect();
+            let target_vis_idx = visible_threads
+                .iter()
+                .position(|(_, thread, _, key)| {
+                    scroll_plan.target_sub_path(*key).is_some()
+                        || thread
+                            .replies()
+                            .iter()
+                            .any(|r| scroll_plan.target_sub_path(r.no).is_some())
+                })
+                .or_else(|| {
+                    visible_threads
+                        .iter()
+                        .position(|(idx, _, _, _)| *idx == session.focused_idx())
+                });
+            let vplan = scry_core::compute_virtual_stream_plan_with_params(
+                &est_heights,
+                (viewport.min.y - 12.0).max(0.0),
+                viewport.height().max(240.0),
+                target_vis_idx,
+                scry_core::VirtualStreamPlanParams {
+                    card_spacing: 12.0,
+                    threshold: 4,
+                    overscan_px: 600.0,
+                    min_viewport_height: 240.0,
+                    min_mounted_items: 4,
+                    chunk_size: 2,
+                },
+            );
+
+            let mut render_ranges: Vec<(f32, std::ops::Range<usize>)> = Vec::with_capacity(2);
+            render_ranges.push((vplan.top_spacer_px, vplan.first_range.clone()));
+            if let Some(second) = vplan.second_range.clone() {
+                render_ranges.push((vplan.middle_spacer_px, second));
+            }
+
+            for (spacer_before_px, range) in render_ranges {
+                if spacer_before_px > 0.5 {
+                    ui.add_space(spacer_before_px + 12.0);
                 }
-                let Some(op) = thread.op() else {
-                    continue;
-                };
+                for vis_i in range {
+                    let (idx, thread, op, card_item_key) = visible_threads[vis_i];
+                    let card_start_y = ui.cursor().min.y;
 
                 let is_focused = idx == session.focused_idx();
                 let is_root_focused = is_focused && session.focused_nested_path().is_none();
                 let is_matched = highlight_matches.contains(&idx);
                 let thread_no = op.no;
                 let eff_board = op.effective_board(board_code);
-                let card_item_key = stream_item_cache_key(is_multiboard, eff_board, op.no);
                 let origin_badge_opt = is_multiboard.then(|| origin_board_badge(eff_board, scale));
                 let open_title = format!("/{eff_board}/ - {}", op.tab_title());
                 let is_you = session.is_you_post(op.no);
@@ -295,6 +373,8 @@ pub fn ui_board_view(
                             Some(std::borrow::Cow::Owned(reason)),
                         ))
                         .show(ui);
+                    let measured_h = (ui.cursor().min.y - card_start_y - 12.0).max(24.0);
+                    tab_cache.board_measured_heights.insert(card_item_key, measured_h);
                     if stub_resp.stub_toggle_clicked {
                         out_messages.push(Message::Board(BoardMessage::ThreadFocused(idx)));
                         out_messages.push(Message::Board(BoardMessage::ToggleFilterStub(op.no)));
@@ -989,6 +1069,12 @@ pub fn ui_board_view(
                         );
                     }
                 }
+                let measured_h = (ui.cursor().min.y - card_start_y - 12.0).max(24.0);
+                tab_cache.board_measured_heights.insert(card_item_key, measured_h);
+                }
+            }
+            if vplan.bottom_spacer_px > 0.5 {
+                ui.add_space(vplan.bottom_spacer_px + 12.0);
             }
         });
         },

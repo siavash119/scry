@@ -8639,7 +8639,7 @@ async fn test_sidebar_scrolls_to_reveal_offscreen_selected_tab() {
             }
         };
 
-    // At scroll_y = 0, first_tid is visible while last_tid is far below the sidebar viewport
+    // At scroll_y = 0, first_tid is visible while offscreen last_tid (row 75 > 64) is culled by virtualization.
     let first_pl = query_row_placement(&shell, &mut tree, first_tid);
     assert_eq!(
         compute_placement_scroll_delta_with_inset(
@@ -8649,16 +8649,9 @@ async fn test_sidebar_scrolls_to_reveal_offscreen_selected_tab() {
         ),
         None
     );
-    let last_pl_before = query_row_placement(&shell, &mut tree, last_tid);
-    let delta_to_last = compute_placement_scroll_delta_with_inset(
-        &last_pl_before,
-        ScrollAlignmentMode::CollapsedCard,
-        0.0,
-    )
-    .expect("last_tid must initially be off-screen below sidebar viewport");
-    assert!(delta_to_last > 1200.0, "expected large positive delta, got {delta_to_last}");
 
-    // Switching to `last_tid` via `SelectPrevTab` emits a non-empty sidebar scroll Task
+    // Switching to `last_tid` via `SelectPrevTab` mounts `last_tid` in the active slice
+    // and emits a non-empty sidebar scroll Task.
     let scroll_task = shell.update(ShellMessage::ShellCmd(ShellCommand::SelectPrevTab));
     assert_eq!(
         shell.focused_tree().and_then(|t| t.active_tab_id),
@@ -8668,6 +8661,14 @@ async fn test_sidebar_scrolls_to_reveal_offscreen_selected_tab() {
         scroll_task.units() > 0,
         "Switching to off-screen tab must emit a sidebar scroll Task"
     );
+    let last_pl_before = query_row_placement(&shell, &mut tree, last_tid);
+    let delta_to_last = compute_placement_scroll_delta_with_inset(
+        &last_pl_before,
+        ScrollAlignmentMode::CollapsedCard,
+        0.0,
+    )
+    .expect("last_tid must initially be off-screen below sidebar viewport");
+    assert!(delta_to_last > 1200.0, "expected large positive delta, got {delta_to_last}");
 
     let pump_scroll =
         |shell: &mut BrowserShell, tree: &mut Tree, dy: f32| {

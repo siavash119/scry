@@ -114,6 +114,12 @@ pub struct DropTarget {
     pub position: DropPosition,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SidebarScrollViewport {
+    pub scroll_y: f32,
+    pub viewport_height: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct TabBlinkState {
     pub tab_id: TabId,
@@ -180,6 +186,11 @@ pub enum SidebarMessage<A = ()> {
     DecreaseIndent(TabId),
     PromoteChildTabs(TabId),
     ClearTabSelection,
+    Scrolled {
+        window_id: Option<iced::window::Id>,
+        scroll_y: f32,
+        viewport_height: f32,
+    },
 }
 
 pub struct SidebarViewParams<'a, R, A = ()> {
@@ -270,6 +281,8 @@ struct RenderedSidebarSpec<A> {
     tab_style: SidebarTabStyle,
     palette: AppPalette,
     tab_blink: Option<TabBlinkState>,
+    scroll_y: f32,
+    viewport_height: f32,
 }
 
 fn header_buttons_from_model(
@@ -380,6 +393,7 @@ impl Sidebar {
         palette: AppPalette,
         tab_blink: Option<&TabBlinkState>,
         width: f32,
+        scroll_viewport: SidebarScrollViewport,
     ) -> Element<'a, SidebarMessage<RouterHeaderAction>> {
         let is_targeting_own_descendant =
             dragged_tab.zip(drop_target).is_some_and(|(d, dt)| {
@@ -410,6 +424,8 @@ impl Sidebar {
                 tab_style: model.tab_style,
                 palette,
                 tab_blink: tab_blink.cloned(),
+                scroll_y: scroll_viewport.scroll_y,
+                viewport_height: scroll_viewport.viewport_height,
             },
             |d, id| tab_tree.is_descendant(d, id),
             width,
@@ -473,6 +489,8 @@ impl Sidebar {
                 tab_style: params.tab_style,
                 palette: params.palette,
                 tab_blink: params.tab_blink.cloned(),
+                scroll_y: 0.0,
+                viewport_height: 0.0,
             },
             |d, id| tab_tree.is_descendant(d, id),
             width,
@@ -711,8 +729,52 @@ impl Sidebar {
             column![].spacing(TAB_LIST_SPACING);
 
         let is_targeting_own_descendant = spec.is_targeting_own_descendant;
+        let virtualize_tabs = spec.rows.len() > 64
+            && dragged_tab.is_none()
+            && renaming_tab.is_none()
+            && spec.context_menu.is_none();
+        let tab_plan = if virtualize_tabs {
+            let est_heights = vec![tab_row_h; spec.rows.len()];
+            let active_vis_idx = spec.rows.iter().position(|r| r.is_active);
+            scry_core::compute_virtual_stream_plan_with_params(
+                &est_heights,
+                spec.scroll_y,
+                spec.viewport_height,
+                active_vis_idx,
+                scry_core::VirtualStreamPlanParams {
+                    card_spacing: TAB_LIST_SPACING,
+                    threshold: 64,
+                    overscan_px: 300.0,
+                    min_viewport_height: 400.0,
+                    min_mounted_items: 24,
+                    chunk_size: 8,
+                },
+            )
+        } else {
+            scry_core::VirtualStreamPlan {
+                top_spacer_px: 0.0,
+                first_range: 0..spec.rows.len(),
+                middle_spacer_px: 0.0,
+                second_range: None,
+                bottom_spacer_px: 0.0,
+            }
+        };
 
-        for tab in &spec.rows {
+        let mut row_ranges: Vec<(f32, std::ops::Range<usize>)> = Vec::with_capacity(2);
+        row_ranges.push((tab_plan.top_spacer_px, tab_plan.first_range.clone()));
+        if let Some(second) = tab_plan.second_range.clone() {
+            row_ranges.push((tab_plan.middle_spacer_px, second));
+        }
+
+        for (spacer_before_px, range) in row_ranges {
+            if spacer_before_px > 0.5 {
+                tab_list = tab_list.push(
+                    Space::new()
+                        .height(Length::Fixed(spacer_before_px))
+                        .boxed(),
+                );
+            }
+            for tab in &spec.rows[range] {
             let is_active = tab.is_active;
             let id = tab.id;
             let is_drag_root = dragged_tab == Some(id);
@@ -1327,6 +1389,14 @@ impl Sidebar {
                     .width(Length::Fill)
                     .boxed(),
             );
+            }
+        }
+        if tab_plan.bottom_spacer_px > 0.5 {
+            tab_list = tab_list.push(
+                Space::new()
+                    .height(Length::Fixed(tab_plan.bottom_spacer_px))
+                    .boxed(),
+            );
         }
 
         if let Some(dragged_id) = dragged_tab {
@@ -1725,6 +1795,8 @@ impl Sidebar {
             .push(new_container_btn)
             .push(new_private_btn);
 
+        let prev_scroll_y = spec.scroll_y;
+        let prev_viewport_h = spec.viewport_height;
         content = content
             .push(Space::new().height(Length::Fixed(TABS_HEADER_SPACE_TOP)).boxed())
             .push(tabs_header_row.boxed())
@@ -1732,6 +1804,18 @@ impl Sidebar {
                 scrollable(tab_list)
                     .id(sidebar_tabs_scrollable_id(window_id))
                     .direction(crate::scroll_ops::slim_vertical_scrollbar())
+                    .on_scroll(move |ev| {
+                        let y = ev.viewport.absolute_offset().y;
+                        let h = ev.viewport.bounds.height;
+                        let changed = (y - prev_scroll_y).abs() > 8.0
+                            || (h - prev_viewport_h).abs() > 8.0
+                            || (y == 0.0 && prev_scroll_y > 0.0);
+                        changed.then_some(SidebarMessage::Scrolled {
+                            window_id,
+                            scroll_y: y,
+                            viewport_height: h,
+                        })
+                    })
                     .smooth_scroll(smooth_wheel_scrolling),
             ));
 
