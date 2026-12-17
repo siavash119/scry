@@ -650,12 +650,15 @@ async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
         QuickReplyMessage::PasteOrAttachClipboard,
     ))));
     assert_eq!(paste_fx.clipboard_reads.len(), 1);
-    let read_req = paste_fx.clipboard_reads.into_iter().next().expect("read req");
+    let files_req = paste_fx.clipboard_reads.into_iter().next().expect("files req");
+    assert_eq!(files_req.kind, ClipboardReadKind::Files);
+    let text_fx = core.dispatch(ShellAction::PluginMessage((files_req.on_read)(
+        ClipboardReadData::default(),
+    )));
+    assert_eq!(text_fx.clipboard_reads.len(), 1);
+    let read_req = text_fx.clipboard_reads.into_iter().next().expect("read req");
     assert_eq!(read_req.kind, ClipboardReadKind::Text);
-    let next_msg = (read_req.on_read)(ClipboardReadData {
-        text: None,
-        image_png: None,
-    });
+    let next_msg = (read_req.on_read)(ClipboardReadData::default());
     let img_read_fx = core.dispatch(ShellAction::PluginMessage(next_msg));
     assert_eq!(img_read_fx.clipboard_reads.len(), 1);
     let img_req = img_read_fx
@@ -665,8 +668,8 @@ async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
         .expect("image read req");
     assert_eq!(img_req.kind, ClipboardReadKind::Image);
     let attach_msg = (img_req.on_read)(ClipboardReadData {
-        text: None,
         image_png: Some(png_bytes),
+        ..Default::default()
     });
     core.set_settle_capture(true);
     core.dispatch(ShellAction::PluginMessage(attach_msg));
@@ -3096,11 +3099,16 @@ async fn test_chan_open_in_browser_w_and_composer_alt_v_paste_alt_a_attach() {
         1,
         "Alt+v inside QuickReply must issue a ClipboardReadRequest"
     );
-    let read_req = paste_fx.clipboard_reads.into_iter().next().unwrap();
+    let files_req = paste_fx.clipboard_reads.into_iter().next().unwrap();
+    assert_eq!(files_req.kind, scry_runtime::ClipboardReadKind::Files);
+    let text_fx = core.dispatch(ShellAction::PluginMessage((files_req.on_read)(
+        ClipboardReadData::default(),
+    )));
+    let read_req = text_fx.clipboard_reads.into_iter().next().unwrap();
     let _ = core.dispatch(ShellAction::PluginMessage((read_req.on_read)(
         ClipboardReadData {
             text: Some("Pasted via Alt+v".to_string()),
-            image_png: None,
+            ..Default::default()
         },
     )));
     assert_eq!(
@@ -3112,22 +3120,27 @@ async fn test_chan_open_in_browser_w_and_composer_alt_v_paste_alt_a_attach() {
         "Alt+v must insert clipboard text into QuickReply draft comment"
     );
 
-    // Alt+v when clipboard has no text falls back to reading clipboard PNG image and attaches it
+    // Alt+v when clipboard has no files or text falls back to reading clipboard PNG image and attaches it
     let paste_img_fx = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win_id),
         input: KeyPressInput::char("v", DomainKeyCode::KeyV).with_alt(),
         is_input_focused: true,
     });
-    let text_check_req = paste_img_fx
+    let files_check_req = paste_img_fx
+        .clipboard_reads
+        .into_iter()
+        .next()
+        .expect("clipboard files check");
+    let text_check_fx = core.dispatch(ShellAction::PluginMessage((files_check_req.on_read)(
+        ClipboardReadData::default(),
+    )));
+    let text_check_req = text_check_fx
         .clipboard_reads
         .into_iter()
         .next()
         .expect("clipboard text check");
     let img_read_fx = core.dispatch(ShellAction::PluginMessage((text_check_req.on_read)(
-        ClipboardReadData {
-            text: None,
-            image_png: None,
-        },
+        ClipboardReadData::default(),
     )));
     let img_req = img_read_fx
         .clipboard_reads
@@ -3136,8 +3149,8 @@ async fn test_chan_open_in_browser_w_and_composer_alt_v_paste_alt_a_attach() {
         .expect("clipboard image read fallback");
     let _ = core.dispatch(ShellAction::PluginMessage((img_req.on_read)(
         ClipboardReadData {
-            text: None,
             image_png: Some(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+            ..Default::default()
         },
     )));
     assert!(
@@ -3658,6 +3671,116 @@ async fn test_chan_h_l_and_nested_j_k_keybinds_via_shell_core() {
         .expect("board tab");
     assert_eq!(btab.focused_nested_path(), None);
     assert!(!btab.is_comment_expanded(800));
+}
+
+#[test]
+fn test_quick_reply_clipboard_files_and_file_uri_paste_attaches_and_strips_comment() {
+    use scry_plugin_chan::core::QuickReplyMessage;
+    use scry_plugin_sdk::{ClipboardReadData, ClipboardReadKind, parse_clipboard_file_uris};
+
+    let router = RuntimeRouter::new().with_plugin(ChanCore::default());
+    let (sbx, mut core) = ShellCore::sandboxed("qr_clipboard_files_paste", router);
+
+    let img_path = sbx.join("my cat.png");
+    std::fs::write(&img_path, [137u8, 80, 78, 71, 13, 10, 26, 10]).expect("write sample file");
+
+    // 1. `parse_clipboard_file_uris` decodes Dolphin `file://` URIs with `%20` and ignores `#` comments,
+    //    while rejecting normal prose or `https://` URLs.
+    let encoded_uri = format!(
+        "# dolphin uri list\r\nfile://{}\r\n",
+        img_path.to_string_lossy().replace(' ', "%20")
+    );
+    assert_eq!(parse_clipboard_file_uris(&encoded_uri), vec![img_path.clone()]);
+    assert!(parse_clipboard_file_uris("https://boards.4chan.org/g/").is_empty());
+    assert!(parse_clipboard_file_uris("check this out\nfile:///tmp/x.png").is_empty());
+
+    // Open a board tab + QuickReply and simulate `iced` `Binding::Paste` having pasted the
+    // percent-encoded `file://` URI into the comment right before `PasteOrAttachClipboard`.
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("4:g/".to_string()),
+    });
+    let wid = core.workspace().focused_id().expect("focused window");
+    let tid = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab");
+    let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReply(
+        QuickReplyMessage::Open,
+    ))));
+    let stray_uri = format!("file://{}", img_path.to_string_lossy().replace(' ', "%20"));
+    let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReply(
+        QuickReplyMessage::CommentChanged(format!("hello {stray_uri}")),
+    ))));
+
+    // Clear sandbox clipboard so QuickReply issues OS ClipboardReadKind::Files
+    core.set_settle_capture(false);
+    core.router_mut()
+        .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .last_clipboard_payload = None;
+    core.set_sandbox_clipboard(None);
+
+    let paste_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReply(
+        QuickReplyMessage::PasteOrAttachClipboard,
+    ))));
+    assert_eq!(paste_fx.clipboard_reads.len(), 1);
+    let files_req = paste_fx.clipboard_reads.into_iter().next().expect("files req");
+    assert_eq!(files_req.kind, ClipboardReadKind::Files);
+    let _ = core.dispatch(ShellAction::PluginMessage((files_req.on_read)(
+        ClipboardReadData {
+            files: vec![img_path.clone()],
+            ..Default::default()
+        },
+    )));
+
+    let sess = core
+        .router()
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .expect("tab session");
+    assert_eq!(
+        sess.draft().file_path,
+        Some(img_path.clone()),
+        "Clipboard Files read must attach the copied Dolphin file to PostDraft"
+    );
+    assert_eq!(
+        sess.draft().comment,
+        "hello ",
+        "Pasting a file in iced text_editor must strip the stray file:// URI from draft.comment"
+    );
+
+    // 2. Paste Image button (`PasteClipboardImage`) falls back to `ClipboardReadKind::Files` when no PNG is on clipboard
+    let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReply(
+        QuickReplyMessage::ClearAttachment,
+    ))));
+    let img_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReply(
+        QuickReplyMessage::PasteClipboardImage,
+    ))));
+    let img_req = img_fx.clipboard_reads.into_iter().next().expect("img req");
+    assert_eq!(img_req.kind, ClipboardReadKind::Image);
+    let fb_fx = core.dispatch(ShellAction::PluginMessage((img_req.on_read)(
+        ClipboardReadData::default(),
+    )));
+    let fb_files_req = fb_fx.clipboard_reads.into_iter().next().expect("fallback files req");
+    assert_eq!(fb_files_req.kind, ClipboardReadKind::Files);
+    let _ = core.dispatch(ShellAction::PluginMessage((fb_files_req.on_read)(
+        ClipboardReadData {
+            files: vec![img_path.clone()],
+            ..Default::default()
+        },
+    )));
+    let sess2 = core
+        .router()
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .expect("tab session");
+    assert_eq!(
+        sess2.draft().file_path,
+        Some(img_path.clone()),
+        "PasteClipboardImage must fall back to ClipboardReadKind::Files and attach copied file"
+    );
 }
 
 

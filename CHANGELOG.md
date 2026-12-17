@@ -33,6 +33,7 @@ Adopts `YYYY.M.PATCH` calendar versioning (CalVer) starting with this release.
 - macOS (`aarch64` / `x86_64`) and Windows (`x86_64` / `aarch64`) release binaries are unsigned/un-notarized.
 - Headless offscreen screenshots on `egui` require the default `wgpu` backend (`egui-glow` builds return a capability diagnostic).
 - On Linux Wayland with `egui` (`eframe 0.38.1`), closing a detached auxiliary window while the main window is occluded waits to destroy the OS window until the main window is refocused (upstream [emilk/egui#9296](https://github.com/emilk/egui/issues/9296) / [#9297](https://github.com/emilk/egui/pull/9297)).
+- On Linux Wayland (both `iced` and `egui`), OS file drag-and-drop from file managers (e.g., Dolphin) is not yet implemented in upstream `winit 0.30` ([rust-windowing/winit#1881](https://github.com/rust-windowing/winit/issues/1881)); use `Ctrl+C` in your file manager → `Ctrl+V` (or Paste Image) in Quick Reply, the Browse button, or `WINIT_UNIX_BACKEND=x11` as a workaround.
 
 ## [0.1.0] — 2026-12-14
 

@@ -50,6 +50,7 @@ impl<'a> HostEffectPolicyInput<'a> {
                     self.internal_image_clipboard.clone()
                 }
             }
+            ClipboardReadKind::Files => ClipboardReadData::default(),
         }
     }
 }
@@ -559,11 +560,11 @@ mod tests {
             private_bytes: media.private_bytes(),
             internal_text_clipboard: ClipboardReadData {
                 text: Some("sandbox-clip".to_string()),
-                image_png: None,
+                ..Default::default()
             },
             internal_image_clipboard: ClipboardReadData {
-                text: None,
                 image_png: Some(vec![9, 8, 7]),
+                ..Default::default()
             },
         };
 
@@ -611,8 +612,8 @@ mod tests {
             private_bytes: media.private_bytes(),
             internal_text_clipboard: ClipboardReadData::default(),
             internal_image_clipboard: ClipboardReadData {
-                text: None,
                 image_png: Some(vec![4, 5, 6]),
+                ..Default::default()
             },
         };
         let mut native_adapter = RecordingAdapter::new("ok");

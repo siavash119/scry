@@ -3643,9 +3643,13 @@ impl RuntimeRouter {
             (ClipboardReadKind::Text | ClipboardReadKind::TextOrImage, ClipboardPayload::Text(s)) => {
                 ClipboardReadData {
                     text: Some(s.clone()),
-                    image_png: None,
+                    ..Default::default()
                 }
             }
+            (ClipboardReadKind::Files, ClipboardPayload::Files(files)) => ClipboardReadData {
+                files: files.clone(),
+                ..Default::default()
+            },
             (
                 ClipboardReadKind::Image | ClipboardReadKind::TextOrImage,
                 ClipboardPayload::RgbaImage {
@@ -3664,8 +3668,8 @@ impl RuntimeRouter {
                     },
                 );
                 ClipboardReadData {
-                    text: None,
                     image_png: png,
+                    ..Default::default()
                 }
             }
             _ => ClipboardReadData::default(),

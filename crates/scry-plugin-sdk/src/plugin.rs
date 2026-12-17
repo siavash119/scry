@@ -923,6 +923,7 @@ pub enum ClipboardReadKind {
     Text,
     Image,
     TextOrImage,
+    Files,
 }
 
 /// Toolkit-free clipboard read result delivered to [`ClipboardReadRequest::on_read`].
@@ -930,6 +931,72 @@ pub enum ClipboardReadKind {
 pub struct ClipboardReadData {
     pub text: Option<String>,
     pub image_png: Option<Vec<u8>>,
+    pub files: Vec<PathBuf>,
+}
+
+/// Parses a clipboard text payload consisting solely of `file://` URIs (e.g. `text/uri-list`
+/// copied from Dolphin, Nautilus, or Finder) into existing local file paths.
+///
+/// Returns an empty `Vec` if any non-comment line is not a `file://` URI so normal prose or
+/// web URLs are never misclassified as file attachments.
+pub fn parse_clipboard_file_uris(raw: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut saw_uri_line = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(after_scheme) = trimmed
+            .strip_prefix("file://localhost")
+            .or_else(|| trimmed.strip_prefix("file://"))
+        else {
+            return Vec::new();
+        };
+        saw_uri_line = true;
+        let decoded = percent_decode_uri_path(after_scheme);
+        // On Windows, `file:///C:/foo` strips `file://` leaving `/C:/foo`.
+        #[cfg(windows)]
+        let normalized = decoded
+            .strip_prefix('/')
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&decoded);
+        #[cfg(not(windows))]
+        let normalized = decoded.as_str();
+        let path = PathBuf::from(normalized);
+        if path.is_file() {
+            paths.push(path);
+        }
+    }
+    if saw_uri_line { paths } else { Vec::new() }
+}
+
+fn percent_decode_uri_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(n1), Some(n2)) = (hex_nibble(h1), hex_nibble(h2))
+        {
+            out.push((n1 << 4) | n2);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Toolkit-free clipboard read request emitted in [`PluginOutcome`].

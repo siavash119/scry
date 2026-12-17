@@ -1839,25 +1839,63 @@ impl ChanCore {
             }
             QuickReplyMessage::PasteClipboardImage => {
                 if self.plugin_ctx.as_ref().is_some_and(|c| c.is_sandboxed)
-                    && let Some(ClipboardPayload::RgbaImage {
-                        width,
-                        height,
-                        ref rgba,
-                    }) = self.last_clipboard_payload
-                    && let Ok(png_bytes) = encode_rgba_to_png(width, height, rgba)
+                    && let Some(ref payload) = self.last_clipboard_payload
                 {
-                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
-                    let caps = self.repo.capabilities(&target_site, None);
-                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                        let fname = next_clipboard_filename(d, caps.max_attachments_per_post);
-                        if d.add_attachment(
-                            DraftAttachment::from_clipboard_png(fname, png_bytes),
-                            caps.max_attachments_per_post,
-                        ) {
-                            d.status_info = Some("✓ Attached image from clipboard".to_string());
+                    match payload {
+                        ClipboardPayload::RgbaImage {
+                            width,
+                            height,
+                            rgba,
+                        } => {
+                            if let Ok(png_bytes) = encode_rgba_to_png(*width, *height, rgba) {
+                                let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                                let caps = self.repo.capabilities(&target_site, None);
+                                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                    let fname = next_clipboard_filename(d, caps.max_attachments_per_post);
+                                    if d.add_attachment(
+                                        DraftAttachment::from_clipboard_png(fname, png_bytes),
+                                        caps.max_attachments_per_post,
+                                    ) {
+                                        d.status_info = Some("✓ Attached image from clipboard".to_string());
+                                    }
+                                });
+                                return PluginTask::none();
+                            }
                         }
-                    });
-                    return PluginTask::none();
+                        ClipboardPayload::Files(files) if !files.is_empty() => {
+                            let files_owned = files.clone();
+                            let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                            let caps = self.repo.capabilities(&target_site, None);
+                            tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                attach_clipboard_files_to_draft(
+                                    d,
+                                    &files_owned,
+                                    caps.max_attachments_per_post,
+                                    false,
+                                    None,
+                                );
+                            });
+                            return PluginTask::none();
+                        }
+                        ClipboardPayload::Text(txt) => {
+                            let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(txt);
+                            if !uri_files.is_empty() {
+                                let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                                let caps = self.repo.capabilities(&target_site, None);
+                                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                    attach_clipboard_files_to_draft(
+                                        d,
+                                        &uri_files,
+                                        caps.max_attachments_per_post,
+                                        false,
+                                        None,
+                                    );
+                                });
+                                return PluginTask::none();
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 out.clipboard_reads.push(ClipboardReadRequest::new(
                     ClipboardReadKind::Image,
@@ -1868,8 +1906,27 @@ impl ChanCore {
                                 QuickReplyMessage::ClipboardPngPicked(png_bytes),
                             )
                         } else {
-                            Message::Noop
+                            Message::QuickReplyForTab(
+                                target_id,
+                                QuickReplyMessage::PasteClipboardFilesFallback,
+                            )
                         }
+                    },
+                ));
+                PluginTask::none()
+            }
+            QuickReplyMessage::PasteClipboardFilesFallback => {
+                out.clipboard_reads.push(ClipboardReadRequest::new(
+                    ClipboardReadKind::Files,
+                    move |data| {
+                        Message::QuickReplyForTab(
+                            target_id,
+                            QuickReplyMessage::ClipboardFilesCheckedForPaste {
+                                files: data.files,
+                                insert_text_on_miss: false,
+                                image_already_checked: true,
+                            },
+                        )
                     },
                 ));
                 PluginTask::none()
@@ -1887,30 +1944,137 @@ impl ChanCore {
                                 Some(target_id),
                                 QuickReplyMessage::PasteClipboardImage,
                             ),
+                        ClipboardPayload::Files(files) if !files.is_empty() => {
+                            let files_owned = files.clone();
+                            let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                            let caps = self.repo.capabilities(&target_site, None);
+                            tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                attach_clipboard_files_to_draft(
+                                    d,
+                                    &files_owned,
+                                    caps.max_attachments_per_post,
+                                    true,
+                                    None,
+                                );
+                            });
+                            PluginTask::none()
+                        }
+                        ClipboardPayload::Text(txt) => {
+                            let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(txt);
+                            if !uri_files.is_empty() {
+                                let raw_txt = txt.clone();
+                                let target_site =
+                                    self.effective_draft_site_id(tabs, topo, target_id);
+                                let caps = self.repo.capabilities(&target_site, None);
+                                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                    attach_clipboard_files_to_draft(
+                                        d,
+                                        &uri_files,
+                                        caps.max_attachments_per_post,
+                                        true,
+                                        Some(&raw_txt),
+                                    );
+                                });
+                            }
+                            PluginTask::none()
+                        }
                         _ => PluginTask::none(),
                     };
                 }
                 out.clipboard_reads.push(ClipboardReadRequest::new(
-                    ClipboardReadKind::Text,
+                    ClipboardReadKind::Files,
                     move |data| {
-                        let txt = data.text.filter(|s| !s.is_empty());
                         Message::QuickReplyForTab(
                             target_id,
-                            QuickReplyMessage::ClipboardTextCheckedForPaste(txt),
+                            QuickReplyMessage::ClipboardFilesCheckedForPaste {
+                                files: data.files,
+                                insert_text_on_miss: false,
+                                image_already_checked: false,
+                            },
                         )
                     },
                 ));
                 PluginTask::none()
             }
+            QuickReplyMessage::ClipboardFilesCheckedForPaste {
+                files,
+                insert_text_on_miss,
+                image_already_checked,
+            } => {
+                let existing: Vec<PathBuf> =
+                    files.into_iter().filter(|p| p.is_file()).collect();
+                if !existing.is_empty() {
+                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                    let caps = self.repo.capabilities(&target_site, None);
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        attach_clipboard_files_to_draft(
+                            d,
+                            &existing,
+                            caps.max_attachments_per_post,
+                            !insert_text_on_miss && !image_already_checked,
+                            None,
+                        );
+                    });
+                    return PluginTask::none();
+                }
+                out.clipboard_reads.push(ClipboardReadRequest::new(
+                    ClipboardReadKind::Text,
+                    move |data| {
+                        let txt = data.text.filter(|s| !s.is_empty());
+                        let next = if image_already_checked {
+                            QuickReplyMessage::ClipboardTextCheckedForFileFallback(txt)
+                        } else if insert_text_on_miss {
+                            QuickReplyMessage::ClipboardTextCheckedForComposerPaste(txt)
+                        } else {
+                            QuickReplyMessage::ClipboardTextCheckedForPaste(txt)
+                        };
+                        Message::QuickReplyForTab(target_id, next)
+                    },
+                ));
+                PluginTask::none()
+            }
             QuickReplyMessage::ClipboardTextCheckedForPaste(txt_opt) => {
-                if txt_opt.is_none() {
-                    return self.handle_quick_reply_message_for_tab(
-                        tabs,
-                        topo,
-                        out,
-                        Some(target_id),
-                        QuickReplyMessage::PasteClipboardImage,
-                    );
+                if let Some(txt) = txt_opt {
+                    let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(&txt);
+                    if !uri_files.is_empty() {
+                        let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                        let caps = self.repo.capabilities(&target_site, None);
+                        tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                            attach_clipboard_files_to_draft(
+                                d,
+                                &uri_files,
+                                caps.max_attachments_per_post,
+                                true,
+                                Some(&txt),
+                            );
+                        });
+                    }
+                    return PluginTask::none();
+                }
+                self.handle_quick_reply_message_for_tab(
+                    tabs,
+                    topo,
+                    out,
+                    Some(target_id),
+                    QuickReplyMessage::PasteClipboardImage,
+                )
+            }
+            QuickReplyMessage::ClipboardTextCheckedForFileFallback(txt_opt) => {
+                if let Some(txt) = txt_opt {
+                    let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(&txt);
+                    if !uri_files.is_empty() {
+                        let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                        let caps = self.repo.capabilities(&target_site, None);
+                        tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                            attach_clipboard_files_to_draft(
+                                d,
+                                &uri_files,
+                                caps.max_attachments_per_post,
+                                false,
+                                None,
+                            );
+                        });
+                    }
                 }
                 PluginTask::none()
             }
@@ -1919,12 +2083,43 @@ impl ChanCore {
                     && let Some(ref payload) = self.last_clipboard_payload
                 {
                     return match payload {
-                        ClipboardPayload::Text(txt) if !txt.is_empty() => {
-                            let clip_txt = txt.clone();
+                        ClipboardPayload::Files(files) if !files.is_empty() => {
+                            let files_owned = files.clone();
+                            let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                            let caps = self.repo.capabilities(&target_site, None);
                             tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                                d.insert_at_comment_cursor(&clip_txt);
-                                d.preview_mode = false;
+                                attach_clipboard_files_to_draft(
+                                    d,
+                                    &files_owned,
+                                    caps.max_attachments_per_post,
+                                    false,
+                                    None,
+                                );
                             });
+                            PluginTask::none()
+                        }
+                        ClipboardPayload::Text(txt) if !txt.is_empty() => {
+                            let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(txt);
+                            if !uri_files.is_empty() {
+                                let target_site =
+                                    self.effective_draft_site_id(tabs, topo, target_id);
+                                let caps = self.repo.capabilities(&target_site, None);
+                                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                    attach_clipboard_files_to_draft(
+                                        d,
+                                        &uri_files,
+                                        caps.max_attachments_per_post,
+                                        false,
+                                        None,
+                                    );
+                                });
+                            } else {
+                                let clip_txt = txt.clone();
+                                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                    d.insert_at_comment_cursor(&clip_txt);
+                                    d.preview_mode = false;
+                                });
+                            }
                             PluginTask::none()
                         }
                         ClipboardPayload::RgbaImage { .. } => self
@@ -1939,12 +2134,15 @@ impl ChanCore {
                     };
                 }
                 out.clipboard_reads.push(ClipboardReadRequest::new(
-                    ClipboardReadKind::Text,
+                    ClipboardReadKind::Files,
                     move |data| {
-                        let txt = data.text.filter(|s| !s.is_empty());
                         Message::QuickReplyForTab(
                             target_id,
-                            QuickReplyMessage::ClipboardTextCheckedForComposerPaste(txt),
+                            QuickReplyMessage::ClipboardFilesCheckedForPaste {
+                                files: data.files,
+                                insert_text_on_miss: true,
+                                image_already_checked: false,
+                            },
                         )
                     },
                 ));
@@ -1952,10 +2150,25 @@ impl ChanCore {
             }
             QuickReplyMessage::ClipboardTextCheckedForComposerPaste(txt_opt) => {
                 if let Some(txt) = txt_opt {
-                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                        d.insert_at_comment_cursor(&txt);
-                        d.preview_mode = false;
-                    });
+                    let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(&txt);
+                    if !uri_files.is_empty() {
+                        let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                        let caps = self.repo.capabilities(&target_site, None);
+                        tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                            attach_clipboard_files_to_draft(
+                                d,
+                                &uri_files,
+                                caps.max_attachments_per_post,
+                                false,
+                                None,
+                            );
+                        });
+                    } else {
+                        tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                            d.insert_at_comment_cursor(&txt);
+                            d.preview_mode = false;
+                        });
+                    }
                     PluginTask::none()
                 } else {
                     self.handle_quick_reply_message_for_tab(
@@ -2955,4 +3168,110 @@ impl ChanCore {
             }
         }
     }
+}
+
+fn attach_clipboard_files_to_draft(
+    draft: &mut crate::model::draft::PostDraft,
+    files: &[std::path::PathBuf],
+    max_attachments: usize,
+    strip_from_comment: bool,
+    raw_clipboard_text: Option<&str>,
+) {
+    let mut attached = 0usize;
+    for path in files {
+        if !path.is_file() {
+            continue;
+        }
+        if draft.add_attachment(
+            DraftAttachment::from_path(path.clone()),
+            max_attachments,
+        ) {
+            attached += 1;
+        } else {
+            break;
+        }
+    }
+    if attached > 0 {
+        draft.status_info = Some(if attached == 1 {
+            "✓ Attached file from clipboard".to_string()
+        } else {
+            format!("✓ Attached {attached} files from clipboard")
+        });
+        if strip_from_comment {
+            strip_pasted_file_refs_from_comment(draft, files, raw_clipboard_text);
+        }
+    }
+}
+
+fn strip_pasted_file_refs_from_comment(
+    draft: &mut crate::model::draft::PostDraft,
+    files: &[std::path::PathBuf],
+    raw_clipboard_text: Option<&str>,
+) {
+    let cursor_end = draft
+        .comment_cursor
+        .map(|(_, b)| b.min(draft.comment.len()))
+        .unwrap_or(draft.comment.len());
+    let mut safe_end = cursor_end;
+    while safe_end > 0 && !draft.comment.is_char_boundary(safe_end) {
+        safe_end -= 1;
+    }
+    let prefix = &draft.comment[..safe_end];
+    let prefix_trimmed = prefix.trim_end_matches(['\r', '\n']);
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(raw) = raw_clipboard_text {
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if !trimmed.is_empty() {
+            candidates.push(trimmed.to_string());
+        }
+    }
+    let raw_paths: Vec<String> = files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let file_uris: Vec<String> = raw_paths.iter().map(|p| format!("file://{p}")).collect();
+    let encoded_uris: Vec<String> = raw_paths
+        .iter()
+        .map(|p| format!("file://{}", percent_encode_file_uri_path(p)))
+        .collect();
+    for sep in ["\r\n", "\n"] {
+        if !encoded_uris.is_empty() {
+            candidates.push(encoded_uris.join(sep));
+        }
+        if !file_uris.is_empty() {
+            candidates.push(file_uris.join(sep));
+        }
+        if !raw_paths.is_empty() {
+            candidates.push(raw_paths.join(sep));
+        }
+    }
+
+    for cand in candidates {
+        if cand.is_empty() {
+            continue;
+        }
+        if let Some(before) = prefix_trimmed.strip_suffix(&cand) {
+            let cut_start = before.len();
+            if draft.comment.is_char_boundary(cut_start) {
+                draft.comment.replace_range(cut_start..safe_end, "");
+                draft.comment_cursor = Some((cut_start, cut_start));
+                return;
+            }
+        }
+    }
+}
+
+fn percent_encode_file_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for &b in path.as_bytes() {
+        let safe = b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }

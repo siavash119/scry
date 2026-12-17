@@ -6415,7 +6415,7 @@ fn test_clipboard_read_production_no_short_circuit_and_text_or_image_fallback() 
             .and_then(|c| c.delivered.clone()),
         Some(ClipboardReadData {
             text: Some("sandbox text".to_string()),
-            image_png: None,
+            ..Default::default()
         })
     );
 
