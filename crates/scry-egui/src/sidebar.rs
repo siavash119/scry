@@ -913,7 +913,22 @@ pub fn ui_sidebar_for_window(
                         if over_close {
                             row_resp.on_hover_text("Close tab");
                         } else if is_elided && dragged_id.is_none() {
-                            row_resp.on_hover_text(&item.title);
+                            let mut tip = egui::Tooltip::for_enabled(&row_resp)
+                                .gap(6.0)
+                                .width(320.0);
+                            tip.popup = tip
+                                .popup
+                                .align(egui::RectAlign::RIGHT_START)
+                                .align_alternatives(&[
+                                    egui::RectAlign::RIGHT_START,
+                                    egui::RectAlign::RIGHT_END,
+                                    egui::RectAlign::BOTTOM_START,
+                                    egui::RectAlign::TOP_START,
+                                ]);
+                            tip.show(|ui| {
+                                ui.set_max_width(320.0);
+                                ui.add(egui::Label::new(&item.title).wrap());
+                            });
                         }
 
                         row_rect

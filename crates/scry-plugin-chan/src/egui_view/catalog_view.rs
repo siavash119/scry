@@ -460,7 +460,7 @@ fn render_catalog_card(
                     f.layout_no_wrap(
                         format!("/{eff_board}/"),
                         egui::FontId::proportional((s_stats - 1.0).max(8.0)),
-                        p.accent,
+                        p.text_secondary,
                     )
                 })
             });
@@ -507,8 +507,8 @@ fn render_catalog_card(
                 );
                 cui.painter_at(stats_rect).rect(
                     pill_rect,
-                    CornerRadius::same(2),
-                    p.bg_input,
+                    CornerRadius::same(3),
+                    p.bg_card_alt,
                     Stroke::new(1.0, p.border_subtle),
                     egui::StrokeKind::Inside,
                 );
@@ -518,7 +518,7 @@ fn render_catalog_card(
                         pill_rect.center().y - bg.size().y * 0.5,
                     ),
                     bg,
-                    p.accent,
+                    p.text_secondary,
                 );
                 cursor_x += pill_w + 4.0;
             }

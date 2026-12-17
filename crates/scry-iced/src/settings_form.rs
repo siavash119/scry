@@ -197,11 +197,10 @@ fn settings_row_inner<'a, M: Clone + 'a>(
     }
 }
 
-/// Shrink-to-fit wrapper that caps the maximum horizontal width offered to a right-hand
-/// settings control so `label_col` (`Length::Fill`) always retains `>= 48%` of the row width.
-struct CappedShrinkBox<'a, Message> {
-    content: Element<'a, Message>,
-    max_width: f32,
+/// Shrink-to-fit wrapper that caps the maximum horizontal width offered to its child.
+pub(crate) struct CappedShrinkBox<'a, Message> {
+    pub(crate) content: Element<'a, Message>,
+    pub(crate) max_width: f32,
 }
 
 impl<Message> iced::advanced::widget::Meta for CappedShrinkBox<'_, Message> {}

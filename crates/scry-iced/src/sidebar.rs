@@ -1108,24 +1108,33 @@ impl Sidebar {
                 tab_entry = tab_entry.push(rename_row.boxed());
             } else {
                 let pill_el: Element<'_, SidebarMessage<A>> = if is_cut_off && !is_dragging {
-                    let tooltip_box = container(
-                        text(tab.title.clone())
-                            .size(11)
-                            .color(p.text_primary),
-                    )
-                    .padding([4, 8])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card.into()),
-                        border: iced::Border {
-                            color: p.accent,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..Default::default()
-                    });
+                    let tooltip_box = crate::settings_form::CappedShrinkBox {
+                        content: container(
+                            text(tab.title.clone())
+                                .size(11)
+                                .wrapping(text::Wrapping::WordOrGlyph)
+                                .color(p.text_primary),
+                        )
+                        .padding([4, 8])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.bg_card.into()),
+                            border: iced::Border {
+                                color: p.accent,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                        max_width: 320.0,
+                    };
 
-                    tooltip(tab_btn, tooltip_box).position(tooltip::Position::Top)
-                        .gap(4.0)
+                    tooltip(tab_btn, tooltip_box)
+                        .position(tooltip::Position::Auto {
+                            preference: iced::widget::overlay::Side::Right,
+                        })
+                        .gap(6.0)
+                        .snap_within_viewport(true)
                         .boxed()
                 } else {
                     tab_btn.boxed()
@@ -3200,6 +3209,69 @@ mod tests {
         assert!(
             !tree.children.is_empty(),
             "Headless scry-iced sidebar with multi-selection pill, drag badge, and batch menu must build widget tree cleanly"
+        );
+    }
+
+    #[test]
+    fn test_iced_sidebar_elided_tab_tooltip_wraps_within_max_width() {
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("vello-cpu"),
+            ),
+        )
+        .expect("vello-cpu renderer");
+
+        let long_title = "Very long thread subject that should wrap cleanly inside the 320px sidebar tab tooltip without stretching horizontally across the entire application viewport";
+        let short_title = "/g/ - Tech";
+
+        let make_box = |title: &str| {
+            let p = DARK_PALETTE;
+            crate::settings_form::CappedShrinkBox {
+                content: container(
+                    text(title.to_string())
+                        .size(11)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .color(p.text_primary),
+                )
+                .padding([4, 8])
+                .boxed(),
+                max_width: 320.0,
+            }
+            .boxed()
+        };
+
+        let mut long_el: Element<'_, SidebarMessage<()>> = make_box(long_title);
+        let mut long_tree = Tree::empty();
+        long_tree.diff(&mut long_el);
+        long_el.layout(
+            &mut long_tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1280.0, 720.0)),
+        );
+        let long_size = long_tree.size;
+
+        let mut short_el: Element<'_, SidebarMessage<()>> = make_box(short_title);
+        let mut short_tree = Tree::empty();
+        short_tree.diff(&mut short_el);
+        short_el.layout(
+            &mut short_tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1280.0, 720.0)),
+        );
+        let short_size = short_tree.size;
+
+        assert!(
+            long_size.width <= 320.5,
+            "Wrapped tab tooltip must cap width at 320px, got {long_size:?}"
+        );
+        assert!(
+            long_size.height > short_size.height * 1.5,
+            "Long tab title must wrap onto multiple lines: long={long_size:?}, short={short_size:?}"
+        );
+        assert!(
+            short_size.width < 150.0,
+            "Short tab title tooltip must shrink to fit rather than expanding to 320px, got {short_size:?}"
         );
     }
 }
