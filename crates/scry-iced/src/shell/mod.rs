@@ -1633,14 +1633,31 @@ impl BrowserShell {
                     select_all,
                 } => {
                     if let Some(wid) = self.views.resolve_plugin_input_id(&plugin_id, &role) {
+                        let active_tab = self
+                            .core
+                            .workspace()
+                            .focused_id()
+                            .and_then(|wid| self.core.workspace().window(wid))
+                            .and_then(|w| w.active_tab_id());
+                        let mut target_det_win: Option<iced::window::Id> = None;
                         for (pid, st) in &self.panel_ui {
                             if pid.plugin_id == plugin_id
                                 && st.is_open
                                 && let Some(det_win) = st.detached_window_id
                             {
-                                self.pending_detached_panel_focus
-                                    .insert(det_win, (wid.clone(), select_all));
+                                let matches_active = active_tab.is_some()
+                                    && (pid.tab_id == active_tab
+                                        || st.pinned_tab_id == active_tab);
+                                if matches_active || (target_det_win.is_none() && pid.tab_id.is_none())
+                                {
+                                    target_det_win = Some(det_win);
+                                }
                             }
+                        }
+                        if let Some(det_win) = target_det_win {
+                            self.pending_detached_panel_focus
+                                .insert(det_win, (wid.clone(), select_all));
+                            tasks.push(iced::window::gain_focus(det_win));
                         }
                         tasks.push(if select_all {
                             focus_and_select_all(wid)
@@ -2150,6 +2167,15 @@ impl BrowserShell {
                     && self.focused_window_id() != Some(window_id)
                 {
                     self.focus_app_window(window_id);
+                }
+                if let Some((focus_id, select_all)) =
+                    self.pending_detached_panel_focus.remove(&window_id)
+                {
+                    return if select_all {
+                        focus_and_select_all(focus_id)
+                    } else {
+                        iced::widget::operation::focus(focus_id)
+                    };
                 }
                 Task::none()
             }
