@@ -1356,6 +1356,7 @@ fn is_iced_autoscroll_cancel_event(event: &iced::Event) -> bool {
             iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. }
         ) | iced::Event::Touch(_)
             | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+            | iced::Event::Window(iced::window::Event::Unfocused)
     )
 }
 
@@ -1367,8 +1368,9 @@ pub(crate) fn clear_iced_middle_over_full_res_media() {
     ICED_MIDDLE_OVER_FULL_RES_MEDIA.with(|c| c.set(false));
 }
 
-/// Wraps a root shell element so raw cancel inputs bump [`ICED_AUTOSCROLL_CANCEL_EPOCH`] before
-/// outer [`iced::widget::Scrollable`] stops propagation when exiting `Interaction::AutoScrolling`.
+/// Wraps a root window element so raw cancel inputs bump [`ICED_AUTOSCROLL_CANCEL_EPOCH`] before
+/// outer [`iced::widget::Scrollable`] stops propagation when exiting `Interaction::AutoScrolling`,
+/// and `Window::Unfocused` flushes orphaned primary-button drag states across the window.
 pub(crate) fn wrap_iced_autoscroll_root<'a, Message: 'a>(
     child: iced::Element<'a, Message>,
 ) -> iced::Element<'a, Message> {
@@ -1428,6 +1430,15 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         clear_iced_middle_over_full_res_media();
         if is_iced_autoscroll_cancel_event(event) {
             bump_iced_autoscroll_cancel_epoch();
+        }
+        if matches!(event, iced::Event::Window(iced::window::Event::Unfocused)) {
+            crate::scroll_ops::flush_primary_drag_state(
+                &mut self.child,
+                &mut tree.children[0],
+                layout,
+                renderer,
+                viewport,
+            );
         }
         self.child.update(
             &mut tree.children[0],

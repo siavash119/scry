@@ -116,7 +116,7 @@ impl BrowserShell {
     }
 
     pub fn view_settings_window(&self) -> Element<'_, ShellMessage> {
-        self.settings_chrome.view_settings(
+        let settings_el = self.settings_chrome.view_settings(
             self.core.settings(),
             SettingsSurface::Window,
             self.router(),
@@ -130,7 +130,8 @@ impl BrowserShell {
                 is_standalone_window,
             },
             ShellMessage::Plugin,
-        )
+        );
+        crate::media::wrap_iced_autoscroll_root(settings_el)
     }
 
     pub fn view_window(&self, window_id: iced::window::Id) -> Element<'_, ShellMessage> {
@@ -173,7 +174,7 @@ impl BrowserShell {
                     },
                     &pal,
                 );
-                return capture_focused_keyboard(rendered);
+                return crate::media::wrap_iced_autoscroll_root(capture_focused_keyboard(rendered));
             }
             return Space::new()
                 .width(Length::Fill)

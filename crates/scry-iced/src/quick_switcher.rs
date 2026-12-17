@@ -235,21 +235,21 @@ fn build_results_list<'a, M: Clone + 'static>(
         );
     }
 
-    scrollable(list)
-        .id(quick_switcher_scroll_id(window_id))
-        .direction(crate::scroll_ops::slim_vertical_scrollbar())
-        .auto_scroll(true)
-        .on_scroll(move |ev| {
-            let y = ev.viewport.absolute_offset().y;
-            if (y - scroll_y).abs() > 8.0 || (y == 0.0 && scroll_y > 0.0) {
-                on_scroll(y)
-            } else {
-                None
-            }
-        })
-        .width(Length::Fill)
-        .height(Length::Shrink)
-        .boxed()
+    crate::scroll_ops::autoscroll_scrollable(
+        scrollable(list)
+            .id(quick_switcher_scroll_id(window_id))
+            .direction(crate::scroll_ops::slim_vertical_scrollbar())
+            .on_scroll(move |ev| {
+                let y = ev.viewport.absolute_offset().y;
+                if (y - scroll_y).abs() > 8.0 || (y == 0.0 && scroll_y > 0.0) {
+                    on_scroll(y)
+                } else {
+                    None
+                }
+            })
+            .width(Length::Fill)
+            .height(Length::Shrink),
+    )
 }
 
 fn build_result_row<'a>(

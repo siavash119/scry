@@ -317,16 +317,17 @@ fn build_viewport<'a>(
             .height(Length::Fixed(scaled_h))
             .content_fit(ContentFit::Fill);
 
-        let scrolled = scrollable(container(img_el).padding(16))
-            .direction(scrollable::Direction::Both {
-                vertical: scrollable::Scrollbar::default(),
-                horizontal: scrollable::Scrollbar::default(),
-            })
-            .auto_scroll(true)
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let scrolled = crate::scroll_ops::autoscroll_scrollable(
+            scrollable(container(img_el).padding(16))
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
 
-        return container(opaque(scrolled.boxed()))
+        return container(opaque(scrolled))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding {
