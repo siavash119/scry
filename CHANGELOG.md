@@ -25,13 +25,14 @@ Adopts `YYYY.M.PATCH` calendar versioning (CalVer) starting with this release.
   - Enabled HTTP/2, `system-proxy`, `charset`, and `gzip`/`brotli`/`deflate`/`zstd` across workspace `reqwest` clients to prevent Cloudflare HTTP/1.1 403 challenges.
   - Extracted `scry-plugin-sdk` (15-crate workspace) to decouple site plugins from shell orchestration rebuilds, and adopted standard parsing/crypto crates (`cookie`, `cbc`, `aes-gcm`, `scraper`, `quick-xml`, `reqwest/multipart`, `mime_guess2`).
   - Fixed tab-switch & `RouteHistory` Back/Forward scroll position restoration (`y=0.0` restoration, `iced` `Tree::diff` state isolation, and per-tab `autoscroll_scrollable_keyed`), extended virtualization to `iced` & `egui` Chan Board Index / Multi-Board plus `iced` Sidebar, Quick Switcher, and Open Tabs Search, hardened `PrivateTab` cookie/storage isolation and `XClient` sandbox/capped reads, wired `ForumPlugin` `MediaLightbox` original media fetching, and added `HnPlugin` in-page `/` search & `SharedStreamAction` parity.
+  - Fixed composite multi-board (`/{b1}+{b2}/` & `/catalog`) partial-cache first-visit loads so uncached or stale (`min_mtime`) constituent boards automatically refresh on open, softened multi-board origin-board pills to match thread reply pills, and wrapped elided sidebar tab-title tooltips within a `320px` max width anchored to the right of the tab row with viewport fallback (`iced` & `egui`).
   - Expanded release matrix with `macos-x86_64` (`iced`, `egui`), `windows-aarch64` (`iced`, `egui`), and `linux-x86_64` (`egui-glow`) binaries.
 
 ### Known Limitations (`v2026.12.0`)
 - **Hacker News (`hn`)** and **XenForo Forums (`forum`)** plugins are **WIP**; expect ongoing layout, pagination, and site-compatibility refinements.
 - macOS (`aarch64` / `x86_64`) and Windows (`x86_64` / `aarch64`) release binaries are unsigned/un-notarized.
 - Headless offscreen screenshots on `egui` require the default `wgpu` backend (`egui-glow` builds return a capability diagnostic).
-- On Linux Wayland with `egui` (`eframe 0.38.0`), closing a detached auxiliary window while the main window is occluded waits to destroy the OS window until the main window is refocused (upstream [emilk/egui#9296](https://github.com/emilk/egui/issues/9296) / [#9297](https://github.com/emilk/egui/pull/9297)).
+- On Linux Wayland with `egui` (`eframe 0.38.1`), closing a detached auxiliary window while the main window is occluded waits to destroy the OS window until the main window is refocused (upstream [emilk/egui#9296](https://github.com/emilk/egui/issues/9296) / [#9297](https://github.com/emilk/egui/pull/9297)).
 
 ## [0.1.0] — 2026-12-14
 
