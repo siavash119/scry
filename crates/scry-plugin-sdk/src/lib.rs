@@ -115,8 +115,8 @@ pub use plugin::{
     ScreenshotJobTicket, ScreenshotWorkerPool, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SearchMatchStatus, SearchStatus, StreamScreenshotIntent, StreamScrollerKind, TabSearchState,
     TabToastIntent, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID, UnifiedFeedScreenshotJob,
-    default_io_worker_threads, nested_stream_outcome_to_scroll_intent, parse_clipboard_file_uris,
-    screenshot_worker_concurrency, stream_scroll_target_to_intent,
+    default_io_worker_threads, nested_stream_outcome_to_scroll_intent, normalize_local_file_path,
+    parse_clipboard_file_uris, screenshot_worker_concurrency, stream_scroll_target_to_intent,
 };
 pub use plugin_policies::{
     AuthRecoveryActionEffect, AuthRecoveryResolvedSummary, apply_auth_recovery_resolved,

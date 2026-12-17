@@ -934,6 +934,23 @@ pub struct ClipboardReadData {
     pub files: Vec<PathBuf>,
 }
 
+/// Normalizes a local file path that may be formatted as a `file://` URI (e.g. from pasting
+/// a Dolphin file URI into a path input or OS clipboard `file_list()`) or wrapped in matching
+/// shell quotes (`'...'` / `"..."`), stripping `file://` / `file://localhost/` and
+/// percent-decoding `%XX` escapes.
+pub fn normalize_local_file_path(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = unwrap_matching_quotes(raw.trim());
+    if let Some(decoded) = normalize_file_uri_str(trimmed) {
+        return decoded;
+    }
+    if trimmed.len() != raw.len() {
+        PathBuf::from(trimmed)
+    } else {
+        path
+    }
+}
+
 /// Parses a clipboard text payload consisting solely of `file://` URIs (e.g. `text/uri-list`
 /// copied from Dolphin, Nautilus, or Finder) into existing local file paths.
 ///
@@ -943,27 +960,14 @@ pub fn parse_clipboard_file_uris(raw: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut saw_uri_line = false;
     for line in raw.lines() {
-        let trimmed = line.trim();
+        let trimmed = unwrap_matching_quotes(line.trim());
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let Some(after_scheme) = trimmed
-            .strip_prefix("file://localhost")
-            .or_else(|| trimmed.strip_prefix("file://"))
-        else {
+        let Some(path) = normalize_file_uri_str(trimmed) else {
             return Vec::new();
         };
         saw_uri_line = true;
-        let decoded = percent_decode_uri_path(after_scheme);
-        // On Windows, `file:///C:/foo` strips `file://` leaving `/C:/foo`.
-        #[cfg(windows)]
-        let normalized = decoded
-            .strip_prefix('/')
-            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
-            .unwrap_or(&decoded);
-        #[cfg(not(windows))]
-        let normalized = decoded.as_str();
-        let path = PathBuf::from(normalized);
         if path.is_file() {
             paths.push(path);
         }
@@ -971,7 +975,62 @@ pub fn parse_clipboard_file_uris(raw: &str) -> Vec<PathBuf> {
     if saw_uri_line { paths } else { Vec::new() }
 }
 
-fn percent_decode_uri_path(input: &str) -> String {
+fn unwrap_matching_quotes(s: &str) -> &str {
+    if s.len() >= 2
+        && ((s.starts_with('\'') && s.ends_with('\''))
+            || (s.starts_with('"') && s.ends_with('"')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn normalize_file_uri_str(trimmed: &str) -> Option<PathBuf> {
+    let scheme = trimmed.get(..7)?;
+    if !scheme.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let after_scheme = trimmed.get(7..)?;
+    // Strip optional `localhost` authority only when followed by `/` (never `localhostname/...`).
+    let path_and_more = if after_scheme
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+    {
+        after_scheme.get(9..)?
+    } else {
+        after_scheme
+    };
+    // Strip URI query (`?`) and fragment (`#`) before percent-decoding so `%3F`/`%23` remain literal.
+    let raw_path = path_and_more.split(['?', '#']).next().unwrap_or("");
+    if raw_path.is_empty() {
+        return None;
+    }
+    let decoded_bytes = percent_decode_uri_bytes(raw_path);
+    if decoded_bytes.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(OsString::from_vec(decoded_bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        let decoded = String::from_utf8_lossy(&decoded_bytes);
+        #[cfg(windows)]
+        let normalized = decoded
+            .strip_prefix('/')
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&decoded);
+        #[cfg(not(windows))]
+        let normalized = decoded.as_ref();
+        Some(PathBuf::from(normalized))
+    }
+}
+
+fn percent_decode_uri_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -987,7 +1046,7 @@ fn percent_decode_uri_path(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 const fn hex_nibble(b: u8) -> Option<u8> {
@@ -2630,4 +2689,40 @@ impl<C: PluginCore> RegisteredPluginTypes for C {
     type Route = C::Route;
     type Message = C::Message;
     type TabState = C::TabState;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_local_file_path_handles_uri_edge_cases_and_quotes() {
+        assert_eq!(
+            normalize_local_file_path(PathBuf::from("file:///home/arya/ss/my%20pic%231%3F.png?v=1#frag")),
+            PathBuf::from("/home/arya/ss/my pic#1?.png")
+        );
+        assert_eq!(
+            normalize_local_file_path(PathBuf::from("FILE://LOCALHOST/tmp/a%20b.png")),
+            PathBuf::from("/tmp/a b.png")
+        );
+        // Must NOT strip `localhost` from `localhostname/...`
+        assert_eq!(
+            normalize_local_file_path(PathBuf::from("file://localhostname/tmp/a.png")),
+            PathBuf::from("localhostname/tmp/a.png")
+        );
+        // Empty path after scheme stays unnormalized rather than becoming ""
+        assert_eq!(
+            normalize_local_file_path(PathBuf::from("file://")),
+            PathBuf::from("file://")
+        );
+        // Shell-quoted paths unwrap cleanly
+        assert_eq!(
+            normalize_local_file_path(PathBuf::from("'/home/arya/my file.png'")),
+            PathBuf::from("/home/arya/my file.png")
+        );
+        assert_eq!(
+            normalize_local_file_path(PathBuf::from("\"file:///home/arya/my%20file.png\"")),
+            PathBuf::from("/home/arya/my file.png")
+        );
+    }
 }

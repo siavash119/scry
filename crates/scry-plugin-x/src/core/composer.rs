@@ -230,7 +230,14 @@ impl XCore {
         }
 
         if let Some(txt) = data.text.filter(|s| !s.is_empty()) {
-            let trimmed_path = PathBuf::from(txt.trim());
+            let uri_files = scry_plugin_sdk::parse_clipboard_file_uris(&txt);
+            if !uri_files.is_empty() {
+                for p in uri_files {
+                    self.attach_path_to_draft(is_private, p);
+                }
+                return;
+            }
+            let trimmed_path = scry_plugin_sdk::normalize_local_file_path(PathBuf::from(txt.trim()));
             if trimmed_path.is_file() {
                 self.attach_path_to_draft(is_private, trimmed_path);
                 return;

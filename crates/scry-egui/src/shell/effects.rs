@@ -972,7 +972,10 @@ fn read_os_clipboard_blocking(kind: ClipboardReadKind) -> ClipboardReadData {
         && let Ok(files) = cb.get().file_list()
         && !files.is_empty()
     {
-        out.files = files;
+        out.files = files
+            .into_iter()
+            .map(scry_runtime::normalize_local_file_path)
+            .collect();
     }
     if matches!(
         kind,

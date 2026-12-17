@@ -3781,6 +3781,21 @@ fn test_quick_reply_clipboard_files_and_file_uri_paste_attaches_and_strips_comme
         Some(img_path.clone()),
         "PasteClipboardImage must fall back to ClipboardReadKind::Files and attach copied file"
     );
+
+    // 3. Pasting a `file://` URI directly into the QuickReply File Path input normalizes it to a real local path
+    let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReply(
+        QuickReplyMessage::FilePathChanged(stray_uri),
+    ))));
+    let sess3 = core
+        .router()
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .expect("tab session");
+    assert_eq!(
+        sess3.draft().file_path,
+        Some(img_path),
+        "FilePathChanged must normalize file:// URIs to real filesystem paths"
+    );
 }
 
 

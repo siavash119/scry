@@ -2001,20 +2001,19 @@ impl ChanCore {
                 insert_text_on_miss,
                 image_already_checked,
             } => {
-                let existing: Vec<PathBuf> =
-                    files.into_iter().filter(|p| p.is_file()).collect();
-                if !existing.is_empty() {
-                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
-                    let caps = self.repo.capabilities(&target_site, None);
-                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                        attach_clipboard_files_to_draft(
-                            d,
-                            &existing,
-                            caps.max_attachments_per_post,
-                            !insert_text_on_miss && !image_already_checked,
-                            None,
-                        );
-                    });
+                let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                let caps = self.repo.capabilities(&target_site, None);
+                let mut attached = 0usize;
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    attached = attach_clipboard_files_to_draft(
+                        d,
+                        &files,
+                        caps.max_attachments_per_post,
+                        !insert_text_on_miss && !image_already_checked,
+                        None,
+                    );
+                });
+                if attached > 0 {
                     return PluginTask::none();
                 }
                 out.clipboard_reads.push(ClipboardReadRequest::new(
@@ -3176,21 +3175,20 @@ fn attach_clipboard_files_to_draft(
     max_attachments: usize,
     strip_from_comment: bool,
     raw_clipboard_text: Option<&str>,
-) {
-    let mut attached = 0usize;
-    for path in files {
+) -> usize {
+    let mut attached_paths: Vec<std::path::PathBuf> = Vec::new();
+    for raw_path in files {
+        let path = scry_plugin_sdk::normalize_local_file_path(raw_path.clone());
         if !path.is_file() {
             continue;
         }
-        if draft.add_attachment(
-            DraftAttachment::from_path(path.clone()),
-            max_attachments,
-        ) {
-            attached += 1;
+        if draft.add_attachment(DraftAttachment::from_path(path.clone()), max_attachments) {
+            attached_paths.push(path);
         } else {
             break;
         }
     }
+    let attached = attached_paths.len();
     if attached > 0 {
         draft.status_info = Some(if attached == 1 {
             "✓ Attached file from clipboard".to_string()
@@ -3198,9 +3196,10 @@ fn attach_clipboard_files_to_draft(
             format!("✓ Attached {attached} files from clipboard")
         });
         if strip_from_comment {
-            strip_pasted_file_refs_from_comment(draft, files, raw_clipboard_text);
+            strip_pasted_file_refs_from_comment(draft, &attached_paths, raw_clipboard_text);
         }
     }
+    attached
 }
 
 fn strip_pasted_file_refs_from_comment(
