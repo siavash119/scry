@@ -280,13 +280,15 @@ pub fn parse_feed_bytes(
         let author = item
             .authors
             .first()
-            .map(|a| a.name.trim().to_string())
+            .and_then(|a| a.name.as_deref())
+            .map(|n| n.trim().to_string())
             .filter(|s| !s.is_empty());
 
         let published_ts = item
             .published
-            .or(item.updated)
-            .map(|dt| dt.timestamp());
+            .as_ref()
+            .or(item.updated.as_ref())
+            .map(|dt| dt.timestamp().as_second());
 
         let raw_summary = item.summary.as_ref().map(|s| s.content.as_str()).unwrap_or("");
         let raw_content = item

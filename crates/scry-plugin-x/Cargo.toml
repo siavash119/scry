@@ -23,7 +23,7 @@ egui_virtual_list = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 regex = "1.13"
 reqwest = { workspace = true, features = ["blocking"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 scraper.workspace = true
 serde.workspace = true
 serde_json.workspace = true

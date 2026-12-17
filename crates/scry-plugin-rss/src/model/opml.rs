@@ -30,9 +30,8 @@ pub fn unescape_xml(input: &str) -> String {
 fn read_outline_attrs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> {
     let mut attrs = Vec::new();
     for attr in e.attributes().flatten() {
-        let key = String::from_utf8_lossy(attr.key.as_ref()).to_ascii_lowercase();
-        let raw = String::from_utf8_lossy(&attr.value);
-        let val = unescape_xml(&raw);
+        let key = attr.key.as_ref().to_ascii_lowercase();
+        let val = unescape_xml(&attr.value);
         attrs.push((key, val));
     }
     attrs
@@ -85,19 +84,19 @@ pub fn parse_opml(xml: &str) -> Vec<OpmlOutline> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                if e.name().as_ref().eq_ignore_ascii_case(b"outline") {
+                if e.name().as_ref().eq_ignore_ascii_case("outline") {
                     let attrs = read_outline_attrs(&e);
                     push_outline(&attrs, false, &mut category_stack);
                 }
             }
             Ok(Event::Empty(e)) => {
-                if e.name().as_ref().eq_ignore_ascii_case(b"outline") {
+                if e.name().as_ref().eq_ignore_ascii_case("outline") {
                     let attrs = read_outline_attrs(&e);
                     push_outline(&attrs, true, &mut category_stack);
                 }
             }
             Ok(Event::End(e)) => {
-                if e.name().as_ref().eq_ignore_ascii_case(b"outline") {
+                if e.name().as_ref().eq_ignore_ascii_case("outline") {
                     category_stack.pop();
                 }
             }
