@@ -21,6 +21,7 @@
 - **Board Index Page:** `https://boards.4chan.org/{board}/{page}`
 - **Thread:** `https://boards.4chan.org/{board}/thread/{thread_no}[#p{post_no}]`, `https://8chan.moe/{board}/res/{thread_no}.html[#q{post_no}]`
 - **Merged Multi-Board Container:** When a `"Container"` tab contains multiple `chan` board/catalog tabs, `"PluginMerged"` displays a combined deduplicated catalog sorted by bump/reply/creation order.
+- **Composite Multi-Board Routes (`/{b1}+{b2}+.../` & `/catalog`):** Disk-cache loads return any cached constituent boards immediately, and automatically trigger a background remote catchup across all constituent boards whenever any constituent board is uncached (`per_board.len() < boards.len()`) or stale (evaluated against the oldest constituent `min_mtime`, or missing mtime).
 
 ---
 

@@ -2161,4 +2161,253 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
     let _ = server_thread.join();
 }
 
+#[test]
+fn test_multiboard_catalog_first_visit_with_only_one_constituent_cached_refreshes_both_boards() {
+    use scry_plugin_chan::core::ChanCore;
+    use scry_runtime::{RuntimeRouter, ShellAction, ShellCore};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let base_url = format!("http://{addr}");
+
+    let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits_srv = Arc::clone(&hits);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let out_cat = serde_json::json!([{
+        "page": 1,
+        "threads": [{
+            "no": 1001,
+            "now": "12/16/26(Wed)10:00:00",
+            "name": "Anonymous",
+            "sub": "Outdoors Thread",
+            "com": "From /out/",
+            "time": 1_700_001_000,
+            "last_modified": 1_700_001_500,
+            "replies": 5,
+            "images": 1
+        }]
+    }])
+    .to_string();
+    let xs_cat = serde_json::json!([{
+        "page": 1,
+        "threads": [{
+            "no": 2002,
+            "now": "12/16/26(Wed)11:00:00",
+            "name": "Anonymous",
+            "sub": "Traditional Games Thread",
+            "com": "From /xs/",
+            "time": 1_700_002_000,
+            "last_modified": 1_700_002_500,
+            "replies": 12,
+            "images": 3
+        }]
+    }])
+    .to_string();
+
+    let server_thread = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_string();
+                    hits_srv.lock().unwrap().push(path.clone());
+                    let (status, body) = match path.as_str() {
+                        "/out/catalog.json" => ("200 OK", out_cat.as_str()),
+                        "/xs/catalog.json" => ("200 OK", xs_cat.as_str()),
+                        _ => ("404 Not Found", "{}"),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    let mut four_chan_site = ChanSite::four_chan();
+    four_chan_site.api_base = base_url.clone();
+    four_chan_site.image_base = base_url.clone();
+    four_chan_site.static_base = base_url.clone();
+    four_chan_site.sys_base = base_url.clone();
+
+    let router = RuntimeRouter::new().with_plugin(ChanCore::default());
+    let (sbx, mut shell) = ShellCore::sandboxed("multiboard_partial_cache_first_visit", router);
+    rt.block_on(shell.settle());
+    {
+        let chan_mut = shell
+            .router_mut()
+            .plugin_mut::<ChanCore>("chan")
+            .expect("chan plugin mut");
+        let prev = chan_mut.settings.clone();
+        chan_mut.settings.storage_directory = sbx.join("storage");
+        chan_mut.screenshot_prefs.screenshots_directory = sbx.join("screenshots");
+        chan_mut
+            .settings
+            .site_registry
+            .upsert_site(four_chan_site.clone());
+        chan_mut.reconcile_settings_change(&prev, None, None);
+
+        // Pre-cache ONLY `/out/catalog.json` on disk; `/xs/` has never been visited/cached!
+        rt.block_on(
+            chan_mut
+                .repo
+                .scoped_for_site(&SiteId::four_chan(), false)
+                .fetch_catalog_prepared("out"),
+        )
+        .expect("seed /out/ catalog cache");
+    }
+    hits.lock().unwrap().clear();
+
+    let win_id = shell.workspace().focused_id().expect("focused window");
+
+    // First visit to `/out+xs/catalog`
+    let _ = shell.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("/out+xs/catalog".to_string()),
+    });
+    rt.block_on(shell.settle());
+
+    let active_tab = shell
+        .workspace()
+        .window(win_id)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab");
+    let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+    let sess = shell
+        .router()
+        .plugin_tabs::<ChanCore>("chan")
+        .and_then(|t| t.get(active_tab))
+        .unwrap_or(&chan_ref.default_state);
+    let cat = sess.catalog_data().expect("catalog data must be loaded");
+    let loaded_nos: Vec<u64> = cat.iter().map(|t| t.no).collect();
+    let recorded_hits = hits.lock().unwrap().clone();
+
+    assert!(
+        recorded_hits.iter().any(|p| p == "/out/catalog.json")
+            && recorded_hits.iter().any(|p| p == "/xs/catalog.json"),
+        "First visit to /out+xs/catalog with only /out/ cached MUST refresh both constituent boards; hits={recorded_hits:?}, loaded_nos={loaded_nos:?}"
+    );
+    assert!(
+        loaded_nos.contains(&1001) && loaded_nos.contains(&2002),
+        "First visit to /out+xs/catalog must contain threads from BOTH /out/ (1001) and /xs/ (2002); got loaded_nos={loaded_nos:?}, hits={recorded_hits:?}"
+    );
+
+    // 2. Once BOTH constituent boards are cached and stale_after_mins == 0, visiting `/out+xs/`
+    //    must stay offline-first (0 HTTP hits) and still show both boards.
+    hits.lock().unwrap().clear();
+    let _ = shell.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("/out+xs/".to_string()),
+    });
+    rt.block_on(shell.settle());
+    let board_hits_cached = hits.lock().unwrap().clone();
+    assert!(
+        board_hits_cached.is_empty(),
+        "When all constituent boards are cached and stale_after_mins == 0, /out+xs/ must stay offline-first; hits={board_hits_cached:?}"
+    );
+
+    // 3. Remove `/xs/catalog.json` so only `/out/` is cached, then verify Board Index `/out+xs/`
+    //    also triggers remote catchup for BOTH constituent boards.
+    let xs_cache_path = scry_plugin_chan::model::archive_store::ArchiveStore::with_site(
+        sbx.join("storage"),
+        SiteId::four_chan(),
+    )
+    .cached_file_path("xs", "catalog.json");
+    assert!(xs_cache_path.exists(), "expected cached xs catalog at {xs_cache_path:?}");
+    std::fs::remove_file(&xs_cache_path).expect("remove /xs/catalog.json");
+    hits.lock().unwrap().clear();
+
+    let (board_phase, board_res) = {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        rt.block_on(
+            chan_ref
+                .repo
+                .scoped_for_site(&SiteId::four_chan(), false)
+                .load_board_cached_or_remote("out+xs", 1, 0),
+        )
+    };
+    assert!(
+        matches!(
+            board_phase,
+            scry_plugin_chan::core::IngestionPhase::CachedDisk {
+                needs_remote_catchup: true
+            }
+        ),
+        "Board Index /out+xs/ with missing /xs/ cache must set needs_remote_catchup: true, got {board_phase:?}"
+    );
+    assert!(board_res.is_ok(), "Cached partial board index should still return immediately");
+
+    // 4. Re-populate `/xs/catalog.json`, backdate ONLY `/xs/catalog.json` by 2 hours while `/out/`
+    //    remains fresh, and confirm `stale_after_mins = 30` triggers catchup via `min_mtime`.
+    {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        rt.block_on(
+            chan_ref
+                .repo
+                .scoped_for_site(&SiteId::four_chan(), false)
+                .fetch_catalog_prepared("xs"),
+        )
+        .expect("re-seed /xs/");
+    }
+    let two_hours_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&xs_cache_path)
+        .expect("open xs cache")
+        .set_modified(two_hours_ago)
+        .expect("backdate xs cache");
+    let (stale_cat_phase, _) = {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        rt.block_on(
+            chan_ref
+                .repo
+                .scoped_for_site(&SiteId::four_chan(), false)
+                .load_catalog_cached_or_remote("out+xs", 30),
+        )
+    };
+    assert!(
+        matches!(
+            stale_cat_phase,
+            scry_plugin_chan::core::IngestionPhase::CachedDisk {
+                needs_remote_catchup: true
+            }
+        ),
+        "Stale constituent board /xs/ must trigger needs_remote_catchup even when /out/ is fresh, got {stale_cat_phase:?}"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = server_thread.join();
+}
+
+
 

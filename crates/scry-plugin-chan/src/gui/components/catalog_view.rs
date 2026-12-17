@@ -265,16 +265,16 @@ impl CatalogView {
                 container(
                     text(format!("/{eff_board}/"))
                         .size((s_stats - 1.0).max(8.0))
-                        .color(p.accent)
+                        .color(p.text_secondary)
                         .wrapping(Wrapping::None),
                 )
                 .padding([1, 4])
                 .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
+                    background: Some(p.bg_card_alt.into()),
                     border: iced::Border {
                         color: p.border_subtle,
                         width: 1.0,
-                        radius: 2.0.into(),
+                        radius: 3.0.into(),
                     },
                     ..Default::default()
                 })

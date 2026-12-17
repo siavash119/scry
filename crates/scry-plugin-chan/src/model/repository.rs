@@ -2083,6 +2083,53 @@ impl ScopedChanRepo {
         (clean_b, resolved_thread_no, prepared)
     }
 
+    fn load_multiboard_catalog_from_disk_blocking(
+        archive: &ArchiveStore,
+        client: &ChanClient,
+        boards: &[crate::model::api::BoardCode],
+        stale_after_mins: u32,
+    ) -> Option<(Vec<CatalogThread>, Option<i64>, bool)> {
+        archive.invalidate_negative_caches();
+        let mut per_board = Vec::new();
+        let mut max_mtime: Option<i64> = None;
+        let mut min_mtime: Option<i64> = None;
+        let mut any_missing_mtime = false;
+        for b in boards {
+            if let Some((cached_text, mtime)) =
+                archive.load_cached_file_with_mtime(b.as_str(), "catalog.json")
+                && let Ok(cat) = parse_site_catalog(&cached_text, &client.site, b.as_str())
+            {
+                match mtime {
+                    Some(ts) => {
+                        max_mtime = Some(max_mtime.map_or(ts, |prev| prev.max(ts)));
+                        min_mtime = Some(min_mtime.map_or(ts, |prev| prev.min(ts)));
+                    }
+                    None => any_missing_mtime = true,
+                }
+                client.download_catalog_thumbnails(Some(archive), b.as_str(), &cat);
+                let threads: Vec<CatalogThread> = CatalogExt::all_threads(cat.as_slice())
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                per_board.push((b.as_str().to_string(), threads));
+            }
+        }
+        if per_board.is_empty() {
+            return None;
+        }
+        let has_missing_boards = per_board.len() < boards.len();
+        let staleness_mtime = if any_missing_mtime { None } else { min_mtime };
+        let merged = merge_and_bump_sort_multiboard_catalog(per_board, &client.site.id);
+        let needs_remote_catchup = !client.is_fixture()
+            && (has_missing_boards
+                || is_cached_page_stale(
+                    staleness_mtime,
+                    stale_after_mins,
+                    chrono::Utc::now().timestamp(),
+                ));
+        Some((merged, max_mtime, needs_remote_catchup))
+    }
+
     /// Two-phase initial board index load (`CachedDisk` -> optional `RemoteSynced` when stale).
     pub async fn load_board_cached_or_remote(
         &self,
@@ -2101,46 +2148,16 @@ impl ScopedChanRepo {
                 let scoped = self.clone();
                 let b_for_disk = clean_b.clone();
                 let disk_hit = tokio::task::spawn_blocking(move || {
-                    archive_cloned.invalidate_negative_caches();
-                    let mut per_board = Vec::new();
-                    let mut max_mtime: Option<i64> = None;
-                    for b in &boards {
-                        if let Some((cached_text, mtime)) =
-                            archive_cloned.load_cached_file_with_mtime(b.as_str(), "catalog.json")
-                            && let Ok(cat) =
-                                parse_site_catalog(&cached_text, &client_cloned.site, b.as_str())
-                        {
-                            if let Some(ts) = mtime {
-                                max_mtime = Some(max_mtime.map_or(ts, |prev| prev.max(ts)));
-                            }
-                            client_cloned.download_catalog_thumbnails(
-                                Some(&archive_cloned),
-                                b.as_str(),
-                                &cat,
-                            );
-                            let threads: Vec<CatalogThread> = CatalogExt::all_threads(cat.as_slice())
-                                .into_iter()
-                                .cloned()
-                                .collect();
-                            per_board.push((b.as_str().to_string(), threads));
-                        }
-                    }
-                    if per_board.is_empty() {
-                        return None;
-                    }
-                    let merged = merge_and_bump_sort_multiboard_catalog(
-                        per_board,
-                        &client_cloned.site.id,
-                    );
+                    let (merged, max_mtime, needs_remote_catchup) =
+                        Self::load_multiboard_catalog_from_disk_blocking(
+                            &archive_cloned,
+                            &client_cloned,
+                            &boards,
+                            stale_after_mins,
+                        )?;
                     let index = synthesize_multiboard_index_page(&merged, page);
                     let mut prepared = scoped.prepare_board_data_blocking(&b_for_disk, index);
                     prepared.refreshed_at_unix = max_mtime;
-                    let needs_remote_catchup = !client_cloned.is_fixture()
-                        && is_cached_page_stale(
-                            prepared.refreshed_at_unix,
-                            stale_after_mins,
-                            chrono::Utc::now().timestamp(),
-                        );
                     Some((needs_remote_catchup, prepared))
                 })
                 .await
@@ -2264,45 +2281,15 @@ impl ScopedChanRepo {
                 let scoped = self.clone();
                 let b_for_disk = clean_b.clone();
                 let disk_hit = tokio::task::spawn_blocking(move || {
-                    archive_cloned.invalidate_negative_caches();
-                    let mut per_board = Vec::new();
-                    let mut max_mtime: Option<i64> = None;
-                    for b in &boards {
-                        if let Some((cached_text, mtime)) =
-                            archive_cloned.load_cached_file_with_mtime(b.as_str(), "catalog.json")
-                            && let Ok(cat) =
-                                parse_site_catalog(&cached_text, &client_cloned.site, b.as_str())
-                        {
-                            if let Some(ts) = mtime {
-                                max_mtime = Some(max_mtime.map_or(ts, |prev| prev.max(ts)));
-                            }
-                            client_cloned.download_catalog_thumbnails(
-                                Some(&archive_cloned),
-                                b.as_str(),
-                                &cat,
-                            );
-                            let threads: Vec<CatalogThread> = CatalogExt::all_threads(cat.as_slice())
-                                .into_iter()
-                                .cloned()
-                                .collect();
-                            per_board.push((b.as_str().to_string(), threads));
-                        }
-                    }
-                    if per_board.is_empty() {
-                        return None;
-                    }
-                    let merged = merge_and_bump_sort_multiboard_catalog(
-                        per_board,
-                        &client_cloned.site.id,
-                    );
+                    let (merged, max_mtime, needs_remote_catchup) =
+                        Self::load_multiboard_catalog_from_disk_blocking(
+                            &archive_cloned,
+                            &client_cloned,
+                            &boards,
+                            stale_after_mins,
+                        )?;
                     let mut prepared = scoped.prepare_catalog_threads_blocking(&b_for_disk, merged);
                     prepared.refreshed_at_unix = max_mtime;
-                    let needs_remote_catchup = !client_cloned.is_fixture()
-                        && is_cached_page_stale(
-                            prepared.refreshed_at_unix,
-                            stale_after_mins,
-                            chrono::Utc::now().timestamp(),
-                        );
                     Some((needs_remote_catchup, prepared))
                 })
                 .await

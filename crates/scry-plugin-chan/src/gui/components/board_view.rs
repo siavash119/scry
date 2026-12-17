@@ -598,14 +598,14 @@ impl BoardView {
                         let ob_pill = container(
                             text(ob.label.into_owned())
                                 .size(ob.font_size)
-                                .color(p.accent)
+                                .color(p.text_secondary)
                                 .wrapping(iced::widget::text::Wrapping::None),
                         )
                         .padding([1.0, ob.horizontal_padding * 0.5])
                         .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.bg_input.into()),
+                            background: Some(p.bg_card_alt.into()),
                             border: iced::Border {
-                                color: p.border_color,
+                                color: p.border_subtle,
                                 width: 1.0,
                                 radius: 3.0.into(),
                             },

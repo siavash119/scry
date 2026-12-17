@@ -662,9 +662,9 @@ pub fn ui_board_view(
                                 bf,
                                 egui::vec2(bh * 0.5, 1.0),
                                 3,
-                                p.bg_input,
-                                Stroke::new(1.0, p.border_color),
-                                p.accent,
+                                p.bg_card_alt,
+                                Stroke::new(1.0, p.border_subtle),
+                                p.text_secondary,
                             );
                         }
                         let num_col = if is_root_focused {

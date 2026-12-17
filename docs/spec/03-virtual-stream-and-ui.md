@@ -5,7 +5,7 @@
 Every browser window consists of:
 1. **Collapsible Left Sidebar** (`sidebar_visible`, resizable width `140..=700 px`, default `250 px`):
    - Top action bar: New Tab, New Private Tab, New Container, plugin quick-actions (e.g., Notes `"📝 Quick Note"`), Settings (`Ctrl+,`), Archive Explorer (`Ctrl+Shift+a`).
-   - Scrollable `TabTree` list with indentation proportional to node depth, collapse chevrons, plugin icon, title, private indicator, and right-aligned `TabBadge` pills (`primary_count`, `highlight_count`, `alert_label`).
+   - Scrollable `TabTree` list with indentation proportional to node depth, collapse chevrons, plugin icon, title, private indicator, and right-aligned `TabBadge` pills (`primary_count`, `highlight_count`, `alert_label`). Elided tab titles show a hover tooltip capped at `320 px` max width with word/glyph wrapping, anchored to the right of the tab row with viewport fallback on narrow windows.
    - Sidebar tab style: `"filled"` (highlighted active pill) or `"minimal"` (subtle left accent bar).
 2. **Top Navigation / Stream Toolbar:**
    - Back (`Alt+[`), Forward (`Alt+]`), URL / ShortProtocol input (`Ctrl+l`), Bookmark star (`Ctrl+Shift+d`), Refresh button, Auto-Refresh toggle (`u`), Filter input (`Ctrl+f`), View-specific controls, and Archive/Media toolbar controls.
