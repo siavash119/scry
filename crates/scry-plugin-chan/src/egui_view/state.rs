@@ -49,6 +49,8 @@ pub struct ChanEguiTabCache {
     pub is_private: bool,
     pub post_stream: EguiVirtualStreamState<NestedReplyPath>,
     pub board_scroll: EguiScrollSurface,
+    pub board_measured_heights: HashMap<u64, f32>,
+    pub board_geom_key: u64,
     pub board_animating_until: f64,
     pub catalog_scroll: EguiScrollSurface,
     pub catalog_measured_heights: HashMap<u64, f32>,
@@ -88,6 +90,8 @@ impl ChanEguiTabCache {
 
     pub fn reset_all_layouts(&mut self) {
         self.post_stream.reset_virtual_list();
+        self.board_measured_heights.clear();
+        self.board_geom_key = 0;
         self.catalog_measured_heights.clear();
         self.catalog_geom_key = 0;
     }
@@ -95,6 +99,7 @@ impl ChanEguiTabCache {
     pub fn invalidate_post_layout(&mut self, post_no: u64) {
         self.invalidate_post_comments(post_no);
         self.post_stream.invalidate_measured_height(post_no);
+        self.board_measured_heights.clear();
     }
 
     pub fn cancel_all_autoscrolls(&mut self) {

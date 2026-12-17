@@ -24,6 +24,7 @@ Adopts `YYYY.M.PATCH` calendar versioning (CalVer) starting with this release.
   - Unified card-parity reply & metadata pill colors across `chan`, `x`, and `StandardPluginView`; equalized nested/preview reply font sizes with normal posts; added `TabBlinkState` flash in `egui` when re-opening an already-open background tab.
   - Enabled HTTP/2, `system-proxy`, `charset`, and `gzip`/`brotli`/`deflate`/`zstd` across workspace `reqwest` clients to prevent Cloudflare HTTP/1.1 403 challenges.
   - Extracted `scry-plugin-sdk` (15-crate workspace) to decouple site plugins from shell orchestration rebuilds, and adopted standard parsing/crypto crates (`cookie`, `cbc`, `aes-gcm`, `scraper`, `quick-xml`, `reqwest/multipart`, `mime_guess2`).
+  - Fixed tab-switch & `RouteHistory` Back/Forward scroll position restoration (`y=0.0` restoration, `iced` `Tree::diff` state isolation, and per-tab `autoscroll_scrollable_keyed`), extended virtualization to `iced` & `egui` Chan Board Index / Multi-Board plus `iced` Sidebar, Quick Switcher, and Open Tabs Search, hardened `PrivateTab` cookie/storage isolation and `XClient` sandbox/capped reads, wired `ForumPlugin` `MediaLightbox` original media fetching, and added `HnPlugin` in-page `/` search & `SharedStreamAction` parity.
   - Expanded release matrix with `macos-x86_64` (`iced`, `egui`), `windows-aarch64` (`iced`, `egui`), and `linux-x86_64` (`egui-glow`) binaries.
 
 ### Known Limitations (`v2026.12.0`)

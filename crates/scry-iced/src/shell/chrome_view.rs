@@ -237,6 +237,11 @@ impl BrowserShell {
             } else {
                 None
             };
+            let sb_scroll = self
+                .sidebar_scroll_viewports
+                .get(&rid)
+                .copied()
+                .unwrap_or_default();
             let sb_view = Sidebar::view_from_model(
                 &sb_model,
                 tab_tree,
@@ -246,6 +251,7 @@ impl BrowserShell {
                 sb_p,
                 self.tab_blink.as_ref(),
                 sidebar_width,
+                sb_scroll,
             )
             .map(ShellMessage::Sidebar)
             .boxed();
@@ -549,13 +555,14 @@ impl BrowserShell {
             && self.core.quick_switcher().window_id == runtime_wid
         {
             layers.push(
-                crate::quick_switcher::view_quick_switcher(
+                crate::quick_switcher::view_quick_switcher_with_scroll(
                     window_id,
                     self.core.quick_switcher(),
                     content_palette,
-                )
-                .map(move |a| ShellMessage::QuickSwitcher(window_id, a))
-                .boxed(),
+                    self.quick_switcher_scroll_y,
+                    move |a| ShellMessage::QuickSwitcher(window_id, a),
+                    |y| Some(ShellMessage::QuickSwitcherScrolled(y)),
+                ),
             );
         }
 
@@ -563,13 +570,14 @@ impl BrowserShell {
             && self.core.open_tabs_search().window_id == runtime_wid
         {
             layers.push(
-                crate::open_tabs_search::view_open_tabs_search(
+                crate::open_tabs_search::view_open_tabs_search_with_scroll(
                     window_id,
                     self.core.open_tabs_search(),
                     content_palette,
-                )
-                .map(move |a| ShellMessage::OpenTabsSearch(window_id, a))
-                .boxed(),
+                    self.open_tabs_search_scroll_y,
+                    move |a| ShellMessage::OpenTabsSearch(window_id, a),
+                    |y| Some(ShellMessage::OpenTabsSearchScrolled(y)),
+                ),
             );
         }
 

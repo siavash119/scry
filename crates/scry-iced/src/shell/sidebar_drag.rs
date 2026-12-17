@@ -420,6 +420,25 @@ impl BrowserShell {
                 let (_, task) = self.modify_focused_tab(TabModifyOp::ClearTabSelection);
                 task
             }
+            SidebarMessage::Scrolled {
+                window_id,
+                scroll_y,
+                viewport_height,
+            } => {
+                if let Some(wid) = self
+                    .to_runtime_wid_opt(window_id)
+                    .or_else(|| self.core.workspace().focused_id())
+                {
+                    self.sidebar_scroll_viewports.insert(
+                        wid,
+                        crate::sidebar::SidebarScrollViewport {
+                            scroll_y: scroll_y.max(0.0),
+                            viewport_height: viewport_height.max(0.0),
+                        },
+                    );
+                }
+                Task::none()
+            }
         }
     }
 

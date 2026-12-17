@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use iced::Widget;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
@@ -103,92 +105,167 @@ impl BoardView {
             .push_right(next_btn)
             .view();
 
-        let mut thread_list = column![].spacing(12).padding(12);
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
         let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
 
-        if let Some(rec) = ctx.tab_state.auth_recovery() {
-            let banner =
-                crate::gui::components::post_stream_view::build_chan_auth_recovery_banner_iced(
-                    ctx.tab_id,
-                    rec,
-                    ctx.repo.cookie_store(),
-                    ctx.is_private,
-                    None,
-                    ctx.font_scale,
+        let banner_opt: Option<Element<'a, ChanIcedEvent>> =
+            if let Some(rec) = ctx.tab_state.auth_recovery() {
+                let banner =
+                    crate::gui::components::post_stream_view::build_chan_auth_recovery_banner_iced(
+                        ctx.tab_id,
+                        rec,
+                        ctx.repo.cookie_store(),
+                        ctx.is_private,
+                        None,
+                        ctx.font_scale,
+                        palette,
+                    );
+                Some(
+                    container(banner)
+                        .padding(if index_page.is_some() { 4 } else { 20 })
+                        .center_x(Length::Fill)
+                        .boxed(),
+                )
+            } else if let Some(err) = ctx.tab_state.load_error() {
+                let retry_btn = scry_iced::icons::toolbar_icon_label_button(
+                    scry_core::IconId::RotateRight,
+                    11.0,
+                    "Retry",
+                    12.0,
                     palette,
+                    None,
+                    board_event(BoardMessage::Refresh),
                 );
-            thread_list = thread_list.push(
-                container(banner)
-                    .padding(if index_page.is_some() { 4 } else { 20 })
-                    .center_x(Length::Fill)
-                    .boxed(),
-            );
-        } else if let Some(err) = ctx.tab_state.load_error() {
-            let retry_btn = scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::RotateRight,
-                11.0,
-                "Retry",
-                12.0,
-                palette,
-                None,
-                board_event(BoardMessage::Refresh),
-            );
-            let err_card = container(
-                column![
-                    scry_iced::icons::icon_label(
-                        scry_core::IconId::TriangleExclamation,
-                        13.5,
-                        p.danger,
-                        "Unable to load board index",
-                        14.0,
-                        p.danger,
-                    ),
-                    text(err.to_string()).size(12).color(p.text_secondary),
-                    retry_btn,
-                ]
-                .spacing(8),
-            )
-            .padding([14, 16])
-            .width(Length::Fill)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_card.into()),
-                border: iced::Border {
-                    color: p.danger,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            });
-            thread_list = thread_list.push(
-                container(err_card)
-                    .padding(if index_page.is_some() { 4 } else { 20 })
-                    .center_x(Length::Fill)
-                    .boxed(),
-            );
-        }
+                let err_card = container(
+                    column![
+                        scry_iced::icons::icon_label(
+                            scry_core::IconId::TriangleExclamation,
+                            13.5,
+                            p.danger,
+                            "Unable to load board index",
+                            14.0,
+                            p.danger,
+                        ),
+                        text(err.to_string()).size(12).color(p.text_secondary),
+                        retry_btn,
+                    ]
+                    .spacing(8),
+                )
+                .padding([14, 16])
+                .width(Length::Fill)
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card.into()),
+                    border: iced::Border {
+                        color: p.danger,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                });
+                Some(
+                    container(err_card)
+                        .padding(if index_page.is_some() { 4 } else { 20 })
+                        .center_x(Length::Fill)
+                        .boxed(),
+                )
+            } else {
+                None
+            };
 
-        if let Some(index) = index_page {
-            for (idx, thread) in index.threads.iter().enumerate() {
-                if !crate::gui::app::state::is_thread_visible(
-                    thread,
-                    board_code,
-                    search_filter,
-                    ctx.filters,
-                ) {
-                    continue;
-                }
-                if let Some(op) = thread.op() {
-                    let is_focused = idx == focused_idx;
-                    let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-                    let thread_no = op.no;
+        let scroll_content: Element<'a, ChanIcedEvent> = if let Some(index) = index_page {
+            let visible_threads: Vec<_> = index
+                .threads
+                .iter()
+                .enumerate()
+                .filter(|(_, thread)| {
+                    crate::gui::app::state::is_thread_visible(
+                        thread,
+                        board_code,
+                        search_filter,
+                        ctx.filters,
+                    )
+                })
+                .filter_map(|(idx, thread)| {
+                    let op = thread.op()?;
                     let eff_board = op.effective_board(board_code);
-                    let card_item_key =
-                        crate::core::geometry::stream_item_cache_key(is_multiboard, eff_board, op.no);
-                    let origin_badge_opt = is_multiboard
-                        .then(|| crate::core::geometry::origin_board_badge(eff_board, ctx.font_scale));
-                    let tab_title = format!("/{}/ - {}", eff_board, op.tab_title());
-                    let b_code = eff_board.to_string();
+                    let key = crate::core::geometry::stream_item_cache_key(
+                        is_multiboard,
+                        eff_board,
+                        op.no,
+                    );
+                    Some((idx, thread, op, key))
+                })
+                .collect();
+
+            let mut state_hasher = std::collections::hash_map::DefaultHasher::new();
+            board_code.hash(&mut state_hasher);
+            page.hash(&mut state_hasher);
+            search_filter.hash(&mut state_hasher);
+            ctx.timestamp_display_mode.hash(&mut state_hasher);
+            ctx.tab_state.dirty_all_epoch().hash(&mut state_hasher);
+            banner_opt.is_some().hash(&mut state_hasher);
+            let board_geom_key = scry_iced::compute_stream_geometry_key(
+                ctx.viewport_width,
+                ctx.viewport_height,
+                ctx.font_scale,
+                ctx.post_card_width_mode,
+                ctx.post_card_max_width,
+                state_hasher.finish(),
+                false,
+            );
+            let scroll_y = ctx.tab_state.scroll_y();
+            let est_heights: Vec<f32> = {
+                let cache_guard = ctx.view_cache.measured_layout_cache.read().ok();
+                let valid_cache = cache_guard
+                    .as_ref()
+                    .filter(|g| g.geometry_key == board_geom_key);
+                visible_threads
+                    .iter()
+                    .map(|(_, thread, _, key)| {
+                        let sk = scry_iced::clamp_stream_item_key(*key);
+                        valid_cache
+                            .and_then(|g| g.card_heights.get(&sk).copied())
+                            .unwrap_or_else(|| 220.0 + (thread.replies().len() as f32) * 130.0)
+                    })
+                    .collect()
+            };
+            let focused_vis_idx = visible_threads
+                .iter()
+                .position(|(idx, _, _, _)| *idx == focused_idx);
+            let plan = scry_core::compute_virtual_stream_plan_with_params(
+                &est_heights,
+                scroll_y,
+                ctx.viewport_height.max(240.0),
+                focused_vis_idx,
+                scry_core::VirtualStreamPlanParams {
+                    card_spacing: 12.0,
+                    threshold: 4,
+                    overscan_px: 600.0,
+                    min_viewport_height: 240.0,
+                    min_mounted_items: 4,
+                    chunk_size: 2,
+                },
+            );
+
+            let has_banner = banner_opt.is_some();
+            let mut vcol = scry_iced::KeyedVirtualColumn::new(
+                Arc::clone(&ctx.view_cache.measured_layout_cache),
+                board_geom_key,
+            )
+            .spacing(12.0)
+            .padding(if has_banner { 0.0 } else { 12.0 })
+            .cache_item_layouts(false);
+
+            scry_iced::push_virtual_plan_items(&mut vcol, &plan, |vis_i| {
+                let (idx, thread, op, card_item_key) = visible_threads[vis_i];
+                let is_focused = idx == focused_idx;
+                let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+                let thread_no = op.no;
+                let eff_board = op.effective_board(board_code);
+                let origin_badge_opt = is_multiboard
+                    .then(|| crate::core::geometry::origin_board_badge(eff_board, ctx.font_scale));
+                let tab_title = format!("/{}/ - {}", eff_board, op.tab_title());
+                let b_code = eff_board.to_string();
 
                     let open_btn = mouse_area(
                         button(
@@ -286,8 +363,7 @@ impl BoardView {
                                 board_event(BoardMessage::ToggleFilterStub(op.no)),
                             )
                             .into_element();
-                        thread_list = thread_list.push(stub_el);
-                        continue;
+                        return (scry_iced::clamp_stream_item_key(card_item_key), stub_el);
                     }
                     let max_op_exp_h = (ctx.viewport_height - 140.0).max(200.0);
                     let (op_file_infos, op_media_items) =
@@ -542,21 +618,35 @@ impl BoardView {
                         op_card = op_card.push_extra_child(child);
                     }
 
-                    thread_list = thread_list.push(op_card.view());
-                }
+                    (scry_iced::clamp_stream_item_key(card_item_key), op_card.view())
+            });
+
+            if let Some(banner) = banner_opt {
+                container(column![banner, vcol.into_element()].spacing(12).width(Length::Fill))
+                    .padding(12)
+                    .width(Length::Fill)
+                    .boxed()
+            } else {
+                vcol.into_element()
             }
-        } else if ctx.tab_state.auth_recovery().is_none() && ctx.tab_state.load_error().is_none() {
-            thread_list = thread_list.push(
-                container(text("Loading board index...").size(14).color(p.text_muted))
-                    .padding(24)
-                    .center_x(Length::Fill)
-                    .boxed(),
-            );
-        }
+        } else {
+            let mut col = column![].spacing(12).padding(12);
+            if let Some(banner) = banner_opt {
+                col = col.push(banner);
+            } else {
+                col = col.push(
+                    container(text("Loading board index...").size(14).color(p.text_muted))
+                        .padding(24)
+                        .center_x(Length::Fill)
+                        .boxed(),
+                );
+            }
+            col.boxed()
+        };
 
         let body_content = scry_iced::autoscroll_scrollable_keyed(
             ctx.tab_id,
-            scrollable(thread_list)
+            scrollable(scroll_content)
                 .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
                 .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .on_scroll(|scroll| {

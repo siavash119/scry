@@ -3811,6 +3811,30 @@ pub fn compute_virtual_stream_plan(
     )
 }
 
+/// Tuning parameters for [`compute_virtual_stream_plan_with_params`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VirtualStreamPlanParams {
+    pub card_spacing: f32,
+    pub threshold: usize,
+    pub overscan_px: f32,
+    pub min_viewport_height: f32,
+    pub min_mounted_items: usize,
+    pub chunk_size: usize,
+}
+
+impl Default for VirtualStreamPlanParams {
+    fn default() -> Self {
+        Self {
+            card_spacing: VIRTUAL_STREAM_CARD_SPACING,
+            threshold: VIRTUAL_STREAM_THRESHOLD,
+            overscan_px: 900.0,
+            min_viewport_height: 600.0,
+            min_mounted_items: 32,
+            chunk_size: VIRTUAL_STREAM_CHUNK_SIZE,
+        }
+    }
+}
+
 /// Computes the two-slice virtualized window plan with a caller-specified `card_spacing`.
 pub fn compute_virtual_stream_plan_with_spacing(
     est_heights: &[f32],
@@ -3819,8 +3843,28 @@ pub fn compute_virtual_stream_plan_with_spacing(
     focused_vis_idx: Option<usize>,
     card_spacing: f32,
 ) -> VirtualStreamPlan {
+    compute_virtual_stream_plan_with_params(
+        est_heights,
+        scroll_y,
+        viewport_height,
+        focused_vis_idx,
+        VirtualStreamPlanParams {
+            card_spacing,
+            ..VirtualStreamPlanParams::default()
+        },
+    )
+}
+
+/// Computes the two-slice virtualized window plan with explicit [`VirtualStreamPlanParams`].
+pub fn compute_virtual_stream_plan_with_params(
+    est_heights: &[f32],
+    scroll_y: f32,
+    viewport_height: f32,
+    focused_vis_idx: Option<usize>,
+    params: VirtualStreamPlanParams,
+) -> VirtualStreamPlan {
     let n = est_heights.len();
-    if n <= VIRTUAL_STREAM_THRESHOLD {
+    if n <= params.threshold {
         return VirtualStreamPlan {
             top_spacer_px: 0.0,
             first_range: 0..n,
@@ -3830,7 +3874,9 @@ pub fn compute_virtual_stream_plan_with_spacing(
         };
     }
 
-    let spacing = card_spacing.max(0.0);
+    let spacing = params.card_spacing.max(0.0);
+    let chunk = params.chunk_size.max(1);
+    let min_mounted = params.min_mounted_items.max(1);
     let mut cum_y = Vec::with_capacity(n + 1);
     let mut acc = 0.0f32;
     cum_y.push(0.0);
@@ -3839,11 +3885,11 @@ pub fn compute_virtual_stream_plan_with_spacing(
         cum_y.push(acc);
     }
 
-    let vp_h = viewport_height.max(600.0);
+    let vp_h = viewport_height.max(params.min_viewport_height.max(1.0));
     let total_est_h = cum_y.last().copied().unwrap_or(0.0);
     let max_est_scroll = (total_est_h - vp_h).max(0.0);
     let clamped_scroll = scroll_y.clamp(0.0, max_est_scroll);
-    let overscan = 900.0;
+    let overscan = params.overscan_px.max(0.0);
 
     let raw_s_start = cum_y
         .partition_point(|&y| y < (clamped_scroll - overscan).max(0.0))
@@ -3851,18 +3897,21 @@ pub fn compute_virtual_stream_plan_with_spacing(
         .min(n - 1);
     let raw_s_end = cum_y
         .partition_point(|&y| y <= clamped_scroll + vp_h + overscan)
-        .clamp((raw_s_start + 32).min(n), n);
-    let s_start = (raw_s_start / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
-    let s_end = (raw_s_end.div_ceil(VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE).min(n);
+        .clamp(raw_s_start.saturating_add(min_mounted).min(n), n);
+    let s_start = (raw_s_start / chunk) * chunk;
+    let s_end = (raw_s_end.div_ceil(chunk).saturating_mul(chunk)).min(n);
 
     let scroll_center_idx = cum_y
         .partition_point(|&y| y < clamped_scroll)
         .saturating_sub(1)
         .min(n - 1);
     let f_idx = focused_vis_idx.unwrap_or(scroll_center_idx).min(n - 1);
-    let f_chunk = (f_idx / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
-    let f_start = f_chunk.saturating_sub(16);
-    let f_end = (f_chunk + 48).min(n);
+    let f_chunk = (f_idx / chunk) * chunk;
+    let half_window = min_mounted / 2;
+    let f_start = f_chunk.saturating_sub(half_window);
+    let f_end = f_chunk
+        .saturating_add(min_mounted.saturating_add(half_window))
+        .min(n);
 
     let spacer_px = |a: usize, b: usize| -> f32 {
         if b > a {
@@ -3872,8 +3921,7 @@ pub fn compute_virtual_stream_plan_with_spacing(
         }
     };
 
-    if f_start <= s_end + VIRTUAL_STREAM_CHUNK_SIZE && s_start <= f_end + VIRTUAL_STREAM_CHUNK_SIZE
-    {
+    if f_start <= s_end.saturating_add(chunk) && s_start <= f_end.saturating_add(chunk) {
         let u_start = s_start.min(f_start);
         let u_end = s_end.max(f_end).min(n);
         VirtualStreamPlan {
