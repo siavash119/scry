@@ -167,21 +167,21 @@ pub fn view_open_tabs_search_with_scroll<'a, M: Clone + 'static>(
                     .boxed(),
             );
         }
-        scrollable(list)
-            .id(open_tabs_search_scroll_id(wid))
-            .direction(crate::scroll_ops::slim_vertical_scrollbar())
-            .auto_scroll(true)
-            .on_scroll(move |ev| {
-                let y = ev.viewport.absolute_offset().y;
-                if (y - scroll_y).abs() > 8.0 || (y == 0.0 && scroll_y > 0.0) {
-                    on_scroll(y)
-                } else {
-                    None
-                }
-            })
-            .width(Length::Fill)
-            .height(Length::Shrink)
-            .boxed()
+        crate::scroll_ops::autoscroll_scrollable(
+            scrollable(list)
+                .id(open_tabs_search_scroll_id(wid))
+                .direction(crate::scroll_ops::slim_vertical_scrollbar())
+                .on_scroll(move |ev| {
+                    let y = ev.viewport.absolute_offset().y;
+                    if (y - scroll_y).abs() > 8.0 || (y == 0.0 && scroll_y > 0.0) {
+                        on_scroll(y)
+                    } else {
+                        None
+                    }
+                })
+                .width(Length::Fill)
+                .height(Length::Shrink),
+        )
     };
 
     let modal_card = container(

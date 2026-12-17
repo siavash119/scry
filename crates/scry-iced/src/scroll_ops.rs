@@ -729,31 +729,32 @@ struct ScrollableAutoScrollGuard<'a, Message> {
     child: iced::Element<'a, Message>,
 }
 
-impl<'a, Message> ScrollableAutoScrollGuard<'a, Message> {
-    fn reset_child_scrollable_interaction(
-        child: &mut iced::Element<'a, Message>,
-        child_tree: &mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout,
-        renderer: &iced::Renderer,
-        viewport: &Rectangle,
-    ) {
-        use iced::advanced::Widget as _;
-        let mut silent_bus = iced::advanced::shell::Bus::new();
-        let mut silent_shell = iced::advanced::Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut silent_bus,
-        );
-        child.update(
-            child_tree,
-            &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
-            layout,
-            iced::advanced::mouse::Cursor::Unavailable,
-            renderer,
-            &mut silent_shell,
-            viewport,
-        );
-    }
+/// Flushes orphaned primary-button drag/press states (e.g., `TextInput`, `TextEditor`, `Slider`,
+/// `Scrollable`) across `child` by delivering a silent synthetic `ButtonReleased(Left)` with
+/// `Cursor::Unavailable` so no click actions or messages are published.
+pub(crate) fn flush_primary_drag_state<Message>(
+    child: &mut iced::Element<'_, Message>,
+    child_tree: &mut iced::advanced::widget::Tree,
+    layout: iced::advanced::Layout,
+    renderer: &iced::Renderer,
+    viewport: &Rectangle,
+) {
+    use iced::advanced::Widget as _;
+    let mut silent_bus = iced::advanced::shell::Bus::new();
+    let mut silent_shell = iced::advanced::Shell::new(
+        &iced::window::Headless,
+        iced::advanced::shell::Waker::noop(),
+        &mut silent_bus,
+    );
+    child.update(
+        child_tree,
+        &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+        layout,
+        iced::advanced::mouse::Cursor::Unavailable,
+        renderer,
+        &mut silent_shell,
+        viewport,
+    );
 }
 
 impl<'a, Message> iced::advanced::widget::Meta for ScrollableAutoScrollGuard<'a, Message> {}
@@ -832,7 +833,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             if dbg && had_active {
                 eprintln!("[DEBUG-auto] Unfocused -> clearing active autoscroll");
             }
-            Self::reset_child_scrollable_interaction(
+            flush_primary_drag_state(
                 &mut self.child,
                 child_tree,
                 layout,
@@ -887,7 +888,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                                 );
                             }
                             st.active = None;
-                            Self::reset_child_scrollable_interaction(
+                            flush_primary_drag_state(
                                 &mut self.child,
                                 child_tree,
                                 layout,
@@ -936,8 +937,31 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     }
                     st.active = Some(act);
                     let cap_before = shell.is_event_captured();
-                    self.child
-                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    if cap_before {
+                        // A sibling widget earlier in the tree (e.g. a `TextInput` with an
+                        // orphaned drag state after `Window::Unfocused`) captured `CursorMoved`.
+                        // `iced::widget::Scrollable::state::update` bails out early when
+                        // `is_event_captured` is true, leaving `Interaction::AutoScrolling.current`
+                        // stuck at `origin` (scroll icon visible, viewport frozen). Deliver
+                        // `CursorMoved` through an uncaptured local proxy shell and merge all
+                        // effects (messages, exact invalidation, redraw request, IME, clipboard)
+                        // back into `shell`.
+                        let mut proxy_bus = iced::advanced::shell::Bus::new();
+                        let mut proxy_shell = shell.local(&mut proxy_bus);
+                        self.child.update(
+                            child_tree,
+                            event,
+                            layout,
+                            cursor,
+                            renderer,
+                            &mut proxy_shell,
+                            viewport,
+                        );
+                        shell.merge(proxy_shell, std::convert::identity);
+                    } else {
+                        self.child
+                            .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    }
                     let delta = act.current - act.origin;
                     if dbg {
                         eprintln!(
@@ -1004,7 +1028,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle))
         ) && let Some(pos) = cursor.position_over(layout.bounds())
         {
-            Self::reset_child_scrollable_interaction(
+            flush_primary_drag_state(
                 &mut self.child,
                 child_tree,
                 layout,
@@ -1694,5 +1718,166 @@ mod tests {
             is_overlay_active(&mut el, &mut tree),
             "Middle-click auto-scroll must recover cleanly from an orphaned scrollbar grab"
         );
+    }
+
+    #[tokio::test]
+    async fn test_autoscroll_recovers_from_orphaned_sibling_text_input_drag_and_root_unfocus() {
+        use iced::Widget as _;
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+        use iced::widget::{column, container, scrollable, space};
+        use iced::{Length, Point, Size};
+        use std::time::{Duration, Instant};
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            None,
+        )
+        .await
+        .expect("headless renderer");
+
+        let viewport = Rectangle::with_size(Size::new(400.0, 200.0));
+        let limits = Limits::new(Size::ZERO, viewport.size());
+        let scroller_id = iced::widget::Id::new("repro_scroller");
+
+        let send_ev = |el: &mut iced::Element<'_, f32>,
+                       tree: &mut Tree,
+                       ev: iced::Event,
+                       pt: Point|
+         -> (Vec<f32>, bool) {
+            let lay = Layout::new(tree.size);
+            let mut bus = iced::advanced::shell::Bus::new();
+            let captured = {
+                let mut sh = iced::advanced::Shell::new(
+                    &iced::window::Headless,
+                    iced::advanced::shell::Waker::noop(),
+                    &mut bus,
+                );
+                el.update(
+                    tree,
+                    &ev,
+                    lay,
+                    iced::mouse::Cursor::Available(pt),
+                    &renderer,
+                    &mut sh,
+                    &viewport,
+                );
+                sh.is_event_captured()
+            };
+            (bus.into_iter().collect(), captured)
+        };
+
+        let mut sim_now = Instant::now();
+        for wrap_root in [false, true] {
+            let inner: iced::Element<'_, f32> = iced::widget::row![
+                iced::widget::text_input("URL...", "https://boards.4chan.org/g/")
+                    .width(Length::Fixed(150.0))
+                    .on_input(|_| 0.0f32),
+                autoscroll_scrollable_keyed(
+                    1,
+                    scrollable(
+                        column![container(space().width(240.0).height(2000.0))].width(Length::Fill),
+                    )
+                    .id(scroller_id.clone())
+                    .width(Length::Fixed(250.0))
+                    .height(Length::Fixed(200.0))
+                    .on_scroll(|s| Some(s.viewport.absolute_offset().y)),
+                ),
+            ]
+            .boxed();
+            let mut el = if wrap_root {
+                crate::media::wrap_iced_autoscroll_root(inner)
+            } else {
+                inner
+            };
+            let mut tree = Tree::new(&el);
+            el.diff(&mut tree);
+            el.layout(&mut tree, &renderer, &limits);
+            let lay = Layout::new(tree.size);
+
+            // Simulate left-press inside sibling text_input followed by Window::Unfocused without ButtonReleased(Left).
+            let _ = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                Point::new(50.0, 15.0),
+            );
+            let _ = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Window(iced::window::Event::Unfocused),
+                Point::new(50.0, 15.0),
+            );
+
+            let origin = Point::new(280.0, 80.0);
+            let deflected = Point::new(280.0, 180.0);
+            let (_, moved_captured_before_autoscroll) = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: origin }),
+                origin,
+            );
+            if wrap_root {
+                assert!(
+                    !moved_captured_before_autoscroll,
+                    "wrap_iced_autoscroll_root must flush orphaned sibling TextInput drag on Window::Unfocused"
+                );
+            } else {
+                assert!(
+                    moved_captured_before_autoscroll,
+                    "Without root unfocus flush, orphaned sibling TextInput captures CursorMoved"
+                );
+            }
+
+            let _ = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle)),
+                origin,
+            );
+            let _ = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Middle)),
+                origin,
+            );
+            let icon_visible = !el
+                .overlay(
+                    &mut tree,
+                    lay,
+                    &renderer,
+                    &viewport,
+                    Vector::ZERO,
+                    viewport.size(),
+                )
+                .is_empty();
+            assert!(icon_visible, "wrap_root={wrap_root}: autoscroll icon must be visible");
+
+            let _ = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: deflected,
+                }),
+                deflected,
+            );
+            let mut scrolled_ys = Vec::new();
+            for _ in 0..8 {
+                sim_now += Duration::from_millis(20);
+                let (ys, _) = send_ev(
+                    &mut el,
+                    &mut tree,
+                    iced::Event::Window(iced::window::Event::RedrawRequested(sim_now)),
+                    deflected,
+                );
+                scrolled_ys.extend(ys);
+            }
+            assert!(
+                scrolled_ys.len() >= 2 && scrolled_ys.last() > scrolled_ys.first(),
+                "wrap_root={wrap_root}: moving mouse while autoscroll icon is visible must scroll viewport; scrolled_ys={scrolled_ys:?}"
+            );
+        }
     }
 }

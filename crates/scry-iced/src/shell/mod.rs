@@ -165,6 +165,7 @@ pub enum ShellMessage {
     WindowCloseRequested(iced::window::Id),
     WindowClosed(iced::window::Id),
     WindowFocused(iced::window::Id),
+    WindowUnfocused(iced::window::Id),
     WindowScoped(iced::window::Id, Box<ShellMessage>),
     AsyncMediaReady,
     SaveScreenshotAsPicked {
@@ -2179,6 +2180,19 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            ShellMessage::WindowUnfocused(window_id) => {
+                let is_active_win = self.focused_window_id() == Some(window_id);
+                if self.is_resizing_sidebar && is_active_win {
+                    return self.update(ShellMessage::SidebarResizeEnded);
+                }
+                if (self.pending_panel_interaction.is_some()
+                    || self.panel_ui.values().any(DockablePanelState::is_interacting))
+                    && (is_active_win || self.find_detached_panel_by_window(window_id).is_some())
+                {
+                    self.handle_dockable_panel_pointer_released();
+                }
+                Task::none()
+            }
             ShellMessage::WindowResized {
                 window_id,
                 width,
@@ -3351,6 +3365,7 @@ impl BrowserShell {
                     position: Some(pt),
                 }),
                 iced::window::Event::Focused => Some(ShellMessage::WindowFocused(window_id)),
+                iced::window::Event::Unfocused => Some(ShellMessage::WindowUnfocused(window_id)),
                 iced::window::Event::Rescaled(scale_factor) => {
                     Some(ShellMessage::WindowRescaled {
                         window_id,
