@@ -3653,7 +3653,11 @@ pub(crate) fn clipboard_content_to_read_data(
             ..Default::default()
         },
         iced::clipboard::Content::Files(files) => ClipboardReadData {
-            files: files.clone(),
+            files: files
+                .iter()
+                .cloned()
+                .map(scry_runtime::normalize_local_file_path)
+                .collect(),
             ..Default::default()
         },
         iced::clipboard::Content::Image(img) => {

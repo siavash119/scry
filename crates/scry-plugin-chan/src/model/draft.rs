@@ -83,7 +83,9 @@ pub struct DraftAttachment {
 impl DraftAttachment {
     pub fn from_path(path: PathBuf) -> Self {
         Self {
-            source: DraftAttachmentSource::DiskFile(path),
+            source: DraftAttachmentSource::DiskFile(
+                scry_plugin_sdk::normalize_local_file_path(path),
+            ),
         }
     }
 

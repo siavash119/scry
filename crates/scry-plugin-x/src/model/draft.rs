@@ -73,7 +73,7 @@ pub struct XDraftAttachment {
 
 impl XDraftAttachment {
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, DraftValidationError> {
-        let p = path.as_ref().to_path_buf();
+        let p = scry_plugin_sdk::normalize_local_file_path(path.as_ref().to_path_buf());
         let meta = std::fs::metadata(&p).map_err(|e| DraftValidationError::UnreadableFile {
             path: p.clone(),
             reason: e.to_string(),
