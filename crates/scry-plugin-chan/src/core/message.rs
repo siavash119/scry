@@ -280,10 +280,17 @@ pub enum QuickReplyMessage {
     BrowseFile,
     FilePicked(Option<PathBuf>),
     PasteClipboardImage,
+    PasteClipboardFilesFallback,
     PasteOrAttachClipboard,
     PasteComposerClipboard,
+    ClipboardFilesCheckedForPaste {
+        files: Vec<PathBuf>,
+        insert_text_on_miss: bool,
+        image_already_checked: bool,
+    },
     ClipboardTextCheckedForPaste(Option<String>),
     ClipboardTextCheckedForComposerPaste(Option<String>),
+    ClipboardTextCheckedForFileFallback(Option<String>),
     ClipboardPngPicked(Vec<u8>),
     RemoveAttachment(usize),
     MoveAttachment {

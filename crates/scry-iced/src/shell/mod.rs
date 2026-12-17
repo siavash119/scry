@@ -801,7 +801,10 @@ impl BrowserShell {
 
     fn resolve_cached_clipboard_read(&self, kind: ClipboardReadKind) -> Option<ClipboardReadData> {
         let core_data = self.core.read_internal_clipboard(kind);
-        if core_data.text.is_some() || core_data.image_png.is_some() {
+        if core_data.text.is_some()
+            || core_data.image_png.is_some()
+            || !core_data.files.is_empty()
+        {
             return Some(core_data);
         }
         let content = self.last_clipboard_content.as_ref()?;
@@ -815,10 +818,16 @@ impl BrowserShell {
         {
             return None;
         }
+        if kind == ClipboardReadKind::Files
+            && !matches!(content, iced::clipboard::Content::Files(_))
+        {
+            return None;
+        }
         let data = clipboard_content_to_read_data(content);
         match kind {
             ClipboardReadKind::Text => data.text.is_some().then_some(data),
             ClipboardReadKind::Image => data.image_png.is_some().then_some(data),
+            ClipboardReadKind::Files => (!data.files.is_empty()).then_some(data),
             ClipboardReadKind::TextOrImage => {
                 (data.text.as_deref().is_some_and(|s| !s.is_empty()) || data.image_png.is_some())
                     .then_some(data)
@@ -1780,6 +1789,7 @@ impl BrowserShell {
                 match kind {
                     ClipboardReadKind::Text => self.cached_text_clip.clone(),
                     ClipboardReadKind::Image => self.cached_image_clip.clone(),
+                    ClipboardReadKind::Files => None,
                     ClipboardReadKind::TextOrImage => self
                         .cached_text_clip
                         .clone()
@@ -3544,6 +3554,15 @@ fn build_os_clipboard_read_task(
             .unwrap_or_else(Task::none)
     };
     match kind {
+        ClipboardReadKind::Files => iced::clipboard::read(iced::clipboard::Kind::Files).then(
+            move |res| {
+                let data = res
+                    .ok()
+                    .map(|arc| clipboard_content_to_read_data(&arc))
+                    .unwrap_or_default();
+                finish(data)
+            },
+        ),
         ClipboardReadKind::Text => iced::clipboard::read(iced::clipboard::Kind::Text).then(
             move |res| {
                 let data = res
@@ -3631,7 +3650,11 @@ pub(crate) fn clipboard_content_to_read_data(
     match content {
         iced::clipboard::Content::Text(s) => ClipboardReadData {
             text: Some(s.clone()),
-            image_png: None,
+            ..Default::default()
+        },
+        iced::clipboard::Content::Files(files) => ClipboardReadData {
+            files: files.clone(),
+            ..Default::default()
         },
         iced::clipboard::Content::Image(img) => {
             let png = image::RgbaImage::from_raw(img.size.width, img.size.height, img.rgba.to_vec())
@@ -3643,8 +3666,8 @@ pub(crate) fn clipboard_content_to_read_data(
                     Some(buf)
                 });
             ClipboardReadData {
-                text: None,
                 image_png: png,
+                ..Default::default()
             }
         }
         _ => ClipboardReadData::default(),

@@ -2318,7 +2318,7 @@ mod tests {
         );
         let clip_ev = (clip_req.on_read)(ClipboardReadData {
             text: Some(cookies_txt.to_string()),
-            image_png: None,
+            ..Default::default()
         });
         let _ = ctrl.handle(clip_ev, &mut router);
 

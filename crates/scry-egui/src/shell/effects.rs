@@ -968,6 +968,12 @@ fn read_os_clipboard_blocking(kind: ClipboardReadKind) -> ClipboardReadData {
     let Ok(mut cb) = arboard::Clipboard::new() else {
         return out;
     };
+    if matches!(kind, ClipboardReadKind::Files)
+        && let Ok(files) = cb.get().file_list()
+        && !files.is_empty()
+    {
+        out.files = files;
+    }
     if matches!(
         kind,
         ClipboardReadKind::Image | ClipboardReadKind::TextOrImage
