@@ -38,6 +38,32 @@ pub struct ShellProfile {
     has_custom_data_dir: bool,
 }
 
+/// Resolves the OS user Pictures directory, checking the `XDG_PICTURES_DIR` environment variable
+/// first on non-macOS Unix (since `dirs::picture_dir()` only parses `user-dirs.dirs`).
+pub fn os_user_picture_dir() -> Option<PathBuf> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(env_dir) = std::env::var_os("XDG_PICTURES_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && !p.as_os_str().is_empty())
+    {
+        return Some(env_dir);
+    }
+    dirs::picture_dir()
+}
+
+/// Resolves the OS user Downloads directory, checking the `XDG_DOWNLOAD_DIR` environment variable
+/// first on non-macOS Unix (since `dirs::download_dir()` only parses `user-dirs.dirs`).
+pub fn os_user_download_dir() -> Option<PathBuf> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(env_dir) = std::env::var_os("XDG_DOWNLOAD_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && !p.as_os_str().is_empty())
+    {
+        return Some(env_dir);
+    }
+    dirs::download_dir()
+}
+
 impl ShellProfile {
     /// Standard XDG profile for a multi-plugin browser shell (`scry`).
     pub fn multi_plugin(app_id: impl Into<String>, app_name: impl Into<String>) -> Self {
@@ -308,7 +334,7 @@ impl ShellProfile {
     /// Default directory for `HardPath` screenshots: `<Pictures>/<app_id>/` on standard OS profiles,
     /// falling back to `<data_dir>/screenshots/` when unavailable or when sandboxed / portable mode is active.
     pub fn default_screenshots_dir(&self) -> PathBuf {
-        let os_pic = dirs::picture_dir();
+        let os_pic = os_user_picture_dir();
         self.resolve_default_screenshots_dir(os_pic.as_deref())
     }
 
@@ -329,7 +355,7 @@ impl ShellProfile {
     /// Effective directory for `HardPath` screenshots, honoring `screenshots_directory_override`
     /// and portable `custom_data_dir`.
     pub fn effective_screenshots_dir(&self, settings: &ShellSettings) -> PathBuf {
-        let os_pic = dirs::picture_dir();
+        let os_pic = os_user_picture_dir();
         self.resolve_effective_screenshots_dir(settings, os_pic.as_deref())
     }
 
@@ -370,7 +396,7 @@ impl ShellProfile {
     /// Default directory for user-exported `SavedMedia`: `<Downloads>/<app_id>/` on standard OS profiles,
     /// falling back to `<data_dir>/saved_media/` when unavailable or when sandboxed / portable mode is active.
     pub fn default_saved_media_dir(&self) -> PathBuf {
-        let os_dl = dirs::download_dir();
+        let os_dl = os_user_download_dir();
         self.resolve_default_saved_media_dir(os_dl.as_deref())
     }
 
@@ -391,7 +417,7 @@ impl ShellProfile {
     /// Effective directory for user-exported `SavedMedia`, honoring `saved_media_dir_override`
     /// and portable `custom_data_dir`.
     pub fn effective_saved_media_dir(&self, settings: &ShellSettings) -> PathBuf {
-        let os_dl = dirs::download_dir();
+        let os_dl = os_user_download_dir();
         self.resolve_effective_saved_media_dir(settings, os_dl.as_deref())
     }
 
