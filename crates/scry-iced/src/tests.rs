@@ -8751,3 +8751,73 @@ async fn test_sidebar_scrolls_to_reveal_offscreen_selected_tab() {
         "After scrolling back up, first_tid must sit cleanly inside sidebar viewport"
     );
 }
+
+#[test]
+fn test_iced_os_window_focus_forwarding_and_sidebar_watch_tab_toggle() {
+    let sandbox = scry_core::TestSandbox::new("iced_focus_and_watch_tab");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let (mut shell, _) = BrowserShell::new(profile, ViewRouter::new());
+    let win_id = shell.primary_window_id().expect("primary window");
+    let rid = shell.workspace().focused_id().expect("runtime window id");
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active tab");
+
+    // 1. OS WindowFocused / WindowUnfocused forwarding to ShellCore
+    assert_eq!(shell.shell_core().os_focused_window(), None);
+    let _ = shell.update(ShellMessage::WindowFocused(win_id));
+    assert_eq!(shell.shell_core().os_focused_window(), Some(rid));
+    let _ = shell.update(ShellMessage::WindowUnfocused(win_id));
+    assert_eq!(shell.shell_core().os_focused_window(), None);
+
+    // 2. Sidebar projection and context menu ToggleWatchTab
+    let menu_before = shell
+        .shell_core()
+        .tab_context_menu_model(rid, tab_id)
+        .expect("context menu model");
+    assert!(menu_before.can_toggle_watch);
+    assert!(!menu_before.is_watched);
+    let rows_before = shell
+        .shell_core()
+        .sidebar_view_model(rid)
+        .expect("sidebar model")
+        .rows;
+    assert!(rows_before.iter().any(|r| r.id == tab_id && !r.watched));
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabContextMenu(
+        tab_id,
+    )));
+    assert_eq!(shell.chrome(win_id).and_then(|c| c.context_menu_tab), Some(tab_id));
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::ToggleWatchTab(
+        tab_id,
+    )));
+    assert_eq!(shell.chrome(win_id).and_then(|c| c.context_menu_tab), None);
+    assert!(shell.workspace().is_tab_effectively_watched(tab_id));
+
+    let menu_after = shell
+        .shell_core()
+        .tab_context_menu_model(rid, tab_id)
+        .expect("context menu model after watch");
+    assert!(menu_after.can_toggle_watch);
+    assert!(menu_after.is_watched);
+    let rows_after = shell
+        .shell_core()
+        .sidebar_view_model(rid)
+        .expect("sidebar model after watch")
+        .rows;
+    assert!(rows_after.iter().any(|r| r.id == tab_id && r.watched));
+
+    // Re-open context menu on the watched tab and build full window view cleanly (renders IconId::Bell + "Unwatch Tab")
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabContextMenu(
+        tab_id,
+    )));
+    drop(shell.view());
+
+    // Toggling again unwatches the tab
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::ToggleWatchTab(
+        tab_id,
+    )));
+    assert!(!shell.workspace().is_tab_effectively_watched(tab_id));
+}

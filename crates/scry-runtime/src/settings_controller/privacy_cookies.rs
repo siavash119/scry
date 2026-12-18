@@ -1933,7 +1933,7 @@ impl SettingsController {
                 vec![SettingsControlSpec::SegmentedChoices {
                     label: Some("Background Tab Alerts".to_string()),
                     description: Some(
-                        "Emit OS desktop notifications when non-private background tabs receive new highlights or unread activity. Private Tabs and Private Windows never emit notifications."
+                        "Off disables all OS notifications. Highlights & Watched notifies on (You) highlights across any non-private tab and on all new items in watched tabs or watched Container folders. All Unread notifies on all new unread items across all non-private tabs. Notifications are suppressed while viewing the active tab in a focused window; Private Tabs and Private Windows never emit notifications."
                             .to_string(),
                     ),
                     options: notif_opts,
@@ -1947,7 +1947,9 @@ impl SettingsController {
                 }],
             )
             .with_id("scry_settings_desktop_notifications_card")
-            .with_subtitle("Stay notified on background tab activity across workspaces."),
+            .with_subtitle(
+                "Stay notified on highlights, watched tabs, and background activity across workspaces.",
+            ),
         );
 
         // 2. Import Cookies & Browser Clearance Card

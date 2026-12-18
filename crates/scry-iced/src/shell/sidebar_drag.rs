@@ -352,6 +352,12 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            SidebarMessage::ToggleWatchTab(id) => {
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                }
+                self.dispatch_core(ShellAction::ToggleWatchTab(id))
+            }
             SidebarMessage::RenameInputChanged(val) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
                     return self.dispatch_core(ShellAction::SetTabRenameTitle {

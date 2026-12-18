@@ -46,7 +46,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 
 ---
 
-## 3. All 54 `ShellCommand` Actions
+## 3. All 55 `ShellCommand` Actions
 
 | # | Action ID | Label | Category | Default Sequences |
 |---|---|---|---|---|
@@ -104,6 +104,7 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 | 52 | `select_prev_tab_extend` | Extend Tab Selection Up | Tabs & Windows | `Ctrl+Alt+Shift+k`, `Ctrl+Shift+PageUp` |
 | 53 | `select_all_tabs` | Select All Visible Tabs | Tabs & Windows | *(unbound)* |
 | 54 | `clear_tab_selection` | Clear Tab Selection | Tabs & Windows | *(unbound)* |
+| 55 | `toggle_watch_tab` | Watch / Unwatch Tab | Tabs & Windows | `Ctrl+Alt+b` |
 
 ### `HintMode` (`enter_hint_mode`, Pre-Stage-1 Modal Interception)
 

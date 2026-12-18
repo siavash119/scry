@@ -42,6 +42,10 @@ _Avoid_: MultiTabSet, HighlightedTabs, SelectedTabGroup
 A domain-neutral status indicator on a tab row representing primary unread counts, highlighted activity counts, or an alert label, rolled up across collapsed ancestor tabs and Container folders.
 _Avoid_: UnreadPill, RowCounter
 
+**WatchedTab**:
+A persisted, shell-level per-tab subscription flag indicating that a non-private tab (or any descendant of a watched Container folder) should emit a single combined OS desktop notification whenever new unread items arrive while `DesktopNotificationMode` is `HighlightsAndWatched` (or `AllUnread`), suppressed while the tab is actively focused in the focused OS window.
+_Avoid_: NotificationThread, FollowedTab, StarredTab
+
 ### Privacy & History
 
 **PrivateTab**:

@@ -1314,6 +1314,9 @@ where
     ) -> HostEffects {
         let mut fx = HostEffects::none();
         for wid in &ws_fx.closed_windows {
+            if self.os_focused_window == Some(*wid) {
+                self.os_focused_window = None;
+            }
             self.chrome.remove(wid);
             self.sidebar_widths.remove(wid);
             self.media.remove_surface_pass(wid.as_u64());

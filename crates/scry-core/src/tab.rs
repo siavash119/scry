@@ -275,6 +275,8 @@ pub struct TabNode<R> {
     pub route_history: RouteHistory<R>,
     #[serde(default, skip_serializing_if = "is_auto_container_mode")]
     pub container_view_mode: ContainerViewMode,
+    #[serde(default)]
+    pub watched: bool,
 }
 
 impl<R> TabNode<R> {
@@ -290,6 +292,7 @@ impl<R> TabNode<R> {
             is_private: false,
             route_history: RouteHistory::default(),
             container_view_mode: ContainerViewMode::Auto,
+            watched: false,
         }
     }
 
@@ -325,6 +328,7 @@ pub struct FlatTabItem<R> {
     pub total_highlight_count: usize,
     pub effective_highlight_label: Option<String>,
     pub is_private: bool,
+    pub watched: bool,
 }
 
 /// Detached, self-contained subtree of tabs (root first, followed by descendants in pre-order).
@@ -2103,6 +2107,7 @@ impl<R: Clone> TabTree<R> {
                 total_highlight_count,
                 effective_highlight_label,
                 is_private,
+                watched: node.watched,
             });
 
             if !node.is_collapsed {
@@ -2428,6 +2433,53 @@ impl<R: Clone + PartialEq> TabTree<R> {
         {
             node.container_view_mode = mode;
             return true;
+        }
+        false
+    }
+}
+
+impl<R> TabTree<R> {
+    /// Toggles the persisted `watched` flag on tab `id`, returning the new state if the tab exists.
+    pub fn toggle_tab_watched(&mut self, id: TabId) -> Option<bool> {
+        let node = self.nodes.get_mut(&id)?;
+        node.watched = !node.watched;
+        Some(node.watched)
+    }
+
+    /// Sets the persisted `watched` flag on tab `id`, returning `true` if the value changed.
+    pub fn set_tab_watched(&mut self, id: TabId, watched: bool) -> bool {
+        if let Some(node) = self.nodes.get_mut(&id)
+            && node.watched != watched
+        {
+            node.watched = watched;
+            return true;
+        }
+        false
+    }
+
+    /// Returns `true` if tab `id` itself is watched OR any ancestor [`ShellTabKind::Container`]
+    /// node is watched (cycle-guarded). Non-Container parent tabs do not propagate `watched`.
+    pub fn is_tab_effectively_watched(&self, id: TabId) -> bool {
+        let Some(node) = self.nodes.get(&id) else {
+            return false;
+        };
+        if node.watched {
+            return true;
+        }
+        let mut visited = HashSet::new();
+        visited.insert(id);
+        let mut cur = node.parent_id;
+        while let Some(pid) = cur {
+            if !visited.insert(pid) {
+                break;
+            }
+            let Some(parent) = self.nodes.get(&pid) else {
+                break;
+            };
+            if parent.is_container() && parent.watched {
+                return true;
+            }
+            cur = parent.parent_id;
         }
         false
     }

@@ -758,7 +758,52 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Sends a non-blocking OS desktop notification (`notify-send` on Linux, `osascript` on macOS).
+/// Escapes XML special characters (`&`, `<`, `>`, `"`, `'`) and strips illegal XML 1.0 control
+/// characters (`0x00..=0x08`, `0x0B`, `0x0C`, `0x0E..=0x1F`) for safe embedding in XML text nodes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn escape_xml_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if (ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r') {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Builds the escaped WinRT `ToastGeneric` XML payload for Windows desktop notifications.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn build_windows_toast_xml(title: &str, body: &str) -> String {
+    let xml_title = escape_xml_text(title);
+    let xml_body = escape_xml_text(body);
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{xml_title}</text><text>{xml_body}</text></binding></visual></toast>"
+    )
+}
+
+/// Static PowerShell script for Windows WinRT toast delivery. Reads `SCRY_TOAST_XML` and
+/// `SCRY_TOAST_APP` exclusively from child process environment variables so untrusted titles
+/// (including ASCII quotes, Unicode smart quotes `U+2018..=U+201B`, `$`, backticks, or newlines)
+/// are never parsed by PowerShell's lexer.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const WINDOWS_TOAST_POWERSHELL_SCRIPT: &str = "\
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+$xml.LoadXml($env:SCRY_TOAST_XML); \
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml; \
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:SCRY_TOAST_APP).Show($toast)";
+
+/// Sends a non-blocking OS desktop notification (`notify-send` on Linux, `osascript` on macOS,
+/// hidden PowerShell WinRT toast on Windows).
 /// Silently ignores failures if the platform notification helper is unavailable.
 /// Callers MUST skip this when `ShellProfile::is_sandboxed` is `true` or for `PrivateTab`s.
 pub fn send_desktop_notification(app_name: &str, title: &str, body: &str) {
@@ -785,7 +830,29 @@ pub fn send_desktop_notification(app_name: &str, title: &str, body: &str) {
             .stderr(std::process::Stdio::null())
             .spawn();
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let toast_xml = build_windows_toast_xml(title, body);
+        let _ = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                WINDOWS_TOAST_POWERSHELL_SCRIPT,
+            ])
+            .env("SCRY_TOAST_XML", toast_xml)
+            .env("SCRY_TOAST_APP", app_name)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (app_name, title, body);
     }
@@ -1090,6 +1157,32 @@ mod tests {
         assert_eq!(
             sandboxed.effective_saved_media_dir(&settings),
             custom_saved
+        );
+    }
+
+    #[test]
+    fn windows_toast_xml_escaping_and_static_powershell_script() {
+        assert_eq!(
+            escape_xml_text("A & B <tag> \"quoted\" 'single'\x00\x07\x1F\t\n"),
+            "A &amp; B &lt;tag&gt; &quot;quoted&quot; &apos;single&apos;\t\n"
+        );
+
+        let xml = build_windows_toast_xml(
+            "What\u{2019}s new <script> & \"quotes\"",
+            "+5 new items (1 (You)) 'here' $env:PATH\x00",
+        );
+        assert!(
+            xml.contains("<text>What\u{2019}s new &lt;script&gt; &amp; &quot;quotes&quot;</text>"),
+            "title must be XML-escaped and preserve Unicode smart quotes safely: {xml}"
+        );
+        assert!(
+            xml.contains("<text>+5 new items (1 (You)) &apos;here&apos; $env:PATH</text>"),
+            "body must be XML-escaped with NUL stripped: {xml}"
+        );
+        assert!(WINDOWS_TOAST_POWERSHELL_SCRIPT.contains("$xml.LoadXml($env:SCRY_TOAST_XML)"));
+        assert!(
+            WINDOWS_TOAST_POWERSHELL_SCRIPT
+                .contains("CreateToastNotifier($env:SCRY_TOAST_APP).Show($toast)")
         );
     }
 }

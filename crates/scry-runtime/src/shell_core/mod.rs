@@ -687,6 +687,8 @@ pub enum ShellAction {
         op: TabModifyOp<PluginRoute>,
     },
     CloseTab(TabId),
+    /// Toggles the persisted `WatchedTab` desktop notification subscription on `TabId`.
+    ToggleWatchTab(TabId),
     /// Closes multiple tabs (e.g. a `TabSelection` batch close).
     CloseTabs(Vec<TabId>),
     CloseChildTabs(TabId),
@@ -736,6 +738,11 @@ pub enum ShellAction {
         offset_y: f32,
     },
     FocusWindow(RuntimeWindowId),
+    /// Updates OS window focus state for desktop notification suppression on the active tab.
+    SetOsWindowFocused {
+        window_id: RuntimeWindowId,
+        focused: bool,
+    },
     CloseWindow(RuntimeWindowId),
     ResizeWindow {
         window_id: RuntimeWindowId,
@@ -847,6 +854,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     settings: SettingsController,
     router: R,
     workspace: ShellWorkspace,
+    os_focused_window: Option<RuntimeWindowId>,
     media: MediaStore,
     screenshot_pool: ScreenshotWorkerPool,
     chrome: HashMap<RuntimeWindowId, RuntimeWindowChrome>,
@@ -971,6 +979,7 @@ where
             settings,
             router,
             workspace,
+            os_focused_window: None,
             media,
             screenshot_pool: ScreenshotWorkerPool::new_lazy(screenshot_worker_concurrency()),
             chrome,
@@ -1058,6 +1067,10 @@ where
 
     pub fn recorded_notifications(&self) -> &[DesktopNotificationRecord] {
         &self.recorded_notifications
+    }
+
+    pub fn os_focused_window(&self) -> Option<RuntimeWindowId> {
+        self.os_focused_window
     }
 
     pub fn archive_explorer(&self) -> &ArchiveExplorerState {
@@ -1989,6 +2002,7 @@ where
                 let ws_fx = self.workspace.close_tab(id);
                 self.commit_workspace_effects(ws_fx)
             }
+            ShellAction::ToggleWatchTab(tid) => self.toggle_watch_tab_internal(tid),
             ShellAction::CloseTabs(ids) => {
                 let ws_fx = self.workspace.close_tabs(&ids);
                 self.commit_workspace_effects(ws_fx)
@@ -2141,6 +2155,14 @@ where
             ShellAction::FocusWindow(wid) => {
                 let ws_fx = self.workspace.focus_window(wid);
                 self.commit_workspace_effects(ws_fx)
+            }
+            ShellAction::SetOsWindowFocused { window_id, focused } => {
+                if focused {
+                    self.os_focused_window = Some(window_id);
+                } else if self.os_focused_window == Some(window_id) {
+                    self.os_focused_window = None;
+                }
+                HostEffects::none()
             }
             ShellAction::CloseWindow(wid) => {
                 let ws_fx = self.workspace.close_window(wid);

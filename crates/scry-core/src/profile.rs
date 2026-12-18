@@ -869,17 +869,18 @@ impl PluginCardLayoutOverride {
 pub enum DesktopNotificationMode {
     #[default]
     Off,
-    HighlightsOnly,
+    #[serde(alias = "highlights_only")]
+    HighlightsAndWatched,
     AllUnread,
 }
 
 impl DesktopNotificationMode {
-    pub const ALL: [Self; 3] = [Self::Off, Self::HighlightsOnly, Self::AllUnread];
+    pub const ALL: [Self; 3] = [Self::Off, Self::HighlightsAndWatched, Self::AllUnread];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
-            Self::HighlightsOnly => "Highlights Only",
+            Self::HighlightsAndWatched => "Highlights & Watched",
             Self::AllUnread => "All Unread",
         }
     }

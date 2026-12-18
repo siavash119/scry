@@ -57,7 +57,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `archive` | `ArchiveSettings` | See below | Two-tier retention & rolling limits |
 | `rolling_cache_dir_override` | `string \| null` | `null` | Custom root for `RollingCache` |
 | `saved_media_dir_override` | `string \| null` | `null` | Custom root for `SavedMedia` (default `<Downloads>/<app_id>/` on standard OS profiles, or `<data_dir>/saved_media/` in portable/sandboxed mode or when no OS Downloads dir is available) |
-| `desktop_notifications` | `"off" \| "highlights_only" \| "all_unread"` | `"off"` | OS desktop notification mode |
+| `desktop_notifications` | `"off" \| "highlights_and_watched" \| "all_unread"` | `"off"` | OS desktop notification mode (`"highlights_only"` accepted as a backwards-compatible alias for `"highlights_and_watched"`) |
 | `hint_label_alphabet` | `string` | `"sadfjklewcmpgh"` | Configurable lowercase alphabet for prefix-free `HintMode` jump labels (minimum 2 unique characters) |
 | `custom_config_dir` | `string \| null` | `null` | Override config directory |
 | `custom_data_dir` | `string \| null` | `null` | Override data directory |

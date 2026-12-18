@@ -60,11 +60,12 @@ pub enum IconId {
     AnglesLeft = 52,
     AnglesRight = 53,
     Clover = 54,
+    Bell = 55,
 }
 
 impl IconId {
     /// Total number of registered `IconId` variants.
-    pub const COUNT: usize = 55;
+    pub const COUNT: usize = 56;
 
     /// Exhaustive list of every registered `IconId` in discriminant order.
     pub const ALL: [IconId; Self::COUNT] = [
@@ -123,6 +124,7 @@ impl IconId {
         IconId::AnglesLeft,
         IconId::AnglesRight,
         IconId::Clover,
+        IconId::Bell,
     ];
 
     /// Zero-based dense index suitable for fixed-size cache tables.
@@ -189,6 +191,7 @@ impl IconId {
             IconId::AnglesLeft => "angles-left",
             IconId::AnglesRight => "angles-right",
             IconId::Clover => "clover",
+            IconId::Bell => "bell",
         }
     }
 
@@ -250,6 +253,7 @@ impl IconId {
             IconId::AnglesLeft => include_bytes!("../assets/icons/angles-left.svg"),
             IconId::AnglesRight => include_bytes!("../assets/icons/angles-right.svg"),
             IconId::Clover => include_bytes!("../assets/icons/clover.svg"),
+            IconId::Bell => include_bytes!("../assets/icons/bell.svg"),
         }
     }
 
@@ -311,6 +315,7 @@ impl IconId {
             IconId::AnglesLeft => "First",
             IconId::AnglesRight => "Last",
             IconId::Clover => "Chan",
+            IconId::Bell => "Watch",
         }
     }
 }

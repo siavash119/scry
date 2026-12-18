@@ -644,6 +644,35 @@ impl<W: Copy + Eq + Hash, R> WindowWorkspace<W, R> {
         })
     }
 
+    /// Toggles the persisted `watched` flag on `tab_id`, returning its new state if found.
+    pub fn toggle_tab_watched(&mut self, tab_id: TabId) -> Option<bool> {
+        let wid = self.window_containing_tab(tab_id)?;
+        self.windows
+            .get_mut(&wid)?
+            .tab_tree
+            .toggle_tab_watched(tab_id)
+    }
+
+    /// Sets the persisted `watched` flag on `tab_id`, returning `true` if the value changed.
+    pub fn set_tab_watched(&mut self, tab_id: TabId, watched: bool) -> bool {
+        let Some(wid) = self.window_containing_tab(tab_id) else {
+            return false;
+        };
+        self.windows
+            .get_mut(&wid)
+            .is_some_and(|w| w.tab_tree.set_tab_watched(tab_id, watched))
+    }
+
+    /// Returns `true` if `tab_id` itself is watched or any ancestor Container is watched.
+    pub fn is_tab_effectively_watched(&self, tab_id: TabId) -> bool {
+        let Some(wid) = self.window_containing_tab(tab_id) else {
+            return false;
+        };
+        self.windows
+            .get(&wid)
+            .is_some_and(|w| w.tab_tree.is_tab_effectively_watched(tab_id))
+    }
+
     pub fn container_descendants(&self, container_id: TabId) -> Vec<(TabId, &R, &str, bool)> {
         let Some(wid) = self.window_containing_tab(container_id) else {
             return Vec::new();

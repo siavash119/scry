@@ -2669,3 +2669,164 @@ fn test_virtual_stream_expanded_filter_stubs_card_stub_spec_and_slash_regex_feed
     assert_eq!(matching_feed_item_indices(&items, "über"), vec![0]);
     assert_eq!(matching_feed_item_indices(&items, "/g/"), vec![1]);
 }
+
+#[test]
+fn test_watched_tab_persistence_and_container_inheritance() {
+    let mut ws: WindowWorkspace<u32, String> = WindowWorkspace::new();
+    let wid = 1u32;
+    let mut tree: TabTree<String> = TabTree::new();
+    let _ = tree.add_tab(None, "Root".to_string(), ShellTabKind::View("root".to_string()));
+    let _ = ws.open_window(wid, tree, WindowGeometry::default(), true);
+    let root_tab = ws.window(wid).unwrap().active_tab_id().unwrap();
+
+    // Add a non-Container child under root_tab
+    let child_of_tab = ws
+        .modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(root_tab),
+                title: "Child of Tab".to_string(),
+                kind: ShellTabKind::View("child".to_string()),
+                force_private: false,
+                select: false,
+            },
+        )
+        .affected_tab
+        .unwrap();
+
+    // Add a Container, a child tab under it, and a grandchild tab under that child
+    let container_id = ws
+        .modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Watched Folder".to_string(),
+                select: false,
+            },
+        )
+        .affected_tab
+        .unwrap();
+    let folder_child = ws
+        .modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(container_id),
+                title: "Folder Child".to_string(),
+                kind: ShellTabKind::View("fc".to_string()),
+                force_private: false,
+                select: false,
+            },
+        )
+        .affected_tab
+        .unwrap();
+    let folder_grandchild = ws
+        .modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(folder_child),
+                title: "Folder Grandchild".to_string(),
+                kind: ShellTabKind::View("fgc".to_string()),
+                force_private: false,
+                select: false,
+            },
+        )
+        .affected_tab
+        .unwrap();
+
+    // Initially nothing is watched
+    assert!(!ws.is_tab_effectively_watched(root_tab));
+    assert!(!ws.is_tab_effectively_watched(child_of_tab));
+    assert!(!ws.is_tab_effectively_watched(container_id));
+    assert!(!ws.is_tab_effectively_watched(folder_child));
+    assert!(!ws.is_tab_effectively_watched(folder_grandchild));
+
+    // Watching a non-Container tab does NOT propagate to its children
+    assert_eq!(ws.toggle_tab_watched(root_tab), Some(true));
+    assert!(ws.is_tab_effectively_watched(root_tab));
+    assert!(!ws.is_tab_effectively_watched(child_of_tab));
+    assert!(!ws.set_tab_watched(root_tab, true)); // unchanged
+    assert!(ws.set_tab_watched(root_tab, false)); // changed
+    assert!(!ws.is_tab_effectively_watched(root_tab));
+
+    // Watching a Container propagates to all descendants (direct & nested)
+    assert_eq!(ws.toggle_tab_watched(container_id), Some(true));
+    assert!(ws.is_tab_effectively_watched(container_id));
+    assert!(ws.is_tab_effectively_watched(folder_child));
+    assert!(ws.is_tab_effectively_watched(folder_grandchild));
+
+    // FlatTabItem reflects direct `watched` flag
+    let flat = ws.window(wid).unwrap().tab_tree().flatten_visible();
+    let container_row = flat.iter().find(|r| r.id == container_id).unwrap();
+    let child_row = flat.iter().find(|r| r.id == folder_child).unwrap();
+    assert!(container_row.watched);
+    assert!(!child_row.watched);
+
+    // Snapshot & JSON round-trip preserves `watched`
+    let snap = ws.window(wid).unwrap().tab_tree().to_window_snapshot(1280, 840, true);
+    let json = serde_json::to_string(&snap).unwrap();
+    let restored_snap: WindowTreeSnapshot<String> = serde_json::from_str(&json).unwrap();
+    let restored_tree = TabTree::from_window_snapshot(restored_snap, 100);
+    assert!(restored_tree.nodes[&container_id].watched);
+    assert!(!restored_tree.nodes[&folder_child].watched);
+    assert!(restored_tree.is_tab_effectively_watched(folder_grandchild));
+
+    // Legacy TabNode JSON without `watched` field defaults to `false`
+    let legacy_node_json = r#"{
+        "id": 99,
+        "parent_id": null,
+        "children": [],
+        "title": "Legacy",
+        "kind": "Blank",
+        "is_collapsed": false
+    }"#;
+    let legacy_node: TabNode<String> = serde_json::from_str(legacy_node_json).unwrap();
+    assert!(!legacy_node.watched);
+
+    // Cycle-guard safety: synthetic parent cycle terminates cleanly
+    let mut cyclic: TabTree<String> = TabTree::new();
+    let a = cyclic.add_tab(None, "A".to_string(), ShellTabKind::Blank);
+    let b = cyclic.add_tab(Some(a), "B".to_string(), ShellTabKind::Blank);
+    cyclic.nodes.get_mut(&a).unwrap().parent_id = Some(b);
+    assert!(!cyclic.is_tab_effectively_watched(a));
+}
+
+#[test]
+fn test_desktop_notification_mode_serde_and_legacy_alias() {
+    assert_eq!(
+        DesktopNotificationMode::HighlightsAndWatched.label(),
+        "Highlights & Watched"
+    );
+    let serialized = serde_json::to_string(&DesktopNotificationMode::HighlightsAndWatched).unwrap();
+    assert_eq!(serialized, "\"highlights_and_watched\"");
+
+    let roundtrip: DesktopNotificationMode = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(roundtrip, DesktopNotificationMode::HighlightsAndWatched);
+
+    let legacy: DesktopNotificationMode = serde_json::from_str("\"highlights_only\"").unwrap();
+    assert_eq!(legacy, DesktopNotificationMode::HighlightsAndWatched);
+}
+
+#[test]
+fn test_bell_icon_and_toggle_watch_tab_keybind() {
+    assert_eq!(IconId::Bell.slug(), "bell");
+    assert_eq!(IconId::Bell.fallback_label(), "Watch");
+    assert!(IconId::ALL.contains(&IconId::Bell));
+    let svg = std::str::from_utf8(IconId::Bell.svg_bytes()).unwrap();
+    assert!(svg.contains("<svg ") && svg.contains("viewBox=\"0 0 448 512\"") && svg.contains(r##"fill="#ffffff""##));
+
+    assert_eq!(ShellCommand::ToggleWatchTab.action_name(), "toggle_watch_tab");
+    assert_eq!(ShellCommand::ToggleWatchTab.description(), "Watch / Unwatch Tab");
+    let defaults = default_shell_keybinds();
+    assert_eq!(
+        defaults.get("toggle_watch_tab"),
+        Some(&vec!["Ctrl+Alt+b".to_string()])
+    );
+    let compiled = CompiledKeybinds::<ShellCommand>::default();
+    let input = KeyPressInput::char("b", DomainKeyCode::KeyB)
+        .with_ctrl()
+        .with_alt();
+    assert_eq!(
+        parse_action_with_compiled(&input, false, &compiled),
+        Some(ShellCommand::ToggleWatchTab)
+    );
+}

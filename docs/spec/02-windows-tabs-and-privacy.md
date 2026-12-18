@@ -28,6 +28,7 @@ Each window owns a forest of `TabNode`s ordered by `root_tabs: uint64[]` and per
 | `is_collapsed` | `boolean` | When `true`, descendants are hidden in the sidebar tree (does not affect `children` list). |
 | `badge` | `TabBadge` | `{ primary_count?, highlight_count?, highlight_label?, alert_label? }` (e.g., unread count, `(You)` reply count, `"404"` dead alert). |
 | `is_private` | `boolean` | `true` for `PrivateTab`s. |
+| `watched` | `boolean` | `true` for explicitly watched tabs (`WatchedTab`, default `false`). Persisted across sessions on non-private tabs; toggled via `toggle_watch_tab` (`Ctrl+Alt+b`) or the sidebar tab context menu (`Watch Tab` / `Unwatch Tab`). |
 | `route_history` | `RouteHistory` | Per-tab Back/Forward stack (max 64 entries per direction). |
 | `container_view_mode` | `ContainerViewMode` | `"Auto" \| "PluginMerged" \| "UnifiedFeed" \| "FolderOverview"` (meaningful when `kind == "Container"` or when viewing a parent tab with children). |
 
@@ -172,8 +173,12 @@ A dedicated modal full-text search overlay (`OpenTabsSearch`) over the bodies, t
   - Every active-tab change within the window (clicks, foreground opens, `QuickSwitcher`, `NextUnreadTab`, `Ctrl+Tab`/`Ctrl+Shift+Tab`, `Alt+h/l/j/k`, `Ctrl+6`, `Ctrl+Shift+t`, and close fallbacks) records at the cursor tip (truncating any forward tail and suppressing consecutive duplicates, while preserving non-consecutive revisits); background opens (`Alt+o`) do not record.
   - `tab_jump_back` (`Ctrl+Shift+o`) and `tab_jump_forward` (`Ctrl+Shift+i`) step the cursor by `[N]` (`CountPrefix`, default `1`, clamped) without recording new entries; `switch_last_active_tab` (`Ctrl+6`) always ping-pongs to `last_active_tab` and records the switch.
   - Closing or moving tabs out of a window prunes removed tab IDs from `TabJumpList` (collapsing resulting adjacent duplicates) and clears `last_active_tab` if removed. Jumping to a tab inside a collapsed parent branch auto-expands its collapsed ancestors and reveals it in the sidebar.
-- **Desktop Notifications (`desktop_notifications` setting):**
-  - `"off"`: Never emit OS notifications.
-  - `"highlights_only"`: Emit only when `highlight_count` increases (e.g., new `(You)` reply or direct mention).
-  - `"all_unread"`: Emit whenever `primary_count` or `highlight_count` increases on a non-focused tab or unfocused window.
-  - **Privacy invariant:** Notifications from a `PrivateTab` **MUST** redact the body/title (or suppress notifications entirely) so private content never appears in OS notification history.
+- **Desktop Notifications (`desktop_notifications` setting) & `WatchedTab`:**
+  - `"off"`: Master mute — never emit OS desktop notifications, even for watched tabs.
+  - `"highlights_and_watched"` *(legacy alias `"highlights_only"` accepted on load)*: Emit when `highlight_count` increases on any non-private tab **and** whenever `primary_count` increases on a tab that is effectively watched (`tab.watched == true` or any ancestor `Container` node has `watched == true`).
+  - `"all_unread"`: Emit whenever `primary_count` or `highlight_count` increases on any non-private tab.
+  - **Combined 1-per-refresh delivery:** Each tab refresh emits at most one combined OS notification for that tab (e.g., `"+5 new items (1 (You))"`, `"+5 new items"`, or `"+2 new (You) activities"`), never one per individual post. Watching a `Container` folder propagates watched status to its non-private descendant tabs so each updated child tab notifies individually with its own title; `Container` rollup updates never double-fire a second notification.
+  - **Active-tab & OS focus suppression:** Notifications **MUST** be suppressed whenever the updated tab is already the active tab of the currently OS-focused application window; notifications still fire for background tabs and whenever the application window is unfocused.
+  - **Sidebar indicator & strictly notification-only semantics:** Watched tabs display a subtle bell indicator in the sidebar tab row. Marking a tab as watched never forces background network polling when auto-refresh is disabled.
+  - **Platform delivery:** Native OS notifications are dispatched via `notify-send` on Linux, `osascript` on macOS, and hidden Windows PowerShell WinRT toast notifications on Windows.
+  - **Privacy invariant:** `PrivateTab`s and `PrivateWindow`s **MUST** never emit OS desktop notifications (even if marked watched), so private titles or activity never appear in OS notification history.
