@@ -838,7 +838,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 .width(Length::Fill)
                 .padding([6, 8])
                 .style(move |_| container::Style {
-                    background: Some(palette.bg_input.into()),
+                    background: Some(crate::universal_card::nested_card_surface(&palette, false).into()),
                     border: iced::Border {
                         color: palette.border_subtle,
                         width: 1.0,
@@ -1083,10 +1083,11 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
     );
     let bg_override = if !is_nested {
         node.spec.is_category_header.then_some(p.bg_surface)
-    } else if visual_depth.is_multiple_of(2) {
-        Some(p.bg_input_alt)
     } else {
-        Some(p.bg_input)
+        Some(crate::universal_card::nested_card_surface(
+            p,
+            visual_depth.is_multiple_of(2),
+        ))
     };
     let depth_border_col = match node.raw_depth % 4 {
         1 => p.accent,

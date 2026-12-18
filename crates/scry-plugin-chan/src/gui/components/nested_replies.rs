@@ -173,11 +173,7 @@ fn render_projected_nested_nodes<'a>(
             ProjectedNestedKind::Status {
                 kind, status_label, ..
             } => {
-                let nested_bg = if child_idx % 2 == 0 {
-                    p.bg_input
-                } else {
-                    p.bg_input_alt
-                };
+                let nested_bg = scry_iced::nested_card_surface(&p, child_idx % 2 != 0);
                 let border_color = if is_nested_focused {
                     p.accent
                 } else {
@@ -404,11 +400,7 @@ fn render_projected_nested_nodes<'a>(
                 );
                 max_row_width = max_row_width.max(nested_outer_w + 24.0);
 
-                let nested_bg = if child_idx % 2 == 0 {
-                    p.bg_input
-                } else {
-                    p.bg_input_alt
-                };
+                let nested_bg = scry_iced::nested_card_surface(&p, child_idx % 2 != 0);
                 let nested_file_info_el = info.unavailable_file_info.as_ref().map(|f_str| {
                     text(f_str.clone())
                         .size((11.0 * scale).round())

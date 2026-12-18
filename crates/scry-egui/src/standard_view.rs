@@ -735,7 +735,7 @@ fn show_egui_standard_body<M: Clone>(
     if let Some(ref q) = spec.quoted_card {
         ui.add_space(4.0);
         let qresp = Frame::new()
-            .fill(p.bg_input)
+            .fill(crate::universal_card::nested_card_surface(p, false))
             .stroke(Stroke::new(1.0, p.border_subtle))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(8, 6))
@@ -982,10 +982,11 @@ fn render_egui_standard_nested_node<M: Clone>(
     );
     let bg_override = if !is_nested {
         node.spec.is_category_header.then_some(p.bg_surface)
-    } else if visual_depth.is_multiple_of(2) {
-        Some(p.bg_input_alt)
     } else {
-        Some(p.bg_input)
+        Some(crate::universal_card::nested_card_surface(
+            p,
+            visual_depth.is_multiple_of(2),
+        ))
     };
     let depth_border_col = match node.raw_depth % 4 {
         1 => p.accent,

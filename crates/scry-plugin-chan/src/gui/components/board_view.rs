@@ -819,7 +819,7 @@ impl BoardView {
             .font_scale(ctx.font_scale)
             .number_prefix("↳ #")
             .padding(8.0)
-            .background(p.bg_input)
+            .background(scry_iced::nested_card_surface(&p, false))
             .file_infos(reply_file_infos)
             .media_items(reply_media_items)
             .comment(reply_comment)

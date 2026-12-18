@@ -1259,7 +1259,7 @@ fn render_board_preview_reply(
                 .outer_width(explicit_outer_w)
                 .font_scale(scale)
                 .focused(is_reply_focused)
-                .background_override(Some(p.bg_input))
+                .background_override(Some(scry_egui::nested_card_surface(&p, false)))
                 .sense_click(true);
 
             card = card.header_left(move |ui| {
