@@ -1203,6 +1203,9 @@ impl SettingsController {
             &active_shots_str,
             ShellSettingsMessage::ScreenshotsDirChanged,
         )
+        .with_description(
+            "Defaults to your OS Pictures folder, or <data_dir>/screenshots/ when a custom Data Directory or --profile-dir (portable mode) is active.",
+        )
         .with_save(ShellSettingsMessage::SaveScreenshotsDir)
         .with_on_browse(ShellSettingsMessage::BrowseScreenshotsDir)
         .with_open_folder(ShellSettingsMessage::OpenScreenshotsFolder)

@@ -2478,7 +2478,7 @@ impl SettingsController {
         let saved_media_path_row = SettingsPathRowData {
             label: "Saved Media Directory".to_string(),
             description: Some(
-                "Default destination for Quick-Save Media and initial folder for Save Media As… across Chan, X, and Reddit."
+                "Default destination for Quick-Save Media and initial folder for Save Media As… across Chan, X, and Reddit. Defaults to your OS Downloads folder, or <data_dir>/saved_media/ when a custom Data Directory or --profile-dir (portable mode) is active."
                     .to_string(),
             ),
             draft_value: self.saved_media_dir_draft.clone(),
