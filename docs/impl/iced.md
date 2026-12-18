@@ -8,6 +8,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 - **Use `.boxed()`, NOT `.into()`:** Import `use iced::Widget;` and call `.boxed()` to convert widgets into `Element<'a, Message>`.
 - **`text_input` Value Ownership:** Pass an owned `String` (`val.clone()`) when constructing `text_input` inside borrowed iterator/loop scopes.
+- **`text_editor` Action Routing:** Route all `iced::widget::text_editor::Action` dispatches through `scry_iced::perform_text_editor_action(content, action)` rather than calling `content.perform(action)` directly so `cosmic_text` cursor affinity is normalized at EOL and word-wrap space boundaries before vertical motions (`Up`/`Down`/`PageUp`/`PageDown`).
 - **Pure `view()`:** Never spawn network tasks or mutate persistent state inside `PluginView::view()`.
 - **Palette Resolution:** Resolve all colors exclusively from `AppPalette` via `SettingsController::{global_palette, content_palette, sidebar_palette}`.
 

@@ -68,64 +68,6 @@ fn qr_role_id(role: PluginInputRole, tab_id: TabId, is_active_tab: bool) -> Id {
     }
 }
 
-fn compute_bottom_layout_sig(
-    draft: &crate::model::draft::PostDraft,
-    spec: &QuickReplyViewSpec,
-    inner_w: f32,
-) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    draft.is_loading_captcha.hash(&mut h);
-    draft.is_submitting.hash(&mut h);
-    spec.capabilities.max_attachments_per_post.hash(&mut h);
-    spec.attachments.len().hash(&mut h);
-    match &spec.captcha_prompt {
-        CaptchaPrompt::NotRequired { reason } => {
-            0u8.hash(&mut h);
-            reason.hash(&mut h);
-        }
-        CaptchaPrompt::FourChanTwister { challenge } => {
-            1u8.hash(&mut h);
-            if let Some(ch) = challenge {
-                true.hash(&mut h);
-                ch.tasks.len().hash(&mut h);
-                ch.img_height.hash(&mut h);
-            } else {
-                false.hash(&mut h);
-            }
-        }
-        CaptchaPrompt::ImageText { challenge } => {
-            2u8.hash(&mut h);
-            if let Some(ch) = challenge {
-                true.hash(&mut h);
-                ch.height.hash(&mut h);
-                ch.pre_solved.hash(&mut h);
-            } else {
-                false.hash(&mut h);
-            }
-        }
-        CaptchaPrompt::BlockBypassRequired {
-            can_renew_via_captcha,
-            domain,
-            challenge,
-        } => {
-            3u8.hash(&mut h);
-            can_renew_via_captcha.hash(&mut h);
-            domain.hash(&mut h);
-            challenge.is_some().hash(&mut h);
-        }
-    }
-    if let Some(ref banner) = spec.error_banner {
-        true.hash(&mut h);
-        banner.message.hash(&mut h);
-        banner.actions.len().hash(&mut h);
-    } else {
-        false.hash(&mut h);
-    }
-    spec.info_banner.hash(&mut h);
-    ((inner_w as i32) / 8).hash(&mut h);
-    h.finish()
-}
-
 /// Renders the Quick Reply / New Thread composer inside a docked (`egui::Window`) or detached
 /// (`AuxiliaryWindow` viewport) `DockablePanel`.
 #[allow(clippy::too_many_arguments)]
@@ -627,14 +569,16 @@ pub(crate) fn render_quick_reply_panel(
                 }
 
             let top_h = (ui.cursor().min.y - top_start_y).max(0.0);
-            let bottom_sig = compute_bottom_layout_sig(draft, &spec, inner_w);
             let bottom_est = if tab_cache.qr_last_bottom_height > 0.0 {
                 tab_cache.qr_last_bottom_height
             } else {
                 spec.estimated_bottom_height
             };
+            // Reserve 2px of extra breathing room (`- 10.0` vs 8px spacing) so subpixel rounding
+            // or wrap-threshold settling cannot re-overflow `panel_avail_h` and toggle the outer
+            // `ScrollArea` scrollbar back on.
             let target_comment_h =
-                (panel_avail_h - top_h - bottom_est - 8.0).max(QUICK_REPLY_COMMENT_MIN_HEIGHT);
+                (panel_avail_h - top_h - bottom_est - 10.0).max(QUICK_REPLY_COMMENT_MIN_HEIGHT);
 
             // Row 5: Comment Multi-line Editor OR Formatted Preview Card
             if draft.preview_mode {
@@ -1126,7 +1070,6 @@ pub(crate) fn render_quick_reply_panel(
 
             let measured_bottom_h =
                 (submit_row_resp.response.rect.max.y - bottom_start_y).max(60.0);
-            tab_cache.qr_last_bottom_sig = bottom_sig;
             if (bottom_est - measured_bottom_h).abs() > 1.5 {
                 tab_cache.qr_last_bottom_height = measured_bottom_h;
                 ui.ctx().request_discard("quick_reply_bottom_height_settled");
