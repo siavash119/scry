@@ -134,11 +134,11 @@ fn default_chan_user_media_dir(os_user_dir: Option<PathBuf>, fallback_subdir: &s
 }
 
 pub fn default_chan_screenshots_dir() -> PathBuf {
-    default_chan_user_media_dir(dirs::picture_dir(), "screenshots")
+    default_chan_user_media_dir(scry_plugin_sdk::profile::os_user_picture_dir(), "screenshots")
 }
 
 pub fn default_chan_saved_media_dir() -> PathBuf {
-    default_chan_user_media_dir(dirs::download_dir(), "saved_media")
+    default_chan_user_media_dir(scry_plugin_sdk::profile::os_user_download_dir(), "saved_media")
 }
 
 pub(crate) fn suggested_saved_media_filename(
