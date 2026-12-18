@@ -29,6 +29,13 @@ pub fn rich_code_text_color(p: &AppPalette) -> Color {
     blend_color(p.accent, p.text_secondary, 0.65)
 }
 
+/// Derives the inline quote-link (`>>12345`, `>>>/board/12345`) color purely from [`AppPalette`]
+/// semantic tokens, visually distinct from `palette.accent` hyperlinks and `palette.accent_orange`
+/// `(You)` quote references on both dark and light themes.
+pub fn rich_quote_link_color(p: &AppPalette) -> Color {
+    blend_color(p.danger_hover, p.text_primary, 0.85)
+}
+
 /// Converts domain-neutral [`RichTextSpan<Link>`] fragments into styled [`text::Span<'a, Link>`]s.
 ///
 /// When `interactive_links` is `false` (such as offscreen `for_screenshot` rendering or preview
@@ -42,6 +49,7 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
 ) -> Vec<text::Span<'a, Link>> {
     let pink_col = rich_pinktext_color(palette);
     let code_col = rich_code_text_color(palette);
+    let quote_link_col = rich_quote_link_color(palette);
     let mut out = Vec::with_capacity(spans.len());
 
     for item in spans {
@@ -64,6 +72,7 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
             ),
             RichTextStyle::Muted => (palette.text_muted, None, false, false, false),
             RichTextStyle::Accent => (palette.accent, None, false, false, false),
+            RichTextStyle::QuoteLink => (quote_link_col, None, false, false, false),
             RichTextStyle::AccentOrange => (palette.accent_orange, None, false, false, false),
             RichTextStyle::Quote => (palette.accent_green, None, false, false, false),
             RichTextStyle::PinkQuote => (pink_col, None, false, false, false),

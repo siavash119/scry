@@ -106,7 +106,7 @@ pub use quick_switcher::show_quick_switcher;
 pub use rich_text::{
     CachedRichText, RenderedRichTextInspection, RichTextCache, RichTextCacheKey,
     RichTextInteraction, build_rich_text_layout_job, find_span_screen_rect, hit_test_galley_span,
-    palette_rich_text_signature, rich_code_text_color, rich_pinktext_color,
+    palette_rich_text_signature, rich_code_text_color, rich_pinktext_color, rich_quote_link_color,
     show_selectable_rich_text,
 };
 pub use x11_wm_class::format_wm_class_bytes;

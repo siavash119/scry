@@ -15,8 +15,11 @@ pub enum RichTextStyle {
     Plain,
     /// Secondary or muted prose.
     Muted,
-    /// Standard accent token (e.g. quote link, URL, `@handle`, `#hashtag`).
+    /// Standard accent token (e.g. URL, `@handle`, `#hashtag`).
     Accent,
+    /// Inline quote-link reference (e.g. `>>12345`, `>>>/board/12345`), visually distinct from
+    /// standard `Accent` hyperlinks.
+    QuoteLink,
     /// Secondary orange accent (e.g. `(You)` quote reference).
     AccentOrange,
     /// Quoted line or greentext (`>quote`).
@@ -81,13 +84,13 @@ impl<Link> RichTextSpan<Link> {
         }
     }
 
-    /// Creates an accent-colored interactive link span.
+    /// Creates an accent-colored, underlined interactive link span.
     pub fn link(text: impl Into<String>, target: Link) -> Self {
         Self {
             text: text.into(),
             style: RichTextStyle::Accent,
             link: Some(target),
-            underline: false,
+            underline: true,
             bold: false,
             highlight: false,
         }

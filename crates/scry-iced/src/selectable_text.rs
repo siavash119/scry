@@ -52,6 +52,7 @@ impl Clone for ContentGeneration {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BodyHighlight {
     Accent,
+    QuoteLink,
     AccentGreen,
     AccentOrange,
     Danger,
@@ -103,6 +104,37 @@ pub trait BodyLineHighlighter<T = String>: Send + Sync + 'static {
     /// Returns byte-indexed `(Range<usize>, BodyHighlight)` spans for `line`.
     fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)>;
 
+    /// Returns byte-indexed `(Range<usize>, BodyHighlight)` spans that should render with a 1px
+    /// underline in [`build_selectable_body`]. Defaults to all `Accent` and `QuoteLink` ranges
+    /// from [`Self::highlight_line`].
+    fn underline_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+        self.highlight_line(line)
+            .into_iter()
+            .filter(|(_, hl)| matches!(hl, BodyHighlight::Accent | BodyHighlight::QuoteLink))
+            .collect()
+    }
+
+    /// Returns byte-indexed clickable token ranges in `line` for hover pointer feedback.
+    /// Defaults to scanning [`Self::token_at_col`] across the line; override for single-pass O(N)
+    /// tokenization.
+    fn clickable_ranges(&self, line: &str) -> Vec<Range<usize>> {
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        let mut cur_start: Option<usize> = None;
+        for (char_col, (byte_idx, _)) in line.char_indices().enumerate() {
+            if self.token_at_col(line, char_col).is_some() {
+                if cur_start.is_none() {
+                    cur_start = Some(byte_idx);
+                }
+            } else if let Some(start) = cur_start.take() {
+                ranges.push(start..byte_idx);
+            }
+        }
+        if let Some(start) = cur_start {
+            ranges.push(start..line.len());
+        }
+        ranges
+    }
+
     /// Resolves an optional clickable token at character column `char_col` in `line`.
     fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken<T>> {
         url_at_char_col(line, char_col).map(BodyClickedToken::Url)
@@ -119,6 +151,10 @@ impl<T: 'static> BodyLineHighlighter<T> for UrlLineHighlighter {
             .into_iter()
             .map(|(range, _)| (range, BodyHighlight::Accent))
             .collect()
+    }
+
+    fn clickable_ranges(&self, line: &str) -> Vec<Range<usize>> {
+        scan_url_spans(line).into_iter().map(|(range, _)| range).collect()
     }
 }
 
@@ -154,6 +190,7 @@ pub fn compute_body_highlighter_fingerprint(
     palette.accent_green.into_rgba8().hash(&mut hasher);
     palette.accent_orange.into_rgba8().hash(&mut hasher);
     palette.danger.into_rgba8().hash(&mut hasher);
+    palette.danger_hover.into_rgba8().hash(&mut hasher);
     palette.text_secondary.into_rgba8().hash(&mut hasher);
     palette.text_muted.into_rgba8().hash(&mut hasher);
     palette.text_primary.into_rgba8().hash(&mut hasher);
@@ -248,6 +285,7 @@ fn blend_iced_colors(a: Color, b: Color, weight_a: f32) -> Color {
 pub fn format_body_highlight(highlight: BodyHighlight, palette: &AppPalette) -> highlighter::Style {
     let color = match highlight {
         BodyHighlight::Accent => palette.accent,
+        BodyHighlight::QuoteLink => crate::rich_text::rich_quote_link_color(palette),
         BodyHighlight::AccentGreen => palette.accent_green,
         BodyHighlight::AccentOrange => palette.accent_orange,
         BodyHighlight::Danger => palette.danger,
@@ -296,11 +334,23 @@ pub enum SelectableBodyEvent {
 /// characters are selected), releasing the primary button still registers as a token click.
 pub const CLICK_DRAG_SLOP_PX: f32 = 7.5;
 
-struct HoverTokenParagraphCache {
+/// A single text span inside [`ReadOnlyEditorGuard`] used for both pointer-hover link
+/// hit-testing and 1px underline rendering over clickable/underlined tokens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyTokenSpan {
+    pub text: String,
+    pub clickable: bool,
+    pub underline_color: Option<Color>,
+}
+
+struct TokenParagraphCache {
     fingerprint: Option<u64>,
     bounds: Size,
-    paragraph: <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    font_size: f32,
+    hint_factor: Option<f32>,
+    paragraph: Option<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>,
     clickable_spans: Vec<bool>,
+    underline_spans: Vec<(usize, Color)>,
 }
 
 #[derive(Default)]
@@ -308,21 +358,21 @@ struct ReadOnlyEditorGuardState {
     pending_press: Option<Point>,
     dragged: bool,
     laid_out_fingerprint: Option<u64>,
-    hover_hit_cache: Option<HoverTokenParagraphCache>,
+    token_paragraph_cache: Option<TokenParagraphCache>,
     hovering_clickable_token: bool,
 }
 
-type HoverSpansBuilder<'a> = Box<dyn Fn() -> Vec<(String, bool)> + 'a>;
+type TokenSpansBuilder<'a> = Box<dyn Fn() -> Vec<BodyTokenSpan> + 'a>;
 
 /// Read-only wrapper around [`text_editor::TextEditor`] that suppresses `Focusable`/`TextInput`
 /// registration in `Widget::operate`, keeps `is_window_focused = false` so no blinking caret or
 /// 500ms redraw timer runs, distinguishes single-click release from drag-selection, shows a
-/// `Pointer` cursor over clickable tokens, and forwards optional secondary-button clicks with
-/// local coordinates.
+/// `Pointer` cursor over clickable tokens, renders 1px underlines beneath underlined tokens, and
+/// forwards optional secondary-button clicks with local coordinates.
 pub struct ReadOnlyEditorGuard<'a, Message> {
     children: [Element<'a, Message>; 1],
     fingerprint: Option<u64>,
-    hover_spans_builder: Option<(f32, HoverSpansBuilder<'a>)>,
+    token_spans_builder: Option<(f32, TokenSpansBuilder<'a>)>,
     on_primary_release: Option<Box<dyn Fn() -> Message + 'a>>,
     on_secondary_press: Option<Box<dyn Fn(Point) -> Message + 'a>>,
 }
@@ -332,7 +382,7 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
         Self {
             children: [editor],
             fingerprint: None,
-            hover_spans_builder: None,
+            token_spans_builder: None,
             on_primary_release: None,
             on_secondary_press: None,
         }
@@ -343,13 +393,94 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
         self
     }
 
-    pub fn with_hover_spans(
+    pub fn with_token_spans(
         mut self,
         font_size: f32,
-        builder: impl Fn() -> Vec<(String, bool)> + 'a,
+        builder: impl Fn() -> Vec<BodyTokenSpan> + 'a,
     ) -> Self {
-        self.hover_spans_builder = Some((font_size, Box::new(builder)));
+        self.token_spans_builder = Some((font_size, Box::new(builder)));
         self
+    }
+
+    fn ensure_token_paragraph_cache(
+        &self,
+        state: &mut ReadOnlyEditorGuardState,
+        bounds_sz: Size,
+        renderer: &iced::Renderer,
+    ) {
+        let Some((font_size, ref build_spans)) = self.token_spans_builder else {
+            return;
+        };
+        use iced::advanced::Renderer as _;
+        let hint_factor = renderer.hint_factor();
+        let needs_rebuild = state.token_paragraph_cache.as_ref().is_none_or(|c| {
+            c.fingerprint != self.fingerprint
+                || (c.bounds.width - bounds_sz.width).abs() > 0.5
+                || (c.bounds.height - bounds_sz.height).abs() > 0.5
+                || (c.font_size - font_size).abs() > 0.01
+                || c.hint_factor.map(f32::to_bits) != hint_factor.map(f32::to_bits)
+        });
+        if !needs_rebuild {
+            return;
+        }
+        let built = build_spans();
+        let has_interactive_or_underline = built
+            .iter()
+            .any(|sp| sp.clickable || sp.underline_color.is_some());
+        if !has_interactive_or_underline {
+            state.token_paragraph_cache = Some(TokenParagraphCache {
+                fingerprint: self.fingerprint,
+                bounds: bounds_sz,
+                font_size,
+                hint_factor,
+                paragraph: None,
+                clickable_spans: Vec::new(),
+                underline_spans: Vec::new(),
+            });
+            return;
+        }
+        use iced::advanced::text::{Paragraph as _, Renderer as _};
+        let clickable_spans: Vec<bool> = built.iter().map(|sp| sp.clickable).collect();
+        let underline_spans: Vec<(usize, Color)> = built
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, sp)| sp.underline_color.map(|c| (idx, c)))
+            .collect();
+        let spans: Vec<iced::advanced::text::Span<'_, bool>> = built
+            .iter()
+            .map(|sp| {
+                let mut out_sp = iced::advanced::text::Span::new(sp.text.as_str());
+                if sp.clickable {
+                    out_sp = out_sp.link(true);
+                }
+                out_sp
+            })
+            .collect();
+        let paragraph =
+            <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_spans(
+                iced::advanced::Text {
+                    content: spans.as_slice(),
+                    bounds: bounds_sz,
+                    size: iced::Pixels(font_size),
+                    line_height: renderer.line_height(),
+                    font: renderer.font(),
+                    align_x: iced::advanced::text::Alignment::Default,
+                    align_y: iced::alignment::Vertical::Top,
+                    shaping: iced::advanced::text::Shaping::Advanced,
+                    wrapping: iced::widget::text::Wrapping::default(),
+                    ellipsis: iced::advanced::text::Ellipsis::None,
+                    hint_factor,
+                },
+            );
+        state.token_paragraph_cache = Some(TokenParagraphCache {
+            fingerprint: self.fingerprint,
+            bounds: bounds_sz,
+            font_size,
+            hint_factor,
+            paragraph: Some(paragraph),
+            clickable_spans,
+            underline_spans,
+        });
     }
 
     pub fn on_primary_release(mut self, callback: impl Fn() -> Message + 'a) -> Self {
@@ -411,6 +542,7 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             tree.size = child_tree.size;
             let state = tree.state.downcast_mut::<ReadOnlyEditorGuardState>();
             state.laid_out_fingerprint = self.fingerprint;
+            self.ensure_token_paragraph_cache(state, tree.size, renderer);
         }
     }
 
@@ -465,56 +597,14 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     }
                 }
 
-                if let Some((font_size, ref build_spans)) = self.hover_spans_builder {
+                if self.token_spans_builder.is_some() {
                     if let Some(local_pt) = cursor.position_in(layout.bounds()) {
-                        let bounds_sz = layout.bounds().size();
-                        let needs_rebuild = state.hover_hit_cache.as_ref().is_none_or(|c| {
-                            c.fingerprint != self.fingerprint
-                                || (c.bounds.width - bounds_sz.width).abs() > 0.5
-                                || (c.bounds.height - bounds_sz.height).abs() > 0.5
-                        });
-                        if needs_rebuild {
-                            use iced::advanced::Renderer as _;
-                            use iced::advanced::text::{Paragraph as _, Renderer as _};
-                            let built = build_spans();
-                            let clickable_spans: Vec<bool> =
-                                built.iter().map(|(_, is_tok)| *is_tok).collect();
-                            let spans: Vec<iced::advanced::text::Span<'_, bool>> = built
-                                .iter()
-                                .map(|(txt, is_tok)| {
-                                    let mut sp = iced::advanced::text::Span::new(txt.as_str());
-                                    if *is_tok {
-                                        sp = sp.link(true);
-                                    }
-                                    sp
-                                })
-                                .collect();
-                            let paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_spans(
-                                iced::advanced::Text {
-                                    content: spans.as_slice(),
-                                    bounds: bounds_sz,
-                                    size: iced::Pixels(font_size),
-                                    line_height: renderer.line_height(),
-                                    font: renderer.font(),
-                                    align_x: iced::advanced::text::Alignment::Default,
-                                    align_y: iced::alignment::Vertical::Top,
-                                    shaping: iced::advanced::text::Shaping::Advanced,
-                                    wrapping: iced::widget::text::Wrapping::default(),
-                                    ellipsis: iced::advanced::text::Ellipsis::None,
-                                    hint_factor: renderer.hint_factor(),
-                                },
-                            );
-                            state.hover_hit_cache = Some(HoverTokenParagraphCache {
-                                fingerprint: self.fingerprint,
-                                bounds: bounds_sz,
-                                paragraph,
-                                clickable_spans,
-                            });
-                        }
-                        let over_tok = state.hover_hit_cache.as_ref().is_some_and(|c| {
+                        self.ensure_token_paragraph_cache(state, layout.bounds().size(), renderer);
+                        let over_tok = state.token_paragraph_cache.as_ref().is_some_and(|c| {
                             use iced::advanced::text::Paragraph as _;
                             c.paragraph
-                                .hit_span(local_pt)
+                                .as_ref()
+                                .and_then(|p| p.hit_span(local_pt))
                                 .and_then(|idx| c.clickable_spans.get(idx).copied())
                                 .unwrap_or(false)
                         });
@@ -630,6 +720,49 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 viewport,
             );
         }
+
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let state = tree.state.downcast_ref::<ReadOnlyEditorGuardState>();
+        let Some(cache) = state.token_paragraph_cache.as_ref() else {
+            return;
+        };
+        let Some(paragraph) = cache.paragraph.as_ref() else {
+            return;
+        };
+        if cache.underline_spans.is_empty() {
+            return;
+        }
+
+        use iced::advanced::Renderer as _;
+        use iced::advanced::text::Paragraph as _;
+        let translation = bounds.position() - Point::ORIGIN;
+        let max_local_y = (bounds.height - 1.0).floor().max(0.0);
+        for &(span_idx, color) in &cache.underline_spans {
+            for region in paragraph.span_bounds(span_idx) {
+                let left = region.x.floor();
+                let width = ((region.x + region.width).ceil() - left).max(0.0);
+                let local_y = (region.y + region.height).round().min(max_local_y);
+                let quad_bounds = Rectangle::new(
+                    Point::new(left, local_y) + translation,
+                    Size::new(width, 1.0),
+                );
+                if let Some(clipped) = quad_bounds.intersection(&clip)
+                    && clipped.width > 0.0
+                    && clipped.height > 0.0
+                {
+                    renderer.fill_quad(
+                        iced::advanced::renderer::Quad {
+                            bounds: clipped,
+                            ..Default::default()
+                        },
+                        color,
+                    );
+                }
+            }
+        }
     }
 
     fn overlay<'b>(
@@ -718,40 +851,99 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
 
     ReadOnlyEditorGuard::new(editor)
         .with_fingerprint(fingerprint)
-        .with_hover_spans(s_body, move || {
-            let mut out: Vec<(String, bool)> = Vec::new();
+        .with_token_spans(s_body, move || {
+            let is_valid_span_range = |s: &str, r: &Range<usize>| -> bool {
+                r.start < r.end
+                    && r.end <= s.len()
+                    && s.is_char_boundary(r.start)
+                    && s.is_char_boundary(r.end)
+            };
+            let push_token_span = |out: &mut Vec<BodyTokenSpan>,
+                                   seg: &str,
+                                   clickable: bool,
+                                   underline_color: Option<Color>| {
+                if seg.is_empty() {
+                    return;
+                }
+                if let Some(last) = out.last_mut()
+                    && last.clickable == clickable
+                    && last.underline_color == underline_color
+                {
+                    last.text.push_str(seg);
+                } else {
+                    out.push(BodyTokenSpan {
+                        text: seg.to_string(),
+                        clickable,
+                        underline_color,
+                    });
+                }
+            };
+
+            let mut out: Vec<BodyTokenSpan> = Vec::new();
+            let mut any_special = false;
             let mut lines_iter = content.lines().peekable();
+            let mut boundaries: Vec<usize> = Vec::new();
             while let Some(line) = lines_iter.next() {
                 let text_str = line.text.as_ref();
-                let mut cur_run = String::new();
-                let mut cur_tok = false;
-                for (char_col, ch) in text_str.chars().enumerate() {
-                    let is_tok = hover_hl.token_at_col(text_str, char_col).is_some();
-                    if cur_run.is_empty() {
-                        cur_tok = is_tok;
-                        cur_run.push(ch);
-                    } else if is_tok == cur_tok {
-                        cur_run.push(ch);
-                    } else {
-                        out.push((std::mem::take(&mut cur_run), cur_tok));
-                        cur_tok = is_tok;
-                        cur_run.push(ch);
-                    }
-                }
-                if lines_iter.peek().is_some() {
-                    if !cur_run.is_empty() && !cur_tok {
-                        cur_run.push('\n');
-                    } else {
-                        if !cur_run.is_empty() {
-                            out.push((std::mem::take(&mut cur_run), cur_tok));
+                let underlines: Vec<(Range<usize>, Color)> = hover_hl
+                    .underline_line(text_str)
+                    .into_iter()
+                    .filter_map(|(r, hl)| {
+                        if is_valid_span_range(text_str, &r) {
+                            format_body_highlight(hl, &p).color.map(|c| (r, c))
+                        } else {
+                            None
                         }
-                        cur_tok = false;
-                        cur_run.push('\n');
+                    })
+                    .collect();
+                let clickables: Vec<Range<usize>> = hover_hl
+                    .clickable_ranges(text_str)
+                    .into_iter()
+                    .filter(|r| is_valid_span_range(text_str, r))
+                    .collect();
+
+                if underlines.is_empty() && clickables.is_empty() {
+                    push_token_span(&mut out, text_str, false, None);
+                } else {
+                    any_special = true;
+                    boundaries.clear();
+                    boundaries.push(0);
+                    boundaries.push(text_str.len());
+                    for (r, _) in &underlines {
+                        boundaries.push(r.start);
+                        boundaries.push(r.end);
+                    }
+                    for r in &clickables {
+                        boundaries.push(r.start);
+                        boundaries.push(r.end);
+                    }
+                    boundaries.sort_unstable();
+                    boundaries.dedup();
+                    for win in boundaries.windows(2) {
+                        let (start, end) = (win[0], win[1]);
+                        if start >= end {
+                            continue;
+                        }
+                        let Some(seg) = text_str.get(start..end) else {
+                            continue;
+                        };
+                        let underline_color = underlines
+                            .iter()
+                            .find(|(r, _)| r.start <= start && end <= r.end)
+                            .map(|(_, c)| *c);
+                        let clickable = clickables
+                            .iter()
+                            .any(|r| r.start <= start && end <= r.end);
+                        push_token_span(&mut out, seg, clickable, underline_color);
                     }
                 }
-                if !cur_run.is_empty() {
-                    out.push((cur_run, cur_tok));
+
+                if lines_iter.peek().is_some() {
+                    push_token_span(&mut out, "\n", false, None);
                 }
+            }
+            if !any_special {
+                out.clear();
             }
             out
         })
@@ -760,21 +952,121 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
         .into_element()
 }
 
-/// Renders an unhydrated fallback body element when a card lies outside the hydrated buffer pool.
+/// Renders an unhydrated fallback body element when a card lies outside the hydrated buffer pool,
+/// using [`UrlLineHighlighter`] for link coloring and underlines.
 pub fn build_unhydrated_body_fallback<'a, Message: Clone + 'a>(
     body_str: &str,
     style: SelectableBodyStyle<'_>,
     on_focus: Option<Message>,
 ) -> Element<'a, Message> {
+    build_unhydrated_body_fallback_highlighted::<Message, String>(
+        body_str,
+        &UrlLineHighlighter,
+        style,
+        on_focus,
+    )
+}
+
+/// Renders an unhydrated fallback body element using `highlighter` so syntax colors and 1px
+/// underlines match [`build_selectable_body`] even before a card's editor buffer is hydrated.
+pub fn build_unhydrated_body_fallback_highlighted<'a, Message: Clone + 'a, T: 'static>(
+    body_str: &str,
+    highlighter: &dyn BodyLineHighlighter<T>,
+    style: SelectableBodyStyle<'_>,
+    on_focus: Option<Message>,
+) -> Element<'a, Message> {
     let scale = style.font_scale.clamp(0.5, 3.0);
     let s_body = (style.base_font_size * scale).round().max(8.0);
-    let txt = text(body_str.to_string())
-        .size(s_body)
-        .color(style.palette.text_primary);
-    if let Some(msg) = on_focus {
-        mouse_area(txt).on_press(msg).boxed()
+    let p = style.palette;
+
+    let mut spans: Vec<iced::widget::text::Span<'a, std::convert::Infallible>> = Vec::new();
+    let mut any_styled = false;
+    let mut lines_iter = body_str.split('\n').peekable();
+    let mut boundaries: Vec<usize> = Vec::new();
+    while let Some(line) = lines_iter.next() {
+        let len = line.len();
+        let valid = |r: &Range<usize>| {
+            r.start < r.end && r.end <= len && line.is_char_boundary(r.start) && line.is_char_boundary(r.end)
+        };
+        let highlights: Vec<(Range<usize>, BodyHighlight)> = highlighter
+            .highlight_line(line)
+            .into_iter()
+            .filter(|(r, _)| valid(r))
+            .collect();
+        let underlines: Vec<(Range<usize>, BodyHighlight)> = highlighter
+            .underline_line(line)
+            .into_iter()
+            .filter(|(r, _)| valid(r))
+            .collect();
+
+        if highlights.is_empty() && underlines.is_empty() {
+            if !line.is_empty() {
+                spans.push(iced::widget::span(line.to_string()).color(p.text_primary));
+            }
+        } else {
+            any_styled = true;
+            boundaries.clear();
+            boundaries.push(0);
+            boundaries.push(len);
+            for (r, _) in &highlights {
+                boundaries.push(r.start);
+                boundaries.push(r.end);
+            }
+            for (r, _) in &underlines {
+                boundaries.push(r.start);
+                boundaries.push(r.end);
+            }
+            boundaries.sort_unstable();
+            boundaries.dedup();
+            for win in boundaries.windows(2) {
+                let (start, end) = (win[0], win[1]);
+                if start >= end {
+                    continue;
+                }
+                let Some(seg) = line.get(start..end) else {
+                    continue;
+                };
+                let hl = highlights
+                    .iter()
+                    .find(|(r, _)| r.start <= start && end <= r.end)
+                    .map(|(_, h)| *h);
+                let ul = underlines
+                    .iter()
+                    .find(|(r, _)| r.start <= start && end <= r.end)
+                    .map(|(_, h)| *h);
+                let color = hl
+                    .or(ul)
+                    .and_then(|h| format_body_highlight(h, p).color)
+                    .unwrap_or(p.text_primary);
+                let mut sp = iced::widget::span(seg.to_string()).color(color);
+                if ul.is_some() {
+                    sp = sp.underline(true);
+                }
+                spans.push(sp);
+            }
+        }
+
+        if lines_iter.peek().is_some() {
+            spans.push(iced::widget::span("\n").color(p.text_primary));
+        }
+    }
+
+    let body_el: Element<'a, Message> = if any_styled {
+        iced::widget::rich_text(spans)
+            .on_link_click(iced::never)
+            .size(s_body)
+            .color(p.text_primary)
+            .boxed()
     } else {
-        txt.boxed()
+        text(body_str.to_string())
+            .size(s_body)
+            .color(p.text_primary)
+            .boxed()
+    };
+    if let Some(msg) = on_focus {
+        mouse_area(body_el).on_press(msg).boxed()
+    } else {
+        body_el
     }
 }
 
@@ -1289,6 +1581,121 @@ mod tests {
                 .and_then(|e| e.content.selection())
                 .is_some_and(|s| !s.is_empty()),
             "Intentional drag across URL must leave selected text intact"
+        );
+    }
+
+    #[test]
+    fn selectable_body_renders_distinct_quote_and_url_colors_with_underlines() {
+        struct QuoteAndUrlHl {
+            enable_underlines: bool,
+        }
+
+        impl BodyLineHighlighter<()> for QuoteAndUrlHl {
+            fn config_hash(&self) -> u64 {
+                u64::from(self.enable_underlines)
+            }
+
+            fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+                let mut out = Vec::new();
+                if let Some(pos) = line.find(">>12345") {
+                    out.push((pos..(pos + 7), BodyHighlight::QuoteLink));
+                }
+                if let Some(pos) = line.find(">>99999 (You)") {
+                    out.push((pos..(pos + 13), BodyHighlight::AccentOrange));
+                }
+                for (r, _) in scan_url_spans(line) {
+                    out.push((r, BodyHighlight::Accent));
+                }
+                out.sort_by_key(|(r, _)| r.start);
+                out
+            }
+
+            fn underline_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+                if self.enable_underlines {
+                    self.highlight_line(line)
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+
+        let body_text = "See >>12345 and >>99999 (You) at https://example.org/docs";
+        let content_underlined = text_editor::Content::with_text(body_text);
+        let content_plain = text_editor::Content::with_text(body_text);
+
+        let quote_col = crate::rich_text::rich_quote_link_color(&DARK_PALETTE);
+        assert_ne!(quote_col, DARK_PALETTE.accent);
+        assert_ne!(quote_col, DARK_PALETTE.accent_orange);
+
+        let el_underlined = build_selectable_body::<(), ()>(
+            &content_underlined,
+            Some(1),
+            Arc::new(QuoteAndUrlHl {
+                enable_underlines: true,
+            }),
+            SelectableBodyStyle::new(&DARK_PALETTE, 1.0, 14.0),
+            |_| (),
+        );
+        let el_no_underline = build_selectable_body::<(), ()>(
+            &content_plain,
+            Some(2),
+            Arc::new(QuoteAndUrlHl {
+                enable_underlines: false,
+            }),
+            SelectableBodyStyle::new(&DARK_PALETTE, 1.0, 14.0),
+            |_| (),
+        );
+
+        let (wu, hu, rgba_u, _) =
+            crate::screenshot::render_element_to_png(el_underlined, 560.0, &DARK_PALETTE)
+                .expect("render underlined selectable body");
+        let (wn, hn, rgba_n, _) =
+            crate::screenshot::render_element_to_png(el_no_underline, 560.0, &DARK_PALETTE)
+                .expect("render non-underlined selectable body");
+        assert_eq!((wu, hu), (wn, hn));
+
+        let near = |px: &[u8; 4], target: Color| -> bool {
+            let [tr, tg, tb, _] = target.into_rgba8();
+            px[0].abs_diff(tr) <= 24 && px[1].abs_diff(tg) <= 24 && px[2].abs_diff(tb) <= 24
+        };
+
+        let mut total_diff = 0usize;
+        let mut sample_diffs: Vec<[u8; 4]> = Vec::new();
+        let mut quote_underline_px = 0usize;
+        let mut you_underline_px = 0usize;
+        let mut url_underline_px = 0usize;
+        for (pu, pn) in rgba_u
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgba_n.as_chunks::<4>().0.iter())
+        {
+            if pu != pn {
+                total_diff += 1;
+                if sample_diffs.len() < 8 {
+                    sample_diffs.push(*pu);
+                }
+                if near(pu, quote_col) {
+                    quote_underline_px += 1;
+                } else if near(pu, DARK_PALETTE.accent_orange) {
+                    you_underline_px += 1;
+                } else if near(pu, DARK_PALETTE.accent) {
+                    url_underline_px += 1;
+                }
+            }
+        }
+        assert!(
+            quote_underline_px >= 20,
+            "Expected visible QuoteLink underline pixels in iced selectable body, got {quote_underline_px} (wu={wu}, hu={hu}, total_diff={total_diff}, you={you_underline_px}, url={url_underline_px}, quote_col={:?}, samples={sample_diffs:?})",
+            quote_col.into_rgba8()
+        );
+        assert!(
+            you_underline_px >= 20,
+            "Expected visible (You) AccentOrange underline pixels in iced selectable body, got {you_underline_px}"
+        );
+        assert!(
+            url_underline_px >= 40,
+            "Expected visible Accent URL underline pixels in iced selectable body, got {url_underline_px}"
         );
     }
 }

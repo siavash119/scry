@@ -46,25 +46,32 @@ pub use scry_iced::compute_collapsible_metrics as compute_collapsible_comment_me
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChanLineHighlighter;
 
+fn interactive_token_highlight(token: &CommentToken) -> Option<BodyHighlight> {
+    match token {
+        CommentToken::Quote { text, .. } => Some(if text.ends_with(" (You)") {
+            BodyHighlight::AccentOrange
+        } else {
+            BodyHighlight::QuoteLink
+        }),
+        CommentToken::Url { .. } => Some(BodyHighlight::Accent),
+        CommentToken::Text(_) => None,
+    }
+}
+
 impl BodyLineHighlighter<QuoteTarget> for ChanLineHighlighter {
     fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
         let mut ranges: Vec<(Range<usize>, BodyHighlight)> = Vec::new();
 
         for s in tokenize_rich_line(line) {
-            let highlight = match s.token {
-                CommentToken::Quote { .. } | CommentToken::Url { .. } => {
-                    Some(BodyHighlight::Accent)
-                }
-                CommentToken::Text(_) => match s.style {
-                    RichCommentStyle::Normal => None,
-                    RichCommentStyle::Greentext => Some(BodyHighlight::AccentGreen),
-                    RichCommentStyle::Pinktext => Some(BodyHighlight::Pinktext),
-                    RichCommentStyle::Redtext => Some(BodyHighlight::Danger),
-                    RichCommentStyle::Spoiler => Some(BodyHighlight::Muted),
-                    RichCommentStyle::Code => Some(BodyHighlight::Code),
-                    RichCommentStyle::DiceRoll => Some(BodyHighlight::AccentOrange),
-                },
-            };
+            let highlight = interactive_token_highlight(&s.token).or(match s.style {
+                RichCommentStyle::Normal => None,
+                RichCommentStyle::Greentext => Some(BodyHighlight::AccentGreen),
+                RichCommentStyle::Pinktext => Some(BodyHighlight::Pinktext),
+                RichCommentStyle::Redtext => Some(BodyHighlight::Danger),
+                RichCommentStyle::Spoiler => Some(BodyHighlight::Muted),
+                RichCommentStyle::Code => Some(BodyHighlight::Code),
+                RichCommentStyle::DiceRoll => Some(BodyHighlight::AccentOrange),
+            });
             if let Some(kind) = highlight
                 && !s.range.is_empty()
             {
@@ -80,6 +87,24 @@ impl BodyLineHighlighter<QuoteTarget> for ChanLineHighlighter {
         }
 
         ranges
+    }
+
+    fn underline_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+        tokenize_rich_line(line)
+            .into_iter()
+            .filter_map(|s| {
+                (!s.range.is_empty())
+                    .then(|| interactive_token_highlight(&s.token).map(|hl| (s.range, hl)))
+                    .flatten()
+            })
+            .collect()
+    }
+
+    fn clickable_ranges(&self, line: &str) -> Vec<Range<usize>> {
+        self.underline_line(line)
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect()
     }
 
     fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken<QuoteTarget>> {
@@ -319,7 +344,7 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
                         text: sp.text,
                         style: sp.style,
                         link: None,
-                        underline: false,
+                        underline: sp.underline,
                         bold: sp.bold,
                         highlight: sp.highlight,
                     })
@@ -416,8 +441,10 @@ pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
         .into_element()
 }
 
-/// Renders HTML-decoded comment text with syntax coloring (greentext in green, quotes in blue)
-/// and interactive mouse areas for quote backlinks (left click to expand, right click to jump).
+/// Renders HTML-decoded comment text with syntax coloring (greentext in green, `>>quote` links
+/// in the palette-derived `QuoteLink` color with underlines, `(You)` quotes in orange with
+/// underlines, URLs in `palette.accent` with underlines) and interactive mouse areas for quote
+/// backlinks (left click to expand, right click to jump).
 pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     raw_com: &str,
     current_path: &[u64],
@@ -485,11 +512,18 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                     line_row = line_row.push(txt.boxed());
                 }
                 CommentToken::Quote { text: t, target } => {
+                    let quote_col = if t.ends_with(" (You)") {
+                        palette.accent_orange
+                    } else {
+                        scry_iced::rich_quote_link_color(palette)
+                    };
                     let quote_link = mouse_area(
-                        text(t.to_string())
-                            .size(s_body)
-                            .color(palette.accent)
-                            .selectable(true),
+                        rich_text([iced::widget::span(t.to_string())
+                            .color(quote_col)
+                            .underline(true)])
+                        .on_link_click(iced::never)
+                        .size(s_body)
+                        .selectable(true),
                     )
                     .on_press(map_action(QuoteAction::LeftClicked {
                         path: current_path.to_vec(),
@@ -505,10 +539,12 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                 }
                 CommentToken::Url { text: t, url } => {
                     let url_link = mouse_area(
-                        text(t.to_string())
-                            .size(s_body)
+                        rich_text([iced::widget::span(t.to_string())
                             .color(palette.accent)
-                            .selectable(true),
+                            .underline(true)])
+                        .on_link_click(iced::never)
+                        .size(s_body)
+                        .selectable(true),
                     )
                     .on_press(map_action(QuoteAction::LeftClicked {
                         path: current_path.to_vec(),
@@ -528,7 +564,8 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 }
 
 /// Builds syntax-highlighted [`iced::widget::text::Span`] fragments for a cleaned post comment,
-/// coloring quote tokens (`>>123456`, `>>>/board/thread`) and URLs in `palette.accent`,
+/// coloring underlined quote tokens (`>>123456`, `>>>/board/thread`) in `rich_quote_link_color`,
+/// `(You)` quotes in `palette.accent_orange`, underlined URLs in `palette.accent`,
 /// `>greentext` in `palette.accent_green`, `<pinktext` in [`iced_pinktext_color`], `==redtext==` in
 /// `palette.danger`, `[spoiler]`/`**spoiler**` in `palette.text_muted` on `palette.bg_input`,
 /// `[code]` in [`iced::Font::MONOSPACE`], and `/roll` dice rolls in `palette.accent_orange`.
@@ -572,7 +609,7 @@ pub fn build_highlighted_comment_spans_with_math<'a, Link: Clone>(
                 text: sp.text,
                 style: sp.style,
                 link: None,
-                underline: false,
+                underline: sp.underline,
                 bold: sp.bold,
                 highlight: sp.highlight,
             })
@@ -842,7 +879,7 @@ mod tests {
             hl.highlight_line(mixed),
             vec![
                 (0..10, BodyHighlight::AccentGreen),
-                (10..18, BodyHighlight::Accent),
+                (10..18, BodyHighlight::QuoteLink),
                 (18..22, BodyHighlight::AccentGreen),
                 (22..41, BodyHighlight::Accent),
                 (41..46, BodyHighlight::AccentGreen),
@@ -922,7 +959,7 @@ mod tests {
         let url_start = last_line.find("https://").unwrap();
         assert!(hl_last.contains(&(star_start..(star_start + 16), BodyHighlight::Muted)));
         assert!(hl_last.contains(&(roll_start..(roll_start + 11), BodyHighlight::AccentOrange)));
-        assert!(hl_last.contains(&(quote_start..(quote_start + 5), BodyHighlight::Accent)));
+        assert!(hl_last.contains(&(quote_start..(quote_start + 5), BodyHighlight::QuoteLink)));
         assert!(hl_last.contains(&(url_start..last_line.len(), BodyHighlight::Accent)));
 
         // Verify quote and URL hit-testing remain intact on the mixed rich line
@@ -987,5 +1024,63 @@ mod tests {
         );
         let literal_text: String = literal_spans.iter().map(|s| s.text.as_ref()).collect();
         assert!(literal_text.contains("[math]x \\in \\mathbb{N}[/math]"));
+    }
+
+    #[test]
+    fn chan_quote_you_and_url_styling_has_full_iced_and_egui_parity() {
+        let line = ">>12345 >>99999 (You) >>>/g/777 https://example.org /roll{1d20}";
+        let hl = chan_body_highlighter();
+        let highlights = hl.highlight_line(line);
+        let underlines = hl.underline_line(line);
+        let clickables = hl.clickable_ranges(line);
+
+        let q1 = line.find(">>12345").unwrap()..(line.find(">>12345").unwrap() + 7);
+        let q_you = line.find(">>99999 (You)").unwrap()..(line.find(">>99999 (You)").unwrap() + 13);
+        let q_cross = line.find(">>>/g/777").unwrap()..(line.find(">>>/g/777").unwrap() + 9);
+        let url_r =
+            line.find("https://example.org").unwrap()..(line.find("https://example.org").unwrap() + 19);
+        let roll_r = line.find("/roll{1d20}").unwrap()..(line.find("/roll{1d20}").unwrap() + 11);
+
+        assert!(highlights.contains(&(q1.clone(), BodyHighlight::QuoteLink)));
+        assert!(highlights.contains(&(q_you.clone(), BodyHighlight::AccentOrange)));
+        assert!(highlights.contains(&(q_cross.clone(), BodyHighlight::QuoteLink)));
+        assert!(highlights.contains(&(url_r.clone(), BodyHighlight::Accent)));
+        assert!(highlights.contains(&(roll_r.clone(), BodyHighlight::AccentOrange)));
+
+        // Quotes, (You) quotes, and URLs are underlined; /roll dice callouts are NOT underlined.
+        assert_eq!(
+            underlines,
+            vec![
+                (q1.clone(), BodyHighlight::QuoteLink),
+                (q_you.clone(), BodyHighlight::AccentOrange),
+                (q_cross.clone(), BodyHighlight::QuoteLink),
+                (url_r.clone(), BodyHighlight::Accent),
+            ]
+        );
+        assert_eq!(clickables, vec![q1, q_you, q_cross, url_r]);
+
+        // Rich spans (shared with egui + iced rich_text) match the exact same styles and underlines.
+        let spans = build_comment_rich_spans(line, &[]);
+        assert!(spans.iter().any(|s| {
+            s.text == ">>12345" && s.style == scry_core::RichTextStyle::QuoteLink && s.underline
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == ">>99999 (You)"
+                && s.style == scry_core::RichTextStyle::AccentOrange
+                && s.underline
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == ">>>/g/777" && s.style == scry_core::RichTextStyle::QuoteLink && s.underline
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == "https://example.org"
+                && s.style == scry_core::RichTextStyle::Accent
+                && s.underline
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == "/roll{1d20}"
+                && s.style == scry_core::RichTextStyle::Callout
+                && !s.underline
+        }));
     }
 }

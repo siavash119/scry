@@ -29,7 +29,7 @@ use crate::scroll_ops::{
 use crate::selectable_text::{
     BodyClickedToken, BodyInteractionOutcome, BodyLineHighlighter, HydratedBodyPool,
     SelectableBodyEvent, SelectableBodyStyle, build_selectable_body,
-    build_unhydrated_body_fallback, default_typed_url_highlighter,
+    build_unhydrated_body_fallback_highlighted, default_typed_url_highlighter,
 };
 use crate::universal_card::{UniversalCardSpec, compute_universal_card_geometry};
 
@@ -1380,7 +1380,12 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             )
         } else {
             let focus_msg = map_msg(VirtualStreamMessage::FocusItem { index, sub_key });
-            build_unhydrated_body_fallback(fallback_text, style, Some(focus_msg))
+            build_unhydrated_body_fallback_highlighted(
+                fallback_text,
+                self.highlighter.as_ref(),
+                style,
+                Some(focus_msg),
+            )
         }
     }
 

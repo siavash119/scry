@@ -560,6 +560,34 @@ fn show_egui_standard_header<M: Clone>(
     });
 }
 
+fn standard_rich_text_color(
+    style: scry_core::RichTextStyle,
+    dimmed: bool,
+    p: &AppPalette,
+) -> egui::Color32 {
+    match style {
+        scry_core::RichTextStyle::Plain => {
+            if dimmed {
+                p.text_muted
+            } else {
+                p.text_primary
+            }
+        }
+        scry_core::RichTextStyle::Muted | scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
+        scry_core::RichTextStyle::Accent | scry_core::RichTextStyle::Callout => p.accent,
+        scry_core::RichTextStyle::QuoteLink => crate::rich_text::rich_quote_link_color(p),
+        scry_core::RichTextStyle::AccentOrange => p.accent_orange,
+        scry_core::RichTextStyle::Quote => p.accent_green,
+        scry_core::RichTextStyle::PinkQuote | scry_core::RichTextStyle::Danger => p.danger,
+        scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode => {
+            p.text_secondary
+        }
+        scry_core::RichTextStyle::MathInline | scry_core::RichTextStyle::MathBlock { .. } => {
+            p.text_primary
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_egui_standard_body<M: Clone>(
     ui: &mut egui::Ui,
@@ -635,29 +663,7 @@ fn show_egui_standard_body<M: Clone>(
                     span.style,
                     scry_core::RichTextStyle::Spoiler { revealed: false }
                 );
-                let color = match span.style {
-                    scry_core::RichTextStyle::Plain => {
-                        if spec.dimmed {
-                            p.text_muted
-                        } else {
-                            p.text_primary
-                        }
-                    }
-                    scry_core::RichTextStyle::Muted => p.text_muted,
-                    scry_core::RichTextStyle::Accent => p.accent,
-                    scry_core::RichTextStyle::AccentOrange => p.accent_orange,
-                    scry_core::RichTextStyle::Quote => p.accent_green,
-                    scry_core::RichTextStyle::PinkQuote | scry_core::RichTextStyle::Danger => {
-                        p.danger
-                    }
-                    scry_core::RichTextStyle::Callout => p.accent,
-                    scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode => {
-                        p.text_secondary
-                    }
-                    scry_core::RichTextStyle::MathInline
-                    | scry_core::RichTextStyle::MathBlock { .. } => p.text_primary,
-                    scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
-                };
+                let color = standard_rich_text_color(span.style, spec.dimmed, p);
                 let display_text = if is_hidden_spoiler {
                     "[spoiler]"
                 } else {
@@ -757,27 +763,7 @@ fn show_egui_standard_body<M: Clone>(
                                 sp.style,
                                 scry_core::RichTextStyle::Spoiler { revealed: false }
                             );
-                            let color = match sp.style {
-                                scry_core::RichTextStyle::Plain => {
-                                    if spec.dimmed {
-                                        p.text_muted
-                                    } else {
-                                        p.text_primary
-                                    }
-                                }
-                                scry_core::RichTextStyle::Muted
-                                | scry_core::RichTextStyle::Spoiler { .. } => p.text_muted,
-                                scry_core::RichTextStyle::Accent
-                                | scry_core::RichTextStyle::Callout => p.accent,
-                                scry_core::RichTextStyle::AccentOrange => p.accent_orange,
-                                scry_core::RichTextStyle::Quote => p.accent_green,
-                                scry_core::RichTextStyle::PinkQuote
-                                | scry_core::RichTextStyle::Danger => p.danger,
-                                scry_core::RichTextStyle::InlineCode
-                                | scry_core::RichTextStyle::BlockCode => p.text_secondary,
-                                scry_core::RichTextStyle::MathInline
-                                | scry_core::RichTextStyle::MathBlock { .. } => p.text_primary,
-                            };
+                            let color = standard_rich_text_color(sp.style, spec.dimmed, p);
                             let display_text = if is_hidden_spoiler {
                                 "[spoiler]"
                             } else {
