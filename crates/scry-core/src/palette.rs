@@ -454,6 +454,36 @@ impl ThemePreset {
     }
 }
 
+fn blend_srgba_pct(a: [u8; 4], b: [u8; 4], wa_pct: u16) -> [u8; 4] {
+    let wa = wa_pct.min(100);
+    let wb = 100 - wa;
+    let mix = |ca: u8, cb: u8| -> u8 {
+        ((u32::from(ca) * u32::from(wa) + u32::from(cb) * u32::from(wb) + 50) / 100) as u8
+    };
+    [
+        mix(a[0], b[0]),
+        mix(a[1], b[1]),
+        mix(a[2], b[2]),
+        mix(a[3], b[3]),
+    ]
+}
+
+/// Computes a calm, theme-harmonized sRGBA (`[r, g, b, a]`, unmultiplied) color for inline
+/// quote links (`>>12345`, `>>>/board/12345`) purely from semantic palette tokens, shifting
+/// `accent` subtly (`35%`) toward `danger` and lifting `12%` toward `text_primary` for legibility.
+///
+/// Produces a calm lavender/violet on dark themes (avoiding harsh pastel pink from `danger_hover`
+/// on Tokyo Night / Catppuccin) and a subtle crimson/plum shift from `accent` on light themes
+/// such as Yotsuba, Yotsuba B, and Light.
+pub fn quote_link_color_rgba(
+    accent: [u8; 4],
+    danger: [u8; 4],
+    text_primary: [u8; 4],
+) -> [u8; 4] {
+    let shifted = blend_srgba_pct(accent, danger, 65);
+    blend_srgba_pct(shifted, text_primary, 88)
+}
+
 /// Computes a theme-harmonized recessed sRGBA (`[r, g, b, a]`, unmultiplied) surface color for
 /// an inline nested reply card or embedded quote sub-card purely from card/surface palette tokens
 /// (never `bg_input`, which is pure white on light themes like Yotsuba, Yotsuba B, and Photon).
@@ -469,26 +499,14 @@ pub fn nested_card_surface_rgba(
     bg_card_hover: [u8; 4],
     is_alt: bool,
 ) -> [u8; 4] {
-    let blend = |a: [u8; 4], b: [u8; 4], wa_pct: u16| -> [u8; 4] {
-        let wb = 100 - wa_pct;
-        let mix = |ca: u8, cb: u8| -> u8 {
-            ((u32::from(ca) * u32::from(wa_pct) + u32::from(cb) * u32::from(wb) + 50) / 100) as u8
-        };
-        [
-            mix(a[0], b[0]),
-            mix(a[1], b[1]),
-            mix(a[2], b[2]),
-            mix(a[3], b[3]),
-        ]
-    };
     let card_luma_255 =
         0.299 * f32::from(bg_card[0]) + 0.587 * f32::from(bg_card[1]) + 0.114 * f32::from(bg_card[2]);
     if card_luma_255 < 127.5 {
         let wa = if is_alt { 80 } else { 55 };
-        blend(bg_card_alt, bg_base, wa)
+        blend_srgba_pct(bg_card_alt, bg_base, wa)
     } else {
         let wa = if is_alt { 25 } else { 75 };
-        blend(bg_card_hover, bg_card, wa)
+        blend_srgba_pct(bg_card_hover, bg_card, wa)
     }
 }
 

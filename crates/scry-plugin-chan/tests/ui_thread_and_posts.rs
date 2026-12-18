@@ -5638,7 +5638,9 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             .0
             .iter()
             .filter(|px| {
-                (px[0] as i32) - (px[1] as i32) > 25 && (px[0] as i32) - (px[2] as i32) > 25
+                // Dark-theme QuoteLink (#8873ad) is slate-violet: B > G + 20 and R > G + 8
+                // (distinct from pure blue Accent #4c72d6 where R < G).
+                (px[2] as i32) - (px[1] as i32) > 20 && (px[0] as i32) - (px[1] as i32) > 8
             })
             .count()
     };

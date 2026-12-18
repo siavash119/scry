@@ -393,7 +393,7 @@ impl BrowserShell {
             self.ui_window_active_content(c_ui, wid, actual_sidebar_w, &content_p);
         });
 
-        self.ui_docked_panels_for_window(&ctx, wid, central_resp.response.rect, &content_p);
+        self.ui_docked_panels_for_window(&ctx, wid, central_resp.response.rect);
         if self.core.quick_switcher().is_open && self.core.quick_switcher().window_id == Some(wid) {
             let should_focus = if self.pending_focus_quick_switcher == Some(wid) {
                 self.pending_focus_quick_switcher = None;
