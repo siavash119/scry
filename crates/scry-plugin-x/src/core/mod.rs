@@ -894,6 +894,7 @@ impl XCore {
     }
 
     fn rebuild_client(&mut self) {
+        let prev_proxy = self.client.proxy_policy();
         self.client = XClient::new(
             self.endpoints.clone(),
             self.cookie_store.clone(),
@@ -901,6 +902,7 @@ impl XCore {
             self.rate_limiter.clone(),
         );
         self.client.set_sandboxed(self.is_sandboxed);
+        let _ = self.client.set_proxy_policy(&prev_proxy);
     }
 
     fn spawn_route_load(

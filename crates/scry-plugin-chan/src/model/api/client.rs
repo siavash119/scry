@@ -796,6 +796,12 @@ impl ChanClient {
         self.archive_settings = Arc::clone(&other.archive_settings);
         self.cookie_store = other.cookie_store.clone();
         self.sandbox_guard = other.sandbox_guard.clone();
+        self.proxy_policy = Arc::clone(&other.proxy_policy);
+        if matches!(self.transport, HttpTransport::Reqwest { .. })
+            && matches!(other.transport, HttpTransport::Reqwest { .. })
+        {
+            self.transport = other.transport.clone();
+        }
     }
 
     pub fn set_external_archives(&self, archives: Vec<ExternalArchiveProvider>) {
@@ -5099,5 +5105,14 @@ mod tests {
             .expect("restore valid manual");
         assert_eq!(cloned.proxy_policy(), valid_manual);
         assert!(cloned.reqwest_clients_snapshot().is_ok());
+
+        // Reconfiguring a fresh ChanClient via share_session_state_from must preserve proxy_policy
+        // and share the live Reqwest transport handle so subsequent live updates propagate too.
+        let mut rebuilt = ChanClient::new(ChanSite::four_chan());
+        rebuilt.share_session_state_from(&client);
+        assert_eq!(rebuilt.proxy_policy(), valid_manual);
+        let direct2 = scry_core::ProxyPolicy::direct();
+        client.set_proxy_policy(&direct2).expect("set direct2");
+        assert_eq!(rebuilt.proxy_policy(), direct2);
     }
 }
