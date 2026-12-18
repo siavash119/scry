@@ -2714,6 +2714,74 @@ fn test_egui_quick_reply_idle_no_rapid_repaint_oscillation() {
     // and comment_rect does not oscillate across frames 6..15.
     let comment_rect_key = egui::Id::unique(("chan_egui_qr_comment_rect", tab_id));
 
+    let assert_settles_without_oscillation =
+        |shell: &mut BrowserShell,
+         sim_time: &mut f64,
+         label: &str,
+         frame_rect: egui::Rect,
+         check_all_viewports: bool| {
+            // Warm up 5 frames so any one-shot layout settle completes
+            for _ in 0..5 {
+                *sim_time += 0.016;
+                let _ = shell.run_headless_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(frame_rect),
+                        time: Some(*sim_time),
+                        predicted_dt: 0.016,
+                        ..Default::default()
+                    },
+                );
+            }
+            // Observe 10 idle frames: zero rect oscillation and at most a single one-shot
+            // periodic shell tick (never a continuous or multi-frame rapid repaint loop).
+            let mut rapid_frames = 0usize;
+            let mut cur_consecutive_rapid = 0usize;
+            let mut max_consecutive_rapid = 0usize;
+            let mut rects = Vec::new();
+            let mut delays = Vec::new();
+            for _ in 0..10 {
+                *sim_time += 0.016;
+                let out = shell.run_headless_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(frame_rect),
+                        time: Some(*sim_time),
+                        predicted_dt: 0.016,
+                        ..Default::default()
+                    },
+                );
+                let delay = if check_all_viewports {
+                    out.viewport_output
+                        .values()
+                        .map(|v| v.repaint_delay)
+                        .min()
+                        .unwrap_or(std::time::Duration::MAX)
+                } else {
+                    out.viewport_output
+                        .get(&egui::ViewportId::ROOT)
+                        .map(|v| v.repaint_delay)
+                        .unwrap_or(std::time::Duration::MAX)
+                };
+                delays.push(delay);
+                if delay < std::time::Duration::from_millis(50) {
+                    rapid_frames += 1;
+                    cur_consecutive_rapid += 1;
+                    max_consecutive_rapid = max_consecutive_rapid.max(cur_consecutive_rapid);
+                } else {
+                    cur_consecutive_rapid = 0;
+                }
+                let r: Option<egui::Rect> = ctx.data(|d| d.get_temp(comment_rect_key));
+                rects.push(r);
+            }
+            let rect_oscillated = rects.windows(2).any(|w| w[0] != w[1]);
+            assert!(
+                rapid_frames <= 2 && max_consecutive_rapid <= 2 && !rect_oscillated,
+                "{label}: rapid repaint / oscillation detected! rapid_frames={rapid_frames}/10 max_consecutive_rapid={max_consecutive_rapid} rect_oscillated={rect_oscillated} delays={delays:?} rects={rects:?}"
+            );
+        };
+
+    // 1. Docked Quick Reply across comment lengths and dynamic banner growth/shrink
     for line_count in [0usize, 3, 6, 8, 10, 12, 16] {
         let comment = (0..line_count)
             .map(|i| format!("Line {i} of text that wraps around inside the quick reply input"))
@@ -2723,38 +2791,55 @@ fn test_egui_quick_reply_idle_no_rapid_repaint_oscillation() {
             CHAN_PLUGIN_ID,
             Message::QuickReply(QuickReplyMessage::CommentChanged(comment)),
         );
-        // Warm up 5 frames
-        for _ in 0..5 {
-            let _ = shell.run_headless_frame(&ctx, next_input(screen));
-        }
-        // Observe 10 idle frames
-        let mut rapid_frames = 0usize;
-        let mut rects = Vec::new();
-        let mut delays = Vec::new();
-        for _ in 0..10 {
-            let out = shell.run_headless_frame(&ctx, next_input(screen));
-            let delay = out
-                .viewport_output
-                .get(&egui::ViewportId::ROOT)
-                .map(|v| v.repaint_delay)
-                .unwrap_or(std::time::Duration::MAX);
-            delays.push(delay);
-            if delay < std::time::Duration::from_millis(50) {
-                rapid_frames += 1;
-            }
-            let r: Option<egui::Rect> = ctx.data(|d| d.get_temp(comment_rect_key));
-            rects.push(r);
-        }
-        let rect_oscillated = rects.windows(2).any(|w| w[0] != w[1]);
-        assert!(
-            rapid_frames < 5 && !rect_oscillated,
-            "DOCKED rapid repaint / oscillation detected at lines={line_count}! rapid_frames={rapid_frames}/10 rect_oscillated={rect_oscillated} delays={delays:?} rects={rects:?}"
+        assert_settles_without_oscillation(
+            &mut shell,
+            &mut sim_time,
+            &format!("DOCKED lines={line_count}"),
+            screen,
+            false,
         );
     }
 
-    // Now test DETACHED Quick Reply across several viewport sizes!
+    // Dynamic bottom-height growth & shrink (status_info / status_error banners)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::PasteOrAttachClipboard),
+    );
+    assert_settles_without_oscillation(
+        &mut shell,
+        &mut sim_time,
+        "DOCKED after banner growth",
+        screen,
+        false,
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::DismissStatusError),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::DismissStatusInfo),
+    );
+    assert_settles_without_oscillation(
+        &mut shell,
+        &mut sim_time,
+        "DOCKED after banner dismiss",
+        screen,
+        false,
+    );
+
+    // 2. Detached Quick Reply across widths around bottom-section wrap thresholds
     press_key(&mut shell, &ctx, screen, egui::Key::D, egui::Modifiers::ALT);
-    shell.run_headless_frame(&ctx, next_input(screen));
+    sim_time += 0.016;
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(sim_time),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
 
     for &(w, h) in &[
         (420.0_f32, 460.0_f32),
@@ -2777,35 +2862,70 @@ fn test_egui_quick_reply_idle_no_rapid_repaint_oscillation() {
                 CHAN_PLUGIN_ID,
                 Message::QuickReply(QuickReplyMessage::CommentChanged(comment)),
             );
-            for _ in 0..5 {
-                let _ = shell.run_headless_frame(&ctx, next_input(det_screen));
-            }
-            let mut rapid_frames = 0usize;
-            let mut rects = Vec::new();
-            let mut delays = Vec::new();
-            for _ in 0..10 {
-                let out = shell.run_headless_frame(&ctx, next_input(det_screen));
-                let delay = out
-                    .viewport_output
-                    .values()
-                    .map(|v| v.repaint_delay)
-                    .min()
-                    .unwrap_or(std::time::Duration::MAX);
-                delays.push(delay);
-                if delay < std::time::Duration::from_millis(50) {
-                    rapid_frames += 1;
-                }
-                let r: Option<egui::Rect> = ctx.data(|d| d.get_temp(comment_rect_key));
-                rects.push(r);
-            }
-            let rect_oscillated = rects.windows(2).any(|w| w[0] != w[1]);
-            if rapid_frames >= 5 || rect_oscillated {
-                panic!(
-                    "DETACHED rapid repaint / oscillation detected at {w}x{h} lines={line_count}! rapid_frames={rapid_frames}/10 rect_oscillated={rect_oscillated} delays={delays:?} rects={rects:?}"
-                );
-            }
+            assert_settles_without_oscillation(
+                &mut shell,
+                &mut sim_time,
+                &format!("DETACHED {w}x{h} lines={line_count}"),
+                det_screen,
+                true,
+            );
         }
     }
+
+    // 3. Egui parity check: ArrowUp from end of a wrapped paragraph steps up one visual line
+    let wrapped = "This is a fairly long paragraph in the quick reply comment box that wraps across at least three visual lines without any hard newline characters inside it at all.";
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::CommentChanged(wrapped.to_string())),
+    );
+    let comment_id = scry_plugin_chan::egui_view::egui_plugin_input_id(
+        &scry_runtime::PluginInputRole::ComposerBody,
+    );
+    let det_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.0, 400.0));
+    sim_time += 0.016;
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(det_screen),
+            time: Some(sim_time),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    ctx.memory_mut(|m| m.request_focus(comment_id));
+    if let Some(mut st) = egui::TextEdit::load_state(&ctx, comment_id) {
+        let end = wrapped.chars().count();
+        st.cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                end,
+            ))));
+        st.store(&ctx, comment_id);
+    }
+    sim_time += 0.016;
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(det_screen),
+            time: Some(sim_time),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    let after_up = egui::TextEdit::load_state(&ctx, comment_id)
+        .and_then(|st| st.cursor.char_range())
+        .map(|r| r.primary.index.0)
+        .unwrap_or(0);
+    assert!(
+        after_up > 0 && after_up < wrapped.chars().count(),
+        "egui Quick Reply ArrowUp from end of wrapped paragraph must step up one visual line, got char index {after_up}"
+    );
 }
 
 

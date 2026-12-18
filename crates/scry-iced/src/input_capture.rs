@@ -318,58 +318,105 @@ pub fn perform_text_editor_action(
 ) {
     use iced::widget::text_editor::{Action, Motion};
 
-    let is_vertical_motion = matches!(
+    let is_select = matches!(
+        action,
+        Action::Select(Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
+    );
+    let is_move = matches!(
         action,
         Action::Move(Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
-            | Action::Select(Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
     );
 
-    if is_vertical_motion {
+    if is_move || is_select {
         let cursor = content.cursor();
-        let line_idx = cursor.position.line;
-        let col = cursor.position.index;
-        if col > 0
-            && let Some(line) = content.line(line_idx)
-        {
-            let text = line.text.as_ref();
-            let len = text.len();
-            if col >= len {
-                // End of logical line: force Affinity::Before so layout_cursor matches the
-                // final glyph's `glyph.end` on the last visual line.
-                content.move_to(cursor);
-            } else if text.is_char_boundary(col) {
-                let prev_ws = text[..col].chars().next_back().is_some_and(char::is_whitespace);
-                let next_ws = text[col..].chars().next().is_some_and(char::is_whitespace);
-                match (prev_ws, next_ws) {
-                    (false, true) => {
-                        // Right before a (possibly wrap-dropped) space: force Affinity::Before
-                        // so layout_cursor matches `glyph.end` of the preceding non-space glyph.
-                        content.move_to(cursor);
-                    }
-                    (true, false) if cursor.selection.is_none() => {
-                        // Right after a (possibly wrap-dropped) space (e.g. start of a wrapped
-                        // visual line): Right then Left restores Affinity::After at the exact
-                        // same index so layout_cursor matches `glyph.start` of the first glyph.
-                        content.perform(Action::Move(Motion::Right));
-                        content.perform(Action::Move(Motion::Left));
-                    }
-                    (true, true) => {
-                        // Inside a multi-space run (potentially dropped at a wrap break): anchor
-                        // to the end of the preceding non-space token with Affinity::Before so
-                        // vertical motion stays on the same visual line instead of falling back
-                        // to `(line, 0, 0)`.
-                        let trimmed = text[..col].trim_end().len();
-                        if trimmed > 0 && trimmed < col {
-                            content.move_to(iced::widget::text_editor::Cursor {
-                                position: iced::widget::text::Position {
-                                    line: line_idx,
-                                    index: trimmed,
-                                },
-                                selection: cursor.selection,
-                            });
+        // When `Action::Move` runs with an active selection, `iced` only collapses the selection
+        // to its start/end without invoking vertical motion; leave the cursor untouched.
+        if !(is_move && cursor.selection.is_some()) {
+            let line_idx = cursor.position.line;
+            let col = cursor.position.index;
+            if col > 0
+                && let Some(line) = content.line(line_idx)
+            {
+                let text = line.text.as_ref();
+                let len = text.len();
+                if col >= len {
+                    // End of logical line: force Affinity::Before so layout_cursor matches the
+                    // final glyph's `glyph.end` on the last visual line.
+                    content.move_to(cursor);
+                } else if text.is_char_boundary(col) {
+                    let prev_ws = text[..col]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace);
+                    let next_ws = text[col..].chars().next().is_some_and(char::is_whitespace);
+                    match (prev_ws, next_ws) {
+                        (false, true) => {
+                            // Right before a (possibly wrap-dropped) space: force Affinity::Before
+                            // so layout_cursor matches `glyph.end` of the preceding non-space glyph.
+                            content.move_to(cursor);
                         }
+                        (true, false) => {
+                            // Right after a (possibly wrap-dropped) space (e.g. start of a wrapped
+                            // visual line): step forward one grapheme then back to `col` so
+                            // cosmic_text lands on `(line, col, Affinity::After)` matching
+                            // `glyph.start`. For `Action::Select` with an existing anchor, only
+                            // needed when extending forward (anchor <= head), where stepping
+                            // forward and back preserves the anchor without collapsing selection.
+                            let can_step = match cursor.selection {
+                                None => true,
+                                Some(anchor) => {
+                                    anchor.line < line_idx
+                                        || (anchor.line == line_idx && anchor.index <= col)
+                                }
+                            };
+                            if can_step {
+                                let step = |m: Motion| {
+                                    if cursor.selection.is_some() {
+                                        Action::Select(m)
+                                    } else {
+                                        Action::Move(m)
+                                    }
+                                };
+                                // Probe direction: on LTR lines Right increases index (so Right
+                                // then Left leaves Affinity::After); on RTL lines Right decreases
+                                // index (so undo with Left, then Left then Right leaves
+                                // Affinity::After).
+                                content.perform(step(Motion::Right));
+                                let after_right = content.cursor().position;
+                                if after_right.line == line_idx && after_right.index > col {
+                                    content.perform(step(Motion::Left));
+                                } else {
+                                    content.perform(step(Motion::Left));
+                                    content.perform(step(Motion::Left));
+                                    if content.cursor().position.line == line_idx
+                                        && content.cursor().position.index > col
+                                    {
+                                        content.perform(step(Motion::Right));
+                                    } else {
+                                        content.move_to(cursor);
+                                    }
+                                }
+                            }
+                        }
+                        (true, true) if is_move || cursor.selection.is_some() => {
+                            // Inside a multi-space run (potentially dropped at a wrap break):
+                            // anchor to the end of the preceding non-space token with
+                            // Affinity::Before so vertical motion stays on the same visual line.
+                            // Skipped when starting a new selection (`is_select && selection.is_none()`)
+                            // so the selection anchor stays at `col`.
+                            let trimmed = text[..col].trim_end().len();
+                            if trimmed > 0 && trimmed < col {
+                                content.move_to(iced::widget::text_editor::Cursor {
+                                    position: iced::widget::text::Position {
+                                        line: line_idx,
+                                        index: trimmed,
+                                    },
+                                    selection: cursor.selection,
+                                });
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }

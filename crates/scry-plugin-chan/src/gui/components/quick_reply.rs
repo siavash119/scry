@@ -2527,7 +2527,10 @@ mod tests {
                     .expect("editor")
                     .cursor()
                     .position;
-                if before.index <= 75 {
+                // Byte index beyond visual line 1 of `wrapped` at `vp_size = 420x520`; any
+                // cursor past this threshold sits on visual line 2+ so ArrowUp must stay > 0.
+                const FIRST_VISUAL_LINE_MAX_INDEX: usize = 75;
+                if before.index <= FIRST_VISUAL_LINE_MAX_INDEX {
                     continue;
                 }
                 vc.apply_draft_comment_action(
@@ -2544,6 +2547,92 @@ mod tests {
                     after.index > 0 && after.index < before.index,
                     "ArrowUp (from_end={from_end}, steps={steps}) jumped from {before:?} to {after:?} instead of up one visual line"
                 );
+            }
+        }
+
+        // 3. Regression for Shift+ArrowRight onto wrapped-line start -> Shift+ArrowUp & ArrowDown
+        //    plus multi-paragraph wrapped text and multi-space wrap runs.
+        {
+            let multi = format!(">>1000\n{wrapped}\n\nNext   paragraph   with   spaces   and more words that wrap cleanly across visual lines.");
+            let mut session = TabSession::default();
+            session.update_draft(|d| {
+                d.is_open = true;
+                d.set_destination(dest.clone());
+                d.comment = multi.clone();
+            });
+            let mut vc = ChanTabViewCache::default();
+            vc.sync_draft_comment_editor(&session);
+            let mut tree = Tree::empty();
+            layout_cache(&session, &vc, &mut tree, &renderer);
+
+            // Walk to line 1, visual line 3 start via Shift+ArrowRight from index 100
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::DocumentStart),
+            );
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::Down),
+            );
+            for _ in 0..100 {
+                vc.apply_draft_comment_action(
+                    &mut session,
+                    text_editor::Action::Move(text_editor::Motion::Right),
+                );
+            }
+            for _ in 0..30 {
+                vc.apply_draft_comment_action(
+                    &mut session,
+                    text_editor::Action::Select(text_editor::Motion::Right),
+                );
+                let cur = vc.draft_comment_content.as_ref().expect("editor").cursor();
+                if cur.position.line == 1 && cur.position.index > 120 {
+                    let prev_idx = cur.position.index;
+                    let anchor = cur.selection;
+                    vc.apply_draft_comment_action(
+                        &mut session,
+                        text_editor::Action::Select(text_editor::Motion::Up),
+                    );
+                    let after_sel_up = vc.draft_comment_content.as_ref().expect("editor").cursor();
+                    assert_eq!(
+                        after_sel_up.selection, anchor,
+                        "Shift+ArrowUp must preserve selection anchor"
+                    );
+                    assert!(
+                        after_sel_up.position.line == 1
+                            && after_sel_up.position.index > 0
+                            && after_sel_up.position.index < prev_idx,
+                        "Shift+ArrowUp at wrapped-line start jumped from (1, {prev_idx}) to {:?}",
+                        after_sel_up.position
+                    );
+                    // Now test ArrowDown from visual line 2 -> must move forward onto visual line 3
+                    vc.apply_draft_comment_action(
+                        &mut session,
+                        text_editor::Action::Move(text_editor::Motion::Left),
+                    );
+                    let before_down = vc
+                        .draft_comment_content
+                        .as_ref()
+                        .expect("editor")
+                        .cursor()
+                        .position;
+                    vc.apply_draft_comment_action(
+                        &mut session,
+                        text_editor::Action::Move(text_editor::Motion::Down),
+                    );
+                    let after_down = vc
+                        .draft_comment_content
+                        .as_ref()
+                        .expect("editor")
+                        .cursor()
+                        .position;
+                    assert!(
+                        after_down.line > before_down.line
+                            || after_down.index > before_down.index,
+                        "ArrowDown from {before_down:?} moved backwards to {after_down:?}"
+                    );
+                    break;
+                }
             }
         }
     }
