@@ -59,7 +59,6 @@ impl BrowserShell {
         ctx: &egui::Context,
         wid: RuntimeWindowId,
         constrain_rect: egui::Rect,
-        palette: &AppPalette,
     ) {
         let is_focused_win = self.core.workspace().focused_id() == Some(wid);
         let active_tab = self
@@ -106,6 +105,11 @@ impl BrowserShell {
             .collect();
 
         for (panel_id, target_tab) in visible_ids {
+            let panel_palette = self
+                .core
+                .settings()
+                .content_colors(Some(&panel_id.plugin_id))
+                .to_palette();
             let meta = self
                 .views
                 .panel_meta(
@@ -136,7 +140,7 @@ impl BrowserShell {
                     &panel_id,
                     &mut state_copy,
                     &meta,
-                    palette,
+                    &panel_palette,
                     |body_ui| {
                         let _ = views_mut.ui_plugin_panel(
                             body_ui,
@@ -146,7 +150,7 @@ impl BrowserShell {
                             &panel_id.plugin_id,
                             &panel_id.panel_key,
                             target_tab,
-                            palette,
+                            &panel_palette,
                             false,
                             &mut out_msgs,
                         );

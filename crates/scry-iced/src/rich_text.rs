@@ -29,11 +29,15 @@ pub fn rich_code_text_color(p: &AppPalette) -> Color {
     blend_color(p.accent, p.text_secondary, 0.65)
 }
 
-/// Derives the inline quote-link (`>>12345`, `>>>/board/12345`) color purely from [`AppPalette`]
-/// semantic tokens, visually distinct from `palette.accent` hyperlinks and `palette.accent_orange`
-/// `(You)` quote references on both dark and light themes.
+/// Derives the inline quote-link (`>>12345`, `>>>/board/12345`) color via
+/// [`scry_core::quote_link_color_rgba`] (guaranteeing exact bit-for-bit parity with `scry-egui`).
 pub fn rich_quote_link_color(p: &AppPalette) -> Color {
-    blend_color(p.danger_hover, p.text_primary, 0.85)
+    let [r, g, b, a] = scry_core::quote_link_color_rgba(
+        p.accent.into_rgba8(),
+        p.danger.into_rgba8(),
+        p.text_primary.into_rgba8(),
+    );
+    Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
 }
 
 /// Converts domain-neutral [`RichTextSpan<Link>`] fragments into styled [`text::Span<'a, Link>`]s.

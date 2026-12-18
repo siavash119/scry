@@ -648,6 +648,23 @@ pub(crate) fn render_quick_reply_panel(
                                 .max_height(inner_h)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    let mut layouter = |ui: &egui::Ui,
+                                                        buf: &dyn egui::TextBuffer,
+                                                        wrap_width: f32| {
+                                        let font_id = ui
+                                            .style()
+                                            .text_styles
+                                            .get(&egui::TextStyle::Body)
+                                            .cloned()
+                                            .unwrap_or_else(|| egui::FontId::proportional(13.0));
+                                        let job = build_egui_quick_reply_editor_layout_job(
+                                            buf.as_str(),
+                                            wrap_width,
+                                            &p,
+                                            &font_id,
+                                        );
+                                        ui.fonts_mut(|f| f.layout_job(job))
+                                    };
                                     let r = ui.add_sized(
                                         egui::vec2(ui.available_width().max(120.0), inner_h),
                                         TextEdit::multiline(&mut comment_val)
@@ -655,7 +672,7 @@ pub(crate) fn render_quick_reply_panel(
                                             .hint_text("Write comment or >>quote...")
                                             .frame(Frame::NONE)
                                             .lock_focus(false)
-                                            .text_color(p.text_primary),
+                                            .layouter(&mut layouter),
                                     );
                                     editor_resp = Some(r);
                                 });
@@ -812,7 +829,7 @@ pub(crate) fn render_quick_reply_panel(
                     let total_atts = spec.attachments.len();
                     for att in &spec.attachments {
                         Frame::NONE
-                            .fill(p.bg_input)
+                            .fill(scry_egui::nested_card_surface(&p, false))
                             .stroke(Stroke::new(1.0, p.border_subtle))
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(6, 2))
@@ -955,7 +972,7 @@ pub(crate) fn render_quick_reply_panel(
 
             if let Some(ref banner) = spec.error_banner {
                 Frame::NONE
-                    .fill(p.bg_input)
+                    .fill(scry_egui::nested_card_surface(&p, false))
                     .stroke(Stroke::new(1.0, p.danger))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(8, 6))
@@ -1018,7 +1035,7 @@ pub(crate) fn render_quick_reply_panel(
 
             if let Some(ref info) = spec.info_banner {
                 Frame::NONE
-                    .fill(p.bg_input)
+                    .fill(scry_egui::nested_card_surface(&p, false))
                     .stroke(Stroke::new(1.0, p.accent_green))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(8, 6))
@@ -1574,7 +1591,7 @@ fn render_auth_and_captcha_section(
     match &spec.captcha_prompt {
         CaptchaPrompt::NotRequired { reason } => {
             Frame::NONE
-                .fill(p.bg_input)
+                .fill(scry_egui::nested_card_surface(p, false))
                 .stroke(Stroke::new(1.0, p.accent_green))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(10, 6))
@@ -1588,7 +1605,7 @@ fn render_auth_and_captcha_section(
         }
         CaptchaPrompt::ImageText { challenge } => {
             Frame::NONE
-                .fill(p.bg_input)
+                .fill(scry_egui::nested_card_surface(p, false))
                 .stroke(Stroke::new(1.0, p.border_subtle))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(8))
@@ -1653,7 +1670,7 @@ fn render_auth_and_captcha_section(
                 p.danger
             };
             Frame::NONE
-                .fill(p.bg_input)
+                .fill(scry_egui::nested_card_surface(p, false))
                 .stroke(Stroke::new(1.0, stroke_col))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(8))
@@ -1734,7 +1751,7 @@ fn render_auth_and_captcha_section(
         }
         CaptchaPrompt::FourChanTwister { challenge } => {
             Frame::NONE
-                .fill(p.bg_input)
+                .fill(scry_egui::nested_card_surface(p, false))
                 .stroke(Stroke::new(1.0, p.border_subtle))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(8))
@@ -2259,7 +2276,7 @@ pub(crate) fn render_delete_confirmation_bar(
     };
 
     let bar_resp = Frame::NONE
-        .fill(p.bg_input)
+        .fill(scry_egui::nested_card_surface(&p, false))
         .stroke(Stroke::new(1.0, p.danger))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 5))
@@ -2373,5 +2390,170 @@ pub(crate) fn render_delete_confirmation_bar(
             .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
     {
         mark_card_pointer_consumed(ui.ctx());
+    }
+}
+
+/// Builds a syntax-highlighted [`egui::text::LayoutJob`] for the Quick Reply Edit-mode
+/// `TextEdit::multiline`, preserving every byte of `text` verbatim so cursor/selection indices
+/// remain exact while coloring `>>quote` (`QuoteLink`), `>>quote (You)` (`accent_orange`), URLs
+/// (`accent`), `>greentext` (`accent_green`), `<pinktext`, `==redtext==`, `[spoiler]`, `[code]`,
+/// and `/roll` identically to the `iced` Quick Reply editor.
+fn build_egui_quick_reply_editor_layout_job(
+    text: &str,
+    wrap_width: f32,
+    p: &AppPalette,
+    font_id: &egui::FontId,
+) -> egui::text::LayoutJob {
+    use crate::model::api::post::{CommentToken, RichCommentStyle, tokenize_rich_line};
+
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    job.keep_trailing_whitespace = true;
+    let quote_col = scry_egui::rich_quote_link_color(p);
+    let pink_col = scry_egui::rich_pinktext_color(p);
+    let code_col = scry_egui::rich_code_text_color(p);
+
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        let mut cursor = 0usize;
+        for span in tokenize_rich_line(line) {
+            if span.range.end <= cursor {
+                continue;
+            }
+            let seg_start = span.range.start.max(cursor);
+            if seg_start > cursor
+                && let Some(gap) = line.get(cursor..seg_start)
+            {
+                job.append(
+                    gap,
+                    0.0,
+                    egui::TextFormat::simple(font_id.clone(), p.text_primary),
+                );
+            }
+            if let Some(seg) = line.get(seg_start..span.range.end) {
+                let color = match &span.token {
+                    CommentToken::Quote { text: q, .. } => {
+                        if q.ends_with(" (You)") {
+                            p.accent_orange
+                        } else {
+                            quote_col
+                        }
+                    }
+                    CommentToken::Url { .. } => p.accent,
+                    CommentToken::Text(_) => match span.style {
+                        RichCommentStyle::Normal => p.text_primary,
+                        RichCommentStyle::Greentext => p.accent_green,
+                        RichCommentStyle::Pinktext => pink_col,
+                        RichCommentStyle::Redtext => p.danger,
+                        RichCommentStyle::Spoiler => p.text_muted,
+                        RichCommentStyle::Code => code_col,
+                        RichCommentStyle::DiceRoll => p.accent_orange,
+                    },
+                };
+                job.append(seg, 0.0, egui::TextFormat::simple(font_id.clone(), color));
+                cursor = span.range.end;
+            }
+        }
+        if cursor < line.len()
+            && let Some(tail) = line.get(cursor..)
+        {
+            job.append(
+                tail,
+                0.0,
+                egui::TextFormat::simple(font_id.clone(), p.text_primary),
+            );
+        }
+        if lines.peek().is_some() {
+            job.append(
+                "\n",
+                0.0,
+                egui::TextFormat::simple(font_id.clone(), p.text_primary),
+            );
+        }
+    }
+    if job.sections.is_empty() {
+        job.append(
+            "",
+            0.0,
+            egui::TextFormat::simple(font_id.clone(), p.text_primary),
+        );
+    }
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egui_quick_reply_editor_layouter_preserves_text_and_highlights_quotes_and_urls() {
+        let p = scry_egui::theme::resolve_palette("tokyo_night", None);
+        let font = egui::FontId::proportional(13.0);
+
+        // Empty text still emits a 0..0 section carrying font_id and keeps trailing whitespace.
+        let empty_job = build_egui_quick_reply_editor_layout_job("", 400.0, &p, &font);
+        assert_eq!(empty_job.text, "");
+        assert_eq!(empty_job.sections.len(), 1);
+        assert!(empty_job.keep_trailing_whitespace);
+
+        // Multi-line + CRLF + multi-byte UTF-8 + (You) + rich markup preserves every byte verbatim.
+        let input = ">greentext 日本語\r\n<pinktext\nSee >>12345 and >>99999 (You) at https://example.org ==red== [code]x[/code]\n";
+        let job = build_egui_quick_reply_editor_layout_job(input, 400.0, &p, &font);
+        assert_eq!(job.text, input);
+        assert!(job.keep_trailing_whitespace);
+
+        let quote_col = scry_egui::rich_quote_link_color(&p);
+        assert_ne!(quote_col, p.accent);
+        let slice_of = |r: &std::ops::Range<egui::text::ByteIndex>| {
+            job.text.get(r.start.0..r.end.0)
+        };
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range).is_some_and(|t| t.starts_with(">greentext 日本語"))
+                    && s.format.color == p.accent_green
+            }),
+            "Expected greentext colored in accent_green"
+        );
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range) == Some("<pinktext")
+                    && s.format.color == scry_egui::rich_pinktext_color(&p)
+            }),
+            "Expected pinktext colored in rich_pinktext_color"
+        );
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range) == Some(">>12345")
+                    && s.format.color == quote_col
+            }),
+            "Expected >>12345 colored in rich_quote_link_color"
+        );
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range) == Some(">>99999 (You)")
+                    && s.format.color == p.accent_orange
+            }),
+            "Expected >>99999 (You) colored in accent_orange"
+        );
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range) == Some("https://example.org")
+                    && s.format.color == p.accent
+            }),
+            "Expected URL colored in accent"
+        );
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range) == Some("==red==") && s.format.color == p.danger
+            }),
+            "Expected ==red== colored in danger"
+        );
+        assert!(
+            job.sections.iter().any(|s| {
+                slice_of(&s.byte_range) == Some("[code]x[/code]")
+                    && s.format.color == scry_egui::rich_code_text_color(&p)
+            }),
+            "Expected [code]x[/code] colored in rich_code_text_color"
+        );
     }
 }

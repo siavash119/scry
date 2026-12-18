@@ -41,11 +41,16 @@ pub fn rich_code_text_color(p: &AppPalette) -> Color32 {
     blend_color32(p.accent, p.text_secondary, 65)
 }
 
-/// Derives the inline quote-link (`>>12345`, `>>>/board/12345`) color purely from [`AppPalette`]
-/// semantic tokens, visually distinct from `palette.accent` hyperlinks and `palette.accent_orange`
-/// `(You)` quote references on both dark and light themes.
+/// Derives the inline quote-link (`>>12345`, `>>>/board/12345`) color via
+/// [`scry_core::quote_link_color_rgba`], unpacking unmultiplied sRGBA bytes for exact parity
+/// with `scry-iced`.
 pub fn rich_quote_link_color(p: &AppPalette) -> Color32 {
-    blend_color32(p.danger_hover, p.text_primary, 85)
+    let [r, g, b, a] = scry_core::quote_link_color_rgba(
+        p.accent.to_srgba_unmultiplied(),
+        p.danger.to_srgba_unmultiplied(),
+        p.text_primary.to_srgba_unmultiplied(),
+    );
+    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// Computes a deterministic `u64` signature of all [`AppPalette`] tokens used by [`build_rich_text_layout_job`].
@@ -62,7 +67,6 @@ pub fn palette_rich_text_signature(p: &AppPalette) -> u64 {
     p.accent_green.to_array().hash(&mut h);
     p.accent_orange.to_array().hash(&mut h);
     p.danger.to_array().hash(&mut h);
-    p.danger_hover.to_array().hash(&mut h);
     p.match_highlight.to_array().hash(&mut h);
     h.finish()
 }

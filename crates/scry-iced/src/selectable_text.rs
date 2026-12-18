@@ -190,7 +190,6 @@ pub fn compute_body_highlighter_fingerprint(
     palette.accent_green.into_rgba8().hash(&mut hasher);
     palette.accent_orange.into_rgba8().hash(&mut hasher);
     palette.danger.into_rgba8().hash(&mut hasher);
-    palette.danger_hover.into_rgba8().hash(&mut hasher);
     palette.text_secondary.into_rgba8().hash(&mut hasher);
     palette.text_muted.into_rgba8().hash(&mut hasher);
     palette.text_primary.into_rgba8().hash(&mut hasher);

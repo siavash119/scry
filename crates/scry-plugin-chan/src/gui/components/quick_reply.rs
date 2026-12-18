@@ -1194,7 +1194,7 @@ impl QuickReplyPanel {
                     container(chip_inner)
                         .padding([2, 6])
                         .style(move |_t| container::Style {
-                            background: Some(p.bg_input.into()),
+                            background: Some(scry_iced::nested_card_surface(&p, false).into()),
                             border: Border {
                                 color: p.border_subtle,
                                 width: 1.0,
@@ -1222,7 +1222,7 @@ impl QuickReplyPanel {
             .padding([6, 10])
             .width(Length::Fill)
             .style(move |_t| container::Style {
-                background: Some(p.bg_input.into()),
+                background: Some(scry_iced::nested_card_surface(&p, false).into()),
                 border: Border {
                     color: p.accent_green,
                     width: 1.0,
@@ -1287,7 +1287,7 @@ impl QuickReplyPanel {
                     .padding(8)
                     .width(Length::Fill)
                     .style(move |_t| container::Style {
-                        background: Some(p.bg_input.into()),
+                        background: Some(scry_iced::nested_card_surface(&p, false).into()),
                         border: Border {
                             color: p.border_subtle,
                             width: 1.0,
@@ -1389,7 +1389,7 @@ impl QuickReplyPanel {
                     .padding(8)
                     .width(Length::Fill)
                     .style(move |_t| container::Style {
-                        background: Some(p.bg_input.into()),
+                        background: Some(scry_iced::nested_card_surface(&p, false).into()),
                         border: Border {
                             color: stroke_col,
                             width: 1.0,
@@ -1751,7 +1751,7 @@ impl QuickReplyPanel {
                     .padding(8)
                     .width(Length::Fill)
                     .style(move |_t| container::Style {
-                        background: Some(p.bg_input.into()),
+                        background: Some(scry_iced::nested_card_surface(&p, false).into()),
                         border: Border {
                             color: p.border_subtle,
                             width: 1.0,
@@ -1811,7 +1811,7 @@ impl QuickReplyPanel {
                     .padding([6, 8])
                     .width(Length::Fill)
                     .style(move |_t| container::Style {
-                        background: Some(p.bg_input.into()),
+                        background: Some(scry_iced::nested_card_surface(&p, false).into()),
                         border: Border {
                             color: p.danger,
                             width: 1.0,
@@ -1845,7 +1845,7 @@ impl QuickReplyPanel {
                     .padding([6, 8])
                     .width(Length::Fill)
                     .style(move |_t| container::Style {
-                        background: Some(p.bg_input.into()),
+                        background: Some(scry_iced::nested_card_surface(&p, false).into()),
                         border: Border {
                             color: p.accent_green,
                             width: 1.0,
@@ -1995,7 +1995,7 @@ impl QuickReplyPanel {
             .padding([6, 10])
             .width(Length::Fill)
             .style(move |_t| container::Style {
-                background: Some(p.bg_input.into()),
+                background: Some(scry_iced::nested_card_surface(&p, false).into()),
                 border: Border {
                     color: p.danger,
                     width: 1.0,
