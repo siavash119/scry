@@ -49,14 +49,14 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `unified_feed_filter_rules` | `FeedFilterRule[]` | `[]` | `{ pattern, action: "hide"\|"collapse_stub", enabled }` |
 | `screenshot_save_to_disk` | `boolean` | `true` | Save rendered PNGs to disk |
 | `screenshot_copy_to_clipboard` | `boolean` | `true` | Copy rendered PNG to OS clipboard |
-| `screenshots_directory_override` | `string \| null` | `null` | Custom directory for `hard_path` screenshots |
+| `screenshots_directory_override` | `string \| null` | `null` | Custom directory for `hard_path` screenshots (default `<Pictures>/<app_id>/` on standard OS profiles, or `<data_dir>/screenshots/` in portable/sandboxed mode or when no OS Pictures dir is available) |
 | `screenshot_storage_mode` | `"hard_path" \| "relative_to_archive"` | `"hard_path"` | Destination directory mode |
 | `screenshot_render_width` | `integer \| null` | `null` (`960`) | Clamped `240..=4096` |
 | `screenshot_filename_config` | `ScreenshotFilenameConfig` | Default templates | `{ thread_template, container_template, target_single_post, target_selected_posts, target_full_stream }` |
 | `short_protocols` | `ShortProtocolMapping[]` | 4 defaults | `[{ prefix, target }]` |
 | `archive` | `ArchiveSettings` | See below | Two-tier retention & rolling limits |
 | `rolling_cache_dir_override` | `string \| null` | `null` | Custom root for `RollingCache` |
-| `saved_media_dir_override` | `string \| null` | `null` | Custom root for `SavedMedia` |
+| `saved_media_dir_override` | `string \| null` | `null` | Custom root for `SavedMedia` (default `<Downloads>/<app_id>/` on standard OS profiles, or `<data_dir>/saved_media/` in portable/sandboxed mode or when no OS Downloads dir is available) |
 | `desktop_notifications` | `"off" \| "highlights_only" \| "all_unread"` | `"off"` | OS desktop notification mode |
 | `hint_label_alphabet` | `string` | `"sadfjklewcmpgh"` | Configurable lowercase alphabet for prefix-free `HintMode` jump labels (minimum 2 unique characters) |
 | `custom_config_dir` | `string \| null` | `null` | Override config directory |

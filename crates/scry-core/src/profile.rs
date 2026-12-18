@@ -991,7 +991,9 @@ pub struct ShellSettings {
     /// Whether offscreen screenshots copy RGBA pixels to the clipboard.
     #[serde(default = "default_true")]
     pub screenshot_copy_to_clipboard: bool,
-    /// Custom global directory override for `HardPath` screenshot storage (and fallback for unarchived streams).
+    /// Custom global directory override for `HardPath` screenshot storage and fallback for unarchived
+    /// streams (defaults to `<Pictures>/<app_id>/` on standard OS profiles, or `<data_dir>/screenshots/`
+    /// in portable / sandboxed profiles or when no OS Pictures directory is available).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshots_directory_override: Option<PathBuf>,
     /// Destination directory rule (`HardPath` vs. `RelativeToArchive`).
@@ -1015,7 +1017,8 @@ pub struct ShellSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolling_cache_dir_override: Option<PathBuf>,
     /// Optional custom directory override for user-exported `SavedMedia`
-    /// (defaults to `<data_dir>/saved_media/`).
+    /// (defaults to `<Downloads>/<app_id>/` on standard OS profiles, or `<data_dir>/saved_media/`
+    /// when portable / sandboxed / unavailable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_media_dir_override: Option<PathBuf>,
     /// Opt-in OS desktop notification mode for non-private background tab activity.

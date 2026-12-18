@@ -118,30 +118,27 @@ impl ChanScreenshotPrefs {
     }
 }
 
-pub fn default_chan_screenshots_dir() -> PathBuf {
-    if let Some(data) = dirs::data_dir() {
-        data.join("scry").join("screenshots")
-    } else if let Some(home) = dirs::home_dir() {
+fn default_chan_user_media_dir(os_user_dir: Option<PathBuf>, fallback_subdir: &str) -> PathBuf {
+    if let Some(dir) = os_user_dir.filter(|p| !p.as_os_str().is_empty()) {
+        dir.join("scry")
+    } else if let Some(data) = dirs::data_dir().filter(|p| !p.as_os_str().is_empty()) {
+        data.join("scry").join(fallback_subdir)
+    } else if let Some(home) = dirs::home_dir().filter(|p| !p.as_os_str().is_empty()) {
         home.join(".local")
             .join("share")
             .join("scry")
-            .join("screenshots")
+            .join(fallback_subdir)
     } else {
-        PathBuf::from("scry").join("screenshots")
+        PathBuf::from("scry").join(fallback_subdir)
     }
 }
 
+pub fn default_chan_screenshots_dir() -> PathBuf {
+    default_chan_user_media_dir(dirs::picture_dir(), "screenshots")
+}
+
 pub fn default_chan_saved_media_dir() -> PathBuf {
-    if let Some(data) = dirs::data_dir() {
-        data.join("scry").join("saved_media")
-    } else if let Some(home) = dirs::home_dir() {
-        home.join(".local")
-            .join("share")
-            .join("scry")
-            .join("saved_media")
-    } else {
-        PathBuf::from("scry").join("saved_media")
-    }
+    default_chan_user_media_dir(dirs::download_dir(), "saved_media")
 }
 
 pub(crate) fn suggested_saved_media_filename(

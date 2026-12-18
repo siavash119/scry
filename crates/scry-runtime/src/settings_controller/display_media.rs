@@ -1198,7 +1198,7 @@ impl SettingsController {
 
         let mut shots_path_row = SettingsPathRowData::new(
             "Screenshots Directory",
-            "Path to screenshots directory...",
+            &default_shots_str,
             &self.screenshots_dir_draft,
             &active_shots_str,
             ShellSettingsMessage::ScreenshotsDirChanged,

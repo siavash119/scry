@@ -57,6 +57,11 @@ impl SettingsController {
             .effective_screenshots_dir(&self.settings)
             .to_string_lossy()
             .into_owned();
+        self.saved_media_dir_draft = self
+            .profile
+            .effective_saved_media_dir(&self.settings)
+            .to_string_lossy()
+            .into_owned();
     }
 
     pub fn backup_path_draft(&self) -> &str {

@@ -34,6 +34,8 @@ pub struct ShellProfile {
     pub url_placeholder: String,
     pub ipc_enabled: bool,
     has_custom_socket_path: bool,
+    has_custom_profile_dir: bool,
+    has_custom_data_dir: bool,
 }
 
 impl ShellProfile {
@@ -60,6 +62,8 @@ impl ShellProfile {
             url_placeholder: "Enter URL or route...".to_string(),
             ipc_enabled: true,
             has_custom_socket_path: false,
+            has_custom_profile_dir: false,
+            has_custom_data_dir: false,
         }
     }
 
@@ -86,6 +90,8 @@ impl ShellProfile {
             url_placeholder: "Board, thread, or URL...".to_string(),
             ipc_enabled: true,
             has_custom_socket_path: false,
+            has_custom_profile_dir: false,
+            has_custom_data_dir: false,
         }
     }
 
@@ -124,6 +130,8 @@ impl ShellProfile {
             is_sandboxed: true,
             ipc_enabled: false,
             has_custom_socket_path: false,
+            has_custom_profile_dir: false,
+            has_custom_data_dir: false,
         }
     }
 
@@ -178,6 +186,8 @@ impl ShellProfile {
             .join(&self.app_id)
             .join(format_socket_filename(&self.app_id, &self.toolkit_id));
         self.has_custom_socket_path = false;
+        self.has_custom_profile_dir = true;
+        self.has_custom_data_dir = false;
         self
     }
 
@@ -205,11 +215,12 @@ impl ShellProfile {
             .clone()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| self.default_config_dir.clone());
-        self.data_dir = settings
+        let custom_data = settings
             .custom_data_dir
             .clone()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| self.default_data_dir.clone());
+            .filter(|p| !p.as_os_str().is_empty());
+        self.has_custom_data_dir = custom_data.is_some();
+        self.data_dir = custom_data.unwrap_or_else(|| self.default_data_dir.clone());
         self.custom_session_file = settings
             .custom_session_file
             .clone()
@@ -247,16 +258,79 @@ impl ShellProfile {
             .unwrap_or_else(|| self.default_session_file_path())
     }
 
-    pub fn default_screenshots_dir(&self) -> PathBuf {
-        self.data_dir.join("screenshots")
+    fn uses_local_media_defaults(&self) -> bool {
+        self.is_sandboxed
+            || self.has_custom_profile_dir
+            || self.has_custom_data_dir
+            || self.data_dir != self.default_data_dir
     }
 
-    pub fn effective_screenshots_dir(&self, settings: &ShellSettings) -> PathBuf {
-        settings
-            .screenshots_directory_override
-            .clone()
+    fn resolve_default_user_media_dir(
+        &self,
+        os_user_dir: Option<&Path>,
+        fallback_subdir: &str,
+    ) -> PathBuf {
+        if self.uses_local_media_defaults() {
+            return self.data_dir.join(fallback_subdir);
+        }
+        os_user_dir
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| self.default_screenshots_dir())
+            .map(|p| p.join(&self.app_id))
+            .unwrap_or_else(|| self.data_dir.join(fallback_subdir))
+    }
+
+    fn resolve_effective_user_media_dir(
+        &self,
+        explicit_override: Option<&Path>,
+        custom_data_dir: Option<&Path>,
+        os_user_dir: Option<&Path>,
+        fallback_subdir: &str,
+    ) -> PathBuf {
+        if let Some(ov) = explicit_override.filter(|p| !p.as_os_str().is_empty()) {
+            return ov.to_path_buf();
+        }
+        if let Some(custom_data) = custom_data_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return custom_data.join(fallback_subdir);
+        }
+        self.resolve_default_user_media_dir(os_user_dir, fallback_subdir)
+    }
+
+    /// Resolves the default `HardPath` screenshots directory given an optional OS Pictures directory.
+    ///
+    /// - Sandboxed (`TestSandbox`), `--profile-dir`, or `custom_data_dir` (portable) profiles always
+    ///   resolve to `<data_dir>/screenshots` so they remain self-contained and never touch host user folders.
+    /// - Standard OS-default profiles resolve to `<os_picture_dir>/<app_id>` when available, falling
+    ///   back to `<data_dir>/screenshots` when the OS reports no Pictures directory.
+    pub fn resolve_default_screenshots_dir(&self, os_picture_dir: Option<&Path>) -> PathBuf {
+        self.resolve_default_user_media_dir(os_picture_dir, "screenshots")
+    }
+
+    /// Default directory for `HardPath` screenshots: `<Pictures>/<app_id>/` on standard OS profiles,
+    /// falling back to `<data_dir>/screenshots/` when unavailable or when sandboxed / portable mode is active.
+    pub fn default_screenshots_dir(&self) -> PathBuf {
+        let os_pic = dirs::picture_dir();
+        self.resolve_default_screenshots_dir(os_pic.as_deref())
+    }
+
+    /// Pure, testable variant of [`Self::effective_screenshots_dir`] taking an explicit OS Pictures dir.
+    pub fn resolve_effective_screenshots_dir(
+        &self,
+        settings: &ShellSettings,
+        os_picture_dir: Option<&Path>,
+    ) -> PathBuf {
+        self.resolve_effective_user_media_dir(
+            settings.screenshots_directory_override.as_deref(),
+            settings.custom_data_dir.as_deref(),
+            os_picture_dir,
+            "screenshots",
+        )
+    }
+
+    /// Effective directory for `HardPath` screenshots, honoring `screenshots_directory_override`
+    /// and portable `custom_data_dir`.
+    pub fn effective_screenshots_dir(&self, settings: &ShellSettings) -> PathBuf {
+        let os_pic = dirs::picture_dir();
+        self.resolve_effective_screenshots_dir(settings, os_pic.as_deref())
     }
 
     /// Default shared app-wide `RollingCache` root (`<cache_dir>/rolling_cache/`).
@@ -283,18 +357,42 @@ impl ShellProfile {
         self.effective_rolling_cache_root(settings).join(plugin_id)
     }
 
-    /// Default directory for user-exported `SavedMedia` (`<data_dir>/saved_media/`).
-    pub fn default_saved_media_dir(&self) -> PathBuf {
-        self.data_dir.join("saved_media")
+    /// Resolves the default `SavedMedia` directory given an optional OS Downloads directory.
+    ///
+    /// - Sandboxed (`TestSandbox`), `--profile-dir`, or `custom_data_dir` (portable) profiles always
+    ///   resolve to `<data_dir>/saved_media` so they remain self-contained and never touch host user folders.
+    /// - Standard OS-default profiles resolve to `<os_download_dir>/<app_id>` when available, falling
+    ///   back to `<data_dir>/saved_media` when the OS reports no Downloads directory.
+    pub fn resolve_default_saved_media_dir(&self, os_download_dir: Option<&Path>) -> PathBuf {
+        self.resolve_default_user_media_dir(os_download_dir, "saved_media")
     }
 
-    /// Effective directory for user-exported `SavedMedia`, honoring `saved_media_dir_override`.
+    /// Default directory for user-exported `SavedMedia`: `<Downloads>/<app_id>/` on standard OS profiles,
+    /// falling back to `<data_dir>/saved_media/` when unavailable or when sandboxed / portable mode is active.
+    pub fn default_saved_media_dir(&self) -> PathBuf {
+        let os_dl = dirs::download_dir();
+        self.resolve_default_saved_media_dir(os_dl.as_deref())
+    }
+
+    /// Pure, testable variant of [`Self::effective_saved_media_dir`] taking an explicit OS Downloads dir.
+    pub fn resolve_effective_saved_media_dir(
+        &self,
+        settings: &ShellSettings,
+        os_download_dir: Option<&Path>,
+    ) -> PathBuf {
+        self.resolve_effective_user_media_dir(
+            settings.saved_media_dir_override.as_deref(),
+            settings.custom_data_dir.as_deref(),
+            os_download_dir,
+            "saved_media",
+        )
+    }
+
+    /// Effective directory for user-exported `SavedMedia`, honoring `saved_media_dir_override`
+    /// and portable `custom_data_dir`.
     pub fn effective_saved_media_dir(&self, settings: &ShellSettings) -> PathBuf {
-        settings
-            .saved_media_dir_override
-            .clone()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| self.default_saved_media_dir())
+        let os_dl = dirs::download_dir();
+        self.resolve_effective_saved_media_dir(settings, os_dl.as_deref())
     }
 
     pub fn plugin_context(&self, plugin_id: &str) -> PluginContext {
@@ -401,7 +499,9 @@ pub struct PluginContext {
     /// Plugin-scoped subdirectory inside the shared app-wide `RollingCache` root
     /// (`<rolling_cache_root>/<plugin_id>`).
     pub rolling_cache_dir: PathBuf,
-    /// Shared app-wide directory for user-exported `SavedMedia` (`<data_dir>/saved_media/` by default).
+    /// Shared app-wide directory for user-exported `SavedMedia`
+    /// (`<Downloads>/<app_id>/` by default on standard OS profiles, or `<data_dir>/saved_media/`
+    /// when sandboxed, portable, or no OS Downloads dir is available).
     pub saved_media_dir: PathBuf,
     pub effective_theme: scry_core::CustomColors,
     pub default_user_agent: String,
@@ -766,5 +866,204 @@ pub fn copy_png_to_system_clipboard(png_bytes: &[u8], is_sandboxed: bool) -> Res
                 bytes: std::borrow::Cow::Owned(rgba.into_raw()),
             })
             .map_err(|e| format!("Failed to write image to system clipboard: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::TestSandbox;
+
+    #[test]
+    fn standard_profiles_default_to_os_pictures_and_downloads_scoped_by_app_id() {
+        let pictures = PathBuf::from("/mock/home/Pictures");
+        let downloads = PathBuf::from("/mock/home/Downloads");
+        let settings = ShellSettings::default();
+
+        for (profile, expected_slug) in [
+            (ShellProfile::multi_plugin("scry", "scry"), "scry"),
+            (ShellProfile::standalone("scry-chan", "scry-chan"), "scry-chan"),
+            (ShellProfile::standalone("scry-x", "scry-x"), "scry-x"),
+        ] {
+            assert_eq!(
+                profile.resolve_default_screenshots_dir(Some(&pictures)),
+                pictures.join(expected_slug)
+            );
+            assert_eq!(
+                profile.resolve_effective_screenshots_dir(&settings, Some(&pictures)),
+                pictures.join(expected_slug)
+            );
+            assert_eq!(
+                profile.resolve_default_saved_media_dir(Some(&downloads)),
+                downloads.join(expected_slug)
+            );
+            assert_eq!(
+                profile.resolve_effective_saved_media_dir(&settings, Some(&downloads)),
+                downloads.join(expected_slug)
+            );
+        }
+    }
+
+    #[test]
+    fn missing_os_user_dirs_fall_back_to_data_dir_subdirs() {
+        let settings = ShellSettings::default();
+        let profile = ShellProfile::multi_plugin("scry", "scry");
+
+        assert_eq!(
+            profile.resolve_default_screenshots_dir(None),
+            profile.data_dir.join("screenshots")
+        );
+        assert_eq!(
+            profile.resolve_effective_screenshots_dir(&settings, None),
+            profile.data_dir.join("screenshots")
+        );
+        assert_eq!(
+            profile.resolve_default_saved_media_dir(None),
+            profile.data_dir.join("saved_media")
+        );
+        assert_eq!(
+            profile.resolve_effective_saved_media_dir(&settings, None),
+            profile.data_dir.join("saved_media")
+        );
+
+        // Empty OS path also falls back cleanly
+        let empty = Path::new("");
+        assert_eq!(
+            profile.resolve_default_screenshots_dir(Some(empty)),
+            profile.data_dir.join("screenshots")
+        );
+        assert_eq!(
+            profile.resolve_default_saved_media_dir(Some(empty)),
+            profile.data_dir.join("saved_media")
+        );
+    }
+
+    #[test]
+    fn portable_custom_data_dir_and_profile_dir_stay_self_contained() {
+        let pictures = PathBuf::from("/mock/home/Pictures");
+        let downloads = PathBuf::from("/mock/home/Downloads");
+        let custom_data = PathBuf::from("/portable/usb/scry-data");
+
+        let settings = ShellSettings {
+            custom_data_dir: Some(custom_data.clone()),
+            ..ShellSettings::default()
+        };
+
+        // Even before apply_shell_path_overrides, effective_* honors custom_data_dir
+        let mut profile = ShellProfile::multi_plugin("scry", "scry");
+        assert_eq!(
+            profile.resolve_effective_screenshots_dir(&settings, Some(&pictures)),
+            custom_data.join("screenshots")
+        );
+        assert_eq!(
+            profile.resolve_effective_saved_media_dir(&settings, Some(&downloads)),
+            custom_data.join("saved_media")
+        );
+
+        // After apply_shell_path_overrides, default_* also stays inside custom_data_dir
+        profile.apply_shell_path_overrides(&settings);
+        assert_eq!(
+            profile.resolve_default_screenshots_dir(Some(&pictures)),
+            custom_data.join("screenshots")
+        );
+        assert_eq!(
+            profile.resolve_default_saved_media_dir(Some(&downloads)),
+            custom_data.join("saved_media")
+        );
+
+        // Clearing custom_data_dir restores OS Pictures / Downloads defaults
+        let reset_settings = ShellSettings::default();
+        profile.apply_shell_path_overrides(&reset_settings);
+        assert_eq!(
+            profile.resolve_default_screenshots_dir(Some(&pictures)),
+            pictures.join("scry")
+        );
+        assert_eq!(
+            profile.resolve_default_saved_media_dir(Some(&downloads)),
+            downloads.join("scry")
+        );
+
+        // `--profile-dir` portable profiles also stay self-contained
+        let portable_root = PathBuf::from("/portable/usb/profile-root");
+        let cli_portable = ShellProfile::multi_plugin("scry", "scry").with_profile_dir(&portable_root);
+        assert_eq!(
+            cli_portable.resolve_default_screenshots_dir(Some(&pictures)),
+            portable_root.join("data").join("screenshots")
+        );
+        assert_eq!(
+            cli_portable.resolve_default_saved_media_dir(Some(&downloads)),
+            portable_root.join("data").join("saved_media")
+        );
+    }
+
+    #[test]
+    fn sandboxed_profile_never_resolves_host_pictures_or_downloads() {
+        let sandbox = TestSandbox::new("sandbox_media_dirs");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+        let pictures = PathBuf::from("/mock/home/Pictures");
+        let downloads = PathBuf::from("/mock/home/Downloads");
+        let settings = ShellSettings::default();
+
+        assert_eq!(
+            profile.resolve_default_screenshots_dir(Some(&pictures)),
+            profile.data_dir.join("screenshots")
+        );
+        assert_eq!(
+            profile.resolve_default_saved_media_dir(Some(&downloads)),
+            profile.data_dir.join("saved_media")
+        );
+        assert_eq!(
+            profile.default_screenshots_dir(),
+            profile.data_dir.join("screenshots")
+        );
+        assert_eq!(
+            profile.default_saved_media_dir(),
+            profile.data_dir.join("saved_media")
+        );
+        assert_eq!(
+            profile.effective_screenshots_dir(&settings),
+            profile.data_dir.join("screenshots")
+        );
+        assert_eq!(
+            profile.effective_saved_media_dir(&settings),
+            profile.data_dir.join("saved_media")
+        );
+    }
+
+    #[test]
+    fn explicit_overrides_always_take_precedence() {
+        let pictures = PathBuf::from("/mock/home/Pictures");
+        let downloads = PathBuf::from("/mock/home/Downloads");
+        let custom_shots = PathBuf::from("/custom/my-shots");
+        let custom_saved = PathBuf::from("/custom/my-saved");
+        let custom_data = PathBuf::from("/portable/data");
+
+        let settings = ShellSettings {
+            screenshots_directory_override: Some(custom_shots.clone()),
+            saved_media_dir_override: Some(custom_saved.clone()),
+            custom_data_dir: Some(custom_data),
+            ..ShellSettings::default()
+        };
+
+        let standard = ShellProfile::multi_plugin("scry", "scry");
+        assert_eq!(
+            standard.resolve_effective_screenshots_dir(&settings, Some(&pictures)),
+            custom_shots
+        );
+        assert_eq!(
+            standard.resolve_effective_saved_media_dir(&settings, Some(&downloads)),
+            custom_saved
+        );
+
+        let sandbox = TestSandbox::new("override_media_dirs");
+        let sandboxed = ShellProfile::sandboxed("scry-chan", "scry-chan", true, sandbox.path());
+        assert_eq!(
+            sandboxed.effective_screenshots_dir(&settings),
+            custom_shots
+        );
+        assert_eq!(
+            sandboxed.effective_saved_media_dir(&settings),
+            custom_saved
+        );
     }
 }
