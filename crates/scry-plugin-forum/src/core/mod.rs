@@ -1269,6 +1269,7 @@ impl PluginCore for ForumCore {
             self.cookies.clone(),
             ctx.is_sandboxed,
         );
+        self.on_proxy_policy_changed(&ctx.proxy_policy);
         self.rebuild_store();
         self.sync_settings_drafts();
         PluginTask::none()
@@ -1287,6 +1288,17 @@ impl PluginCore for ForumCore {
         self.settings.site_registry.ensure_builtins();
         self.rebuild_store();
         self.sync_settings_drafts();
+    }
+
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        if let Err(err) = self.client.set_proxy_policy(policy) {
+            tracing::warn!(
+                plugin = "forum",
+                proxy = %policy.redacted_display(),
+                error = %err,
+                "Failed to apply live ProxyPolicy; forum client failing closed"
+            );
+        }
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
@@ -2861,5 +2873,21 @@ impl PluginCore for ForumCore {
         args: &[String],
     ) -> Result<(), i32> {
         crate::cli::execute_forum_cli(ctx, subcommand, args)
+    }
+}
+
+#[cfg(test)]
+mod proxy_wiring_tests {
+    use super::*;
+    use scry_plugin_sdk::PluginCore;
+
+    #[test]
+    fn forum_core_on_proxy_policy_changed_updates_client_live() {
+        let mut core = ForumCore::new();
+        let manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        core.on_proxy_policy_changed(&manual);
+        assert_eq!(core.client.proxy_policy(), manual);
+        core.on_proxy_policy_changed(&scry_core::ProxyPolicy::direct());
+        assert_eq!(core.client.proxy_policy(), scry_core::ProxyPolicy::direct());
     }
 }

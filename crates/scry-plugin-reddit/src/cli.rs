@@ -200,6 +200,7 @@ fn execute_download(ctx: &PluginContext, base_url: &str, args: &[String]) -> Res
     let rolling_dir = ctx.rolling_cache_dir.clone();
     let cookie_path = ctx.plugin_data_dir.join("cookies.json");
     let is_sandboxed = ctx.is_sandboxed;
+    let proxy_policy = ctx.proxy_policy.clone();
     let base_url_owned = base_url.to_string();
 
     let join_res = std::thread::spawn(move || -> Result<(String, usize, PathBuf), String> {
@@ -215,6 +216,7 @@ fn execute_download(ctx: &PluginContext, base_url: &str, args: &[String]) -> Res
             settings.enforce_rate_limits,
         );
         client.set_sandboxed(is_sandboxed);
+        let _ = client.set_proxy_policy(&proxy_policy);
         let store = RedditStore::new_with_rolling_dir(data_dir, rolling_dir);
 
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -348,6 +350,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
     let rolling_dir = ctx.rolling_cache_dir.clone();
     let cookie_path = ctx.plugin_data_dir.join("cookies.json");
     let is_sandboxed = ctx.is_sandboxed;
+    let proxy_policy = ctx.proxy_policy.clone();
     let base_url_owned = base_url.to_string();
     let route_cloned = route.clone();
     let settings_cloned = settings.clone();
@@ -379,6 +382,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
                 settings_cloned.enforce_rate_limits,
             );
             client.set_sandboxed(is_sandboxed);
+            let _ = client.set_proxy_policy(&proxy_policy);
             let store = RedditStore::new_with_rolling_dir(data_dir, rolling_dir);
 
             let rt = tokio::runtime::Builder::new_current_thread()

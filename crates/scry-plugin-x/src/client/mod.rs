@@ -55,15 +55,25 @@ pub(crate) fn log_x_response(method: &str, url: &str, status: reqwest::StatusCod
     }
 }
 
-pub(crate) fn log_x_network_error(method: &str, url: &str, err: &reqwest::Error) {
+pub(crate) fn log_x_network_error_with_proxy(
+    method: &str,
+    url: &str,
+    err: &reqwest::Error,
+    proxy_url: &str,
+) {
+    let safe_err = scry_core::redact_proxy_error(&err.to_string(), proxy_url);
     tracing::error!(
         method,
         url,
-        error = %err,
+        error = %safe_err,
         timeout = err.is_timeout(),
         connect = err.is_connect(),
         "HTTP request error"
     );
+}
+
+pub(crate) fn log_x_network_error(method: &str, url: &str, err: &reqwest::Error) {
+    log_x_network_error_with_proxy(method, url, err, "");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +133,8 @@ type CachedTrendLocations = Option<(i64, Vec<TrendLocation>)>;
 
 #[derive(Clone)]
 pub struct XClient {
-    pub http: reqwest::Client,
+    http: Arc<RwLock<Result<reqwest::Client, String>>>,
+    proxy_policy: Arc<RwLock<scry_core::ProxyPolicy>>,
     pub endpoints: XEndpoints,
     pub cookies: XCookieStore,
     pub ops: GraphQlOpsRegistry,
@@ -144,13 +155,15 @@ impl XClient {
         limiter: EndpointRateLimiter,
     ) -> Self {
         let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
-        let http = scry_plugin_sdk::http::build_origin_http_client(
+        let policy = scry_core::ProxyPolicy::system();
+        let http = scry_plugin_sdk::http::build_origin_http_client_with_proxy(
             Some(Duration::from_secs(20)),
             Some(sandbox_guard.clone()),
-        )
-        .unwrap_or_default();
+            &policy,
+        );
         Self {
-            http,
+            http: Arc::new(RwLock::new(http)),
+            proxy_policy: Arc::new(RwLock::new(policy)),
             endpoints,
             cookies,
             ops,
@@ -162,6 +175,68 @@ impl XClient {
             explore_timeline_ids: Arc::new(RwLock::new(HashMap::new())),
             sandbox_guard,
         }
+    }
+
+    /// Rebuilds the underlying `reqwest::Client` live with `policy`.
+    /// If `policy` is invalid or fails to build, this client **fails closed** by storing the
+    /// redacted error so subsequent requests return an error instead of falling back to direct.
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        if let Ok(mut guard) = self.proxy_policy.write() {
+            *guard = policy.clone();
+        }
+        let built = scry_plugin_sdk::http::build_origin_http_client_with_proxy(
+            Some(Duration::from_secs(20)),
+            Some(self.sandbox_guard.clone()),
+            policy,
+        );
+        match built {
+            Ok(next_client) => {
+                if let Ok(mut guard) = self.http.write() {
+                    *guard = Ok(next_client);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Ok(mut guard) = self.http.write() {
+                    *guard = Err(err.clone());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns a snapshot of the currently active [`scry_core::ProxyPolicy`].
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        match self.proxy_policy.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    /// Redacts any configured proxy credentials from a transport error message.
+    pub(crate) fn redact_err(&self, err: impl std::fmt::Display) -> String {
+        scry_core::redact_proxy_error(&err.to_string(), &self.proxy_policy().url)
+    }
+
+    /// Logs a redacted transport error for this client.
+    pub(crate) fn log_network_error(&self, method: &str, url: &str, err: &reqwest::Error) {
+        log_x_network_error_with_proxy(method, url, err, &self.proxy_policy().url);
+    }
+
+    /// Logs a redacted transport error and converts it into a redacted [`XClientError::Network`].
+    pub(crate) fn network_err(&self, method: &str, url: &str, err: &reqwest::Error) -> XClientError {
+        self.log_network_error(method, url, err);
+        XClientError::Network(self.redact_err(err))
+    }
+
+    /// Clones a handle to the current `reqwest::Client` under a short read lock (never held across
+    /// `.await`), returning the stored redacted proxy error if in a fail-closed state.
+    pub fn checked_http(&self) -> Result<reqwest::Client, XClientError> {
+        match self.http.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+        .map_err(XClientError::Network)
     }
 
     pub fn set_sandboxed(&self, sandboxed: bool) {
@@ -255,17 +330,14 @@ impl XClient {
         self.check_sandbox_url(&url)?;
         self.limiter.acquire("GuestActivate", priority).await;
         log_x_request("POST", &url);
-        let resp = self
-            .http
+        let http = self.checked_http()?;
+        let resp = http
             .post(&url)
             .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
             .header("Content-Length", "0")
             .send()
             .await
-            .map_err(|e| {
-                log_x_network_error("POST", &url, &e);
-                XClientError::Network(e.to_string())
-            })?;
+            .map_err(|e| self.network_err("POST", &url, &e))?;
         log_x_response("POST", &url, resp.status());
         let status = resp.status().as_u16();
         let retry_after = resp
@@ -358,9 +430,9 @@ impl XClient {
             let bucket = format!("Guest:{operation_name}");
             self.limiter.acquire(&bucket, priority).await;
             log_x_request("GET", &base_url);
+            let http = self.checked_http()?;
 
-            let resp = self
-                .http
+            let resp = http
                 .get(req_url)
                 .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
                 .header("x-guest-token", &guest_tok)
@@ -369,10 +441,7 @@ impl XClient {
                 .header("Referer", self.endpoints.web_referer())
                 .send()
                 .await
-                .map_err(|e| {
-                    log_x_network_error("GET", &base_url, &e);
-                    XClientError::Network(e.to_string())
-                })?;
+                .map_err(|e| self.network_err("GET", &base_url, &e))?;
 
             log_x_response("GET", &base_url, resp.status());
             let status = resp.status().as_u16();
@@ -410,7 +479,7 @@ impl XClient {
                 let refreshed = self
                     .ops
                     .refresh_from_web_bundles(
-                        &self.http,
+                        &http,
                         &self.endpoints,
                         is_private,
                         self.is_sandboxed(),
@@ -559,10 +628,11 @@ impl XClient {
                 .session_headers_for_url(&base_url, &self.endpoints, is_private)
                 .ok_or(XClientError::MissingSession)?;
 
+            let http = self.checked_http()?;
             let tx_id = match self
                 .signer
                 .sign_request(
-                    &self.http,
+                    &http,
                     &self.endpoints,
                     method,
                     &sign_path,
@@ -588,8 +658,7 @@ impl XClient {
                 });
                 let body_bytes = serde_json::to_vec(&body_payload)
                     .map_err(|e| XClientError::Parse(e.to_string()))?;
-                self.http
-                    .post(&base_url)
+                http.post(&base_url)
                     .header("Content-Type", "application/json")
                     .body(body_bytes)
             } else {
@@ -608,7 +677,7 @@ impl XClient {
                     .append_pair("variables", &vars_json)
                     .append_pair("features", &features_json)
                     .append_pair("fieldToggles", &toggles_json);
-                self.http.get(req_url)
+                http.get(req_url)
             };
 
             self.limiter.acquire(operation_name, priority).await;
@@ -632,10 +701,7 @@ impl XClient {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| {
-                    log_x_network_error(method, &base_url, &e);
-                    XClientError::Network(e.to_string())
-                })?;
+                .map_err(|e| self.network_err(method, &base_url, &e))?;
 
             log_x_response(method, &base_url, resp.status());
             let status = resp.status().as_u16();
@@ -714,7 +780,7 @@ impl XClient {
                 let refreshed = self
                     .ops
                     .refresh_from_web_bundles(
-                        &self.http,
+                        &http,
                         &self.endpoints,
                         is_private,
                         self.is_sandboxed(),
@@ -773,8 +839,8 @@ impl XClient {
         let _permit = self.limiter.acquire_media_permit("twimg", priority).await;
         log_x_request("GET", media_url);
         let ua = self.cookies.user_agent(false);
-        let resp = self
-            .http
+        let http = self.checked_http()?;
+        let resp = http
             .get(media_url)
             .header("User-Agent", ua)
             .header(
@@ -783,10 +849,7 @@ impl XClient {
             )
             .send()
             .await
-            .map_err(|e| {
-                log_x_network_error("GET", media_url, &e);
-                XClientError::Network(e.to_string())
-            })?;
+            .map_err(|e| self.network_err("GET", media_url, &e))?;
         log_x_response("GET", media_url, resp.status());
         let status = resp.status().as_u16();
         if matches!(status, 429 | 503) {
@@ -850,5 +913,53 @@ impl XClient {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn x_client_live_proxy_policy_and_fail_closed() {
+        let client = XClient::new(
+            XEndpoints::default(),
+            XCookieStore::in_memory(),
+            GraphQlOpsRegistry::default(),
+            EndpointRateLimiter::new(scry_plugin_sdk::EndpointRateLimitConfig::default()),
+        );
+        let cloned = client.clone();
+
+        let direct = scry_core::ProxyPolicy::direct();
+        client.set_proxy_policy(&direct).expect("set direct");
+        assert_eq!(client.proxy_policy(), direct);
+        assert_eq!(cloned.proxy_policy(), direct);
+        assert!(cloned.checked_http().is_ok());
+
+        // Invalid manual proxy fails closed with redacted credentials on both original and clone.
+        let bad_manual = scry_core::ProxyPolicy::manual("ftp://alice:s3cr3t@127.0.0.1:21", "");
+        let err = client
+            .set_proxy_policy(&bad_manual)
+            .expect_err("invalid manual proxy must fail closed");
+        assert!(!err.contains("s3cr3t") && !err.contains("alice"), "got: {err}");
+        assert_eq!(cloned.proxy_policy(), bad_manual);
+
+        let req_err = cloned
+            .download_media_bytes("http://127.0.0.1:1/media.jpg")
+            .await
+            .expect_err("media request after invalid manual proxy must fail closed");
+        let req_err_str = format!("{req_err:?}");
+        assert!(
+            !req_err_str.contains("s3cr3t") && !req_err_str.contains("alice"),
+            "fail-closed error must redact credentials, got: {req_err_str}"
+        );
+
+        // Restoring a valid policy recovers cleanly.
+        let valid_manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        client
+            .set_proxy_policy(&valid_manual)
+            .expect("restore valid manual");
+        assert_eq!(cloned.proxy_policy(), valid_manual);
+        assert!(cloned.checked_http().is_ok());
     }
 }

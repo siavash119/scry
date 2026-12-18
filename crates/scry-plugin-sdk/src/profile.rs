@@ -372,6 +372,10 @@ impl ShellProfile {
             cookie_import_source: shell_settings.cookie_import_source.clone(),
             external_player_command: shell_settings.external_player_command.clone(),
             yt_dlp_command: shell_settings.yt_dlp_command.clone(),
+            proxy_policy: shell_settings
+                .network_proxy
+                .resolve_for_plugin(plugin_id)
+                .clone(),
             screenshots_directory: self.effective_screenshots_dir(shell_settings),
             screenshot_storage_mode: shell_settings.screenshot_storage_mode,
             screenshot_render_width: shell_settings.screenshot_render_width,
@@ -405,6 +409,7 @@ pub struct PluginContext {
     pub cookie_import_source: scry_core::CookieImportSource,
     pub external_player_command: String,
     pub yt_dlp_command: String,
+    pub proxy_policy: scry_core::ProxyPolicy,
     pub screenshots_directory: PathBuf,
     pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
     pub screenshot_render_width: Option<u32>,

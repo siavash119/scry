@@ -508,11 +508,12 @@ impl XCore {
 
     pub(super) fn build_media_player(&self) -> ExternalMediaPlayer {
         let cmd = self.external_player_command.trim();
-        if cmd.is_empty() {
+        let player = if cmd.is_empty() {
             ExternalMediaPlayer::new()
         } else {
             ExternalMediaPlayer::with_command(cmd)
-        }
+        };
+        player.with_proxy_policy(self.client.proxy_policy())
     }
 
 }

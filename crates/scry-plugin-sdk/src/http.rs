@@ -3,11 +3,11 @@
 //! (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use scry_core::AuthRecoveryState;
+use scry_core::{AuthRecoveryState, ProxyMode, ProxyPolicy, redact_proxy_error};
 
 use crate::rate_limiter::EndpointRateLimiter;
 
@@ -288,12 +288,52 @@ pub fn is_non_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Default lightweight HTTPS probe target used by [`test_proxy_connectivity`].
+pub const DEFAULT_PROXY_CONNECTIVITY_PROBE_URL: &str =
+    "https://connectivitycheck.gstatic.com/generate_204";
+
+fn apply_proxy_policy(
+    builder: reqwest::ClientBuilder,
+    proxy: &ProxyPolicy,
+    is_sandboxed: bool,
+) -> Result<reqwest::ClientBuilder, String> {
+    match proxy.mode {
+        ProxyMode::System => {
+            if is_sandboxed {
+                Ok(builder.no_proxy())
+            } else {
+                Ok(builder)
+            }
+        }
+        ProxyMode::Direct => Ok(builder.no_proxy()),
+        ProxyMode::Manual => {
+            proxy.validate()?;
+            let mut reqwest_proxy = reqwest::Proxy::all(proxy.url.trim()).map_err(|e| {
+                format!(
+                    "Invalid manual proxy '{}': {}",
+                    proxy.redacted_display(),
+                    redact_proxy_error(&e.to_string(), &proxy.url)
+                )
+            })?;
+            let no_proxy_trimmed = proxy.no_proxy.trim();
+            if !no_proxy_trimmed.is_empty() {
+                reqwest_proxy =
+                    reqwest_proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy_trimmed));
+            }
+            // Clear inherited system proxies first so only the explicit Manual proxy applies
+            // and requests fail closed if it is unreachable.
+            Ok(builder.no_proxy().proxy(reqwest_proxy))
+        }
+    }
+}
+
 /// Builds an `OriginScoped` HTTP client with the canonical shell `User-Agent`, request timeout,
-/// and either a live-updatable [`SandboxRedirectGuard`] (`Some`) or strict `Policy::none()`
-/// (`None`).
-pub fn build_origin_http_client(
+/// optional live-updatable [`SandboxRedirectGuard`] (`Some`) or strict `Policy::none()` (`None`),
+/// and an explicit [`ProxyPolicy`].
+pub fn build_origin_http_client_with_proxy(
     timeout: Option<Duration>,
     redirect_guard: Option<SandboxRedirectGuard>,
+    proxy: &ProxyPolicy,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
@@ -301,9 +341,10 @@ pub fn build_origin_http_client(
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
-    if redirect_guard.as_ref().is_some_and(SandboxRedirectGuard::is_sandboxed) {
-        builder = builder.no_proxy();
-    }
+    let is_sandboxed = redirect_guard
+        .as_ref()
+        .is_some_and(SandboxRedirectGuard::is_sandboxed);
+    builder = apply_proxy_policy(builder, proxy, is_sandboxed)?;
     let policy = match redirect_guard {
         Some(guard) => reqwest::redirect::Policy::custom(move |attempt| {
             match guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
@@ -313,56 +354,157 @@ pub fn build_origin_http_client(
         }),
         None => reqwest::redirect::Policy::none(),
     };
-    builder
-        .redirect(policy)
-        .build()
-        .map_err(|e| format!("Failed to build origin HTTP client: {e}"))
+    builder.redirect(policy).build().map_err(|e| {
+        format!(
+            "Failed to build origin HTTP client ({}): {}",
+            proxy.redacted_display(),
+            redact_proxy_error(&e.to_string(), &proxy.url)
+        )
+    })
+}
+
+/// Builds an `OriginScoped` HTTP client with the canonical shell `User-Agent`, request timeout,
+/// and either a live-updatable [`SandboxRedirectGuard`] (`Some`) or strict `Policy::none()`
+/// (`None`), using [`ProxyPolicy::system()`].
+pub fn build_origin_http_client(
+    timeout: Option<Duration>,
+    redirect_guard: Option<SandboxRedirectGuard>,
+) -> Result<reqwest::Client, String> {
+    build_origin_http_client_with_proxy(timeout, redirect_guard, &ProxyPolicy::system())
 }
 
 /// Builds a `PublicCookieless` HTTP client with the canonical shell `User-Agent`, `Policy::none()`
 /// (callers perform bounded per-hop redirect validation when redirects are permitted), timeout,
-/// and DNS-pinned public-IP SSRF validation when `allow_loopback_http` is `false`.
-pub async fn build_public_cookieless_client(
+/// explicit [`ProxyPolicy`], and SSRF protection when `allow_loopback_http` is `false`.
+///
+/// In [`ProxyMode::Manual`], local DNS resolution/pinning is skipped so hostnames never leak via
+/// local DNS, while `http`/`https` scheme checks and literal private/loopback IP host rejections
+/// remain enforced.
+pub async fn build_public_cookieless_client_with_proxy(
     url_str: &str,
     timeout: Duration,
     allow_loopback_http: bool,
     context_label: &str,
+    proxy: &ProxyPolicy,
 ) -> Result<reqwest::Client, String> {
     let parsed = reqwest::Url::parse(url_str)
-        .map_err(|e| format!("Invalid {context_label} URL '{url_str}': {e}"))?;
+        .map_err(|e| format!("Invalid {context_label} URL '{}': {e}", redact_url_for_log(url_str)))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Unsupported {context_label} URL scheme '{}' (expected http or https)",
+            parsed.scheme()
+        ));
+    }
     let mut builder = reqwest::Client::builder()
         .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
         .http1_title_case_headers()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
+    builder = apply_proxy_policy(builder, proxy, false)?;
 
     if !allow_loopback_http {
         let raw_host = parsed
             .host_str()
             .ok_or_else(|| format!("{context_label} URL missing host"))?;
         let host = raw_host.trim_start_matches('[').trim_end_matches(']');
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|e| format!("Failed to resolve {context_label} host '{host}': {e}"))?
-            .collect();
-        if addrs.is_empty() {
-            return Err(format!("{context_label} host '{host}' resolved to no IPs"));
-        }
-        for sock in &addrs {
-            if is_non_public_ip(sock.ip()) {
+        if proxy.mode == ProxyMode::Manual {
+            // Skip local DNS resolution to avoid DNS leaks through a privacy proxy, while still
+            // blocking literal non-public IPs and localhost names.
+            if host.eq_ignore_ascii_case("localhost")
+                || host.to_ascii_lowercase().ends_with(".localhost")
+            {
                 return Err(format!(
-                    "{context_label} host '{host}' resolved to blocked non-public IP {}",
-                    sock.ip()
+                    "{context_label} host '{host}' is blocked (loopback host)"
                 ));
             }
+            if let Ok(ip) = host.parse::<IpAddr>()
+                && is_non_public_ip(ip)
+            {
+                return Err(format!(
+                    "{context_label} host '{host}' is a blocked non-public IP {ip}"
+                ));
+            }
+        } else {
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| format!("Failed to resolve {context_label} host '{host}': {e}"))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("{context_label} host '{host}' resolved to no IPs"));
+            }
+            for sock in &addrs {
+                if is_non_public_ip(sock.ip()) {
+                    return Err(format!(
+                        "{context_label} host '{host}' resolved to blocked non-public IP {}",
+                        sock.ip()
+                    ));
+                }
+            }
+            builder = builder.resolve_to_addrs(host, &addrs);
         }
-        builder = builder.resolve_to_addrs(host, &addrs);
     }
 
-    builder
-        .build()
-        .map_err(|e| format!("Failed to build {context_label} HTTP client: {e}"))
+    builder.build().map_err(|e| {
+        format!(
+            "Failed to build {context_label} HTTP client ({}): {}",
+            proxy.redacted_display(),
+            redact_proxy_error(&e.to_string(), &proxy.url)
+        )
+    })
+}
+
+/// Builds a `PublicCookieless` HTTP client using [`ProxyPolicy::system()`].
+pub async fn build_public_cookieless_client(
+    url_str: &str,
+    timeout: Duration,
+    allow_loopback_http: bool,
+    context_label: &str,
+) -> Result<reqwest::Client, String> {
+    build_public_cookieless_client_with_proxy(
+        url_str,
+        timeout,
+        allow_loopback_http,
+        context_label,
+        &ProxyPolicy::system(),
+    )
+    .await
+}
+
+/// Probes connectivity using `policy` against [`DEFAULT_PROXY_CONNECTIVITY_PROBE_URL`], returning
+/// a credential-redacted pass/fail status string suitable for UI display.
+pub async fn test_proxy_connectivity(
+    policy: &ProxyPolicy,
+    timeout: Duration,
+) -> Result<String, String> {
+    test_proxy_connectivity_url(policy, DEFAULT_PROXY_CONNECTIVITY_PROBE_URL, timeout).await
+}
+
+/// Probes connectivity using `policy` against an explicit `probe_url`, returning a
+/// credential-redacted pass/fail status string.
+pub async fn test_proxy_connectivity_url(
+    policy: &ProxyPolicy,
+    probe_url: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    policy.validate()?;
+    let client = build_origin_http_client_with_proxy(Some(timeout), None, policy)?;
+    let started = Instant::now();
+    match client.get(probe_url).send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let elapsed_ms = started.elapsed().as_millis();
+            Ok(format!(
+                "Connected via {} (HTTP {status}, {elapsed_ms} ms)",
+                policy.redacted_display()
+            ))
+        }
+        Err(e) => Err(format!(
+            "Proxy test failed for {}: {}",
+            policy.redacted_display(),
+            redact_proxy_error(&e.to_string(), &policy.url)
+        )),
+    }
 }
 
 /// Streams a [`reqwest::Response`] body into memory while enforcing a hard `max_bytes` cap so
@@ -558,7 +700,9 @@ impl std::fmt::Display for OriginHttpError {
 #[derive(Clone)]
 pub struct OriginHttpSession {
     plugin_id: &'static str,
-    http: reqwest::Client,
+    timeout: Option<Duration>,
+    http: Arc<RwLock<Result<reqwest::Client, String>>>,
+    proxy_policy: Arc<RwLock<ProxyPolicy>>,
     rate_limiter: std::sync::Arc<EndpointRateLimiter>,
     cookies: Option<crate::SharedCookieStore>,
     sandbox_guard: SandboxRedirectGuard,
@@ -573,15 +717,57 @@ impl OriginHttpSession {
         is_sandboxed: bool,
     ) -> Self {
         let sandbox_guard = SandboxRedirectGuard::new(is_sandboxed, 5);
-        let http = build_origin_http_client(timeout, Some(sandbox_guard.clone()))
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let policy = ProxyPolicy::system();
+        let http = build_origin_http_client_with_proxy(
+            timeout,
+            Some(sandbox_guard.clone()),
+            &policy,
+        );
         Self {
             plugin_id,
-            http,
+            timeout,
+            http: Arc::new(RwLock::new(http)),
+            proxy_policy: Arc::new(RwLock::new(policy)),
             rate_limiter,
             cookies,
             sandbox_guard,
         }
+    }
+
+    /// Rebuilds the underlying `reqwest::Client` live with `policy` without restarting.
+    /// If `policy` is invalid or fails to build, this session **fails closed** by storing the
+    /// redacted error so subsequent requests return an error rather than falling back to direct.
+    pub fn set_proxy_policy(&self, policy: &ProxyPolicy) -> Result<(), String> {
+        let built = build_origin_http_client_with_proxy(
+            self.timeout,
+            Some(self.sandbox_guard.clone()),
+            policy,
+        );
+        if let Ok(mut guard) = self.proxy_policy.write() {
+            *guard = policy.clone();
+        }
+        match built {
+            Ok(next_client) => {
+                if let Ok(mut guard) = self.http.write() {
+                    *guard = Ok(next_client);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Ok(mut guard) = self.http.write() {
+                    *guard = Err(err.clone());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns a snapshot of the currently active [`ProxyPolicy`].
+    pub fn proxy_policy(&self) -> ProxyPolicy {
+        self.proxy_policy
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_sandboxed(&self, sandboxed: bool) {
@@ -600,8 +786,14 @@ impl OriginHttpSession {
         self.cookies.as_ref()
     }
 
-    pub fn raw_client(&self) -> &reqwest::Client {
-        &self.http
+    /// Clones a handle to the current `reqwest::Client` under a short read lock (never held across
+    /// `.await`), returning the stored redacted proxy error if this session is in a fail-closed
+    /// state.
+    pub fn checked_client(&self) -> Result<reqwest::Client, String> {
+        match self.http.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     pub async fn fetch_html(
@@ -671,8 +863,15 @@ impl OriginHttpSession {
             OriginHttpAccept::Custom(v) => v,
         };
 
-        let mut req = self
-            .http
+        let http = match self.checked_client() {
+            Ok(c) => c,
+            Err(msg) => {
+                log_http_error(self.plugin_id, "GET", req_spec.url, &msg);
+                return Err(OriginHttpError::Network(msg));
+            }
+        };
+        let active_proxy_url = self.proxy_policy().url;
+        let mut req = http
             .get(req_spec.url)
             .header(reqwest::header::USER_AGENT, effective_ua)
             .header(reqwest::header::ACCEPT, accept_hdr)
@@ -706,8 +905,9 @@ impl OriginHttpSession {
         let resp = match req.send().await {
             Ok(r) => r,
             Err(e) => {
-                log_http_error(self.plugin_id, "GET", req_spec.url, &e.to_string());
-                return Err(OriginHttpError::Network(format!("{e}")));
+                let redacted = redact_proxy_error(&e.to_string(), &active_proxy_url);
+                log_http_error(self.plugin_id, "GET", req_spec.url, &redacted);
+                return Err(OriginHttpError::Network(redacted));
             }
         };
 
@@ -1093,5 +1293,248 @@ mod tests {
             .http2_adaptive_window(true)
             .build();
         assert!(client.is_ok(), "reqwest HTTP/2 client must build cleanly");
+    }
+
+    /// Spawns a minimal local HTTP proxy server that handles `max_conns` requests, records each
+    /// raw request line, and returns `200 OK` with `response_body`.
+    fn spawn_loopback_http_proxy(
+        max_conns: usize,
+        response_body: &'static [u8],
+    ) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback proxy");
+        let addr = listener.local_addr().expect("proxy local_addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..max_conns {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if let Ok(mut guard) = seen_clone.lock() {
+                        guard.push(raw);
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        response_body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(response_body);
+                    let _ = stream.flush();
+                }
+            }
+        });
+        (addr, seen)
+    }
+
+    #[tokio::test]
+    async fn test_manual_proxy_routes_through_loopback_http_proxy_and_fails_closed() {
+        let (proxy_addr, seen) = spawn_loopback_http_proxy(2, b"proxied-ok");
+        let proxy_url = format!("http://127.0.0.1:{}", proxy_addr.port());
+        let manual = ProxyPolicy::manual(&proxy_url, "");
+
+        // 1. Origin HTTP client in Manual mode routes requests through the local HTTP proxy even
+        // for a non-resolvable target host (proving traffic goes to the proxy).
+        let client = build_origin_http_client_with_proxy(
+            Some(Duration::from_secs(5)),
+            None,
+            &manual,
+        )
+        .expect("manual proxy client must build");
+        let resp = client
+            .get("http://scry-proxy-test.invalid/hello")
+            .send()
+            .await
+            .expect("request via loopback HTTP proxy must succeed");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.text().await.expect("body"), "proxied-ok");
+
+        let recorded = seen.lock().expect("lock").clone();
+        assert_eq!(recorded.len(), 1);
+        assert!(
+            recorded[0].starts_with("GET http://scry-proxy-test.invalid/hello HTTP/1.1"),
+            "proxy must receive absolute-form HTTP proxy request, got: {}",
+            recorded[0]
+        );
+
+        // 2. test_proxy_connectivity_url succeeds through the loopback proxy with redacted display.
+        let probe_ok = test_proxy_connectivity_url(
+            &manual,
+            "http://scry-proxy-test.invalid/probe",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("connectivity probe via loopback proxy");
+        assert!(probe_ok.contains("HTTP 200"), "got: {probe_ok}");
+        assert!(probe_ok.contains(&proxy_url), "got: {probe_ok}");
+
+        // 3. Invalid manual proxy fails closed with redacted credentials.
+        let bad_manual = ProxyPolicy::manual("ftp://alice:s3cr3t@127.0.0.1:8080", "");
+        let err = build_origin_http_client_with_proxy(None, None, &bad_manual)
+            .expect_err("invalid manual proxy must fail closed");
+        assert!(
+            !err.contains("s3cr3t") && !err.contains("alice"),
+            "error must redact proxy credentials, got: {err}"
+        );
+
+        // 4. Unreachable manual proxy fails closed and redacts credentials in probe errors.
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp port");
+        let closed_port = closed_listener.local_addr().expect("addr").port();
+        drop(closed_listener);
+        let dead_manual = ProxyPolicy::manual(
+            format!("http://alice:s3cr3t@127.0.0.1:{closed_port}"),
+            "",
+        );
+        let probe_err = test_proxy_connectivity_url(
+            &dead_manual,
+            "http://scry-proxy-test.invalid/probe",
+            Duration::from_secs(2),
+        )
+        .await
+        .expect_err("unreachable manual proxy must fail closed");
+        assert!(
+            !probe_err.contains("s3cr3t") && !probe_err.contains("alice"),
+            "unreachable proxy error must redact credentials, got: {probe_err}"
+        );
+        assert!(
+            probe_err.contains(&format!("http://***@127.0.0.1:{closed_port}")),
+            "expected redacted proxy URL in error, got: {probe_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_public_cookieless_manual_proxy_blocks_literal_private_ips_without_local_dns() {
+        let manual = ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+
+        // Literal private/loopback IPs and localhost are still blocked when allow_loopback_http=false.
+        for blocked_url in [
+            "http://127.0.0.1:8080/secret",
+            "http://10.0.0.1/internal",
+            "http://[::1]:8080/local",
+            "http://localhost:3000/admin",
+            "file:///etc/passwd",
+        ] {
+            let res = build_public_cookieless_client_with_proxy(
+                blocked_url,
+                Duration::from_secs(2),
+                false,
+                "test",
+                &manual,
+            )
+            .await;
+            assert!(
+                res.is_err(),
+                "PublicCookieless in Manual mode must reject '{blocked_url}'"
+            );
+        }
+
+        // Non-resolvable domain succeeds in building without attempting local DNS resolution!
+        let ok = build_public_cookieless_client_with_proxy(
+            "https://nonexistent.invalid/media.jpg",
+            Duration::from_secs(2),
+            false,
+            "test",
+            &manual,
+        )
+        .await;
+        assert!(
+            ok.is_ok(),
+            "PublicCookieless in Manual mode must skip local DNS resolution, got: {:?}",
+            ok.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_origin_http_session_live_set_proxy_policy_swaps_without_restart() {
+        let (direct_addr, direct_seen) = spawn_loopback_http_proxy(1, b"direct-ok");
+        let (proxy_addr, proxy_seen) = spawn_loopback_http_proxy(1, b"live-proxy-ok");
+
+        let limiter = Arc::new(EndpointRateLimiter::new(
+            crate::rate_limiter::EndpointRateLimitConfig::default(),
+        ));
+        let session = OriginHttpSession::new(
+            "test",
+            Some(Duration::from_secs(5)),
+            limiter,
+            None,
+            false,
+        );
+
+        // Start in Direct mode and fetch directly from loopback server.
+        session
+            .set_proxy_policy(&ProxyPolicy::direct())
+            .expect("set direct");
+        assert_eq!(session.proxy_policy(), ProxyPolicy::direct());
+        let direct_url = format!("http://127.0.0.1:{}/direct", direct_addr.port());
+        let r1 = session
+            .fetch_html(
+                &direct_url,
+                "default",
+                "direct-test",
+                false,
+                crate::rate_limiter::RequestPriority::Interactive,
+                1024,
+            )
+            .await
+            .expect("direct request");
+        assert_eq!(r1.text_lossy(), "direct-ok");
+        assert_eq!(direct_seen.lock().expect("lock").len(), 1);
+
+        // Live-swap to Manual proxy without restarting; subsequent request routes through proxy.
+        let manual = ProxyPolicy::manual(format!("http://127.0.0.1:{}", proxy_addr.port()), "");
+        session.set_proxy_policy(&manual).expect("set manual");
+        assert_eq!(session.proxy_policy(), manual);
+
+        let r2 = session
+            .fetch_html(
+                "http://live-swap.invalid/page",
+                "default",
+                "manual-test",
+                false,
+                crate::rate_limiter::RequestPriority::Interactive,
+                1024,
+            )
+            .await
+            .expect("live-swapped manual proxy request");
+        assert_eq!(r2.text_lossy(), "live-proxy-ok");
+        assert_eq!(proxy_seen.lock().expect("lock").len(), 1);
+
+        // Invalid manual policy fails closed: subsequent requests fail with a redacted error
+        // instead of silently falling back to the previous or direct client.
+        let bad_manual = ProxyPolicy::manual("ftp://alice:s3cr3t@bad.local:21", "");
+        let err = session
+            .set_proxy_policy(&bad_manual)
+            .expect_err("invalid manual policy must error");
+        assert!(
+            !err.contains("s3cr3t") && !err.contains("alice"),
+            "error must redact credentials, got: {err}"
+        );
+        assert_eq!(session.proxy_policy(), bad_manual);
+        let req_err = session
+            .fetch_html(
+                &direct_url,
+                "default",
+                "fail-closed-test",
+                false,
+                crate::rate_limiter::RequestPriority::Interactive,
+                1024,
+            )
+            .await
+            .expect_err("request after invalid manual proxy must fail closed");
+        let req_err_str = req_err.to_string();
+        assert!(
+            !req_err_str.contains("s3cr3t") && !req_err_str.contains("alice"),
+            "fail-closed request error must redact credentials, got: {req_err_str}"
+        );
+        assert_eq!(
+            direct_seen.lock().expect("lock").len(),
+            1,
+            "fail-closed request must not fall back to direct"
+        );
+
+        // Restoring a valid policy recovers cleanly.
+        session.set_proxy_policy(&manual).expect("restore manual");
+        assert_eq!(session.proxy_policy(), manual);
     }
 }

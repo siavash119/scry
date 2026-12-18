@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use scry_core::{
     AuthRecoveryAction, CookieClass, CookieDomainSpec, CookieImportFormat, CookieImportSource,
-    CookieImportSourceOption, CookieStore, DEFAULT_SHELL_USER_AGENT, format_cookie_expiry,
-    normalize_cookie_domain, parse_cookie_import_input, resolve_bare_cookie_name,
-    resolve_domain_key,
+    CookieImportSourceOption, CookieStore, DEFAULT_SHELL_USER_AGENT, NetworkProxySettings,
+    ProxyMode, ProxyPolicy, format_cookie_expiry, normalize_cookie_domain,
+    parse_cookie_import_input, resolve_bare_cookie_name, resolve_domain_key,
 };
 
 use crate::cookies::{
@@ -30,6 +30,14 @@ use super::{
 
 /// Scope identifier targeting every enabled plugin that exposes a [`SharedCookieStore`].
 pub const ALL_PLUGINS_COOKIE_SCOPE: &str = "__all__";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PluginProxyDraft {
+    pub mode: Option<ProxyMode>,
+    pub url: String,
+    pub no_proxy: String,
+    pub error: Option<String>,
+}
 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +149,176 @@ impl SettingsController {
     /// a sandboxed test profile.
     pub fn set_sandbox_path_dirs(&mut self, dirs: Option<Vec<PathBuf>>) {
         self.sandbox_path_dirs = dirs;
+    }
+
+    /// Configures an explicit probe URL for [`ShellSettingsMessage::TestGlobalProxy`] in
+    /// sandboxed/loopback tests so connectivity checks never touch the public internet.
+    pub fn set_sandbox_proxy_probe_url(&mut self, url: Option<String>) {
+        self.sandbox_proxy_probe_url = url;
+    }
+
+    pub fn global_proxy_error(&self) -> Option<&str> {
+        self.global_proxy_error.as_deref()
+    }
+
+    pub fn proxy_test_status(&self) -> Option<(SettingsTone, &str)> {
+        self.proxy_test_status
+            .as_ref()
+            .map(|(tone, msg)| (*tone, msg.as_str()))
+    }
+
+    fn apply_global_proxy_draft(&mut self, host: &mut impl SettingsPluginHost) {
+        self.proxy_test_status = None;
+        match self.global_proxy_mode_draft {
+            ProxyMode::System => {
+                self.global_proxy_error = None;
+                self.settings.network_proxy.global = ProxyPolicy::system();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+            }
+            ProxyMode::Direct => {
+                self.global_proxy_error = None;
+                self.settings.network_proxy.global = ProxyPolicy::direct();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+            }
+            ProxyMode::Manual => {
+                let candidate = ProxyPolicy::manual(
+                    &self.global_proxy_url_draft,
+                    &self.global_proxy_no_proxy_draft,
+                );
+                match candidate.validate() {
+                    Ok(()) => {
+                        self.global_proxy_error = None;
+                        self.settings.network_proxy.global = candidate;
+                        self.persist_shell_settings();
+                        host.sync_shell_settings(&self.settings);
+                    }
+                    Err(err) => {
+                        self.global_proxy_error = Some(err);
+                    }
+                }
+            }
+        }
+    }
+
+    fn effective_plugin_proxy_draft(&self, plugin_id: &str) -> PluginProxyDraft {
+        if let Some(draft) = self.plugin_proxy_drafts.get(plugin_id) {
+            draft.clone()
+        } else if let Some(saved) = self.settings.network_proxy.plugin_overrides.get(plugin_id) {
+            PluginProxyDraft {
+                mode: Some(saved.mode),
+                url: saved.url.clone(),
+                no_proxy: saved.no_proxy.clone(),
+                error: None,
+            }
+        } else {
+            PluginProxyDraft::default()
+        }
+    }
+
+    fn apply_plugin_proxy_draft(
+        &mut self,
+        plugin_id: &str,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        let Some(draft) = self.plugin_proxy_drafts.get_mut(plugin_id) else {
+            return;
+        };
+        match draft.mode {
+            None => {
+                draft.error = None;
+                self.settings
+                    .network_proxy
+                    .set_plugin_override(plugin_id, None);
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+            }
+            Some(ProxyMode::System) => {
+                draft.error = None;
+                self.settings
+                    .network_proxy
+                    .set_plugin_override(plugin_id, Some(ProxyPolicy::system()));
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+            }
+            Some(ProxyMode::Direct) => {
+                draft.error = None;
+                self.settings
+                    .network_proxy
+                    .set_plugin_override(plugin_id, Some(ProxyPolicy::direct()));
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+            }
+            Some(ProxyMode::Manual) => {
+                let candidate = ProxyPolicy::manual(&draft.url, &draft.no_proxy);
+                match candidate.validate() {
+                    Ok(()) => {
+                        draft.error = None;
+                        self.settings
+                            .network_proxy
+                            .set_plugin_override(plugin_id, Some(candidate));
+                        self.persist_shell_settings();
+                        host.sync_shell_settings(&self.settings);
+                    }
+                    Err(err) => {
+                        draft.error = Some(err);
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_global_proxy_connectivity_test(
+        &mut self,
+        host: &impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let policy = if let Some(cli) = host.cli_proxy_override() {
+            cli.clone()
+        } else if self.global_proxy_mode_draft == ProxyMode::Manual {
+            let candidate = ProxyPolicy::manual(
+                &self.global_proxy_url_draft,
+                &self.global_proxy_no_proxy_draft,
+            );
+            if let Err(err) = candidate.validate() {
+                self.global_proxy_error = Some(err.clone());
+                self.proxy_test_status = Some((SettingsTone::Danger, err));
+                return SettingsOutcome::none();
+            }
+            candidate
+        } else {
+            self.settings.network_proxy.global.clone()
+        };
+
+        self.proxy_test_in_flight = true;
+        self.proxy_test_status = Some((
+            SettingsTone::Info,
+            format!(
+                "Testing proxy connectivity via {}…",
+                policy.redacted_display()
+            ),
+        ));
+        let probe_url = self.sandbox_proxy_probe_url.clone();
+        SettingsOutcome::none().with_async_task(Box::pin(async move {
+            let timeout = std::time::Duration::from_secs(10);
+            let res = match probe_url {
+                Some(url) => crate::http::test_proxy_connectivity_url(&policy, &url, timeout).await,
+                None => crate::http::test_proxy_connectivity(&policy, timeout).await,
+            };
+            SettingsEvent(SettingsEventInner::ProxyTestCompleted(res))
+        }))
+    }
+
+    pub(super) fn finish_proxy_connectivity_test(&mut self, result: Result<String, String>) {
+        self.proxy_test_in_flight = false;
+        match result {
+            Ok(msg) => {
+                self.proxy_test_status = Some((SettingsTone::Success, msg));
+            }
+            Err(err) => {
+                self.proxy_test_status = Some((SettingsTone::Danger, err));
+            }
+        }
     }
 
     pub fn cookie_import_source(&self) -> &CookieImportSource {
@@ -1194,6 +1372,62 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetGlobalProxyMode(mode) => {
+                self.global_proxy_mode_draft = mode;
+                self.apply_global_proxy_draft(host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetGlobalProxyUrl(url) => {
+                self.global_proxy_url_draft = url;
+                if self.global_proxy_mode_draft == ProxyMode::Manual {
+                    self.apply_global_proxy_draft(host);
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetGlobalNoProxy(no_proxy) => {
+                self.global_proxy_no_proxy_draft = no_proxy;
+                if self.global_proxy_mode_draft == ProxyMode::Manual {
+                    self.apply_global_proxy_draft(host);
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::TestGlobalProxy => self.start_global_proxy_connectivity_test(host),
+            ShellSettingsMessage::ResetNetworkProxy => {
+                self.settings.reset_network_proxy();
+                self.global_proxy_mode_draft = ProxyMode::System;
+                self.global_proxy_url_draft.clear();
+                self.global_proxy_no_proxy_draft.clear();
+                self.global_proxy_error = None;
+                self.plugin_proxy_drafts.clear();
+                self.proxy_test_in_flight = false;
+                self.proxy_test_status = None;
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                self.status = Some(SettingsStatus::Success(
+                    "Reset network proxy settings to System default.".to_string(),
+                ));
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetPluginProxyMode { plugin_id, mode } => {
+                let mut draft = self.effective_plugin_proxy_draft(&plugin_id);
+                draft.mode = mode;
+                self.plugin_proxy_drafts.insert(plugin_id.clone(), draft);
+                self.apply_plugin_proxy_draft(&plugin_id, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetPluginProxyUrl { plugin_id, url } => {
+                let mut draft = self.effective_plugin_proxy_draft(&plugin_id);
+                draft.url = url;
+                self.plugin_proxy_drafts.insert(plugin_id.clone(), draft);
+                if self
+                    .plugin_proxy_drafts
+                    .get(&plugin_id)
+                    .is_some_and(|d| d.mode == Some(ProxyMode::Manual))
+                {
+                    self.apply_plugin_proxy_draft(&plugin_id, host);
+                }
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SelectCookieImportScope(scope) => {
                 self.select_cookie_import_scope(scope);
                 SettingsOutcome::none()
@@ -1412,7 +1646,7 @@ impl SettingsController {
         host: &H,
     ) -> SettingsSectionSpec<ShellSettingsMessage> {
         let vm = self.privacy_cookies_view_model(host);
-        let mut cards = Vec::with_capacity(5);
+        let mut cards = Vec::with_capacity(9);
 
         // 1. Privacy & HTTP User-Agent Policy Card
         let ua_reset = SettingsButtonSpec::reset_chip_if(
@@ -1454,6 +1688,229 @@ impl SettingsController {
             .with_subtitle(
                 "Control how AccountCookies behave in Private Tabs and configure the global fallback HTTP User-Agent.",
             ),
+        );
+
+        // 1a. Network Proxy Card
+        let mut proxy_controls: Vec<SettingsControlSpec<ShellSettingsMessage>> = Vec::new();
+        let cli_override = host.cli_proxy_override();
+        if let Some(cli_policy) = cli_override {
+            proxy_controls.push(SettingsControlSpec::InfoCallout {
+                id: Some("scry_settings_proxy_cli_override_notice".to_string()),
+                text: format!(
+                    "CLI --proxy override active for this session: {} (overrides saved global proxy without modifying settings on disk).",
+                    cli_policy.redacted_display()
+                ),
+                tone: SettingsTone::Info,
+                trailing_button: None,
+            });
+        }
+
+        let is_proxy_modified = self.settings.network_proxy != NetworkProxySettings::default()
+            || self.global_proxy_mode_draft != ProxyMode::System
+            || !self.global_proxy_url_draft.trim().is_empty()
+            || !self.global_proxy_no_proxy_draft.trim().is_empty()
+            || !self.plugin_proxy_drafts.is_empty();
+
+        let effective_global_display = cli_override
+            .unwrap_or(&self.settings.network_proxy.global)
+            .redacted_display();
+
+        let global_mode_opts = vec![
+            SettingsChoiceOption::new(
+                "scry_settings_proxy_mode_system",
+                "System (Env)",
+                self.global_proxy_mode_draft == ProxyMode::System,
+                ShellSettingsMessage::SetGlobalProxyMode(ProxyMode::System),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_proxy_mode_direct",
+                "Direct (No Proxy)",
+                self.global_proxy_mode_draft == ProxyMode::Direct,
+                ShellSettingsMessage::SetGlobalProxyMode(ProxyMode::Direct),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_proxy_mode_manual",
+                "Manual",
+                self.global_proxy_mode_draft == ProxyMode::Manual,
+                ShellSettingsMessage::SetGlobalProxyMode(ProxyMode::Manual),
+            ),
+        ];
+        proxy_controls.push(SettingsControlSpec::SegmentedChoices {
+            label: Some("Global Proxy Mode".to_string()),
+            description: Some(
+                "Inherit OS/shell proxy environment variables (System), connect directly (Direct), or enforce an explicit proxy URL (Manual; fails closed if unreachable)."
+                    .to_string(),
+            ),
+            options: global_mode_opts,
+            trailing_badges: vec![SettingsBadgeSpec::muted(effective_global_display)],
+            reset: Some(SettingsButtonSpec::reset_chip_if(
+                is_proxy_modified,
+                ShellSettingsMessage::ResetNetworkProxy,
+            )),
+        });
+
+        if self.global_proxy_mode_draft == ProxyMode::Manual {
+            proxy_controls.push(SettingsControlSpec::TextInput {
+                label: "Proxy URL".to_string(),
+                description: Some(
+                    "Supported schemes: http://, https://, socks5://, socks5h:// (remote DNS). Embedded user:pass@ credentials are stored with 0600 permissions and redacted in UI/logs."
+                        .to_string(),
+                ),
+                value: self.global_proxy_url_draft.clone(),
+                placeholder: "socks5h://127.0.0.1:9050 or http://user:pass@proxy:8080".to_string(),
+                is_password: false,
+                input_width: Some(320.0),
+                on_input: Arc::new(ShellSettingsMessage::SetGlobalProxyUrl),
+                on_submit: Some(ShellSettingsMessage::TestGlobalProxy),
+                trailing_button: None,
+                reset: None,
+            });
+            if let Some(ref err) = self.global_proxy_error {
+                proxy_controls.push(SettingsControlSpec::InfoCallout {
+                    id: Some("scry_settings_proxy_global_error".to_string()),
+                    text: err.clone(),
+                    tone: SettingsTone::Danger,
+                    trailing_button: None,
+                });
+            }
+            proxy_controls.push(SettingsControlSpec::TextInput {
+                label: "No Proxy (Bypass List)".to_string(),
+                description: Some(
+                    "Comma-separated hosts, domain suffixes, or CIDRs that bypass the manual proxy."
+                        .to_string(),
+                ),
+                value: self.global_proxy_no_proxy_draft.clone(),
+                placeholder: "localhost,127.0.0.1,.local".to_string(),
+                is_password: false,
+                input_width: Some(320.0),
+                on_input: Arc::new(ShellSettingsMessage::SetGlobalNoProxy),
+                on_submit: None,
+                trailing_button: None,
+                reset: None,
+            });
+        }
+
+        let test_proxy_btn = if self.proxy_test_in_flight {
+            SettingsButtonSpec::disabled("Testing Proxy…").with_id("scry_settings_proxy_test_btn")
+        } else {
+            SettingsButtonSpec::secondary("Test Proxy", ShellSettingsMessage::TestGlobalProxy)
+                .with_icon(scry_core::IconId::Globe)
+                .with_id("scry_settings_proxy_test_btn")
+        };
+        let reset_proxy_btn = if is_proxy_modified {
+            SettingsButtonSpec::secondary(
+                "Reset Network Proxy",
+                ShellSettingsMessage::ResetNetworkProxy,
+            )
+            .with_id("scry_settings_proxy_reset_btn")
+        } else {
+            SettingsButtonSpec::disabled("Reset Network Proxy")
+                .with_id("scry_settings_proxy_reset_btn")
+        };
+        proxy_controls.push(SettingsControlSpec::ButtonRow {
+            label: None,
+            description: None,
+            buttons: vec![test_proxy_btn, reset_proxy_btn],
+        });
+
+        if let Some((tone, ref msg)) = self.proxy_test_status {
+            proxy_controls.push(SettingsControlSpec::InfoCallout {
+                id: Some("scry_settings_proxy_test_status".to_string()),
+                text: msg.clone(),
+                tone,
+                trailing_button: None,
+            });
+        }
+
+        let plugin_summaries = host.settings_summaries(&self.settings, self.profile.is_standalone);
+        if !self.profile.is_standalone && plugin_summaries.len() > 1 {
+            for plug in &plugin_summaries {
+                let pid = plug.plugin_id.clone();
+                let draft = self.effective_plugin_proxy_draft(&pid);
+                let eff_plugin = self
+                    .settings
+                    .network_proxy
+                    .effective_for_plugin(&pid, cli_override);
+                let opts = vec![
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_proxy_plugin_{pid}_inherit"),
+                        "Inherit Global",
+                        draft.mode.is_none(),
+                        ShellSettingsMessage::SetPluginProxyMode {
+                            plugin_id: pid.clone(),
+                            mode: None,
+                        },
+                    ),
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_proxy_plugin_{pid}_system"),
+                        "System",
+                        draft.mode == Some(ProxyMode::System),
+                        ShellSettingsMessage::SetPluginProxyMode {
+                            plugin_id: pid.clone(),
+                            mode: Some(ProxyMode::System),
+                        },
+                    ),
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_proxy_plugin_{pid}_direct"),
+                        "Direct",
+                        draft.mode == Some(ProxyMode::Direct),
+                        ShellSettingsMessage::SetPluginProxyMode {
+                            plugin_id: pid.clone(),
+                            mode: Some(ProxyMode::Direct),
+                        },
+                    ),
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_proxy_plugin_{pid}_manual"),
+                        "Manual",
+                        draft.mode == Some(ProxyMode::Manual),
+                        ShellSettingsMessage::SetPluginProxyMode {
+                            plugin_id: pid.clone(),
+                            mode: Some(ProxyMode::Manual),
+                        },
+                    ),
+                ];
+                proxy_controls.push(SettingsControlSpec::SegmentedChoices {
+                    label: Some(format!("{} Proxy Override", plug.plugin_name)),
+                    description: None,
+                    options: opts,
+                    trailing_badges: vec![SettingsBadgeSpec::muted(eff_plugin.redacted_display())],
+                    reset: None,
+                });
+                if draft.mode == Some(ProxyMode::Manual) {
+                    let pid_for_url = pid.clone();
+                    proxy_controls.push(SettingsControlSpec::TextInput {
+                        label: format!("{} Proxy URL", plug.plugin_name),
+                        description: None,
+                        value: draft.url,
+                        placeholder: "socks5h://127.0.0.1:9050 or http://proxy:8080".to_string(),
+                        is_password: false,
+                        input_width: Some(300.0),
+                        on_input: Arc::new(move |url| ShellSettingsMessage::SetPluginProxyUrl {
+                            plugin_id: pid_for_url.clone(),
+                            url,
+                        }),
+                        on_submit: None,
+                        trailing_button: None,
+                        reset: None,
+                    });
+                    if let Some(ref err) = draft.error {
+                        proxy_controls.push(SettingsControlSpec::InfoCallout {
+                            id: Some(format!("scry_settings_proxy_plugin_{pid}_error")),
+                            text: err.clone(),
+                            tone: SettingsTone::Danger,
+                            trailing_button: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        cards.push(
+            SettingsCardSpec::new("Network Proxy", proxy_controls)
+                .with_id("scry_settings_network_proxy_card")
+                .with_subtitle(
+                    "Route HTTP, media, and subprocess traffic through a global or per-plugin proxy. Changes apply live without restarting.",
+                ),
         );
 
         // 1b. Desktop Notifications Card
@@ -2502,6 +2959,344 @@ mod tests {
                 .cookies["cf_clearance"]
                 .value,
             "async_file_cf"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_network_proxy_settings_ui_validation_live_broadcast_standalone_and_test_proxy() {
+        struct ProxyTrackingPlugin {
+            id: &'static str,
+            name: &'static str,
+            policies: Vec<ProxyPolicy>,
+        }
+
+        impl ProxyTrackingPlugin {
+            fn new(id: &'static str, name: &'static str) -> Self {
+                Self {
+                    id,
+                    name,
+                    policies: Vec::new(),
+                }
+            }
+        }
+
+        impl PluginCore for ProxyTrackingPlugin {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.name
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{route}", self.id)),
+                    default_title: route.clone(),
+                    icon: "P".to_string(),
+                    display_type: self.name.to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                _input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                None
+            }
+
+            fn update(
+                &mut self,
+                _ctx: crate::plugin::PluginUpdateContext,
+                _state: crate::plugin::PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> crate::plugin::PluginOutcome<Self::Route, Self::Message> {
+                crate::plugin::PluginOutcome::none()
+            }
+
+            fn on_proxy_policy_changed(&mut self, policy: &ProxyPolicy) {
+                self.policies.push(policy.clone());
+            }
+        }
+
+        let sandbox = TestSandbox::new("settings_ctrl_network_proxy_ui");
+        let mut ctrl = SettingsController::sandboxed(sandbox.path());
+        let mut router = RuntimeRouter::new()
+            .with_plugin(ProxyTrackingPlugin::new("alpha", "Alpha"))
+            .with_plugin(ProxyTrackingPlugin::new("beta", "Beta"));
+        let _ = router.init_all(ctrl.profile(), ctrl.shell_settings());
+
+        // 1. Multi-plugin build renders Network Proxy card with per-plugin override rows.
+        let spec = ctrl.global_section_spec("privacy", &router);
+        let proxy_card = spec
+            .cards
+            .iter()
+            .find(|c| c.id.as_deref() == Some("scry_settings_network_proxy_card"))
+            .expect("Network Proxy card must exist in Privacy & Cookies");
+        assert_eq!(proxy_card.title, "Network Proxy");
+        assert!(proxy_card.controls.iter().any(|c| matches!(
+            c,
+            SettingsControlSpec::SegmentedChoices { label: Some(l), .. } if l == "Alpha Proxy Override"
+        )));
+        assert!(proxy_card.controls.iter().any(|c| matches!(
+            c,
+            SettingsControlSpec::SegmentedChoices { label: Some(l), .. } if l == "Beta Proxy Override"
+        )));
+
+        // 2. Switching to Manual with empty or malformed URL rejects without mutating ShellSettings.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyMode(ProxyMode::Manual),
+                false,
+            ),
+            &mut router,
+        );
+        assert!(ctrl.global_proxy_error().is_some());
+        assert_eq!(ctrl.shell_settings().network_proxy.global, ProxyPolicy::system());
+
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyUrl(
+                    "ftp://alice:supersecret@proxy.local:1080".to_string(),
+                ),
+                false,
+            ),
+            &mut router,
+        );
+        let err = ctrl
+            .global_proxy_error()
+            .expect("unsupported scheme must show inline error");
+        assert!(
+            !err.contains("supersecret"),
+            "validation error must redact credentials: {err}"
+        );
+        assert_eq!(ctrl.shell_settings().network_proxy.global, ProxyPolicy::system());
+
+        // 3. Valid Manual URL + no_proxy persists with 0600 permissions and broadcasts live.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyUrl("socks5h://127.0.0.1:9050".to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalNoProxy("localhost,127.0.0.1".to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        assert!(ctrl.global_proxy_error().is_none());
+        let expected_global = ProxyPolicy::manual("socks5h://127.0.0.1:9050", "localhost,127.0.0.1");
+        assert_eq!(ctrl.shell_settings().network_proxy.global, expected_global);
+        assert_eq!(
+            ctrl.reload_from_io().shell_settings().network_proxy.global,
+            expected_global
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(ctrl.profile().shell_settings_path())
+                .expect("shell.json metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "shell.json must be persisted with 0600 permissions");
+        }
+        assert_eq!(
+            router
+                .plugin::<ProxyTrackingPlugin>("alpha")
+                .unwrap()
+                .policies
+                .last(),
+            Some(&expected_global)
+        );
+        assert_eq!(
+            router
+                .plugin::<ProxyTrackingPlugin>("beta")
+                .unwrap()
+                .policies
+                .last(),
+            Some(&expected_global)
+        );
+
+        // 4. Per-plugin override: Direct on beta broadcasts only to beta; invalid Manual rejects.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetPluginProxyMode {
+                    plugin_id: "beta".to_string(),
+                    mode: Some(ProxyMode::Direct),
+                },
+                false,
+            ),
+            &mut router,
+        );
+        assert_eq!(
+            router
+                .plugin::<ProxyTrackingPlugin>("beta")
+                .unwrap()
+                .policies
+                .last(),
+            Some(&ProxyPolicy::direct())
+        );
+        assert_eq!(
+            router
+                .plugin::<ProxyTrackingPlugin>("alpha")
+                .unwrap()
+                .policies
+                .last(),
+            Some(&expected_global)
+        );
+
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetPluginProxyMode {
+                    plugin_id: "beta".to_string(),
+                    mode: Some(ProxyMode::Manual),
+                },
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetPluginProxyUrl {
+                    plugin_id: "beta".to_string(),
+                    url: "not-a-valid-url".to_string(),
+                },
+                false,
+            ),
+            &mut router,
+        );
+        // Saved override for beta remains Direct (not overwritten by invalid Manual draft).
+        assert_eq!(
+            ctrl.shell_settings().network_proxy.resolve_for_plugin("beta"),
+            &ProxyPolicy::direct()
+        );
+        let spec_err = ctrl.global_section_spec("privacy", &router);
+        assert!(spec_err.iter_controls().any(|c| matches!(
+            c,
+            SettingsControlSpec::InfoCallout {
+                id: Some(id),
+                tone: SettingsTone::Danger,
+                ..
+            } if id == "scry_settings_proxy_plugin_beta_error"
+        )));
+
+        // 5. Ephemeral CLI --proxy override displays redacted notice without mutating saved global.
+        router.set_cli_proxy_override(Some(ProxyPolicy::manual(
+            "http://bob:cli_secret_pw@127.0.0.1:8888",
+            "",
+        )));
+        let spec_cli = ctrl.global_section_spec("privacy", &router);
+        let cli_notice = spec_cli
+            .iter_controls()
+            .find_map(|c| match c {
+                SettingsControlSpec::InfoCallout {
+                    id: Some(id), text, ..
+                } if id == "scry_settings_proxy_cli_override_notice" => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("CLI --proxy override notice must be shown");
+        assert!(cli_notice.contains("***@127.0.0.1:8888"));
+        assert!(!cli_notice.contains("cli_secret_pw"));
+
+        // 5b. Test Proxy probes the active CLI --proxy override even when global draft is Manual.
+        let cli_test_out = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::TestGlobalProxy, false),
+            &mut router,
+        );
+        assert!(cli_test_out.async_task.is_some());
+        let (cli_tone, cli_probe_msg) = ctrl
+            .proxy_test_status()
+            .expect("in-flight CLI proxy test status must be set");
+        assert_eq!(cli_tone, SettingsTone::Info);
+        assert!(
+            cli_probe_msg.contains("***@127.0.0.1:8888"),
+            "Test Proxy must probe active CLI override when set: {cli_probe_msg}"
+        );
+        assert!(!cli_probe_msg.contains("cli_secret_pw"));
+        router.set_cli_proxy_override(None);
+
+        // 6. Test Proxy async task returns redacted failure status (never leaks credentials).
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyUrl(
+                    "http://carol:my_secret_pw@127.0.0.1:1".to_string(),
+                ),
+                false,
+            ),
+            &mut router,
+        );
+        ctrl.set_sandbox_proxy_probe_url(Some("http://127.0.0.1:1/probe".to_string()));
+        let test_out = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::TestGlobalProxy, false),
+            &mut router,
+        );
+        let test_ev = test_out
+            .async_task
+            .expect("TestGlobalProxy must return an async connectivity task")
+            .await;
+        let _ = ctrl.handle(test_ev, &mut router);
+        let (tone, status_msg) = ctrl
+            .proxy_test_status()
+            .expect("proxy test status must be populated");
+        assert_eq!(tone, SettingsTone::Danger);
+        assert!(
+            status_msg.contains("***@127.0.0.1:1"),
+            "status must contain redacted proxy host: {status_msg}"
+        );
+        assert!(
+            !status_msg.contains("my_secret_pw"),
+            "status must NEVER leak embedded password: {status_msg}"
+        );
+
+        // 7. Reset Network Proxy restores System default and broadcasts live.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::ResetNetworkProxy, false),
+            &mut router,
+        );
+        assert_eq!(ctrl.shell_settings().network_proxy, NetworkProxySettings::default());
+        assert_eq!(
+            router
+                .plugin::<ProxyTrackingPlugin>("alpha")
+                .unwrap()
+                .policies
+                .last(),
+            Some(&ProxyPolicy::system())
+        );
+
+        // 8. Standalone single-plugin profile omits redundant per-plugin override rows.
+        let standalone_sandbox = TestSandbox::new("settings_ctrl_network_proxy_standalone");
+        let standalone_profile = ShellProfile::sandboxed(
+            "scry-chan",
+            "scry-chan",
+            true,
+            standalone_sandbox.path(),
+        );
+        let standalone_ctrl = SettingsController::load(standalone_profile);
+        let standalone_router =
+            RuntimeRouter::new().with_plugin(ProxyTrackingPlugin::new("chan", "Chan"));
+        let standalone_spec = standalone_ctrl.global_section_spec("privacy", &standalone_router);
+        assert!(standalone_spec
+            .cards
+            .iter()
+            .any(|c| c.id.as_deref() == Some("scry_settings_network_proxy_card")));
+        assert!(
+            !standalone_spec.iter_controls().any(|c| matches!(
+                c,
+                SettingsControlSpec::SegmentedChoices { label: Some(l), .. }
+                    if l.ends_with("Proxy Override")
+            )),
+            "standalone build must omit redundant per-plugin proxy override rows"
         );
     }
 }

@@ -500,6 +500,7 @@ pub struct ShellBoot<R = RuntimeRouter> {
     pub initial_tree: Option<TabTree<PluginRoute>>,
     pub private_window: bool,
     pub custom_container_plugins: Option<HashSet<String>>,
+    pub cli_proxy_override: Option<scry_core::ProxyPolicy>,
 }
 
 impl<R> ShellBoot<R> {
@@ -511,7 +512,13 @@ impl<R> ShellBoot<R> {
             initial_tree: None,
             private_window: false,
             custom_container_plugins: None,
+            cli_proxy_override: None,
         }
+    }
+
+    pub fn with_cli_proxy_override(mut self, policy: Option<scry_core::ProxyPolicy>) -> Self {
+        self.cli_proxy_override = policy;
+        self
     }
 
     pub fn with_capabilities(mut self, capabilities: HostCapabilities) -> Self {
@@ -947,6 +954,9 @@ where
             }
         }
 
+        router
+            .as_mut()
+            .set_cli_proxy_override(boot.cli_proxy_override);
         let init_tasks = router.as_mut().init_all(settings.profile(), &settings);
         let media = MediaStore::new();
         media.set_residency_config(settings.media_residency_config());
@@ -1202,6 +1212,49 @@ where
 
     pub fn external_media_player(&self) -> crate::player::ExternalMediaPlayer {
         crate::player::ExternalMediaPlayer::from_settings(self.settings.shell_settings())
+            .with_proxy_policy(self.effective_global_proxy_policy())
+    }
+
+    /// Returns the ephemeral process-level CLI `--proxy` override, if any.
+    pub fn cli_proxy_override(&self) -> Option<&scry_core::ProxyPolicy> {
+        self.router.as_ref().cli_proxy_override()
+    }
+
+    /// Sets or clears the ephemeral CLI `--proxy` override without mutating persisted
+    /// [`scry_core::ShellSettings`], immediately broadcasting each plugin's effective
+    /// [`scry_core::ProxyPolicy`].
+    pub fn set_cli_proxy_override(&mut self, policy: Option<scry_core::ProxyPolicy>) {
+        self.router.as_mut().set_cli_proxy_override(policy);
+        self.broadcast_proxy_policies();
+    }
+
+    /// Returns the effective global [`scry_core::ProxyPolicy`] (`cli_proxy_override` if set,
+    /// otherwise `ShellSettings.network_proxy.global`).
+    pub fn effective_global_proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.router
+            .as_ref()
+            .cli_proxy_override()
+            .cloned()
+            .unwrap_or_else(|| self.settings.shell_settings().network_proxy.global.clone())
+    }
+
+    /// Returns the effective [`scry_core::ProxyPolicy`] for `plugin_id` (per-plugin override if
+    /// set, else `cli_proxy_override` if set, else `ShellSettings.network_proxy.global`).
+    pub fn effective_proxy_policy_for_plugin(&self, plugin_id: &str) -> scry_core::ProxyPolicy {
+        self.settings
+            .shell_settings()
+            .network_proxy
+            .effective_for_plugin(plugin_id, self.router.as_ref().cli_proxy_override())
+            .clone()
+    }
+
+    /// Broadcasts the effective [`scry_core::ProxyPolicy`] to every registered plugin.
+    pub fn broadcast_proxy_policies(&mut self) {
+        let cli_override = self.router.as_ref().cli_proxy_override().cloned();
+        self.router.as_mut().broadcast_proxy_policies(
+            &self.settings.shell_settings().network_proxy,
+            cli_override.as_ref(),
+        );
     }
 
 

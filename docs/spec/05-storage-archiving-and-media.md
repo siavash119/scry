@@ -161,7 +161,11 @@ Streams across `chan`, `x`, `reddit`, and `rss` support deterministic offscreen 
 
 ---
 
-## 7. `ExternalMediaPlayer` & `yt-dlp`
+## 7. `ExternalMediaPlayer`, `yt-dlp`, & Proxy Propagation
 
 - Pressing `O` (`open_external_media`) launches `external_player_command` (or OS default handler if empty) with the local file path or remote media URL.
 - For streaming video URLs requiring extraction (e.g., X HLS/DASH, Reddit DASH audio+video), Scry invokes `yt_dlp_command` (default `"yt-dlp"`) in a background worker to mux/download into cache or an ephemeral `0700` temp directory (for `PrivateTab`s, deleted immediately on `AllPrivateClosed`).
+- **Subprocess `ProxyPolicy` Propagation:**
+  - `yt-dlp` invocations receive `--proxy <URL>` in `Manual` mode, `--proxy ""` in `Direct` mode (disabling environment proxies), and inherit the process environment unchanged in `System` mode.
+  - External media player launches for remote URLs set `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and lowercase equivalents) to the configured proxy URL plus `NO_PROXY`/`no_proxy` (when non-empty) in `Manual` mode, clear those variables in `Direct` mode, and inherit the environment unchanged in `System` mode.
+- **`PublicCookieless` SSRF & DNS-Leak Guard:** Arbitrary third-party media and archive fetches (`PublicCookieless`) skip local DNS resolution and IP pinning when `ProxyPolicy` is in `Manual` mode so target hostnames never leak via local DNS, while continuing to enforce `http`/`https` scheme checks and rejecting literal `localhost` / non-public IP hosts (unless loopback HTTP is explicitly allowed for local testing).

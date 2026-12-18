@@ -1588,6 +1588,11 @@ impl Default for RedditCore {
 }
 
 impl RedditCore {
+    pub(super) fn build_media_player(&self) -> scry_plugin_sdk::ExternalMediaPlayer {
+        scry_plugin_sdk::ExternalMediaPlayer::new()
+            .with_proxy_policy(self.client.proxy_policy())
+    }
+
     pub fn new() -> Self {
         let default_dir = std::env::temp_dir().join("scry-reddit-default");
         let rolling_cache_dir = default_dir.join("rolling_media");
@@ -2368,6 +2373,7 @@ impl PluginCore for RedditCore {
             self.settings.enforce_rate_limits,
         );
         self.client.set_sandboxed(ctx.is_sandboxed);
+        self.on_proxy_policy_changed(&ctx.proxy_policy);
         self.spawn_refresh_store_stats()
     }
 
@@ -2388,6 +2394,17 @@ impl PluginCore for RedditCore {
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
         );
+    }
+
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        if let Err(err) = self.client.set_proxy_policy(policy) {
+            tracing::warn!(
+                plugin = "reddit",
+                proxy = %policy.redacted_display(),
+                error = %err,
+                "Failed to apply live ProxyPolicy; reddit client failing closed"
+            );
+        }
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
@@ -2916,8 +2933,7 @@ impl PluginCore for RedditCore {
                     });
                 }
                 RedditLinkTarget::ExternalVideo(url) => {
-                    let player = scry_plugin_sdk::ExternalMediaPlayer::new();
-                    let _ = player.play_url(&url, self.is_sandboxed);
+                    let _ = self.build_media_player().play_url(&url, self.is_sandboxed);
                 }
                 RedditLinkTarget::ToggleCollapse(comment_id) => {
                     return self.update(
@@ -3082,8 +3098,7 @@ impl PluginCore for RedditCore {
                 is_video,
             } => {
                 if is_video {
-                    let player = scry_plugin_sdk::ExternalMediaPlayer::new();
-                    let _ = player.play_url(&full_url, self.is_sandboxed);
+                    let _ = self.build_media_player().play_url(&full_url, self.is_sandboxed);
                 } else if let Some(sess) = state.tabs.get_mut(tab_id) {
                     let cur = sess.stream.media_expansion_mode(item_key, None);
                     let next = if cur == MediaExpansionMode::Thumbnail {
@@ -3280,8 +3295,7 @@ impl PluginCore for RedditCore {
                 }
             }
             RedditMessage::OpenInExternalPlayer(url) => {
-                let player = scry_plugin_sdk::ExternalMediaPlayer::new();
-                if let Err(e) = player.play_url(&url, self.is_sandboxed) {
+                if let Err(e) = self.build_media_player().play_url(&url, self.is_sandboxed) {
                     tracing::warn!(target: "scry::reddit", "External player failed for {url}: {e}");
                 }
             }
@@ -3837,6 +3851,7 @@ impl PluginCore for RedditCore {
                     self.settings.enforce_rate_limits,
                 );
                 self.client.set_sandboxed(ctx.is_sandboxed);
+                self.on_proxy_policy_changed(&ctx.proxy_policy);
                 out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::AuthRecoveryResolved(res) => {
@@ -4515,4 +4530,20 @@ fn try_focus_reddit_session_item(
             mode: ScrollAlignMode::AlignEdge { align_top: true },
         },
     })
+}
+
+#[cfg(test)]
+mod proxy_wiring_tests {
+    use super::*;
+    use scry_plugin_sdk::PluginCore;
+
+    #[test]
+    fn reddit_core_on_proxy_policy_changed_updates_client_live() {
+        let mut core = RedditCore::new();
+        let manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        core.on_proxy_policy_changed(&manual);
+        assert_eq!(core.client.proxy_policy(), manual);
+        core.on_proxy_policy_changed(&scry_core::ProxyPolicy::direct());
+        assert_eq!(core.client.proxy_policy(), scry_core::ProxyPolicy::direct());
+    }
 }

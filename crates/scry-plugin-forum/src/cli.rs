@@ -87,6 +87,7 @@ pub fn prepare_forum_cli_screenshot_from_args(
     cookies.set_default_user_agent(&ctx.default_user_agent);
     let limiter = Arc::new(EndpointRateLimiter::default());
     let client = ForumClient::new(limiter, cookies, ctx.is_sandboxed);
+    let _ = client.set_proxy_policy(&ctx.proxy_policy);
 
     let mut session = ForumTabSession::new(route.clone(), &settings);
     let site_opt = route

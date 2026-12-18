@@ -13,7 +13,7 @@ use crate::model::post::{
 use crate::model::route::XRoute;
 
 use super::transaction_id::is_cloudflare_challenge_html;
-use super::{XClient, XClientError, XEndpoints, log_x_network_error, log_x_request, log_x_response};
+use super::{XClient, XClientError, XEndpoints, log_x_request, log_x_response};
 
 #[derive(Debug, Clone)]
 pub struct ConversationFetchOutcome {
@@ -1276,10 +1276,11 @@ async fn fetch_guest_conversation_thread(
             .await;
         log_x_request("GET", &url);
 
-        let resp = match client.http.get(&url).send().await {
+        let http = client.checked_http()?;
+        let resp = match http.get(&url).send().await {
             Ok(r) => r,
             Err(e) => {
-                log_x_network_error("GET", &url, &e);
+                client.log_network_error("GET", &url, &e);
                 break;
             }
         };
@@ -1345,8 +1346,8 @@ async fn fetch_guest_conversation_thread(
             .acquire("AnonymousStatusSsr", priority)
             .await;
         log_x_request("GET", &ssr_url);
-        match client
-            .http
+        let http = client.checked_http()?;
+        match http
             .get(&ssr_url)
             .header(
                 "Accept",
@@ -1418,7 +1419,7 @@ async fn fetch_guest_conversation_thread(
                 }
             }
             Err(e) => {
-                log_x_network_error("GET", &ssr_url, &e);
+                client.log_network_error("GET", &ssr_url, &e);
             }
         }
     }

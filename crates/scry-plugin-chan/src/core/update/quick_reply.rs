@@ -2796,14 +2796,16 @@ impl ChanCore {
                                 let b_for_ef = clean_b.clone();
                                 let pno_for_ef = outcome.post_no;
                                 let is_sandboxed = self.is_sandboxed();
+                                let proxy_policy = self.repo.proxy_policy();
                                 post_tasks.push(PluginTask::perform(
                                     async move {
-                                        crate::model::repository::ScopedChanRepo::submit_extra_flag(
+                                        crate::model::repository::ScopedChanRepo::submit_extra_flag_with_proxy(
                                             &api_base,
                                             &b_for_ef,
                                             pno_for_ef,
                                             &region_chain,
                                             is_sandboxed,
+                                            &proxy_policy,
                                         )
                                         .await
                                     },

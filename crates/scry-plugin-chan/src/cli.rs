@@ -48,6 +48,7 @@ pub struct CliExecutionOptions {
     pub shell_default_user_agent: Option<String>,
     pub cookie_import_source: scry_core::CookieImportSource,
     pub is_sandboxed: bool,
+    pub proxy_policy: scry_core::ProxyPolicy,
     pub screenshots_directory: Option<PathBuf>,
     pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
     pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
@@ -544,6 +545,7 @@ fn build_cli_repository(settings: &AppSettings, opts: &CliExecutionOptions) -> C
     cookies.shared().set_default_user_agent(eff_ua);
     let repo = ChanRepository::from_settings(settings, cookies.shared().clone(), false);
     repo.set_is_sandboxed(opts.is_sandboxed);
+    let _ = repo.set_proxy_policy(&opts.proxy_policy);
     repo
 }
 

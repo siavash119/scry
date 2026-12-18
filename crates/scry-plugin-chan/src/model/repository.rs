@@ -336,6 +336,18 @@ impl ChanRepository {
         }
     }
 
+    /// Rebuilds the underlying [`ChanClient`] HTTP clients live with `policy` (failing closed on
+    /// invalid `Manual` policies) and updates the live [`scry_core::ProxyPolicy`] used by
+    /// `PublicCookieless` companion/extra-flag fetches.
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        self.client.set_proxy_policy(policy)
+    }
+
+    /// Returns a snapshot of the currently active [`scry_core::ProxyPolicy`].
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.client.proxy_policy()
+    }
+
     pub fn from_site(site: ChanSite, storage_dir: impl Into<PathBuf>) -> Self {
         let sid = site.id.clone();
         Self::new(
@@ -1114,6 +1126,10 @@ impl ScopedChanRepo {
 
     pub fn is_fixture(&self) -> bool {
         self.client.is_fixture()
+    }
+
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.client.proxy_policy()
     }
 
     pub fn cached_thread_for_search(&self, board_code: &str, thread_no: u64) -> Option<Thread> {
@@ -3153,12 +3169,30 @@ impl ScopedChanRepo {
 
     /// Downloads and verifies Soundpost companion audio from an allowlisted HTTPS URL without
     /// sending any site cookies, enforcing `max_bytes`, per-hop redirect allowlist + SSRF checks
-    /// (max 3 hops), and audio magic-byte validation.
+    /// (max 3 hops), and audio magic-byte validation, using [`scry_core::ProxyPolicy::system()`].
     pub async fn fetch_verified_soundpost_audio(
         url: &str,
         trusted_hosts: &[String],
         max_bytes: u64,
         allow_loopback_http: bool,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        Self::fetch_verified_soundpost_audio_with_proxy(
+            url,
+            trusted_hosts,
+            max_bytes,
+            allow_loopback_http,
+            &scry_core::ProxyPolicy::system(),
+        )
+        .await
+    }
+
+    /// Downloads and verifies Soundpost companion audio using an explicit [`scry_core::ProxyPolicy`].
+    pub async fn fetch_verified_soundpost_audio_with_proxy(
+        url: &str,
+        trusted_hosts: &[String],
+        max_bytes: u64,
+        allow_loopback_http: bool,
+        proxy: &scry_core::ProxyPolicy,
     ) -> Result<(Vec<u8>, &'static str), String> {
         use crate::model::soundpost::{
             MAX_SOUNDPOST_REDIRECT_HOPS, validate_redirect_soundpost_url,
@@ -3169,11 +3203,12 @@ impl ScopedChanRepo {
             .map_err(|(_, reason)| reason)?;
 
         for hop in 0..=MAX_SOUNDPOST_REDIRECT_HOPS {
-            let client = scry_plugin_sdk::http::build_public_cookieless_client(
+            let client = scry_plugin_sdk::http::build_public_cookieless_client_with_proxy(
                 &current.normalized_url,
                 std::time::Duration::from_secs(30),
                 allow_loopback_http,
                 "soundpost",
+                proxy,
             )
             .await?;
 
@@ -3184,7 +3219,8 @@ impl ScopedChanRepo {
                 .send()
                 .await
                 .map_err(|e| {
-                    let msg = format!("Soundpost audio request failed: {e}");
+                    let redacted = scry_core::redact_proxy_error(&e.to_string(), &proxy.url);
+                    let msg = format!("Soundpost audio request failed: {redacted}");
                     scry_plugin_sdk::http::log_http_error("chan", "GET", &current.normalized_url, &msg);
                     msg
                 })?;
@@ -3276,24 +3312,46 @@ impl ScopedChanRepo {
     async fn build_extra_flags_http_client(
         url_str: &str,
         allow_loopback_http: bool,
+        proxy: &scry_core::ProxyPolicy,
     ) -> Result<reqwest::Client, String> {
         use crate::model::extra_flags::EXTRA_FLAGS_REQUEST_TIMEOUT_SECS;
 
-        scry_plugin_sdk::http::build_public_cookieless_client(
+        scry_plugin_sdk::http::build_public_cookieless_client_with_proxy(
             url_str,
             std::time::Duration::from_secs(EXTRA_FLAGS_REQUEST_TIMEOUT_SECS),
             allow_loopback_http,
             "Extra Flags",
+            proxy,
         )
         .await
     }
 
-    /// Cookie-less batch fetch against `POST {api_base}/int/get_flags_api2.php`.
+    /// Cookie-less batch fetch against `POST {api_base}/int/get_flags_api2.php` using
+    /// [`scry_core::ProxyPolicy::system()`].
     pub async fn fetch_extra_flags_batch(
         api_base: &str,
         board: &str,
         post_nos: &[u64],
         allow_loopback_http: bool,
+    ) -> Result<Vec<(u64, Vec<String>)>, String> {
+        Self::fetch_extra_flags_batch_with_proxy(
+            api_base,
+            board,
+            post_nos,
+            allow_loopback_http,
+            &scry_core::ProxyPolicy::system(),
+        )
+        .await
+    }
+
+    /// Cookie-less batch fetch against `POST {api_base}/int/get_flags_api2.php` with an explicit
+    /// [`scry_core::ProxyPolicy`].
+    pub async fn fetch_extra_flags_batch_with_proxy(
+        api_base: &str,
+        board: &str,
+        post_nos: &[u64],
+        allow_loopback_http: bool,
+        proxy: &scry_core::ProxyPolicy,
     ) -> Result<Vec<(u64, Vec<String>)>, String> {
         use crate::model::extra_flags::{
             parse_get_flags_api2_response, validate_extra_flags_base_url,
@@ -3304,7 +3362,7 @@ impl ScopedChanRepo {
         }
         let base = validate_extra_flags_base_url(api_base, allow_loopback_http)?;
         let url = format!("{base}/int/get_flags_api2.php");
-        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http, proxy).await?;
         let post_nrs_csv = post_nos
             .iter()
             .map(u64::to_string)
@@ -3328,7 +3386,8 @@ impl ScopedChanRepo {
             .send()
             .await
             .map_err(|e| {
-                let msg = format!("Extra Flags batch fetch failed: {e}");
+                let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy.url);
+                let msg = format!("Extra Flags batch fetch failed: {safe_err}");
                 scry_plugin_sdk::http::log_http_error("chan", "POST", &url, &msg);
                 msg
             })?;
@@ -3363,13 +3422,35 @@ impl ScopedChanRepo {
             .collect())
     }
 
-    /// Cookie-less submission against `POST {api_base}/int/post_flag_api2.php` (`regions[1..]`).
+    /// Cookie-less submission against `POST {api_base}/int/post_flag_api2.php` (`regions[1..]`)
+    /// using [`scry_core::ProxyPolicy::system()`].
     pub async fn submit_extra_flag(
         api_base: &str,
         board: &str,
         post_no: u64,
         full_region_chain: &[String],
         allow_loopback_http: bool,
+    ) -> Result<(), String> {
+        Self::submit_extra_flag_with_proxy(
+            api_base,
+            board,
+            post_no,
+            full_region_chain,
+            allow_loopback_http,
+            &scry_core::ProxyPolicy::system(),
+        )
+        .await
+    }
+
+    /// Cookie-less submission against `POST {api_base}/int/post_flag_api2.php` (`regions[1..]`)
+    /// with an explicit [`scry_core::ProxyPolicy`].
+    pub async fn submit_extra_flag_with_proxy(
+        api_base: &str,
+        board: &str,
+        post_no: u64,
+        full_region_chain: &[String],
+        allow_loopback_http: bool,
+        proxy: &scry_core::ProxyPolicy,
     ) -> Result<(), String> {
         use crate::model::extra_flags::{format_submit_regions, validate_extra_flags_base_url};
 
@@ -3378,7 +3459,7 @@ impl ScopedChanRepo {
         };
         let base = validate_extra_flags_base_url(api_base, allow_loopback_http)?;
         let url = format!("{base}/int/post_flag_api2.php");
-        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http, proxy).await?;
         let clean_board = board.trim().trim_matches('/').to_ascii_lowercase();
         let post_no_str = post_no.to_string();
         let form_body = format!(
@@ -3399,7 +3480,8 @@ impl ScopedChanRepo {
             .send()
             .await
             .map_err(|e| {
-                let msg = format!("Extra Flag submit failed: {e}");
+                let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy.url);
+                let msg = format!("Extra Flag submit failed: {safe_err}");
                 scry_plugin_sdk::http::log_http_error("chan", "POST", &url, &msg);
                 msg
             })?;
@@ -3418,8 +3500,8 @@ impl ScopedChanRepo {
         Ok(())
     }
 
-    /// Fetches and caches a `16×11` Extra Flag PNG (verified PNG magic bytes, `0600` atomic write).
-    /// Returns `Ok(None)` when the remote server returns HTTP 404 (caller negative-caches the 404).
+    /// Fetches and caches a `16×11` Extra Flag PNG (verified PNG magic bytes, `0600` atomic write)
+    /// using [`scry_core::ProxyPolicy::system()`].
     pub async fn fetch_extra_flag_png(
         assets_base: &str,
         cache_root: &std::path::Path,
@@ -3427,6 +3509,29 @@ impl ScopedChanRepo {
         chain: &[String],
         level_idx: usize,
         allow_loopback_http: bool,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        Self::fetch_extra_flag_png_with_proxy(
+            assets_base,
+            cache_root,
+            country_name,
+            chain,
+            level_idx,
+            allow_loopback_http,
+            &scry_core::ProxyPolicy::system(),
+        )
+        .await
+    }
+
+    /// Fetches and caches a `16×11` Extra Flag PNG with an explicit [`scry_core::ProxyPolicy`].
+    /// Returns `Ok(None)` when the remote server returns HTTP 404 (caller negative-caches the 404).
+    pub async fn fetch_extra_flag_png_with_proxy(
+        assets_base: &str,
+        cache_root: &std::path::Path,
+        country_name: &str,
+        chain: &[String],
+        level_idx: usize,
+        allow_loopback_http: bool,
+        proxy: &scry_core::ProxyPolicy,
     ) -> Result<Option<std::path::PathBuf>, String> {
         use crate::model::extra_flags::{
             build_flag_png_url, local_flag_png_path, validate_extra_flags_base_url,
@@ -3440,7 +3545,7 @@ impl ScopedChanRepo {
         }
         let url = build_flag_png_url(&base, country_name, chain, level_idx)
             .ok_or_else(|| "Invalid Extra Flag segment for URL".to_string())?;
-        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http, proxy).await?;
         let started = std::time::Instant::now();
         scry_plugin_sdk::http::log_http_request("chan", "GET", &url, "extra_flags_png");
         let resp = client
@@ -3448,7 +3553,8 @@ impl ScopedChanRepo {
             .send()
             .await
             .map_err(|e| {
-                let msg = format!("Extra Flag PNG fetch failed: {e}");
+                let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy.url);
+                let msg = format!("Extra Flag PNG fetch failed: {safe_err}");
                 scry_plugin_sdk::http::log_http_error("chan", "GET", &url, &msg);
                 msg
             })?;
@@ -3493,12 +3599,32 @@ impl ScopedChanRepo {
         Ok(Some(local_path))
     }
 
-    /// Fetches and caches a `flag_list.txt` subdivision list (returns empty `Vec` on HTTP 404).
+    /// Fetches and caches a `flag_list.txt` subdivision list (returns empty `Vec` on HTTP 404)
+    /// using [`scry_core::ProxyPolicy::system()`].
     pub async fn fetch_extra_flag_list(
         assets_base: &str,
         cache_root: &std::path::Path,
         path_segments: &[String],
         allow_loopback_http: bool,
+    ) -> Result<Vec<String>, String> {
+        Self::fetch_extra_flag_list_with_proxy(
+            assets_base,
+            cache_root,
+            path_segments,
+            allow_loopback_http,
+            &scry_core::ProxyPolicy::system(),
+        )
+        .await
+    }
+
+    /// Fetches and caches a `flag_list.txt` subdivision list with an explicit
+    /// [`scry_core::ProxyPolicy`].
+    pub async fn fetch_extra_flag_list_with_proxy(
+        assets_base: &str,
+        cache_root: &std::path::Path,
+        path_segments: &[String],
+        allow_loopback_http: bool,
+        proxy: &scry_core::ProxyPolicy,
     ) -> Result<Vec<String>, String> {
         use crate::model::extra_flags::{
             build_flag_list_url, local_flag_list_path, parse_flag_list_txt,
@@ -3513,7 +3639,7 @@ impl ScopedChanRepo {
         }
         let url = build_flag_list_url(&base, path_segments)
             .ok_or_else(|| "Invalid Extra Flag list URL".to_string())?;
-        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http).await?;
+        let client = Self::build_extra_flags_http_client(&url, allow_loopback_http, proxy).await?;
         let started = std::time::Instant::now();
         scry_plugin_sdk::http::log_http_request("chan", "GET", &url, "extra_flags_list");
         let resp = client
@@ -3521,7 +3647,8 @@ impl ScopedChanRepo {
             .send()
             .await
             .map_err(|e| {
-                let msg = format!("Extra Flag list fetch failed: {e}");
+                let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy.url);
+                let msg = format!("Extra Flag list fetch failed: {safe_err}");
                 scry_plugin_sdk::http::log_http_error("chan", "GET", &url, &msg);
                 msg
             })?;

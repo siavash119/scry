@@ -127,6 +127,14 @@ impl ForumClient {
         &self.cookies
     }
 
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        self.session.set_proxy_policy(policy)
+    }
+
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.session.proxy_policy()
+    }
+
     /// Fetches a forum HTML page through [`OriginHttpSession`] with rate limiting,
     /// per-request imported `User-Agent`, `PrivateTab`-aware cookies, capped body reads,
     /// and `401`/`403` / CDN challenge detection.

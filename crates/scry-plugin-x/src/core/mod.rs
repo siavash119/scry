@@ -1527,8 +1527,9 @@ impl XCore {
 
         PluginOutcome::from_task(PluginTask::future(async move {
             let post_url_for_ytdlp = canonical_url.clone();
+            let proxy_policy_for_ytdlp = client.proxy_policy();
             let ytdlp_res = tokio::task::spawn_blocking(move || {
-                scry_plugin_sdk::download_with_yt_dlp_blocking(
+                scry_plugin_sdk::download_with_yt_dlp_blocking_with_proxy(
                     &yt_dlp_cmd,
                     &post_url_for_ytdlp,
                     tile_idx,
@@ -1537,6 +1538,7 @@ impl XCore {
                     data_dir.as_deref(),
                     is_private,
                     sandboxed,
+                    &proxy_policy_for_ytdlp,
                 )
             })
             .await

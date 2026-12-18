@@ -63,6 +63,9 @@ fn build_agent_repository(ctx: &PluginContext, settings: &AppSettings) -> ChanRe
     cookies.shared().set_default_user_agent(eff_ua);
     let repo = ChanRepository::from_settings(settings, cookies.shared().clone(), false);
     repo.set_is_sandboxed(ctx.is_sandboxed);
+    if let Err(err) = repo.set_proxy_policy(&ctx.proxy_policy) {
+        tracing::warn!(plugin = "chan", error = %err, "AgentBridge failed to apply proxy policy");
+    }
     repo
 }
 

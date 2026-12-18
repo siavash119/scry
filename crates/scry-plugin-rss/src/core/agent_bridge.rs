@@ -38,6 +38,14 @@ impl RssAgentOps {
             .unwrap_or_else(|| ctx.plugin_data_dir.clone());
         RssStore::new_with_rolling_dir(root, ctx.rolling_cache_dir.clone())
     }
+
+    fn build_agent_client(&self, ctx: &PluginContext, settings: &RssSettings) -> RssClient {
+        let client = RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+        if let Err(err) = client.set_proxy_policy(&ctx.proxy_policy) {
+            tracing::warn!(plugin = "rss", error = %err, "AgentBridge failed to apply proxy policy");
+        }
+        client
+    }
 }
 
 fn entry_to_agent_post(entry: &RssEntry, store: &RssStore) -> AgentPost {
@@ -172,7 +180,7 @@ impl PluginAgentOps for RssAgentOps {
                         "RSS feed '{url}' is not cached locally (sandboxed mode)"
                     ));
                 } else {
-                    let client = RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+                    let client = self.build_agent_client(ctx, &settings);
                     let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
                     let target = url.clone();
                     run_agent_async_blocking(async move { client.fetch_feed(&target, &ua).await })?
@@ -208,8 +216,7 @@ impl PluginAgentOps for RssAgentOps {
                             "RSS feed '{feed_url}' is not cached locally (sandboxed mode)"
                         ));
                     } else {
-                        let client =
-                            RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+                        let client = self.build_agent_client(ctx, &settings);
                         let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
                         let target = feed_url.clone();
                         run_agent_async_blocking(
@@ -266,7 +273,7 @@ impl PluginAgentOps for RssAgentOps {
                 "RSS feed '{feed_url}' is not cached locally (sandboxed mode)"
             ));
         } else {
-            let client = RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+            let client = self.build_agent_client(ctx, &settings);
             let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
             let target = feed_url.clone();
             run_agent_async_blocking(async move { client.fetch_feed(&target, &ua).await })?
@@ -308,5 +315,37 @@ impl PluginAgentOps for RssAgentOps {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);
         store.delete_feed_archive(thread_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_bridge_client_honors_ctx_proxy_policy() {
+        let sandbox = scry_core::TestSandbox::new("rss_agent_bridge_proxy");
+        let ops = RssAgentOps::new(RssSettings::default());
+        let profile =
+            scry_plugin_sdk::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+        let mut ctx = profile.plugin_context("rss");
+        let valid_manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        ctx.proxy_policy = valid_manual.clone();
+        let client = ops.build_agent_client(&ctx, &RssSettings::default());
+        assert_eq!(client.proxy_policy(), valid_manual);
+
+        let invalid_manual =
+            scry_core::ProxyPolicy::manual("ftp://alice:s3cr3tAgentPass@proxy.local:8080", "");
+        ctx.proxy_policy = invalid_manual;
+        let bad_client = ops.build_agent_client(&ctx, &RssSettings::default());
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let err = rt
+            .block_on(bad_client.fetch_feed("http://127.0.0.1:1/feed.xml", "scry-test"))
+            .expect_err("invalid manual proxy must fail closed");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("s3cr3tAgentPass"),
+            "error must redact proxy password: {msg}"
+        );
     }
 }

@@ -101,6 +101,7 @@ pub fn prepare_rss_cli_screenshot_from_args(
                 sess.entries = entries;
             } else {
                 let client = RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+                let _ = client.set_proxy_policy(&ctx.proxy_policy);
                 let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
                 let target_url = url.clone();
                 let (feed, entries) =
@@ -117,6 +118,7 @@ pub fn prepare_rss_cli_screenshot_from_args(
                 pair
             } else {
                 let client = RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+                let _ = client.set_proxy_policy(&ctx.proxy_policy);
                 let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
                 let target_url = feed_url.clone();
                 run_agent_async_blocking(async move { client.fetch_feed(&target_url, &ua).await })

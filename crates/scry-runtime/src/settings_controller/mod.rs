@@ -17,7 +17,7 @@ use crate::plugin::{
     AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadRequest,
 };
 use crate::profile::{
-    ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking,
+    ShellProfile, launch_external_url, open_local_folder, persist_file_atomic_nonblocking,
     resolve_browser_binary_in_dirs, resolve_browser_binary_on_path,
 };
 use crate::route::SettingsStatus;
@@ -188,6 +188,7 @@ enum SettingsEventInner {
     AuthRecoveryBrowserCookiesLoaded(
         Box<(String, AuthRecoveryRequest, BrowserCookieImportReport)>,
     ),
+    ProxyTestCompleted(Result<String, String>),
 }
 
 impl SettingsEvent {
@@ -354,6 +355,9 @@ pub trait SettingsPluginHost {
     }
     fn notify_plugin_cookies_updated(&mut self, _plugin_id: &str) {}
     fn sync_shell_settings(&mut self, _settings: &ShellSettings) {}
+    fn cli_proxy_override(&self) -> Option<&scry_core::ProxyPolicy> {
+        None
+    }
     fn enabled_plugin_cookie_targets(
         &self,
         _settings: &ShellSettings,
@@ -431,7 +435,7 @@ impl SettingsIo for OsSettingsIo {
     }
 
     fn write_text_file(&self, path: &Path, content: &str) {
-        persist_file_nonblocking(path.to_path_buf(), content.to_string(), false);
+        persist_file_atomic_nonblocking(path.to_path_buf(), content.to_string(), false);
     }
 
     fn export_bundle(&self, path: PathBuf, bundle: SettingsBundle) -> SettingsIoFuture<PathBuf> {
@@ -559,7 +563,7 @@ impl SettingsIo for SandboxedFsIo {
     }
 
     fn write_text_file(&self, path: &Path, content: &str) {
-        persist_file_nonblocking(path.to_path_buf(), content.to_string(), true);
+        persist_file_atomic_nonblocking(path.to_path_buf(), content.to_string(), true);
     }
 
     fn export_bundle(&self, path: PathBuf, bundle: SettingsBundle) -> SettingsIoFuture<PathBuf> {
@@ -825,6 +829,14 @@ pub struct SettingsController {
     card_layout_max_width_draft: String,
     screenshot_render_width_draft: String,
     default_user_agent_draft: String,
+    global_proxy_mode_draft: scry_core::ProxyMode,
+    global_proxy_url_draft: String,
+    global_proxy_no_proxy_draft: String,
+    global_proxy_error: Option<String>,
+    plugin_proxy_drafts: HashMap<String, privacy_cookies::PluginProxyDraft>,
+    proxy_test_in_flight: bool,
+    proxy_test_status: Option<(crate::settings_spec::SettingsTone, String)>,
+    sandbox_proxy_probe_url: Option<String>,
     cookie_import_scope: String,
     custom_browser_profile_dir_draft: String,
     cookie_import_domain_draft: String,
@@ -951,6 +963,9 @@ impl SettingsController {
                 .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET)
                 .to_string();
         let default_user_agent_draft = settings.default_user_agent.clone();
+        let global_proxy_mode_draft = settings.network_proxy.global.mode;
+        let global_proxy_url_draft = settings.network_proxy.global.url.clone();
+        let global_proxy_no_proxy_draft = settings.network_proxy.global.no_proxy.clone();
         let screenshots_dir_draft = profile
             .effective_screenshots_dir(&settings)
             .to_string_lossy()
@@ -1000,6 +1015,14 @@ impl SettingsController {
             card_layout_max_width_draft,
             screenshot_render_width_draft,
             default_user_agent_draft,
+            global_proxy_mode_draft,
+            global_proxy_url_draft,
+            global_proxy_no_proxy_draft,
+            global_proxy_error: None,
+            plugin_proxy_drafts: HashMap::new(),
+            proxy_test_in_flight: false,
+            proxy_test_status: None,
+            sandbox_proxy_probe_url: None,
             cookie_import_scope: ALL_PLUGINS_COOKIE_SCOPE.to_string(),
             custom_browser_profile_dir_draft,
             cookie_import_domain_draft: String::new(),
@@ -1111,6 +1134,13 @@ impl SettingsController {
                 .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET)
                 .to_string();
         self.default_user_agent_draft = self.settings.default_user_agent.clone();
+        self.global_proxy_mode_draft = self.settings.network_proxy.global.mode;
+        self.global_proxy_url_draft = self.settings.network_proxy.global.url.clone();
+        self.global_proxy_no_proxy_draft = self.settings.network_proxy.global.no_proxy.clone();
+        self.global_proxy_error = None;
+        self.plugin_proxy_drafts.clear();
+        self.proxy_test_in_flight = false;
+        self.proxy_test_status = None;
         self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
         self.custom_browser_profile_dir_draft = match &self.settings.cookie_import_source {
             CookieImportSource::CustomDir(p) => p.to_string_lossy().into_owned(),
@@ -1130,6 +1160,7 @@ impl SettingsController {
         });
         self.domain_user_agent_drafts
             .retain(|(pid, _), _| pid != plugin_id);
+        self.plugin_proxy_drafts.remove(plugin_id);
     }
 
     // --- Read Accessors ---
@@ -1411,6 +1442,7 @@ impl SettingsController {
         let prev_ext_player = self.settings.external_player_command.clone();
         let prev_ytdlp = self.settings.yt_dlp_command.clone();
         let prev_ua = self.settings.default_user_agent.clone();
+        let prev_proxy = self.settings.network_proxy.clone();
         let prev_src = self.settings.cookie_import_source.clone();
         let prev_theme = self.settings.theme.clone();
         let prev_colors = self.settings.custom_colors.clone();
@@ -1464,6 +1496,13 @@ impl SettingsController {
         }
         if self.settings.default_user_agent != prev_ua {
             self.default_user_agent_draft = self.settings.default_user_agent.clone();
+        }
+        if self.settings.network_proxy != prev_proxy {
+            self.global_proxy_mode_draft = self.settings.network_proxy.global.mode;
+            self.global_proxy_url_draft = self.settings.network_proxy.global.url.clone();
+            self.global_proxy_no_proxy_draft = self.settings.network_proxy.global.no_proxy.clone();
+            self.global_proxy_error = None;
+            self.plugin_proxy_drafts.clear();
         }
         self.screenshots_dir_draft = self
             .profile
@@ -1613,6 +1652,10 @@ impl SettingsController {
             SettingsEventInner::AuthRecoveryBrowserCookiesLoaded(boxed) => {
                 let (plugin_id, req, report) = *boxed;
                 self.finish_auth_recovery_browser_import(&plugin_id, req, report, host)
+            }
+            SettingsEventInner::ProxyTestCompleted(res) => {
+                self.finish_proxy_connectivity_test(res);
+                SettingsOutcome::none()
             }
             SettingsEventInner::Ui { msg, from_window } => {
                 self.handle_ui_message(msg, from_window, host)
@@ -1789,6 +1832,13 @@ impl SettingsController {
             | ShellSettingsMessage::SetDesktopNotifications(_)
             | ShellSettingsMessage::SetDefaultUserAgent(_)
             | ShellSettingsMessage::ResetDefaultUserAgent
+            | ShellSettingsMessage::SetGlobalProxyMode(_)
+            | ShellSettingsMessage::SetGlobalProxyUrl(_)
+            | ShellSettingsMessage::SetGlobalNoProxy(_)
+            | ShellSettingsMessage::TestGlobalProxy
+            | ShellSettingsMessage::ResetNetworkProxy
+            | ShellSettingsMessage::SetPluginProxyMode { .. }
+            | ShellSettingsMessage::SetPluginProxyUrl { .. }
             | ShellSettingsMessage::SelectCookieImportScope(_)
             | ShellSettingsMessage::SelectCookieImportSource(_)
             | ShellSettingsMessage::CustomBrowserProfileDirChanged(_)
@@ -2145,9 +2195,10 @@ mod tests {
         });
         assert!(has_collision_badge, "Expected collision badge on overlapping plugin KeybindCaptureRow");
 
-        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, short protocols, archiving, desktop notifications & cookie class row
+        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, network proxy, short protocols, archiving, desktop notifications & cookie class row
         let priv_spec = ctrl.global_section_spec("privacy", &router);
-        assert_eq!(priv_spec.cards.len(), 8);
+        assert_eq!(priv_spec.cards.len(), 9);
+        assert!(priv_spec.cards.iter().any(|c| c.title == "Network Proxy"));
         assert!(priv_spec.cards.iter().any(|c| c.title == "Short Protocols"));
         assert!(priv_spec.cards.iter().any(|c| c.title == "Archiving & Rolling Cache"));
         assert!(priv_spec.cards.iter().any(|c| c.title == "Desktop Notifications"));

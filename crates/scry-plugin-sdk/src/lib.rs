@@ -82,8 +82,11 @@ pub use document_store::{
     HashedMediaDir, StoredDocumentRecord,
 };
 pub use http::{
-    OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpResponse, OriginHttpSession,
-    SandboxRedirectDecision, SandboxRedirectGuard, is_loopback_url,
+    DEFAULT_PROXY_CONNECTIVITY_PROBE_URL, OriginHttpAccept, OriginHttpError, OriginHttpRequest,
+    OriginHttpResponse, OriginHttpSession, SandboxRedirectDecision, SandboxRedirectGuard,
+    build_origin_http_client, build_origin_http_client_with_proxy, build_public_cookieless_client,
+    build_public_cookieless_client_with_proxy, is_loopback_url, test_proxy_connectivity,
+    test_proxy_connectivity_url,
 };
 pub use math::{FormattedMath, format_latex_to_unicode};
 pub use media::{
@@ -99,9 +102,12 @@ pub use media_requests::{
 };
 pub use player::{
     ExternalMediaPlayer, YtDlpDownloadedMedia, download_with_yt_dlp_and_cookie_store_blocking,
-    download_with_yt_dlp_blocking, ephemeral_runtime_base_dir, open_ephemeral_media_player,
-    open_ephemeral_media_player_with, open_native_media_player, open_url_in_native_media_player,
-    purge_ephemeral_player_files, stage_ephemeral_media_file,
+    download_with_yt_dlp_and_cookie_store_blocking_with_proxy, download_with_yt_dlp_blocking,
+    download_with_yt_dlp_blocking_with_proxy, ephemeral_runtime_base_dir,
+    open_ephemeral_media_player, open_ephemeral_media_player_with, open_native_media_player,
+    open_native_media_player_with_proxy, open_url_in_native_media_player,
+    open_url_in_native_media_player_with_proxy, purge_ephemeral_player_files,
+    stage_ephemeral_media_file,
 };
 pub use plugin::{
     AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadData,

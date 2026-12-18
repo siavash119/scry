@@ -93,6 +93,7 @@ pub fn prepare_hn_cli_screenshot_from_args(
         settings.enforce_rate_limits,
     );
     client.set_sandboxed(ctx.is_sandboxed);
+    let _ = client.set_proxy_policy(&ctx.proxy_policy);
     let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
 
     let mut sess = HnTabSession::new(route.clone(), &settings);

@@ -2448,6 +2448,11 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn on_shell_settings_changed(&mut self, _settings: &scry_core::ShellSettings) {}
 
+    /// Notified by `ShellCore` when the effective [`scry_core::ProxyPolicy`] for this plugin
+    /// changes (at startup or live from Settings), allowing plugins to rebuild HTTP clients
+    /// without restarting.
+    fn on_proxy_policy_changed(&mut self, _policy: &scry_core::ProxyPolicy) {}
+
     /// Optional archive screenshot directory for `tab_id` when `ShellSettings::screenshot_storage_mode`
     /// is [`scry_core::ScreenshotStorageMode::RelativeToArchive`].
     ///

@@ -201,6 +201,7 @@ async fn test_toolkit_namespaced_ipc_isolation_stale_cleanup_and_no_ipc_bypass()
     let RuntimeCliOutcome::GuiLaunch {
         profile: disabled_prof,
         request: no_ipc_req,
+        ..
     } = resolve_and_dispatch_cli(
         &empty_router,
         iced_prof.clone(),
@@ -2136,7 +2137,9 @@ fn test_cli_toolkit_flag_stripping_launch_resolution_socket_scoping_and_plugin_c
     }
 
     // 2. resolve_and_dispatch_cli scopes socket to <app>-egui.sock & propagates toolkit_id to PluginContext
-    let RuntimeCliOutcome::GuiLaunch { profile, request } = resolve_and_dispatch_cli(
+    let RuntimeCliOutcome::GuiLaunch {
+        profile, request, ..
+    } = resolve_and_dispatch_cli(
         &empty_router,
         base_prof.clone(),
         &["--toolkit".to_string(), "egui".to_string(), "note:welcome".to_string()],

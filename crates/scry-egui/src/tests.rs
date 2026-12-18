@@ -3458,7 +3458,7 @@ fn test_egui_session_and_privacy_cookie_manager_multi_plugin_isolation_and_warni
 
     let ctx = egui::Context::default();
     shell.install_loaders(&ctx);
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 2400.0));
     let base_input = || egui::RawInput {
         screen_rect: Some(screen),
         ..Default::default()
@@ -3521,6 +3521,7 @@ fn test_egui_session_and_privacy_cookie_manager_multi_plugin_isolation_and_warni
     collect_texts_and_rects(&out0.shapes, &mut root_texts);
     for expected_card in [
         "Privacy & HTTP User-Agent Policy",
+        "Network Proxy",
         "Import Cookies & Browser Clearance",
         "Stored Cookies & Per-Domain User-Agent",
         "Fallback External Browser Command",

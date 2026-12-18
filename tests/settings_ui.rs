@@ -639,4 +639,102 @@ async fn audit_all_iced_settings_inputs_across_sections_and_widths() {
     }
 }
 
+#[tokio::test]
+async fn test_iced_privacy_network_proxy_controls_validation_and_standalone_visibility() {
+    use scry_runtime::{SettingsControlSpec, SettingsEvent, ShellSettingsMessage};
+
+    let sandbox = TestSandbox::new("iced_network_proxy_ui");
+    let mut shell = create_full_shell(&sandbox);
+    let _ = shell.ensure_main_window_opened();
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    shell.settings_mut().select_window_section("privacy");
+
+    // Multi-plugin build renders Network Proxy card with per-plugin override rows.
+    let spec = shell
+        .settings()
+        .global_section_spec("privacy", shell.router().runtime());
+    let proxy_card = spec
+        .cards
+        .iter()
+        .find(|c| c.id.as_deref() == Some("scry_settings_network_proxy_card"))
+        .expect("Network Proxy card must be present in Iced Privacy & Cookies");
+    assert!(proxy_card.controls.iter().any(|c| matches!(
+        c,
+        SettingsControlSpec::SegmentedChoices { label: Some(l), .. } if l.ends_with("Proxy Override")
+    )));
+
+    // Switch to Manual, reject invalid URL, then accept valid socks5h URL.
+    let _ = shell.apply_settings(|s, r| {
+        s.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyMode(scry_core::ProxyMode::Manual),
+                true,
+            ),
+            r,
+        )
+    });
+    let _ = shell.apply_settings(|s, r| {
+        s.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyUrl("invalid-scheme://bad".to_string()),
+                true,
+            ),
+            r,
+        )
+    });
+    assert!(shell.settings().global_proxy_error().is_some());
+    assert_eq!(
+        shell.settings().shell_settings().network_proxy.global,
+        scry_core::ProxyPolicy::system()
+    );
+
+    let _ = shell.apply_settings(|s, r| {
+        s.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetGlobalProxyUrl("socks5h://127.0.0.1:9050".to_string()),
+                true,
+            ),
+            r,
+        )
+    });
+    assert!(shell.settings().global_proxy_error().is_none());
+    assert_eq!(
+        shell.settings().shell_settings().network_proxy.global,
+        scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "")
+    );
+
+    // Render Privacy & Cookies in Iced headless layout with Manual controls visible.
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("vello-cpu"),
+    )
+    .await
+    .expect("headless renderer");
+    let mut elem = shell.view_settings_window();
+    let mut tree = Tree::empty();
+    tree.diff(&mut elem);
+    let limits = layout::Limits::new(Size::ZERO, Size::new(980.0, 720.0));
+    elem.layout(&mut tree, &renderer, &limits);
+    assert!(tree.size.width > 0.0 && tree.size.height > 0.0);
+
+    // Standalone profile omits per-plugin proxy override rows.
+    let standalone_sandbox = TestSandbox::new("iced_network_proxy_standalone");
+    let standalone_profile =
+        ShellProfile::sandboxed("scry-chan", "scry-chan", true, standalone_sandbox.path());
+    let mut standalone_router = ViewRouter::new();
+    standalone_router.register_plugin(ChanPlugin::new_plugin());
+    let (standalone_shell, _) = BrowserShell::new(standalone_profile, standalone_router);
+    let standalone_spec = standalone_shell
+        .settings()
+        .global_section_spec("privacy", standalone_shell.router().runtime());
+    assert!(
+        !standalone_spec.iter_controls().any(|c| matches!(
+            c,
+            SettingsControlSpec::SegmentedChoices { label: Some(l), .. }
+                if l.ends_with("Proxy Override")
+        )),
+        "standalone Iced build must omit per-plugin proxy override rows"
+    );
+}
+
 }

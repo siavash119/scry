@@ -62,6 +62,9 @@ impl HnAgentOps {
             settings.enforce_rate_limits,
         );
         client.set_sandboxed(ctx.is_sandboxed);
+        if let Err(err) = client.set_proxy_policy(&ctx.proxy_policy) {
+            tracing::warn!(plugin = "hn", error = %err, "AgentBridge failed to apply proxy policy");
+        }
         client
     }
 

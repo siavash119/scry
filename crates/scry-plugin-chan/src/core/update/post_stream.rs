@@ -1586,11 +1586,13 @@ impl ChanCore {
                                 }
                             }
                         };
-                        let audio_res = ScopedChanRepo::fetch_verified_soundpost_audio(
+                        let proxy_policy = scoped_repo.proxy_policy();
+                        let audio_res = ScopedChanRepo::fetch_verified_soundpost_audio_with_proxy(
                             &tag.normalized_url,
                             &trusted_hosts,
                             DEFAULT_SOUNDPOST_MAX_BYTES,
                             is_sandboxed,
+                            &proxy_policy,
                         )
                         .await;
                         let play_res = match audio_res {

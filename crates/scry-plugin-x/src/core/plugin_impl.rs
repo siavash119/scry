@@ -52,6 +52,7 @@ impl PluginCore for XCore {
         self.load_normal_draft_from_disk();
         self.rebuild_client();
         self.client.set_sandboxed(ctx.is_sandboxed);
+        self.on_proxy_policy_changed(&ctx.proxy_policy);
         self.spawn_store_stats_refresh()
     }
 
@@ -3307,6 +3308,7 @@ impl PluginCore for XCore {
                 self.load_normal_draft_from_disk();
                 self.rebuild_client();
                 self.client.set_sandboxed(pctx.is_sandboxed);
+                self.on_proxy_policy_changed(&pctx.proxy_policy);
                 PluginOutcome::none()
             }
             PluginEvent::SessionTreeLoaded(tabs) => {
@@ -3764,6 +3766,17 @@ impl PluginCore for XCore {
 
     fn on_cookies_updated(&mut self) {
         self.client.reset_circuit_breaker();
+    }
+
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        if let Err(err) = self.client.set_proxy_policy(policy) {
+            tracing::warn!(
+                plugin = "x",
+                proxy = %policy.redacted_display(),
+                error = %err,
+                "Failed to apply live ProxyPolicy; x client failing closed"
+            );
+        }
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {

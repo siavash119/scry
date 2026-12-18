@@ -162,15 +162,17 @@ impl ChanCore {
                                 let cd = cache_dir.clone();
                                 let cn = country_name.clone();
                                 let sc = sub_chain.clone();
+                                let pp = self.repo.proxy_policy();
                                 tasks.push(PluginTask::perform(
                                     async move {
-                                        match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png(
+                                        match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png_with_proxy(
                                             &ab,
                                             &cd,
                                             &cn,
                                             &sc,
                                             lvl,
                                             is_sandboxed,
+                                            &pp,
                                         )
                                         .await
                                         {
@@ -233,15 +235,17 @@ impl ChanCore {
                             let cd = cache_dir.clone();
                             let cn = country_name.clone();
                             let sc = sub_chain.clone();
+                            let pp = self.repo.proxy_policy();
                             tasks.push(PluginTask::perform(
                                 async move {
-                                    match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png(
+                                    match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png_with_proxy(
                                         &ab,
                                         &cd,
                                         &cn,
                                         &sc,
                                         lvl,
                                         is_sandboxed,
+                                        &pp,
                                     )
                                     .await
                                     {

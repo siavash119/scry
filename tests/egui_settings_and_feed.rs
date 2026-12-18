@@ -2204,4 +2204,88 @@ fn test_egui_sidebar_multi_tab_selection_pill_and_promote_children_headless() {
     assert_eq!(tree.root_tabs, vec![t1, t2, t2c]);
 }
 
+#[test]
+fn test_egui_privacy_network_proxy_controls_validation_and_standalone_visibility() {
+    use scry_core::{ShellTabKind, TabTree};
+    use scry_egui::PluginRoute;
+    use scry_runtime::{SettingsEvent, ShellSettingsMessage};
+
+    let sandbox = TestSandbox::new("egui_network_proxy_ui");
+    let profile =
+        ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    router.register_plugin(NotesPlugin::new());
+
+    let mut init_tree: TabTree<PluginRoute> = TabTree::new();
+    init_tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+    let mut shell = BrowserShell::new_with_tree(profile, router, init_tree);
+
+    shell.open_settings(Some("privacy"));
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetGlobalProxyMode(scry_core::ProxyMode::Manual),
+        true,
+    ));
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetGlobalProxyUrl("ftp://invalid:21".to_string()),
+        true,
+    ));
+    assert!(shell.settings().global_proxy_error().is_some());
+    assert_eq!(
+        shell.settings().shell_settings().network_proxy.global,
+        scry_core::ProxyPolicy::system()
+    );
+
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetGlobalProxyUrl("socks5h://127.0.0.1:9050".to_string()),
+        true,
+    ));
+    assert!(shell.settings().global_proxy_error().is_none());
+    assert_eq!(
+        shell.settings().shell_settings().network_proxy.global,
+        scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "")
+    );
+
+    let ctx = egui::Context::default();
+    let out = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 820.0),
+            )),
+            predicted_dt: 0.038,
+            ..Default::default()
+        },
+    );
+    assert!(!out.shapes.is_empty());
+
+    // Standalone profile omits per-plugin proxy override rows.
+    let standalone_sandbox = TestSandbox::new("egui_network_proxy_standalone");
+    let standalone_profile = ShellProfile::sandboxed(
+        "scry-chan",
+        "scry-chan",
+        true,
+        &standalone_sandbox,
+    )
+    .with_toolkit_id("egui");
+    let mut standalone_router = ViewRouter::new();
+    standalone_router.register_plugin(ChanPlugin::new_plugin());
+    let mut standalone_tree: TabTree<PluginRoute> = TabTree::new();
+    standalone_tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+    let standalone_shell =
+        BrowserShell::new_with_tree(standalone_profile, standalone_router, standalone_tree);
+    let standalone_spec = standalone_shell
+        .settings()
+        .global_section_spec("privacy", standalone_shell.router().runtime());
+    assert!(
+        !standalone_spec.iter_controls().any(|c| matches!(
+            c,
+            scry_runtime::SettingsControlSpec::SegmentedChoices { label: Some(l), .. }
+                if l.ends_with("Proxy Override")
+        )),
+        "standalone egui build must omit per-plugin proxy override rows"
+    );
+}
+
 }

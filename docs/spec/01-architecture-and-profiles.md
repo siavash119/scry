@@ -115,6 +115,7 @@ Every plugin implements a uniform lifecycle mediated by `PluginContext`:
 - `-h`, `--help`, `help`: Print CLI usage and exit `0`.
 - `-V`, `--version`: Print `<app_id> <version>` and exit `0`.
 - `--profile-dir <DIR>`: Run against an isolated sandbox directory.
+- `--proxy <URL|direct|system>`: Ephemerally override the global `ProxyPolicy` for this process without modifying saved `shell.json` settings (`07-settings-and-persistence.md`, `08-agent-bridge-cli-mcp-and-ipc.md`).
 - `--toolkit <NAME>`: Select GUI frontend (when multiple toolkits are compiled in).
 - `--no-ipc`: Disable single-instance IPC socket binding and forwarding (allows multiple simultaneous GUI instances against the same profile).
 - `--json`: Emit machine-readable JSON on `stdout` for `AgentBridge` commands.

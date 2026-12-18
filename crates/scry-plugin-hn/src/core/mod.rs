@@ -1078,6 +1078,7 @@ impl PluginCore for HnCore {
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
         );
+        self.on_proxy_policy_changed(&ctx.proxy_policy);
         self.cached_store_stats = self.store.stats();
         self.max_card_width_draft = self
             .settings
@@ -1111,6 +1112,17 @@ impl PluginCore for HnCore {
             .settings
             .effective_max_card_width_px(self.global_card_layout)
             .to_string();
+    }
+
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        if let Err(err) = self.client.set_proxy_policy(policy) {
+            tracing::warn!(
+                plugin = "hn",
+                proxy = %policy.redacted_display(),
+                error = %err,
+                "Failed to apply live ProxyPolicy; hn client failing closed"
+            );
+        }
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
@@ -2356,5 +2368,21 @@ impl PluginCore for HnCore {
             subcommand,
             args,
         )
+    }
+}
+
+#[cfg(test)]
+mod proxy_wiring_tests {
+    use super::*;
+    use scry_plugin_sdk::PluginCore;
+
+    #[test]
+    fn hn_core_on_proxy_policy_changed_updates_client_live() {
+        let mut core = HnCore::new();
+        let manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        core.on_proxy_policy_changed(&manual);
+        assert_eq!(core.client.proxy_policy(), manual);
+        core.on_proxy_policy_changed(&scry_core::ProxyPolicy::direct());
+        assert_eq!(core.client.proxy_policy(), scry_core::ProxyPolicy::direct());
     }
 }
