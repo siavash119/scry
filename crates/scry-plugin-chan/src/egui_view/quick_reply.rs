@@ -628,9 +628,7 @@ pub(crate) fn render_quick_reply_panel(
 
             let top_h = (ui.cursor().min.y - top_start_y).max(0.0);
             let bottom_sig = compute_bottom_layout_sig(draft, &spec, inner_w);
-            let bottom_est = if tab_cache.qr_last_bottom_sig == bottom_sig
-                && tab_cache.qr_last_bottom_height > 0.0
-            {
+            let bottom_est = if tab_cache.qr_last_bottom_height > 0.0 {
                 tab_cache.qr_last_bottom_height
             } else {
                 spec.estimated_bottom_height
@@ -1128,10 +1126,8 @@ pub(crate) fn render_quick_reply_panel(
 
             let measured_bottom_h =
                 (submit_row_resp.response.rect.max.y - bottom_start_y).max(60.0);
-            if tab_cache.qr_last_bottom_sig != bottom_sig
-                || (tab_cache.qr_last_bottom_height - measured_bottom_h).abs() > 1.5
-            {
-                tab_cache.qr_last_bottom_sig = bottom_sig;
+            tab_cache.qr_last_bottom_sig = bottom_sig;
+            if (bottom_est - measured_bottom_h).abs() > 1.5 {
                 tab_cache.qr_last_bottom_height = measured_bottom_h;
                 ui.ctx().request_discard("quick_reply_bottom_height_settled");
             }

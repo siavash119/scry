@@ -2672,6 +2672,142 @@ fn test_egui_eight_chan_quick_reply_multiboard_multi_attachments_image_captcha_a
     assert!(contains_rendered_substr(&out, "Paste Cookies"));
 }
 
+#[test]
+fn test_egui_quick_reply_idle_no_rapid_repaint_oscillation() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_rapid_repaint_repro");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let mut sim_time = 1.0_f64;
+    let mut next_input = |sc: egui::Rect| {
+        sim_time += 0.016;
+        egui::RawInput {
+            screen_rect: Some(sc),
+            time: Some(sim_time),
+            predicted_dt: 0.016,
+            ..Default::default()
+        }
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/700");
+    let posts = vec![Post {
+        no: 700,
+        resto: 0,
+        sub: Some("Rapid Repaint Repro".to_string()),
+        com: Some("OP 700".to_string()),
+        ..Default::default()
+    }];
+    send_thread_loaded(&mut shell, false, tab_id, "g", 700, Thread::new(posts));
+    shell.run_headless_frame(&ctx, next_input(screen));
+
+    // Open Quick Reply
+    press_key(&mut shell, &ctx, screen, egui::Key::Q, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, next_input(screen));
+
+    // Unfocus comment TextEdit so cursor blink (~500ms) doesn't obscure rapid 0ms repaints
+    ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+
+    // Sweep docked panel across comment lengths and check that repaint_delay settles (no 0ms loop)
+    // and comment_rect does not oscillate across frames 6..15.
+    let comment_rect_key = egui::Id::unique(("chan_egui_qr_comment_rect", tab_id));
+
+    for line_count in [0usize, 3, 6, 8, 10, 12, 16] {
+        let comment = (0..line_count)
+            .map(|i| format!("Line {i} of text that wraps around inside the quick reply input"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::QuickReply(QuickReplyMessage::CommentChanged(comment)),
+        );
+        // Warm up 5 frames
+        for _ in 0..5 {
+            let _ = shell.run_headless_frame(&ctx, next_input(screen));
+        }
+        // Observe 10 idle frames
+        let mut rapid_frames = 0usize;
+        let mut rects = Vec::new();
+        let mut delays = Vec::new();
+        for _ in 0..10 {
+            let out = shell.run_headless_frame(&ctx, next_input(screen));
+            let delay = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|v| v.repaint_delay)
+                .unwrap_or(std::time::Duration::MAX);
+            delays.push(delay);
+            if delay < std::time::Duration::from_millis(50) {
+                rapid_frames += 1;
+            }
+            let r: Option<egui::Rect> = ctx.data(|d| d.get_temp(comment_rect_key));
+            rects.push(r);
+        }
+        let rect_oscillated = rects.windows(2).any(|w| w[0] != w[1]);
+        assert!(
+            rapid_frames < 5 && !rect_oscillated,
+            "DOCKED rapid repaint / oscillation detected at lines={line_count}! rapid_frames={rapid_frames}/10 rect_oscillated={rect_oscillated} delays={delays:?} rects={rects:?}"
+        );
+    }
+
+    // Now test DETACHED Quick Reply across several viewport sizes!
+    press_key(&mut shell, &ctx, screen, egui::Key::D, egui::Modifiers::ALT);
+    shell.run_headless_frame(&ctx, next_input(screen));
+
+    for &(w, h) in &[
+        (420.0_f32, 460.0_f32),
+        (360.0, 420.0),
+        (340.0, 380.0),
+        (320.0, 340.0),
+        (300.0, 320.0),
+        (280.0, 300.0),
+        (380.0, 300.0),
+        (380.0, 350.0),
+        (380.0, 400.0),
+    ] {
+        let det_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        for line_count in [0usize, 4, 8, 14] {
+            let comment = (0..line_count)
+                .map(|i| format!("Line {i} of text that wraps around inside the quick reply input"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            shell.send_plugin_message::<ChanPlugin>(
+                CHAN_PLUGIN_ID,
+                Message::QuickReply(QuickReplyMessage::CommentChanged(comment)),
+            );
+            for _ in 0..5 {
+                let _ = shell.run_headless_frame(&ctx, next_input(det_screen));
+            }
+            let mut rapid_frames = 0usize;
+            let mut rects = Vec::new();
+            let mut delays = Vec::new();
+            for _ in 0..10 {
+                let out = shell.run_headless_frame(&ctx, next_input(det_screen));
+                let delay = out
+                    .viewport_output
+                    .values()
+                    .map(|v| v.repaint_delay)
+                    .min()
+                    .unwrap_or(std::time::Duration::MAX);
+                delays.push(delay);
+                if delay < std::time::Duration::from_millis(50) {
+                    rapid_frames += 1;
+                }
+                let r: Option<egui::Rect> = ctx.data(|d| d.get_temp(comment_rect_key));
+                rects.push(r);
+            }
+            let rect_oscillated = rects.windows(2).any(|w| w[0] != w[1]);
+            if rapid_frames >= 5 || rect_oscillated {
+                panic!(
+                    "DETACHED rapid repaint / oscillation detected at {w}x{h} lines={line_count}! rapid_frames={rapid_frames}/10 rect_oscillated={rect_oscillated} delays={delays:?} rects={rects:?}"
+                );
+            }
+        }
+    }
+}
+
 
 
 
