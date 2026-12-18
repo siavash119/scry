@@ -1528,6 +1528,20 @@ pub fn nested_card_rail_color(
     }
 }
 
+/// Resolves a theme-harmonized recessed surface color for an inline nested reply card or embedded
+/// quote sub-card via [`scry_core::nested_card_surface_rgba`], unpacking unmultiplied sRGBA bytes
+/// so translucent `#rrggbbaa` custom themes never double-premultiply or misclassify luminance.
+pub fn nested_card_surface(palette: &AppPalette, is_alt: bool) -> Color32 {
+    let [r, g, b, a] = scry_core::nested_card_surface_rgba(
+        palette.bg_base.to_srgba_unmultiplied(),
+        palette.bg_card.to_srgba_unmultiplied(),
+        palette.bg_card_alt.to_srgba_unmultiplied(),
+        palette.bg_card_hover.to_srgba_unmultiplied(),
+        is_alt,
+    );
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
 /// Renders an inline nested reply card indented by [`NESTED_CARD_RAIL_INDENT`] with a vertical
 /// connector rail (`palette.accent` when `is_focused && !for_screenshot`, `palette.border_subtle`
 /// otherwise).
@@ -1864,5 +1878,47 @@ mod tests {
             },
         );
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn nested_card_surface_harmonizes_across_all_presets_including_yotsuba() {
+        for preset in scry_core::ThemePreset::ALL {
+            let p = crate::theme::resolve_palette(preset.id(), None);
+            let even = nested_card_surface(&p, false);
+            let odd = nested_card_surface(&p, true);
+            assert_ne!(
+                even, odd,
+                "Even/odd nested surfaces must be distinct for preset {:?}",
+                preset
+            );
+            if matches!(
+                preset,
+                scry_core::ThemePreset::Yotsuba
+                    | scry_core::ThemePreset::YotsubaB
+                    | scry_core::ThemePreset::Photon
+            ) {
+                assert_ne!(
+                    even,
+                    Color32::WHITE,
+                    "Light preset {:?} nested card must not render as stark white bg_input",
+                    preset
+                );
+                assert_ne!(
+                    odd,
+                    Color32::WHITE,
+                    "Light preset {:?} alt nested card must not render as stark white bg_input",
+                    preset
+                );
+            }
+        }
+
+        // Translucent light custom palette (#f0e0d680) must unpack unmultiplied sRGBA without
+        // double-premultiplying or flipping into the dark branch.
+        let mut translucent = crate::theme::resolve_palette("yotsuba", None);
+        translucent.bg_card = Color32::from_rgba_unmultiplied(0xf0, 0xe0, 0xd6, 0x80);
+        translucent.bg_card_hover = Color32::from_rgba_unmultiplied(0xe6, 0xd2, 0xc5, 0x80);
+        let res = nested_card_surface(&translucent, false).to_srgba_unmultiplied();
+        assert_eq!(res[3], 0x80);
+        assert!(res[0] >= 0xe6 && res[0] <= 0xf0, "Expected warm peach light branch, got {res:?}");
     }
 }

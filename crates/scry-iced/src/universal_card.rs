@@ -1326,6 +1326,20 @@ pub fn nested_card_rail_color(
     }
 }
 
+/// Resolves a theme-harmonized recessed surface color for an inline nested reply card or embedded
+/// quote sub-card via [`scry_core::nested_card_surface_rgba`] (guaranteeing exact bit-for-bit
+/// parity with `scry-egui` across all dark, light, and translucent custom themes).
+pub fn nested_card_surface(palette: &AppPalette, is_alt: bool) -> Color {
+    let [r, g, b, a] = scry_core::nested_card_surface_rgba(
+        palette.bg_base.into_rgba8(),
+        palette.bg_card.into_rgba8(),
+        palette.bg_card_alt.into_rgba8(),
+        palette.bg_card_hover.into_rgba8(),
+        is_alt,
+    );
+    Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
+}
+
 /// Wraps an inline nested reply card in a depth-indented (`NESTED_CARD_RAIL_INDENT`) vertical
 /// connector rail that shrinks cleanly inside unbounded vertical `Scrollable` limits.
 pub fn universal_card_nested_rail<'a, Message: 'a>(
@@ -1758,5 +1772,44 @@ mod tests {
             nested_pl.card_screen_bounds.x,
             expected_x
         );
+    }
+
+    #[test]
+    fn nested_card_surface_harmonizes_across_all_presets_including_yotsuba() {
+        assert_eq!(
+            scry_core::ThemePreset::Yotsuba.colors().bg_base,
+            "#ffffee",
+            "Yotsuba bg_base must be classic #ffffee cream"
+        );
+        for preset in scry_core::ThemePreset::ALL {
+            let p = crate::theme::resolve_palette(preset.id(), None);
+            let even = nested_card_surface(&p, false);
+            let odd = nested_card_surface(&p, true);
+            assert_ne!(
+                even.into_rgba8(),
+                odd.into_rgba8(),
+                "Even/odd nested surfaces must be distinct for preset {:?}",
+                preset
+            );
+            if matches!(
+                preset,
+                scry_core::ThemePreset::Yotsuba
+                    | scry_core::ThemePreset::YotsubaB
+                    | scry_core::ThemePreset::Photon
+            ) {
+                assert_ne!(
+                    even.into_rgba8(),
+                    [255, 255, 255, 255],
+                    "Light preset {:?} nested card must not render as stark white bg_input",
+                    preset
+                );
+                assert_ne!(
+                    odd.into_rgba8(),
+                    [255, 255, 255, 255],
+                    "Light preset {:?} alt nested card must not render as stark white bg_input",
+                    preset
+                );
+            }
+        }
     }
 }

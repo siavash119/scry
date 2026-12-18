@@ -1845,11 +1845,7 @@ fn render_egui_nested_nodes_with_widths(
                 ui.spacing_mut().item_spacing.y = 6.0;
                 for (node, w_tree) in nodes.iter().zip(widths.iter()) {
                     let depth = node.path.depth();
-                    let bg_color = if depth.is_multiple_of(2) {
-                        p.bg_input_alt
-                    } else {
-                        p.bg_input
-                    };
+                    let bg_color = scry_egui::nested_card_surface(p, depth.is_multiple_of(2));
                     let is_sub_focused = !for_screenshot
                         && matches!(
                             tab.stream.sub_focus,
@@ -2433,7 +2429,7 @@ fn render_egui_quoted_post(
     let consumed_before = was_card_pointer_consumed(ui.ctx());
     let mut clicked = false;
     let frame_resp = Frame::NONE
-        .fill(p.bg_input)
+        .fill(scry_egui::nested_card_surface(p, false))
         .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 8))

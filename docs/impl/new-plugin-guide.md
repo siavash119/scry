@@ -74,7 +74,7 @@ crates/scry-plugin-<id>/
   - Render nested children inside the parent card with:
     - **`iced`:** `UniversalCard::push_nested_child(child_el, Length::Fill, child_is_focused)` (wraps each child in `universal_card_nested_rail`)
     - **`egui`:** `UniversalCard::extra_children(|ui| { show_nested_card_rail(ui, child_is_focused, for_screenshot, p, |ui| { ... }) })`
-  - Give nested levels (`visual_depth > 0`) `NESTED_CARD_PADDING`, alternating `bg_input` / `bg_input_alt` backgrounds, and a subtle `1.0`px depth-colored border (`accent`, `accent_orange`, `accent_green`, `border_subtle`), capping visual indentation at `max_comment_indent_depth` (flattening deeper overflow siblings cleanly).
+  - Give nested levels (`visual_depth > 0`) `NESTED_CARD_PADDING`, card-derived recessed backgrounds via `scry_iced::nested_card_surface(p, is_alt)` / `scry_egui::nested_card_surface(p, is_alt)` (never `bg_input` / `bg_input_alt`, which are pure white on light presets like Yotsuba / Yotsuba B / Photon), and a subtle `1.0`px depth-colored border (`accent`, `accent_orange`, `accent_green`, `border_subtle`), capping visual indentation at `max_comment_indent_depth` (flattening deeper overflow siblings cleanly).
   - Apply the same recursive tree renderer in `render_screenshot` so captured threads and multi-selected parent+child cards preserve true nesting in exported PNGs.
 - **Inline reply nesting in `Flat` mode** (matching `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `HnPlugin`):
   - Track expanded inline reply paths (`flat_expanded_replies: HashSet<Vec<Id>>`, capped at `MAX_FLAT_INLINE_NESTED_DEPTH`) and include a deterministic `flat_expanded_replies_hash()` in both `iced` and `egui` `compute_state_hash` so toggling invalidates layout caches immediately.

@@ -158,11 +158,11 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 | `bg_card` | `#1f222e` | `#eef0f6` | Even-indexed post cards, catalog cards, standard toolbar buttons |
 | `bg_card_alt` | `#1a1c27` | `#e4e7f0` | Odd-indexed post cards |
 | `bg_card_hover` | `#272a39` | `#dce0eb` | Hovered buttons, cards, interactive rows, and hovered (revealed) spoiler spans |
-| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, neutral pill badges (including unread `+N` tab badges with `border_subtle` border and `text_secondary` text), disabled buttons, inline/block code, even nested replies / quoted cards |
-| `bg_input_alt` | `#171923` | `#dce0eb` | Odd-indexed nested replies |
+| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, neutral pill badges (including unread `+N` tab badges with `border_subtle` border and `text_secondary` text), disabled buttons, inline/block code |
+| `bg_input_alt` | `#171923` | `#dce0eb` | Secondary input surfaces |
 | `border_color` | `#2b2f40` | `#c8cede` | Standard card, button, and toolbar dividers (`1px`), unhovered redacted spoiler bars (revealed on pointer hover with `text_primary` on `bg_card_hover`) |
 | `border_subtle` | `#212534` | `#d8ddeb` | Unfocused text inputs, disabled borders, nested reply borders |
-| `accent` | `#4c72d6` | `#2f56b8` | Active tab indicator, focused card border, active toggles, quote/entity links |
+| `accent` | `#4c72d6` | `#2f56b8` | Active tab indicator, focused card border, active toggles, URL/entity links |
 | `accent_hover` | `#5d83e7` | `#244496` | Hovered active toggle buttons and primary actions |
 | `accent_green` | `#5ea832` | `#388218` | Greentext (`>quote`), author tripcodes, archived badges, success indicators |
 | `accent_orange` | `#df7b28` | `#c96618` | Warning badges, sticky indicators, `↩ (You)` highlights |
@@ -172,6 +172,8 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 | `text_secondary` | `#9aa1b5` | `#555b6e` | Subtitles, pill labels, inactive toggle button text, metadata |
 | `text_muted` | `#676d82` | `#80879c` | Timestamps, placeholders, disabled text, unfocused post numbers |
 | `match_highlight` | `#eaa526` | `#f0b030` | Search match borders, `MATCH` badges, duplicate tab blink border |
+
+- **Nested Reply & Quoted Sub-Card Surfaces:** Inline nested replies and embedded quote sub-cards **MUST** derive their recessed backgrounds from card/surface tokens rather than `bg_input` (which is pure white on light presets such as Yotsuba, Yotsuba B, and Photon): dark palettes (BT.601 sRGB luminance of `bg_card` `< 0.5`) blend `bg_card_alt` toward `bg_base` (`55%` `bg_card_alt` for primary, `80%` for alternate), and light palettes (BT.601 sRGB luminance of `bg_card` `>= 0.5`) blend `bg_card_hover` toward `bg_card` (`75%` `bg_card_hover` for primary, `25%` for alternate).
 
 - **Per-Plugin Theme Overrides (`plugin_themes`):** Any plugin may override the global theme preset and/or `CustomColors`. When `keep_sidebar_global_theme == true`, the sidebar retains the global theme while the content pane uses the active plugin's override.
 - **Typography & Scaling:**

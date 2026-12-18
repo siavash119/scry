@@ -1680,11 +1680,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
         let depth = node.path.depth();
         let (card_w_len, rail_w_len, child_inner_w) =
             iced_nested_node_lengths(width_mode, w_tree.outer_width);
-        let bg_color = if depth.is_multiple_of(2) {
-            p.bg_input_alt
-        } else {
-            p.bg_input
-        };
+        let bg_color = scry_iced::nested_card_surface(p, depth.is_multiple_of(2));
         let is_sub_focused = !for_screenshot
             && matches!(
                 tab.stream.sub_focus,
@@ -2116,7 +2112,7 @@ fn render_quoted_post_element<'a>(
     }
     let box_el = box_el
         .style(move |_theme| iced::widget::container::Style {
-            background: Some(p_copy.bg_input.into()),
+            background: Some(scry_iced::nested_card_surface(&p_copy, false).into()),
             text_color: Some(p_copy.text_primary),
             border: iced::Border {
                 color: p_copy.border_color,

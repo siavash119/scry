@@ -63,8 +63,8 @@ impl CustomColors {
                 ("bg_card", "Card (Even)"),
                 ("bg_card_alt", "Card (Odd)"),
                 ("bg_card_hover", "Card Hover"),
-                ("bg_input", "Input / Nested"),
-                ("bg_input_alt", "Nested Alt"),
+                ("bg_input", "Input Background"),
+                ("bg_input_alt", "Input Alt"),
             ],
         ),
         (
@@ -388,7 +388,7 @@ impl ThemePreset {
                 match_highlight: "#f0d070".to_string(),
             },
             Self::Yotsuba => CustomColors {
-                bg_base: "#ffffffee".chars().take(7).collect(),
+                bg_base: "#ffffee".to_string(),
                 bg_surface: "#f6e7d0".to_string(),
                 bg_card: "#f0e0d6".to_string(),
                 bg_card_alt: "#f7eae1".to_string(),
@@ -451,6 +451,44 @@ impl ThemePreset {
                 match_highlight: "#ffaa33".to_string(),
             },
         }
+    }
+}
+
+/// Computes a theme-harmonized recessed sRGBA (`[r, g, b, a]`, unmultiplied) surface color for
+/// an inline nested reply card or embedded quote sub-card purely from card/surface palette tokens
+/// (never `bg_input`, which is pure white on light themes like Yotsuba, Yotsuba B, and Photon).
+///
+/// - Dark palettes (BT.601 sRGB luminance of `bg_card` `< 0.5`): blends `bg_card_alt` toward
+///   `bg_base` (`55%` `bg_card_alt` for primary `is_alt = false`, `80%` for alternate `is_alt = true`).
+/// - Light palettes (BT.601 sRGB luminance of `bg_card` `>= 0.5`): blends `bg_card_hover` toward
+///   `bg_card` (`75%` `bg_card_hover` for primary `is_alt = false`, `25%` for alternate `is_alt = true`).
+pub fn nested_card_surface_rgba(
+    bg_base: [u8; 4],
+    bg_card: [u8; 4],
+    bg_card_alt: [u8; 4],
+    bg_card_hover: [u8; 4],
+    is_alt: bool,
+) -> [u8; 4] {
+    let blend = |a: [u8; 4], b: [u8; 4], wa_pct: u16| -> [u8; 4] {
+        let wb = 100 - wa_pct;
+        let mix = |ca: u8, cb: u8| -> u8 {
+            ((u32::from(ca) * u32::from(wa_pct) + u32::from(cb) * u32::from(wb) + 50) / 100) as u8
+        };
+        [
+            mix(a[0], b[0]),
+            mix(a[1], b[1]),
+            mix(a[2], b[2]),
+            mix(a[3], b[3]),
+        ]
+    };
+    let card_luma_255 =
+        0.299 * f32::from(bg_card[0]) + 0.587 * f32::from(bg_card[1]) + 0.114 * f32::from(bg_card[2]);
+    if card_luma_255 < 127.5 {
+        let wa = if is_alt { 80 } else { 55 };
+        blend(bg_card_alt, bg_base, wa)
+    } else {
+        let wa = if is_alt { 25 } else { 75 };
+        blend(bg_card_hover, bg_card, wa)
     }
 }
 

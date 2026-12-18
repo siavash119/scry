@@ -174,7 +174,8 @@ pub use keybind::{
     shell_command_category,
 };
 pub use palette::{
-    CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
+    CustomColors, PluginThemeOverride, ThemePreset, nested_card_surface_rgba, parse_hex_rgba,
+    resolve_theme_colors,
 };
 pub use proxy::{
     NetworkProxySettings, ProxyMode, ProxyPolicy, SUPPORTED_PROXY_SCHEMES, redact_proxy_error,

@@ -1003,11 +1003,7 @@ fn render_projected_nested_replies(
                 let _ = show_nested_card_rail(ui, is_nested_focused, for_screenshot, &p, |ui| {
                     let nested_avail_w = ui.available_width().max(160.0);
                     let max_nested_outer_w = env.effective_max_outer_width(nested_avail_w);
-                    let nested_bg = if child_idx.is_multiple_of(2) {
-                        p.bg_input
-                    } else {
-                        p.bg_input_alt
-                    };
+                    let nested_bg = scry_egui::nested_card_surface(&p, !child_idx.is_multiple_of(2));
                     let padding = CardPadding {
                         top: 8.0,
                         right: 10.0,
@@ -1106,11 +1102,7 @@ fn render_projected_nested_replies(
                     let max_nested_inner_w = (max_nested_outer_w - 24.0).max(140.0);
                     let max_exp_h = (env.viewport_height - 140.0).max(200.0);
 
-                    let nested_bg = if child_idx.is_multiple_of(2) {
-                        p.bg_input
-                    } else {
-                        p.bg_input_alt
-                    };
+                    let nested_bg = scry_egui::nested_card_surface(&p, !child_idx.is_multiple_of(2));
                     let matches_active_pid =
                         env.session.active_poster_id().is_some_and(|active| {
                             quoted_post.normalized_poster_id() == Some(active)
