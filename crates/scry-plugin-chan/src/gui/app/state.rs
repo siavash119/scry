@@ -920,7 +920,7 @@ impl ChanTabViewCache {
         self.sync_draft_comment_editor(session);
         let is_edit = action.is_edit();
         if let Some(ref mut content) = self.draft_comment_content {
-            content.perform(action);
+            scry_iced::perform_text_editor_action(content, action);
             let new_text = is_edit.then(|| content.text());
             let effective_text = new_text
                 .as_deref()

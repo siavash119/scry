@@ -297,6 +297,87 @@ pub fn key_press_input_from_iced(
     }
 }
 
+/// Performs an `iced::widget::text_editor::Action` while normalizing `cosmic_text`'s cursor
+/// affinity before vertical navigation (`Up`/`Down`/`PageUp`/`PageDown`).
+///
+/// Upstream `cosmic_text::Buffer::layout_cursor` matches cursor positions strictly by
+/// `(line, index, affinity)` against laid-out glyphs and falls back to `(line, 0, 0)` on any
+/// mismatch. Two common sequences leave an unmatchable affinity:
+/// 1. End-of-line motions (`End`, `DocumentEnd`) or typing at EOL after an `Up`/`Down`/`Left`
+///    motion leave `(line, line_len, Affinity::After)`, while the final glyph only matches
+///    `Affinity::Before`.
+/// 2. Word-wrapping omits the trailing break space from the visual `LayoutLine`, so arriving at
+///    the byte before a wrap space via `ArrowLeft` (`Affinity::After`) or the byte after a wrap
+///    space via `ArrowRight` (`Affinity::Before`) matches no glyph.
+///
+/// Normalizing affinity right before vertical motion keeps `ArrowUp`/`ArrowDown` moving by a
+/// single visual line instead of jumping back to the start of the wrapped paragraph.
+pub fn perform_text_editor_action(
+    content: &mut iced::widget::text_editor::Content,
+    action: iced::widget::text_editor::Action,
+) {
+    use iced::widget::text_editor::{Action, Motion};
+
+    let is_vertical_motion = matches!(
+        action,
+        Action::Move(Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
+            | Action::Select(Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
+    );
+
+    if is_vertical_motion {
+        let cursor = content.cursor();
+        let line_idx = cursor.position.line;
+        let col = cursor.position.index;
+        if col > 0
+            && let Some(line) = content.line(line_idx)
+        {
+            let text = line.text.as_ref();
+            let len = text.len();
+            if col >= len {
+                // End of logical line: force Affinity::Before so layout_cursor matches the
+                // final glyph's `glyph.end` on the last visual line.
+                content.move_to(cursor);
+            } else if text.is_char_boundary(col) {
+                let prev_ws = text[..col].chars().next_back().is_some_and(char::is_whitespace);
+                let next_ws = text[col..].chars().next().is_some_and(char::is_whitespace);
+                match (prev_ws, next_ws) {
+                    (false, true) => {
+                        // Right before a (possibly wrap-dropped) space: force Affinity::Before
+                        // so layout_cursor matches `glyph.end` of the preceding non-space glyph.
+                        content.move_to(cursor);
+                    }
+                    (true, false) if cursor.selection.is_none() => {
+                        // Right after a (possibly wrap-dropped) space (e.g. start of a wrapped
+                        // visual line): Right then Left restores Affinity::After at the exact
+                        // same index so layout_cursor matches `glyph.start` of the first glyph.
+                        content.perform(Action::Move(Motion::Right));
+                        content.perform(Action::Move(Motion::Left));
+                    }
+                    (true, true) => {
+                        // Inside a multi-space run (potentially dropped at a wrap break): anchor
+                        // to the end of the preceding non-space token with Affinity::Before so
+                        // vertical motion stays on the same visual line instead of falling back
+                        // to `(line, 0, 0)`.
+                        let trimmed = text[..col].trim_end().len();
+                        if trimmed > 0 && trimmed < col {
+                            content.move_to(iced::widget::text_editor::Cursor {
+                                position: iced::widget::text::Position {
+                                    line: line_idx,
+                                    index: trimmed,
+                                },
+                                selection: cursor.selection,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    content.perform(action);
+}
+
 std::thread_local! {
     static FOCUS_SELECT_ALL_RECORDER: std::cell::RefCell<Option<Vec<iced::widget::Id>>> =
         const { std::cell::RefCell::new(None) };

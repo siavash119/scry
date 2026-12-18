@@ -532,7 +532,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
                     let entry = self.settings_text_areas.entry(id).or_insert_with(|| {
                         (String::new(), iced::widget::text_editor::Content::new())
                     });
-                    entry.1.perform(action);
+                    crate::perform_text_editor_action(&mut entry.1, action);
                     if is_edit {
                         let new_text = entry.1.text();
                         entry.0 = new_text.clone();
