@@ -170,7 +170,7 @@ pub fn prepare_hn_cli_screenshot_from_args(
         let slug = scry_core::sanitize_filename_slug(&meta.title);
         let slug = if slug.is_empty() { "hn".to_string() } else { slug };
         let filename = format!("{now_str}-hn-{slug}.png");
-        ctx.plugin_data_dir.join("screenshots").join(filename)
+        ctx.screenshots_directory.join(filename)
     };
 
     let job = HnScreenshotJob {

@@ -260,7 +260,7 @@ pub fn prepare_forum_cli_screenshot_from_args(
             slug
         };
         let filename = format!("{now_str}-forum-{slug}.png");
-        ctx.plugin_data_dir.join("screenshots").join(filename)
+        ctx.screenshots_directory.join(filename)
     };
     let width_mode = settings.effective_card_width_mode(global_layout);
 

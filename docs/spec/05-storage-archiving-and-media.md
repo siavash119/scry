@@ -16,8 +16,8 @@ All paths are derived from `ShellProfile` (OS XDG/platform standard dirs by defa
 ├── tab_tree_session.json                     # WorkspaceSession (overridable via custom_session_file)
 ├── bookmarks.json                            # BookmarkStore
 ├── visit_history.json                        # VisitHistoryStore
-├── screenshots/                              # Default HardPath screenshots dir
-├── saved_media/                              # Default SavedMedia export dir
+├── screenshots/                              # Fallback/portable HardPath screenshots dir (standard OS profiles default to <Pictures>/<app_id>/)
+├── saved_media/                              # Fallback/portable SavedMedia export dir (standard OS profiles default to <Downloads>/<app_id>/)
 └── plugins/
     ├── chan/
     │   ├── cookies.json                      # SharedCookieStore (0600)
@@ -109,7 +109,7 @@ Each thread/feed tab reports one of:
 ## 4. `SavedMedia` & `ArchiveExplorer` (`scry://archive`)
 
 ### `SavedMedia` (`S` / `Alt+Shift+s`)
-- Quick-Save (`S`) copies or writes the focused media attachment into `<saved_media_dir>` (default `<data_dir>/saved_media/`, overridable via `saved_media_dir_override`) with collision-safe filename deduplication (`name.ext`, `name (2).ext`).
+- Quick-Save (`S`) copies or writes the focused media attachment into `<saved_media_dir>` (default `<Downloads>/<app_id>/` on standard OS profiles, falling back to `<data_dir>/saved_media/` when the OS reports no Downloads directory or when `custom_data_dir`, `--profile-dir`, or a test sandbox is active; overridable via `saved_media_dir_override`) with collision-safe filename deduplication (`name.ext`, `name (2).ext`). Existing files in `<data_dir>/saved_media/` are left untouched (no silent migration).
 - Save As (`Alt+Shift+s`) opens a native OS file-save dialog.
 - Open File Explorer (`Ctrl+e`) opens the active thread's archive or rolling cache folder in the OS file manager.
 
@@ -151,7 +151,7 @@ Streams across `chan`, `x`, `reddit`, and `rss` support deterministic offscreen 
 - **Output Targets:**
   - `screenshot_copy_to_clipboard` (default `true`): Copies rendered PNG to OS clipboard.
   - `screenshot_save_to_disk` (default `true`): Writes PNG via `write_atomic_0600` to either:
-    - `"hard_path"` (default): `<screenshots_dir>` (`<data_dir>/screenshots/` or `screenshots_directory_override`).
+    - `"hard_path"` (default): `<screenshots_dir>` (`screenshots_directory_override` when set; otherwise `<Pictures>/<app_id>/` on standard OS profiles, falling back to `<data_dir>/screenshots/` when the OS reports no Pictures directory or when `custom_data_dir`, `--profile-dir`, or a test sandbox is active). Existing files in `<data_dir>/screenshots/` are left untouched (no silent migration).
     - `"relative_to_archive"`: Inside the thread/plugin archive directory (`.../screenshots/`).
 - **Privacy Guard:** Screenshots taken from a `PrivateTab` **MUST NEVER** auto-write to disk (unless user explicitly invokes `Alt+Shift+p` Save As). In-flight private screenshot jobs carry `private_screenshot_epoch`; if `AllPrivateClosed` fires before completion, the job is discarded and the private clipboard is cleared.
 - **Filename Template Tokens (`ScreenshotFilenameConfig`):**
