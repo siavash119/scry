@@ -961,7 +961,7 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
             SelectableBodyEvent::EditorAction(action) => {
                 if let Some(entry) = self.entries.get_mut(&key) {
                     entry.pending_single_click = false;
-                    entry.content.perform(action);
+                    crate::perform_text_editor_action(&mut entry.content, action);
                 }
                 BodyInteractionOutcome::None
             }

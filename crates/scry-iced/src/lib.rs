@@ -87,7 +87,7 @@ pub use dockable_panel::{
 };
 pub use input_capture::{
     FocusKeyboardCapturer, FocusSelectAllRecorder, capture_focused_keyboard, focus_and_select_all,
-    focus_and_select_all_operation, key_press_input_from_iced,
+    focus_and_select_all_operation, key_press_input_from_iced, perform_text_editor_action,
 };
 pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, ipc_listener_subscription,

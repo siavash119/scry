@@ -2333,4 +2333,218 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn test_quick_reply_comment_arrow_up_on_wrapped_lines_does_not_jump_to_top() {
+        use crate::gui::app::state::ChanTabViewCache;
+        use crate::model::draft::PostDestinationOption;
+        use crate::model::session::TabSession;
+        use crate::model::settings::{ChanSite, SiteId};
+        use crate::model::tab::ChanTabKindExt as _;
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::Tree;
+        use iced::Size;
+        use std::collections::HashMap;
+        use std::time::Instant;
+
+        let renderer =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
+                .await
+                .expect("vello-cpu renderer");
+        let site = ChanSite::four_chan();
+        let tab_kind = TabKind::thread("g", 1000, "Test", "4chan");
+        let dest = PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 1000,
+        };
+        let dest_opt = PostDestinationOption {
+            site: SiteId::four_chan(),
+            destination: dest.clone(),
+            label: "Reply — /g/ #1000".to_string(),
+            is_dead: false,
+        };
+        let you_posts: HashMap<u64, String> = HashMap::new();
+        let media = scry_iced::MediaCache::default();
+        let vp_size = Size::new(420.0, 520.0);
+        let limits = layout::Limits::new(Size::ZERO, vp_size);
+        let composer_cache = QuickReplyComposerCache::default();
+
+        let wrapped = "This is a fairly long paragraph in the quick reply comment box that wraps across at least three visual lines without any hard newline characters inside it at all.";
+
+        let layout_cache = |session: &TabSession,
+                            vc: &ChanTabViewCache,
+                            tree: &mut Tree,
+                            renderer: &iced::Renderer| {
+            let spec = session.draft().project_view_spec(
+                &site,
+                &site.id,
+                &tab_kind,
+                vec![dest_opt.clone()],
+                Some(dest_opt.clone()),
+                false,
+                Instant::now(),
+            );
+            let content = QuickReplyPanel::view_dockable(
+                Some(1),
+                session.draft(),
+                &spec,
+                vc.draft_comment_content.as_ref(),
+                &you_posts,
+                &composer_cache,
+                &media,
+                false,
+                &DARK_PALETTE,
+            );
+            let mut body = content.body;
+            tree.diff(&mut body);
+            body.layout(tree, renderer, &limits);
+        };
+
+        // 1. Regression for H1: End / DocumentEnd / typing at EOL after Up must move up 1 visual
+        //    line instead of jumping to (0, 0) due to stale cosmic_text Affinity::After.
+        {
+            let mut session = TabSession::default();
+            session.update_draft(|d| {
+                d.is_open = true;
+                d.set_destination(dest.clone());
+                d.comment = wrapped.to_string();
+            });
+            let mut vc = ChanTabViewCache::default();
+            vc.sync_draft_comment_editor(&session);
+            let mut tree = Tree::empty();
+            layout_cache(&session, &vc, &mut tree, &renderer);
+
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::DocumentEnd),
+            );
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::Up),
+            );
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::DocumentEnd),
+            );
+            let before = vc
+                .draft_comment_content
+                .as_ref()
+                .expect("editor")
+                .cursor()
+                .position;
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::Up),
+            );
+            let after = vc
+                .draft_comment_content
+                .as_ref()
+                .expect("editor")
+                .cursor()
+                .position;
+            assert!(
+                after.index > 0 && after.index < before.index,
+                "DocEnd->Up->DocEnd->Up must step up one visual line, got {before:?} -> {after:?}"
+            );
+
+            // Also test Insert at EOL after DocEnd -> Up
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::DocumentEnd),
+            );
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Edit(text_editor::Edit::Insert('!')),
+            );
+            layout_cache(&session, &vc, &mut tree, &renderer);
+            let before_ins = vc
+                .draft_comment_content
+                .as_ref()
+                .expect("editor")
+                .cursor()
+                .position;
+            vc.apply_draft_comment_action(
+                &mut session,
+                text_editor::Action::Move(text_editor::Motion::Up),
+            );
+            let after_ins = vc
+                .draft_comment_content
+                .as_ref()
+                .expect("editor")
+                .cursor()
+                .position;
+            assert!(
+                after_ins.index > 0 && after_ins.index < before_ins.index,
+                "DocEnd->Insert->Up must step up one visual line, got {before_ins:?} -> {after_ins:?}"
+            );
+        }
+
+        // 2. Regression for H2a & H2b: Every cursor position on visual lines 2..3 reached via
+        //    ArrowLeft from DocumentEnd or ArrowRight from DocumentStart (including both sides
+        //    of dropped wrap spaces) must step up one visual line, never jumping to (0, 0).
+        for from_end in [true, false] {
+            for steps in 0..=wrapped.len() {
+                let mut session = TabSession::default();
+                session.update_draft(|d| {
+                    d.is_open = true;
+                    d.set_destination(dest.clone());
+                    d.comment = wrapped.to_string();
+                });
+                let mut vc = ChanTabViewCache::default();
+                vc.sync_draft_comment_editor(&session);
+                let mut tree = Tree::empty();
+                layout_cache(&session, &vc, &mut tree, &renderer);
+
+                if from_end {
+                    vc.apply_draft_comment_action(
+                        &mut session,
+                        text_editor::Action::Move(text_editor::Motion::DocumentEnd),
+                    );
+                    for _ in 0..steps {
+                        vc.apply_draft_comment_action(
+                            &mut session,
+                            text_editor::Action::Move(text_editor::Motion::Left),
+                        );
+                    }
+                } else {
+                    vc.apply_draft_comment_action(
+                        &mut session,
+                        text_editor::Action::Move(text_editor::Motion::DocumentStart),
+                    );
+                    for _ in 0..steps {
+                        vc.apply_draft_comment_action(
+                            &mut session,
+                            text_editor::Action::Move(text_editor::Motion::Right),
+                        );
+                    }
+                }
+
+                let before = vc
+                    .draft_comment_content
+                    .as_ref()
+                    .expect("editor")
+                    .cursor()
+                    .position;
+                if before.index <= 75 {
+                    continue;
+                }
+                vc.apply_draft_comment_action(
+                    &mut session,
+                    text_editor::Action::Move(text_editor::Motion::Up),
+                );
+                let after = vc
+                    .draft_comment_content
+                    .as_ref()
+                    .expect("editor")
+                    .cursor()
+                    .position;
+                assert!(
+                    after.index > 0 && after.index < before.index,
+                    "ArrowUp (from_end={from_end}, steps={steps}) jumped from {before:?} to {after:?} instead of up one visual line"
+                );
+            }
+        }
+    }
 }

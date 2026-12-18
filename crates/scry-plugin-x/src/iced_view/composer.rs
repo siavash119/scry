@@ -41,14 +41,14 @@ impl XIcedComposerBuffers {
     pub fn apply_action(&mut self, is_private: bool, action: text_editor::Action) -> Option<String> {
         let is_edit = action.is_edit();
         if is_private {
-            self.private_content.perform(action);
+            scry_iced::perform_text_editor_action(&mut self.private_content, action);
             if is_edit {
                 let s = self.private_content.text();
                 self.private_synced = s.clone();
                 return Some(s);
             }
         } else {
-            self.normal_content.perform(action);
+            scry_iced::perform_text_editor_action(&mut self.normal_content, action);
             if is_edit {
                 let s = self.normal_content.text();
                 self.normal_synced = s.clone();
