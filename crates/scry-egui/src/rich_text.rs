@@ -41,6 +41,13 @@ pub fn rich_code_text_color(p: &AppPalette) -> Color32 {
     blend_color32(p.accent, p.text_secondary, 65)
 }
 
+/// Derives the inline quote-link (`>>12345`, `>>>/board/12345`) color purely from [`AppPalette`]
+/// semantic tokens, visually distinct from `palette.accent` hyperlinks and `palette.accent_orange`
+/// `(You)` quote references on both dark and light themes.
+pub fn rich_quote_link_color(p: &AppPalette) -> Color32 {
+    blend_color32(p.danger_hover, p.text_primary, 85)
+}
+
 /// Computes a deterministic `u64` signature of all [`AppPalette`] tokens used by [`build_rich_text_layout_job`].
 pub fn palette_rich_text_signature(p: &AppPalette) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -55,6 +62,7 @@ pub fn palette_rich_text_signature(p: &AppPalette) -> u64 {
     p.accent_green.to_array().hash(&mut h);
     p.accent_orange.to_array().hash(&mut h);
     p.danger.to_array().hash(&mut h);
+    p.danger_hover.to_array().hash(&mut h);
     p.match_highlight.to_array().hash(&mut h);
     h.finish()
 }
@@ -225,6 +233,9 @@ pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
             ),
             RichTextStyle::Muted => (font_id.clone(), palette.text_muted, Color32::TRANSPARENT),
             RichTextStyle::Accent => (font_id.clone(), palette.accent, Color32::TRANSPARENT),
+            RichTextStyle::QuoteLink => {
+                (font_id.clone(), rich_quote_link_color(palette), Color32::TRANSPARENT)
+            }
             RichTextStyle::AccentOrange => {
                 (font_id.clone(), palette.accent_orange, Color32::TRANSPARENT)
             }
@@ -1009,5 +1020,48 @@ mod tests {
             true,
         );
         assert!(shot_act.is_none());
+    }
+
+    #[test]
+    fn quote_link_style_is_underlined_and_visually_distinct_from_url_and_you_on_dark_and_light() {
+        use crate::theme::{DARK_PALETTE, LIGHT_PALETTE};
+
+        for palette in [&DARK_PALETTE, &LIGHT_PALETTE] {
+            let spans = vec![
+                RichTextSpan::link(">>12345", "quote")
+                    .with_style(RichTextStyle::QuoteLink)
+                    .with_underline(true),
+                RichTextSpan::plain(" "),
+                RichTextSpan::link(">>99999 (You)", "you")
+                    .with_style(RichTextStyle::AccentOrange)
+                    .with_underline(true),
+                RichTextSpan::plain(" "),
+                RichTextSpan::link("https://example.org", "url")
+                    .with_style(RichTextStyle::Accent)
+                    .with_underline(true),
+            ];
+            let (job, _) = build_rich_text_layout_job(
+                &spans,
+                14.0,
+                480.0,
+                palette.text_primary,
+                palette,
+            );
+            let quote_fmt = &job.sections[0].format;
+            let you_fmt = &job.sections[2].format;
+            let url_fmt = &job.sections[4].format;
+
+            assert_eq!(quote_fmt.color, rich_quote_link_color(palette));
+            assert_eq!(you_fmt.color, palette.accent_orange);
+            assert_eq!(url_fmt.color, palette.accent);
+
+            assert_ne!(quote_fmt.color, url_fmt.color);
+            assert_ne!(quote_fmt.color, you_fmt.color);
+            assert_ne!(url_fmt.color, you_fmt.color);
+
+            assert_eq!(quote_fmt.underline, Stroke::new(1.0, quote_fmt.color));
+            assert_eq!(you_fmt.underline, Stroke::new(1.0, you_fmt.color));
+            assert_eq!(url_fmt.underline, Stroke::new(1.0, url_fmt.color));
+        }
     }
 }

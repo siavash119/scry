@@ -3541,7 +3541,7 @@ pub fn build_comment_rich_spans_with_math(
                             let style = if text.ends_with(" (You)") {
                                 RichTextStyle::AccentOrange
                             } else {
-                                RichTextStyle::Accent
+                                RichTextStyle::QuoteLink
                             };
                             spans.push(
                                 RichTextSpan::link(text, target)

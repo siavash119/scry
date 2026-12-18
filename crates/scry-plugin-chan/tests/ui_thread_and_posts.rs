@@ -5633,17 +5633,17 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     let base_app = create_test_app();
     let palette = base_app.global_palette();
 
-    let count_blue_accent_pixels = |rgba: &[u8]| -> usize {
+    let count_quote_link_pixels = |rgba: &[u8]| -> usize {
         rgba.as_chunks::<4>()
             .0
             .iter()
             .filter(|px| {
-                (px[2] as i32) - (px[0] as i32) > 45 && (px[2] as i32) > (px[1] as i32) + 25
+                (px[0] as i32) - (px[1] as i32) > 25 && (px[0] as i32) - (px[2] as i32) > 25
             })
             .count()
     };
 
-    let mut draw_blue_px = |app: &TestApp, tree: &mut iced::advanced::widget::Tree| -> usize {
+    let mut draw_quote_px = |app: &TestApp, tree: &mut iced::advanced::widget::Tree| -> usize {
         let viewport = Rectangle::with_size(Size::new(1280.0, 840.0));
         let mut root = app.view();
         tree.diff(&mut root);
@@ -5670,7 +5670,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             1.0,
             palette.bg_base,
         );
-        count_blue_accent_pixels(&rgba)
+        count_quote_link_pixels(&rgba)
     };
 
     // 1. Pressing `j` (`NavigateNext`) onto a rendered reply must NOT wipe quote coloring on reused widget Tree
@@ -5685,10 +5685,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
                 Post { no: 100, com: Some("OP".into()), ..Default::default() },
                 Post { no: 101, resto: 100, com: Some("&gt;&gt;999999 reply".into()), ..Default::default() },
             ])));
-        let _ = draw_blue_px(&app, &mut tree);
+        let _ = draw_quote_px(&app, &mut tree);
         let _ = app.cmd(ChanCommand::NavigateNext);
-        let reused = draw_blue_px(&app, &mut tree);
-        let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
+        let reused = draw_quote_px(&app, &mut tree);
+        let fresh = draw_quote_px(&app, &mut iced::advanced::widget::Tree::empty());
         assert_eq!(
             reused, fresh,
             "Pressing j onto a reply must preserve >>postnumber coloring on reused widget Tree"
@@ -5708,11 +5708,11 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
                 Post { no: 100, com: Some("OP".into()), ..Default::default() },
                 Post { no: 101, resto: 100, com: Some("&gt;&gt;100 and &gt;&gt;999999".into()), ..Default::default() },
             ])));
-        let _ = draw_blue_px(&app, &mut tree);
+        let _ = draw_quote_px(&app, &mut tree);
         app.tab_mut(t).focus_item(0);
         let _ = app.cmd(ChanCommand::TogglePostYou);
-        let reused = draw_blue_px(&app, &mut tree);
-        let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
+        let reused = draw_quote_px(&app, &mut tree);
+        let fresh = draw_quote_px(&app, &mut iced::advanced::widget::Tree::empty());
         assert_eq!(
             reused, fresh,
             "Toggling (You) / rebuilding comment_contents must preserve >>postnumber coloring on reused widget Tree"
@@ -5732,11 +5732,11 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
                 ])));
             draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
         };
-        let with_quote = render_line(&mut draw_blue_px, "&gt;implying &gt;&gt;999999 is real");
-        let without_quote = render_line(&mut draw_blue_px, "&gt;implying ==999999 is real");
+        let with_quote = render_line(&mut draw_quote_px, "&gt;implying &gt;&gt;999999 is real");
+        let without_quote = render_line(&mut draw_quote_px, "&gt;implying ==999999 is real");
         assert!(
             with_quote > without_quote + 50,
-            "Quote >>999999 inside a greentext line must be colored with palette.accent (with={with_quote}, without={without_quote})"
+            "Quote >>999999 inside a greentext line must be colored with rich_quote_link_color (with={with_quote}, without={without_quote})"
         );
     }
 
@@ -5756,11 +5756,11 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
                 }]));
             draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
         };
-        let cat_with = render_catalog(&mut draw_blue_px, "Check &gt;&gt;999999 teaser");
-        let cat_without = render_catalog(&mut draw_blue_px, "Check ==999999 teaser");
+        let cat_with = render_catalog(&mut draw_quote_px, "Check &gt;&gt;999999 teaser");
+        let cat_without = render_catalog(&mut draw_quote_px, "Check ==999999 teaser");
         assert!(
             cat_with > cat_without + 30,
-            "Catalog teaser comment must color >>999999 with palette.accent (with={cat_with}, without={cat_without})"
+            "Catalog teaser comment must color >>999999 with rich_quote_link_color (with={cat_with}, without={cat_without})"
         );
     }
 }
@@ -6656,9 +6656,9 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
         spans,
         vec![
             (0..10, BodyHighlight::AccentGreen),
-            (10..18, BodyHighlight::Accent),
+            (10..18, BodyHighlight::QuoteLink),
             (18..23, BodyHighlight::AccentGreen),
-            (23..35, BodyHighlight::Accent),
+            (23..35, BodyHighlight::QuoteLink),
             (35..39, BodyHighlight::AccentGreen),
             (39..56, BodyHighlight::Accent),
             (56..61, BodyHighlight::AccentGreen),

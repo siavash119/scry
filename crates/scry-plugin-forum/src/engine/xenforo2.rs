@@ -839,10 +839,10 @@ fn walk_bb_children(
                         None => format!("> {quote_author}: "),
                     };
                     if let Some(pid) = source_post_id {
-                        ctx.spans.push(RichTextSpan::link(
-                            header_lbl,
-                            ForumLinkTarget::JumpToPost(pid),
-                        ));
+                        ctx.spans.push(
+                            RichTextSpan::link(header_lbl, ForumLinkTarget::JumpToPost(pid))
+                                .with_style(RichTextStyle::QuoteLink),
+                        );
                     } else {
                         ctx.spans
                             .push(RichTextSpan::styled(header_lbl, RichTextStyle::Quote));

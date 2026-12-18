@@ -903,7 +903,8 @@ impl RedditTabSession {
                 scry_core::RichTextSpan::link(
                     label,
                     RedditLinkTarget::JumpToComment(parent_cid.to_string()),
-                ),
+                )
+                .with_style(scry_core::RichTextStyle::QuoteLink),
                 scry_core::RichTextSpan::plain("\n"),
             ];
             prefixed.extend(spec.body_spans);
@@ -913,7 +914,8 @@ impl RedditTabSession {
                 scry_core::RichTextSpan::link(
                     "↳ >>OP".to_string(),
                     RedditLinkTarget::JumpToComment(String::new()),
-                ),
+                )
+                .with_style(scry_core::RichTextStyle::QuoteLink),
                 scry_core::RichTextSpan::plain("\n"),
             ];
             prefixed.extend(spec.body_spans);
