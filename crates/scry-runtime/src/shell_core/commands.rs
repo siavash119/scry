@@ -46,6 +46,14 @@ where
             ShellCommand::ToggleBookmark => {
                 return self.toggle_bookmark_active_tab_internal(current_window);
             }
+            ShellCommand::ToggleWatchTab => {
+                if let Some(tid) = eff_wid
+                    .and_then(|w| self.workspace.window(w))
+                    .and_then(|w| w.active_tab_id())
+                {
+                    return self.toggle_watch_tab_internal(tid);
+                }
+            }
             ShellCommand::NextUnreadTab => {
                 return self.jump_to_next_unread_tab_internal(current_window);
             }
@@ -541,6 +549,40 @@ where
                 }
             }
         }
+        fx
+    }
+
+    pub(super) fn toggle_watch_tab_internal(&mut self, tab_id: TabId) -> HostEffects {
+        let Some((wid, _, is_priv)) = self.workspace.get_tab_with_window(tab_id) else {
+            return HostEffects::none();
+        };
+        let Some(now_watched) = self.workspace.toggle_tab_watched(tab_id) else {
+            return HostEffects::none();
+        };
+        let mut fx = HostEffects::none();
+        if !is_priv && let Some(json) = self.workspace.to_session_json() {
+            self.settings.persist_session_json(&json);
+            fx.session_saved = true;
+        }
+        let message = if now_watched {
+            if is_priv {
+                "Watching tab (private tabs never emit OS notifications)"
+            } else {
+                "Watching tab for notifications"
+            }
+        } else {
+            "Stopped watching tab"
+        };
+        let toast_tab_id = self
+            .workspace
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .unwrap_or(tab_id);
+        self.push_tab_toast(
+            toast_tab_id,
+            scry_core::TabToast::info(message).with_icon(scry_core::IconId::Bell),
+            Some(std::time::Duration::from_secs(2)),
+        );
         fx
     }
 

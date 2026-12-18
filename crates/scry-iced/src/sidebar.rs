@@ -177,6 +177,7 @@ pub enum SidebarMessage<A = ()> {
     TabContextMenu(TabId),
     CloseContextMenu,
     StartRename(TabId),
+    ToggleWatchTab(TabId),
     RenameInputChanged(String),
     RenameSubmitted,
     CancelRename,
@@ -934,6 +935,13 @@ impl Sidebar {
                 tab_inner_row = tab_inner_row.push(crate::icons::icon(
                     scry_core::IconId::UserSecret,
                     (tab_pt - 1.0).max(10.0),
+                    p.accent,
+                ));
+            }
+            if tab.watched {
+                tab_inner_row = tab_inner_row.push(crate::icons::icon(
+                    scry_core::IconId::Bell,
+                    (tab_pt - 2.0).clamp(9.0, 12.0),
                     p.accent,
                 ));
             }
@@ -2048,6 +2056,16 @@ fn build_tab_context_menu_popup<'a, A: Clone + 'a>(
                 menu.can_rename,
                 false,
                 Some(SidebarMessage::StartRename(id)),
+            ),
+            make_item(
+                if menu.is_watched {
+                    "Unwatch Tab"
+                } else {
+                    "Watch Tab"
+                },
+                menu.can_toggle_watch,
+                false,
+                Some(SidebarMessage::ToggleWatchTab(id)),
             ),
             make_item(
                 "Move Subtree to New Window",

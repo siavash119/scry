@@ -5871,3 +5871,89 @@ fn test_closing_detached_deferred_panel_emits_viewport_close_and_root_repaint_wi
         "Stale deferred frame after panel close must emit ViewportCommand::Close"
     );
 }
+
+#[test]
+fn test_egui_os_window_focus_forwarding_and_sidebar_watch_tab_toggle() {
+    let sandbox = TestSandbox::new("egui_focus_and_watch_tab");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = ViewRouter::new().with_core_only(DemoCore::default());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    shell.install_loaders(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+
+    let wid = shell.workspace().focused_id().unwrap();
+    let tab_id = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+
+    // 1. OS WindowFocused(true) and WindowFocused(false) forwarding to ShellCore
+    assert_eq!(shell.core.os_focused_window(), None);
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::WindowFocused(true)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.core.os_focused_window(), Some(wid));
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::WindowFocused(false)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.core.os_focused_window(), None);
+
+    // 2. Sidebar context menu model + Watch Tab / Unwatch Tab + IconId::Bell rendering
+    let menu_before = shell
+        .core
+        .tab_context_menu_model(wid, tab_id)
+        .expect("context menu model");
+    assert!(menu_before.can_toggle_watch);
+    assert!(!menu_before.is_watched);
+
+    shell
+        .context_menus
+        .insert(wid, (tab_id, Some(egui::pos2(100.0, 120.0))));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+
+    let _ = shell.dispatch_shell(scry_runtime::ShellAction::ToggleWatchTab(tab_id));
+    assert!(shell.workspace().is_tab_effectively_watched(tab_id));
+    let menu_after = shell
+        .core
+        .tab_context_menu_model(wid, tab_id)
+        .expect("context menu model after watch");
+    assert!(menu_after.is_watched);
+    let rows_after = shell
+        .core
+        .sidebar_view_model(wid)
+        .expect("sidebar model after watch")
+        .rows;
+    assert!(rows_after.iter().any(|r| r.id == tab_id && r.watched));
+
+    // Render frame with watched tab (IconId::Bell) + open context menu ("Unwatch Tab")
+    shell
+        .context_menus
+        .insert(wid, (tab_id, Some(egui::pos2(100.0, 120.0))));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+}

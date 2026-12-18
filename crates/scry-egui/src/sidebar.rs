@@ -52,6 +52,7 @@ enum DeferredSidebarOp {
     CloseChildTabs(TabId),
     CloseSubtreeDeadTabs(TabId),
     StartRename(TabId, String),
+    ToggleWatchTab(TabId),
     CommitRename(TabId, String),
     CancelRename,
     AddChildBlank { parent: Option<TabId>, is_private: bool },
@@ -840,6 +841,20 @@ pub fn ui_sidebar_for_window(
                             );
                             text_left_x += icon_side + 4.0;
                         }
+                        if item.watched {
+                            let bell_side = (tab_pt - 2.0).clamp(9.0, 12.0);
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(text_left_x + bell_side * 0.5, row_rect.center().y),
+                                egui::vec2(bell_side, bell_side),
+                            );
+                            crate::icons::paint_icon(
+                                ui,
+                                icon_rect,
+                                scry_core::IconId::Bell,
+                                p.accent,
+                            );
+                            text_left_x += bell_side + 4.0;
+                        }
                         let text_max_w = (badges_left_x - text_left_x - 2.0).max(16.0);
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             display_label,
@@ -1119,6 +1134,21 @@ pub fn ui_sidebar_for_window(
                                         ctx_item.id,
                                         ctx_item.title.clone(),
                                     ));
+                                    close_menu = true;
+                                }
+                                let watch_label = if ctx_menu.is_watched {
+                                    "Unwatch Tab"
+                                } else {
+                                    "Watch Tab"
+                                };
+                                if menu_ui
+                                    .add_enabled(
+                                        ctx_menu.can_toggle_watch,
+                                        egui::Button::new(watch_label),
+                                    )
+                                    .clicked()
+                                {
+                                    ops.push(DeferredSidebarOp::ToggleWatchTab(ctx_item.id));
                                     close_menu = true;
                                 }
                                 if menu_ui
@@ -1590,6 +1620,9 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
                 window_id: wid,
                 tab_id: tid,
             });
+        }
+        DeferredSidebarOp::ToggleWatchTab(tid) => {
+            let _ = shell.dispatch_shell(ShellAction::ToggleWatchTab(tid));
         }
         DeferredSidebarOp::CommitRename(tid, new_title) => {
             let ch = shell.core.window_chrome_mut(wid);

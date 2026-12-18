@@ -66,14 +66,16 @@ fn test_desktop_notifications_modes_and_strict_private_suppression() {
     );
     assert!(core.recorded_notifications().is_empty());
 
-    // 2. Switch to HighlightsOnly via SettingsEvent -> unread-only increment stays silent; highlight increment notifies!
+    // 2. Switch to HighlightsAndWatched via SettingsEvent -> unread-only increment on unwatched tab stays silent; highlight increment notifies!
     let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
-        ShellSettingsMessage::SetDesktopNotifications(DesktopNotificationMode::HighlightsOnly),
+        ShellSettingsMessage::SetDesktopNotifications(
+            DesktopNotificationMode::HighlightsAndWatched,
+        ),
         false,
     )));
     assert_eq!(
         core.settings().desktop_notifications,
-        DesktopNotificationMode::HighlightsOnly
+        DesktopNotificationMode::HighlightsAndWatched
     );
 
     let _ = core.apply_plugin_outcome(
@@ -90,7 +92,7 @@ fn test_desktop_notifications_modes_and_strict_private_suppression() {
     );
     assert!(
         core.recorded_notifications().is_empty(),
-        "HighlightsOnly must not fire on primary_count-only increments"
+        "HighlightsAndWatched must not fire on primary_count-only increments for unwatched tabs"
     );
 
     let _ = core.apply_plugin_outcome(
@@ -128,7 +130,7 @@ fn test_desktop_notifications_modes_and_strict_private_suppression() {
         ),
     );
     assert_eq!(core.recorded_notifications().len(), 2);
-    assert!(core.recorded_notifications()[1].body.contains("+2 unread"));
+    assert_eq!(core.recorded_notifications()[1].body, "+2 new items");
 
     let _ = core.apply_plugin_outcome(
         Some("notes"),
@@ -181,16 +183,25 @@ fn test_desktop_notifications_modes_and_strict_private_suppression() {
         "PrivateWindow tabs must NEVER emit desktop notifications"
     );
 
-    // 5. Verify Session & Privacy exposes the Desktop Notifications card and persists across reload.
+    // 5. Verify Session & Privacy exposes the Desktop Notifications card with "Highlights & Watched" and persists across reload.
     let privacy_spec = core
         .settings()
         .global_section_spec("privacy", core.router());
+    let notif_card = privacy_spec
+        .cards
+        .iter()
+        .find(|c| c.title == "Desktop Notifications")
+        .expect("Session & Privacy must expose the Desktop Notifications card");
+    let has_highlights_and_watched = notif_card.controls.iter().any(|ctrl| {
+        matches!(
+            ctrl,
+            scry_runtime::SettingsControlSpec::SegmentedChoices { options, .. }
+                if options.iter().any(|opt| opt.label == "Highlights & Watched")
+        )
+    });
     assert!(
-        privacy_spec
-            .cards
-            .iter()
-            .any(|c| c.title == "Desktop Notifications"),
-        "Session & Privacy must expose the Desktop Notifications card"
+        has_highlights_and_watched,
+        "Desktop Notifications card must expose the 'Highlights & Watched' option"
     );
 
     let profile_reload = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
@@ -200,6 +211,279 @@ fn test_desktop_notifications_modes_and_strict_private_suppression() {
         reloaded_core.settings().desktop_notifications,
         DesktopNotificationMode::AllUnread,
         "DesktopNotificationMode must persist across restart"
+    );
+}
+
+#[test]
+fn test_watched_tabs_combined_notifications_focus_suppression_and_container_inheritance() {
+    let sandbox = TestSandbox::new("watched_tabs_notifications");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    // Enable HighlightsAndWatched mode.
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::SetDesktopNotifications(
+            DesktopNotificationMode::HighlightsAndWatched,
+        ),
+        false,
+    )));
+
+    // Tab 1 (watched via Ctrl+Alt+b)
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win1),
+        url: Some("note:watched-thread".to_string()),
+    });
+    let watched_tid = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("watched tab");
+
+    let fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("b", DomainKeyCode::KeyB)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    assert!(fx.key_consumed, "Ctrl+Alt+b must be consumed by ToggleWatchTab");
+    assert!(fx.session_saved, "ToggleWatchTab must persist session state");
+    assert!(core.workspace().is_tab_effectively_watched(watched_tid));
+    let toast = core
+        .tab_toast(watched_tid)
+        .expect("ToggleWatchTab must emit a TabToast");
+    assert_eq!(toast.icon, scry_core::IconId::Bell);
+    assert!(toast.message.contains("Watching"));
+
+    // Tab 2 (unwatched background tab)
+    let _ = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddBlankTab {
+            parent_id: None,
+            force_private: false,
+            select: true,
+        },
+    );
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win1),
+        url: Some("note:unwatched-thread".to_string()),
+    });
+    let unwatched_tid = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("unwatched tab");
+
+    // 1. OS focus suppression: focus win1 while watched_tid is active -> suppressed!
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(win1),
+        tab_id: watched_tid,
+    });
+    let _ = core.dispatch(ShellAction::SetOsWindowFocused {
+        window_id: win1,
+        focused: true,
+    });
+    assert_eq!(core.os_focused_window(), Some(win1));
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            watched_tid,
+            TabBadge {
+                primary_count: 2,
+                highlight_count: 1,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        ),
+    );
+    assert!(
+        core.recorded_notifications().is_empty(),
+        "Active tab in the OS-focused window must suppress notifications"
+    );
+
+    // 2. Unfocus OS window -> active watched_tid now emits 1 combined notification!
+    let _ = core.dispatch(ShellAction::SetOsWindowFocused {
+        window_id: win1,
+        focused: false,
+    });
+    assert_eq!(core.os_focused_window(), None);
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            watched_tid,
+            TabBadge {
+                primary_count: 7,
+                highlight_count: 2,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        ),
+    );
+    assert_eq!(core.recorded_notifications().len(), 1);
+    assert_eq!(core.recorded_notifications()[0].tab_id, watched_tid);
+    assert_eq!(
+        core.recorded_notifications()[0].body,
+        "+5 new items (1 (You))"
+    );
+
+    // 3. Re-focus OS window on unwatched_tid -> background watched_tid STILL notifies (+1 new item)!
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(win1),
+        tab_id: unwatched_tid,
+    });
+    let _ = core.dispatch(ShellAction::SetOsWindowFocused {
+        window_id: win1,
+        focused: true,
+    });
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            watched_tid,
+            TabBadge {
+                primary_count: 8,
+                highlight_count: 2,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        ),
+    );
+    assert_eq!(core.recorded_notifications().len(), 2);
+    assert_eq!(core.recorded_notifications()[1].body, "+1 new item");
+
+    // 4. Container inheritance & no double-firing on Container rollups:
+    let add_container_fx = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Watched Folder".to_string(),
+            select: false,
+        },
+    );
+    let container_id = add_container_fx.affected_tab.expect("container id");
+    let add_child_fx = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddBlankTab {
+            parent_id: Some(container_id),
+            force_private: false,
+            select: false,
+        },
+    );
+    let child_tid = add_child_fx.affected_tab.expect("child tab id");
+    let _ = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::Rename {
+            tab_id: child_tid,
+            title: "Child Thread".to_string(),
+        },
+    );
+
+    // Watch the Container via ShellAction::ToggleWatchTab.
+    let _ = core.dispatch(ShellAction::ToggleWatchTab(container_id));
+    assert!(core.workspace().is_tab_effectively_watched(container_id));
+    assert!(core.workspace().is_tab_effectively_watched(child_tid));
+
+    // Badge update on child_tid emits 1 notification with child's title;
+    // badge update on container_id (rollup) MUST NOT emit a second notification!
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none()
+            .with_badge(
+                child_tid,
+                TabBadge {
+                    primary_count: 4,
+                    highlight_count: 0,
+                    highlight_label: None,
+                    alert_label: None,
+                },
+            )
+            .with_badge(
+                container_id,
+                TabBadge {
+                    primary_count: 4,
+                    highlight_count: 0,
+                    highlight_label: None,
+                    alert_label: None,
+                },
+            ),
+    );
+    assert_eq!(
+        core.recorded_notifications().len(),
+        3,
+        "Container rollup must never double-fire notifications"
+    );
+    assert_eq!(core.recorded_notifications()[2].tab_id, child_tid);
+    assert_eq!(core.recorded_notifications()[2].title, "Child Thread");
+    assert_eq!(core.recorded_notifications()[2].body, "+4 new items");
+
+    // 5. PrivateTab inside a watched Container or explicitly watched MUST NEVER notify!
+    let add_priv_child_fx = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddBlankTab {
+            parent_id: Some(container_id),
+            force_private: true,
+            select: false,
+        },
+    );
+    let priv_child_tid = add_priv_child_fx.affected_tab.expect("private child id");
+    let _ = core.dispatch(ShellAction::ToggleWatchTab(priv_child_tid));
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            priv_child_tid,
+            TabBadge {
+                primary_count: 10,
+                highlight_count: 3,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        ),
+    );
+    assert_eq!(
+        core.recorded_notifications().len(),
+        3,
+        "PrivateTab must NEVER emit notifications even when watched"
+    );
+
+    // 6. DesktopNotificationMode::Off acts as a master mute even for watched tabs.
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::SetDesktopNotifications(DesktopNotificationMode::Off),
+        false,
+    )));
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            watched_tid,
+            TabBadge {
+                primary_count: 20,
+                highlight_count: 5,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        ),
+    );
+    assert_eq!(
+        core.recorded_notifications().len(),
+        3,
+        "DesktopNotificationMode::Off must suppress notifications even on watched tabs"
+    );
+
+    // 7. Persisted watched state survives session reload.
+    let profile_reload = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router_reload = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (reloaded_core, _) = ShellCore::boot(ShellBoot::new(profile_reload, router_reload));
+    assert!(
+        reloaded_core
+            .workspace()
+            .is_tab_effectively_watched(watched_tid),
+        "WatchedTab state must persist across session reload"
+    );
+    assert!(
+        reloaded_core
+            .workspace()
+            .is_tab_effectively_watched(child_tid),
+        "Watched Container inheritance must persist across session reload"
     );
 }
 

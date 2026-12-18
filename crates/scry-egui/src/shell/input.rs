@@ -224,15 +224,23 @@ impl BrowserShell {
 
         for ev in events.drain(..) {
             match ev {
-                egui::Event::WindowFocused(true) => {
-                    self.sync_visible_viewports_from_input(ctx);
-                    if self.drag_state.is_none()
-                        && let ViewportTarget::BrowserWindow(wid) = self.classify_viewport(vp_id)
-                        && self.core.workspace().focused_id() != Some(wid)
-                    {
-                        let _ = self.dispatch_shell(ShellAction::FocusWindow(wid));
+                egui::Event::WindowFocused(focused) => {
+                    if let ViewportTarget::BrowserWindow(wid) = self.classify_viewport(vp_id) {
+                        let _ = self.dispatch_shell(ShellAction::SetOsWindowFocused {
+                            window_id: wid,
+                            focused,
+                        });
+                        if focused
+                            && self.drag_state.is_none()
+                            && self.core.workspace().focused_id() != Some(wid)
+                        {
+                            let _ = self.dispatch_shell(ShellAction::FocusWindow(wid));
+                        }
                     }
-                    self.request_visible_viewports_repaint();
+                    if focused {
+                        self.sync_visible_viewports_from_input(ctx);
+                        self.request_visible_viewports_repaint();
+                    }
                     kept_events.push(ev);
                 }
                 egui::Event::Key {

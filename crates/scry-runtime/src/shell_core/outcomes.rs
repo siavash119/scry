@@ -513,42 +513,63 @@ where
     }
 
     /// Evaluates opt-in `DesktopNotificationMode` when a non-private tab's `TabBadge` increments.
-    /// Strictly suppressed for all `PrivateTab`s and `PrivateWindow`s.
+    /// Strictly suppressed for all `PrivateTab`s, `PrivateWindow`s, `Container` rollups (children
+    /// inherit watched status and notify individually), and the active tab of the currently
+    /// OS-focused window.
     fn maybe_emit_badge_notification(&mut self, tid: TabId, new_badge: &scry_core::TabBadge) {
         let mode = self.settings.desktop_notifications;
         if mode == scry_core::DesktopNotificationMode::Off {
             return;
         }
-        let Some((_wid, node, is_priv)) = self.workspace.get_tab_with_window(tid) else {
+        let Some((wid, node, is_priv)) = self.workspace.get_tab_with_window(tid) else {
             return;
         };
-        if is_priv {
+        if is_priv || node.is_container() {
             return;
         }
+        if self.os_focused_window == Some(wid)
+            && self
+                .workspace
+                .window(wid)
+                .is_some_and(|w| w.active_tab_id() == Some(tid))
+        {
+            return;
+        }
+
+        let is_watched = self.workspace.is_tab_effectively_watched(tid);
         let highlight_delta = new_badge
             .highlight_count
             .saturating_sub(node.badge.highlight_count);
         let unread_delta = new_badge
             .primary_count
             .saturating_sub(node.badge.primary_count);
+        let label = new_badge
+            .highlight_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("highlight");
 
-        let body = if highlight_delta > 0 {
-            let label = new_badge
-                .highlight_label
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("highlight");
+        let notify_unread = (mode == scry_core::DesktopNotificationMode::AllUnread
+            || (mode == scry_core::DesktopNotificationMode::HighlightsAndWatched && is_watched))
+            && unread_delta > 0;
+
+        let body = if notify_unread {
+            let base = if unread_delta == 1 {
+                "+1 new item".to_string()
+            } else {
+                format!("+{unread_delta} new items")
+            };
+            if highlight_delta > 0 {
+                format!("{base} ({highlight_delta} {label})")
+            } else {
+                base
+            }
+        } else if highlight_delta > 0 {
             if highlight_delta == 1 {
                 format!("+1 new {label} activity")
             } else {
                 format!("+{highlight_delta} new {label} activities")
-            }
-        } else if mode == scry_core::DesktopNotificationMode::AllUnread && unread_delta > 0 {
-            if unread_delta == 1 {
-                "+1 unread item".to_string()
-            } else {
-                format!("+{unread_delta} unread items")
             }
         } else {
             return;

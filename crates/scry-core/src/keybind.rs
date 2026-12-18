@@ -1792,6 +1792,7 @@ pub enum ShellCommand {
     EnterHintMode,
     ToggleKeybindHelp,
     ToggleBookmark,
+    ToggleWatchTab,
     NextUnreadTab,
     CloseOverlay,
 }
@@ -1850,6 +1851,7 @@ impl ShellCommand {
         Self::EnterHintMode,
         Self::ToggleKeybindHelp,
         Self::ToggleBookmark,
+        Self::ToggleWatchTab,
         Self::NextUnreadTab,
         Self::CloseOverlay,
     ];
@@ -1908,6 +1910,7 @@ impl ShellCommand {
             Self::EnterHintMode => "enter_hint_mode",
             Self::ToggleKeybindHelp => "toggle_keybind_help",
             Self::ToggleBookmark => "toggle_bookmark",
+            Self::ToggleWatchTab => "toggle_watch_tab",
             Self::NextUnreadTab => "next_unread_tab",
             Self::CloseOverlay => "close_overlay",
         }
@@ -1967,6 +1970,7 @@ impl ShellCommand {
             Self::EnterHintMode => "Enter Hint Mode",
             Self::ToggleKeybindHelp => "Toggle Keybind Cheat Sheet",
             Self::ToggleBookmark => "Bookmark / Unbookmark Active Tab",
+            Self::ToggleWatchTab => "Watch / Unwatch Tab",
             Self::NextUnreadTab => "Jump to Next Unread / Highlighted Tab",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
@@ -2002,7 +2006,8 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::SelectPrevTabExtend
         | ShellCommand::SelectAllTabs
         | ShellCommand::ClearTabSelection
-        | ShellCommand::RenameActiveTab => "Tabs & Windows",
+        | ShellCommand::RenameActiveTab
+        | ShellCommand::ToggleWatchTab => "Tabs & Windows",
         ShellCommand::SwitchParentTab
         | ShellCommand::SwitchChildTab
         | ShellCommand::SwitchPrevSiblingTab
@@ -2235,6 +2240,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "toggle_bookmark".to_string(),
         vec!["Ctrl+Shift+d".to_string()],
+    );
+    m.insert(
+        "toggle_watch_tab".to_string(),
+        vec!["Ctrl+Alt+b".to_string()],
     );
     m.insert("next_unread_tab".to_string(), vec!["Ctrl+Alt+u".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
@@ -3125,6 +3134,7 @@ impl KeybindAction for ShellCommand {
             "enter_hint_mode" => Some(Self::EnterHintMode),
             "toggle_keybind_help" => Some(Self::ToggleKeybindHelp),
             "toggle_bookmark" => Some(Self::ToggleBookmark),
+            "toggle_watch_tab" => Some(Self::ToggleWatchTab),
             "next_unread_tab" => Some(Self::NextUnreadTab),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,

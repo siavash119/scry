@@ -2190,6 +2190,14 @@ impl BrowserShell {
                 Task::none()
             }
             ShellMessage::WindowFocused(window_id) => {
+                if let Some(rid) = self.to_runtime_wid(window_id)
+                    && self.core.workspace().contains_window(rid)
+                {
+                    let _ = self.dispatch_core(ShellAction::SetOsWindowFocused {
+                        window_id: rid,
+                        focused: true,
+                    });
+                }
                 if self.dragged_tab.is_none()
                     && self.is_app_window(window_id)
                     && self.focused_window_id() != Some(window_id)
@@ -2208,6 +2216,14 @@ impl BrowserShell {
                 Task::none()
             }
             ShellMessage::WindowUnfocused(window_id) => {
+                if let Some(rid) = self.to_runtime_wid(window_id)
+                    && self.core.workspace().contains_window(rid)
+                {
+                    let _ = self.dispatch_core(ShellAction::SetOsWindowFocused {
+                        window_id: rid,
+                        focused: false,
+                    });
+                }
                 let is_active_win = self.focused_window_id() == Some(window_id);
                 if self.is_resizing_sidebar && is_active_win {
                     return self.update(ShellMessage::SidebarResizeEnded);

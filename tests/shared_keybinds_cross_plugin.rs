@@ -213,8 +213,8 @@ fn assert_no_cross_scope_conflicts(
 
 #[test]
 fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_all_plugins() {
-    // 1. Browser Shell (`ShellCommand` - 54 actions): zero internal sequence/prefix conflicts
-    assert_eq!(ShellCommand::ALL.len(), 54);
+    // 1. Browser Shell (`ShellCommand` - 55 actions): zero internal sequence/prefix conflicts
+    assert_eq!(ShellCommand::ALL.len(), 55);
     let shell_defaults = default_shell_keybinds();
     let shell_items: Vec<(String, Vec<String>)> = ShellCommand::ALL
         .iter()
