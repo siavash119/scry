@@ -961,6 +961,9 @@ pub struct ShellSettings {
     pub use_account_cookies_in_private_tabs: bool,
     #[serde(default)]
     pub cookie_import_source: crate::cookie::CookieImportSource,
+    /// Global and per-plugin network proxy routing policy (`System`, `Direct`, or `Manual`).
+    #[serde(default)]
+    pub network_proxy: crate::proxy::NetworkProxySettings,
     #[serde(default = "default_true")]
     pub unified_feed_newest_first: bool,
     /// Global default card width mode, max/fixed post card width, and gallery/catalog card layout
@@ -1067,6 +1070,7 @@ impl Default for ShellSettings {
             default_user_agent: default_shell_user_agent(),
             use_account_cookies_in_private_tabs: false,
             cookie_import_source: crate::cookie::CookieImportSource::Auto,
+            network_proxy: crate::proxy::NetworkProxySettings::default(),
             unified_feed_newest_first: true,
             card_layout: CardLayoutSettings::default(),
             unified_feed_card_width_mode: None,
@@ -1148,6 +1152,7 @@ impl ShellSettings {
         for prefs in self.dockable_panels.values_mut() {
             *prefs = std::mem::take(prefs).normalized();
         }
+        self.network_proxy = std::mem::take(&mut self.network_proxy).normalized();
         self.normalize_keybinds();
         self
     }
@@ -1174,6 +1179,11 @@ impl ShellSettings {
     /// Resets `default_user_agent` to [`DEFAULT_SHELL_USER_AGENT`].
     pub fn reset_default_user_agent(&mut self) {
         self.default_user_agent = default_shell_user_agent();
+    }
+
+    /// Resets `network_proxy` to defaults (`System` global mode with no per-plugin overrides).
+    pub fn reset_network_proxy(&mut self) {
+        self.network_proxy = crate::proxy::NetworkProxySettings::default();
     }
 
     /// Resets `external_player_command` and `yt_dlp_command` to factory defaults.
@@ -1310,7 +1320,7 @@ impl ShellSettings {
     }
 
     /// Returns a portable clone of `ShellSettings` with machine-local profile directory overrides
-    /// stripped for [`SettingsBundle`] export.
+    /// and embedded `user:pass@` proxy credentials stripped for [`SettingsBundle`] export.
     pub fn for_portable_export(&self) -> Self {
         let mut copy = self.clone().normalized();
         copy.custom_config_dir = None;
@@ -1322,6 +1332,11 @@ impl ShellSettings {
             crate::cookie::CookieImportSource::CustomDir(_)
         ) {
             copy.cookie_import_source = crate::cookie::CookieImportSource::Auto;
+        }
+        copy.network_proxy.global.url =
+            crate::proxy::strip_proxy_credentials(&copy.network_proxy.global.url);
+        for policy in copy.network_proxy.plugin_overrides.values_mut() {
+            policy.url = crate::proxy::strip_proxy_credentials(&policy.url);
         }
         copy
     }
@@ -1337,11 +1352,54 @@ impl ShellSettings {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = self.to_json_pretty()?;
-        std::fs::write(path, json).map_err(|e| e.to_string())
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("shell.json");
+        let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{pid}.{seq}"));
+
+        let write_res = (|| -> Result<(), String> {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp_path).map_err(|e| e.to_string())?;
+            file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())?;
+            let _ = file.sync_all();
+            drop(file);
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| e.to_string())?;
+            }
+
+            std::fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+
+        if write_res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        write_res
     }
 
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
@@ -2263,5 +2321,75 @@ mod tests {
             let imported: SettingsBundle = serde_json::from_str(&b_json).expect("bundle import");
             assert_eq!(imported.shell.focus_scroll_alignment, mode);
         }
+    }
+
+    #[test]
+    fn test_shell_settings_network_proxy_serde_roundtrip_and_permissions() {
+        // Legacy shell.json without `network_proxy` defaults to System with no overrides.
+        let legacy: ShellSettings = serde_json::from_str("{}").expect("legacy shell.json");
+        assert_eq!(legacy.network_proxy.global.mode, crate::ProxyMode::System);
+        assert!(legacy.network_proxy.plugin_overrides.is_empty());
+
+        let mut s = ShellSettings::default();
+        s.network_proxy.global =
+            crate::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "localhost,127.0.0.1");
+        s.network_proxy
+            .set_plugin_override("rss", Some(crate::ProxyPolicy::direct()));
+
+        let sandbox = TestSandbox::new("shell_settings_network_proxy");
+        let shell_path = sandbox.join("shell.json");
+        s.save_to(&shell_path).expect("save shell.json");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&shell_path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "shell.json must be persisted with 0600 permissions");
+        }
+
+        let loaded = ShellSettings::load_from(&shell_path).expect("load shell.json");
+        assert_eq!(loaded.network_proxy, s.network_proxy);
+
+        s.reset_network_proxy();
+        assert_eq!(s.network_proxy, crate::NetworkProxySettings::default());
+    }
+
+    #[test]
+    fn test_portable_export_strips_proxy_credentials() {
+        let mut s = ShellSettings::default();
+        s.network_proxy.global = crate::ProxyPolicy::manual(
+            "http://alice:s3cr3tGlobalPass@proxy.internal:8080",
+            "localhost",
+        );
+        s.network_proxy.set_plugin_override(
+            "chan",
+            Some(crate::ProxyPolicy::manual(
+                "socks5h://bob:s3cr3tChanPass@127.0.0.1:9050",
+                "",
+            )),
+        );
+
+        let exported = s.for_portable_export();
+        assert_eq!(exported.network_proxy.global.url, "http://proxy.internal:8080");
+        assert_eq!(exported.network_proxy.global.no_proxy, "localhost");
+        assert_eq!(
+            exported
+                .network_proxy
+                .plugin_overrides
+                .get("chan")
+                .map(|p| p.url.as_str()),
+            Some("socks5h://127.0.0.1:9050")
+        );
+
+        let bundle = SettingsBundle::new(exported, HashMap::new());
+        let json = bundle.to_json_pretty().expect("serialize bundle");
+        assert!(!json.contains("s3cr3tGlobalPass"));
+        assert!(!json.contains("s3cr3tChanPass"));
+        assert!(!json.contains("alice:"));
+        assert!(!json.contains("bob:"));
     }
 }

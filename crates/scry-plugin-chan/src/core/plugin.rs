@@ -96,7 +96,9 @@ impl ChanCore {
         self.settings_state.extra_flags_cache_dir = ef_dir.clone();
         self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
-        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command);
+        self.media_player =
+            scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command)
+                .with_proxy_policy(ctx.proxy_policy.clone());
         self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
             .shared()
@@ -400,7 +402,9 @@ impl PluginCore for ChanCore {
         self.settings_state.extra_flags_cache_dir = ef_dir.clone();
         self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
-        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command);
+        self.media_player =
+            scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command)
+                .with_proxy_policy(ctx.proxy_policy.clone());
         self.repo.set_media_player(self.media_player.clone());
         settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
 
@@ -423,6 +427,7 @@ impl PluginCore for ChanCore {
             .set_use_account_cookies_in_private_tabs(ctx.use_account_cookies_in_private_tabs);
 
         self.apply_settings(settings, tabs);
+        self.on_proxy_policy_changed(&ctx.proxy_policy);
         PluginTask::none()
     }
 
@@ -1172,6 +1177,19 @@ impl PluginCore for ChanCore {
         self.sync_cookie_and_privacy_to_repo();
     }
 
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        if let Err(err) = self.repo.set_proxy_policy(policy) {
+            tracing::warn!(
+                plugin = "chan",
+                proxy = %policy.redacted_display(),
+                error = %err,
+                "Failed to apply live ProxyPolicy; chan client failing closed"
+            );
+        }
+        self.media_player = self.media_player.clone().with_proxy_policy(policy.clone());
+        self.repo.set_media_player(self.media_player.clone());
+    }
+
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive = settings.archive;
         self.global_card_layout = settings.card_layout;
@@ -1198,7 +1216,8 @@ impl PluginCore for ChanCore {
                     eff_rolling.to_string_lossy().to_string();
             }
         }
-        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::from_settings(settings);
+        self.media_player = scry_plugin_sdk::ExternalMediaPlayer::from_settings(settings)
+            .with_proxy_policy(self.repo.proxy_policy());
         self.repo.set_media_player(self.media_player.clone());
         if let Some(override_dir) = settings
             .saved_media_dir_override

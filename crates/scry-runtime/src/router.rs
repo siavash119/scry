@@ -13,6 +13,7 @@ use scry_core::{
     KeybindCollision, NavAction, ParsedShellCli, PluginCliSubcommand, PluginKeybindSpec,
     PluginTabStore, ShellCommand, ShellSettings, ShellTabKind, Size2D, TabBadge, TabId, TabTree,
     WorkspaceEffects, format_shell_help, parse_shell_cli_args, strip_profile_dir_args,
+    strip_proxy_args,
 };
 
 use crate::ipc::{strip_no_ipc_args, strip_toolkit_args};
@@ -92,6 +93,7 @@ pub enum RuntimeCliOutcome {
     GuiLaunch {
         profile: Box<ShellProfile>,
         request: ExternalOpenRequest,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
     },
 }
 
@@ -109,7 +111,7 @@ pub fn format_runtime_shell_help<H: CliDispatchHost + ?Sized>(
     );
     let mut out = base.replacen(
         "    --profile-dir <DIR>",
-        "    --toolkit <iced|egui>     Select UI frontend toolkit at launch\n    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --profile-dir <DIR>",
+        "    --toolkit <iced|egui>     Select UI frontend toolkit at launch\n    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --proxy <URL|direct|system>  Override global network proxy for this process\n    --profile-dir <DIR>",
         1,
     );
     out.push_str(&format!(
@@ -196,7 +198,7 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
     if let Some(tk) = toolkit_opt {
         profile = profile.with_toolkit_id(tk);
     }
-    let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&after_toolkit) {
+    let (profile_dir_opt, after_profile_dir) = match strip_profile_dir_args(&after_toolkit) {
         Ok(pair) => pair,
         Err(err) => {
             return Err((
@@ -208,6 +210,22 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
     if let Some(ref dir) = profile_dir_opt {
         profile = profile.with_profile_dir(dir);
     }
+    let (cli_proxy_override, stripped_args) = match strip_proxy_args(&after_profile_dir) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return Err((
+                1,
+                format!("Error: {err}\n{}", format_runtime_shell_help(host, &profile)),
+            ));
+        }
+    };
+    let effective_cli_settings = |settings: &SettingsController| -> ShellSettings {
+        let mut eff = settings.shell_settings().clone();
+        if let Some(ref cli_proxy) = cli_proxy_override {
+            eff.network_proxy.global = cli_proxy.clone();
+        }
+        eff
+    };
 
     let specs = host.cli_subcommand_specs();
     let subcommand_names: Vec<(&str, Vec<&str>)> = specs
@@ -227,8 +245,9 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
     if stripped_args.first().map(String::as_str) == Some("export") {
         let export_args = stripped_args.get(1..).unwrap_or(&[]);
         let settings = SettingsController::load(profile);
+        let eff_settings = effective_cli_settings(&settings);
         return host
-            .execute_shell_cli(settings.profile(), &settings, "export", export_args)
+            .execute_shell_cli(settings.profile(), &eff_settings, "export", export_args)
             .map(|()| RuntimeCliOutcome::SubcommandExecuted)
             .map_err(|code| (code, String::new()));
     }
@@ -381,11 +400,12 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
                     ));
                 };
                 let settings = SettingsController::load(profile);
+                let eff_settings = effective_cli_settings(&settings);
                 let explicit_cfg = extract_explicit_cli_config_arg(&args);
                 let Some(plugin_id) = host.claim_plugin_for_cli_url(
                     settings.profile(),
                     target_url,
-                    &settings,
+                    &eff_settings,
                     settings.profile().is_standalone,
                     explicit_cfg.as_deref(),
                 ) else {
@@ -399,7 +419,7 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
                 return host
                     .execute_plugin_cli(
                         settings.profile(),
-                        &settings,
+                        &eff_settings,
                         plugin_id,
                         &subcommand,
                         &args,
@@ -408,7 +428,8 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
                     .map_err(|code| (code, String::new()));
             }
             let settings = SettingsController::load(profile);
-            host.execute_shell_cli(settings.profile(), &settings, &subcommand, &args)
+            let eff_settings = effective_cli_settings(&settings);
+            host.execute_shell_cli(settings.profile(), &eff_settings, &subcommand, &args)
                 .map(|()| RuntimeCliOutcome::SubcommandExecuted)
                 .map_err(|code| (code, String::new()))
         }
@@ -418,9 +439,10 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
             args,
         }) => {
             let settings = SettingsController::load(profile);
+            let eff_settings = effective_cli_settings(&settings);
             host.execute_plugin_cli(
                 settings.profile(),
-                &settings,
+                &eff_settings,
                 &plugin_id,
                 &subcommand,
                 &args,
@@ -433,6 +455,7 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
             Ok(RuntimeCliOutcome::GuiLaunch {
                 profile: Box::new(profile),
                 request: ext_req,
+                cli_proxy_override,
             })
         }
         Err(err) => Err((
@@ -874,6 +897,7 @@ trait ErasedPluginCore: Send + 'static {
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
     fn on_cookies_updated(&mut self);
     fn on_shell_settings_changed(&mut self, settings: &ShellSettings);
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy);
     fn archive_screenshot_dir_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1694,6 +1718,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.on_shell_settings_changed(settings);
     }
 
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        self.core.on_proxy_policy_changed(policy);
+    }
+
     fn archive_screenshot_dir_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1759,6 +1787,9 @@ pub struct RuntimeRouter {
     /// Deferred `RouteHistory` Back/Forward scroll restores waiting for an async route load
     /// to hydrate after `TabActivated` reset the tab session.
     pending_history_scrolls: HashMap<TabId, (StreamScrollerKind, f32)>,
+    /// Ephemeral process-level CLI `--proxy` override applied on top of `ShellSettings.network_proxy.global`
+    /// (without mutating persisted settings).
+    cli_proxy_override: Option<scry_core::ProxyPolicy>,
 }
 
 impl AsRef<RuntimeRouter> for RuntimeRouter {
@@ -2186,30 +2217,62 @@ impl RuntimeRouter {
         shell_settings.is_plugin_enabled(plugin_id)
     }
 
+    pub fn cli_proxy_override(&self) -> Option<&scry_core::ProxyPolicy> {
+        self.cli_proxy_override.as_ref()
+    }
+
+    pub fn set_cli_proxy_override(&mut self, policy: Option<scry_core::ProxyPolicy>) {
+        self.cli_proxy_override = policy;
+    }
+
+    /// Broadcasts each registered plugin's effective [`scry_core::ProxyPolicy`] (per-plugin
+    /// override if set, else `cli_override` if set, else `network_proxy.global`).
+    pub fn broadcast_proxy_policies(
+        &mut self,
+        network_proxy: &scry_core::NetworkProxySettings,
+        cli_override: Option<&scry_core::ProxyPolicy>,
+    ) {
+        for entry in &mut self.entries {
+            let effective = network_proxy.effective_for_plugin(entry.plugin.id(), cli_override);
+            entry.plugin.on_proxy_policy_changed(effective);
+        }
+    }
+
     pub fn init_all(
         &mut self,
         profile: &ShellProfile,
         shell_settings: &ShellSettings,
     ) -> PluginTask<RouterMessage> {
         self.recompile_plugin_keybinds(shell_settings);
+        let cli_override = self.cli_proxy_override.clone();
         let mut tasks = PluginTask::none();
         for entry in &mut self.entries {
-            let ctx = profile.plugin_context_for(entry.plugin.id(), shell_settings);
+            let mut ctx = profile.plugin_context_for(entry.plugin.id(), shell_settings);
+            let effective = shell_settings
+                .network_proxy
+                .effective_for_plugin(entry.plugin.id(), cli_override.as_ref());
+            ctx.proxy_policy = effective.clone();
             tasks.extend(entry.plugin.init_from_disk(&ctx));
             if let Some(cs) = entry.plugin.cookie_store() {
                 cs.sync_shell_privacy_policy(shell_settings);
             }
             entry.plugin.on_shell_settings_changed(shell_settings);
+            entry.plugin.on_proxy_policy_changed(effective);
         }
         tasks
     }
 
     pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
+        let cli_override = self.cli_proxy_override.clone();
         for entry in &mut self.entries {
             if let Some(cs) = entry.plugin.cookie_store() {
                 cs.sync_shell_privacy_policy(shell_settings);
             }
             entry.plugin.on_shell_settings_changed(shell_settings);
+            let effective = shell_settings
+                .network_proxy
+                .effective_for_plugin(entry.plugin.id(), cli_override.as_ref());
+            entry.plugin.on_proxy_policy_changed(effective);
         }
     }
 
@@ -4680,6 +4743,10 @@ impl<T: AsRef<RuntimeRouter> + AsMut<RuntimeRouter>> SettingsPluginHost for T {
 
     fn sync_shell_settings(&mut self, settings: &ShellSettings) {
         self.as_mut().sync_shell_settings(settings);
+    }
+
+    fn cli_proxy_override(&self) -> Option<&scry_core::ProxyPolicy> {
+        self.as_ref().cli_proxy_override()
     }
 
     fn enabled_plugin_cookie_targets(

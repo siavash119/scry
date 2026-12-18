@@ -105,6 +105,14 @@ impl HnClient {
         self.session.set_sandboxed(sandboxed);
     }
 
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        self.session.set_proxy_policy(policy)
+    }
+
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.session.proxy_policy()
+    }
+
     pub fn set_rate_limit_config(&self, request_interval_ms: u64, enforce_rate_limits: bool) {
         let interval = if enforce_rate_limits {
             Duration::from_millis(request_interval_ms.max(25))

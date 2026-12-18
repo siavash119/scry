@@ -75,6 +75,14 @@ impl RssClient {
         self.session.is_sandboxed()
     }
 
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        self.session.set_proxy_policy(policy)
+    }
+
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.session.proxy_policy()
+    }
+
     pub fn set_min_interval_ms(&self, request_min_interval_ms: u64) {
         let cfg = EndpointRateLimitConfig {
             enforce_rate_limits: true,

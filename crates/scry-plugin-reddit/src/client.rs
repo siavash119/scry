@@ -88,7 +88,6 @@ impl std::fmt::Display for RedditClientError {
 #[derive(Clone)]
 pub struct RedditClient {
     session: OriginHttpSession,
-    http: reqwest::Client,
     base_url: String,
     cookies: SharedCookieStore,
     limiter: Arc<EndpointRateLimiter>,
@@ -127,15 +126,21 @@ impl RedditClient {
             Some(cookies.clone()),
             scry_core::is_test_env(),
         );
-        let http = session.raw_client().clone();
 
         Self {
             session,
-            http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             cookies,
             limiter,
         }
+    }
+
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        self.session.set_proxy_policy(policy)
+    }
+
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        self.session.proxy_policy()
     }
 
     pub fn set_sandboxed(&self, sandboxed: bool) {
@@ -534,14 +539,18 @@ impl RedditClient {
         headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
         let started = std::time::Instant::now();
         scry_plugin_sdk::http::log_http_request("reddit", "GET", url, "media");
-        let resp = self
-            .http
+        let http = self.session.checked_client().inspect_err(|msg| {
+            scry_plugin_sdk::http::log_http_error("reddit", "GET", url, msg);
+        })?;
+        let active_proxy_url = self.session.proxy_policy().url;
+        let resp = http
             .get(url)
             .headers(headers)
             .send()
             .await
             .map_err(|e| {
-                let msg = format!("Media fetch failed for {url}: {e}");
+                let redacted = scry_core::redact_proxy_error(&e.to_string(), &active_proxy_url);
+                let msg = format!("Media fetch failed for {url}: {redacted}");
                 scry_plugin_sdk::http::log_http_error("reddit", "GET", url, &msg);
                 msg
             })?;

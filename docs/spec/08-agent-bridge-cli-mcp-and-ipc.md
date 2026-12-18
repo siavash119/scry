@@ -4,6 +4,12 @@
 
 Every `AgentBridge` CLI subcommand executes headlessly (no GUI required) and supports `--json` for structured `stdout` output (diagnostics/logs go strictly to `stderr`):
 
+### Global `--proxy <URL|direct|system>` Override
+- Any GUI launch or headless CLI subcommand (`fetch`, `search`, `archive`, `export`, `save-media`, `download`, `screenshot`, `mcp`, and plugin-scoped subcommands) accepts a top-level `--proxy <URL|direct|system>` flag (`--proxy=<VALUE>` also supported).
+- Accepts `"system"` (case-insensitive), `"direct"` (case-insensitive), or a validated manual proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`). Empty or malformed values **MUST** fail immediately with a non-zero exit code and a credential-redacted diagnostic on `stderr`.
+- **Ephemeral Scope:** Overrides the global `ProxyPolicy` for the lifetime of the current process **without** mutating `network_proxy` in `shell.json` on disk; explicit per-plugin overrides in `shell.json` remain respected.
+- Propagates identically to plugin HTTP clients, `PublicCookieless` fetches, `yt-dlp` (`--proxy <URL>` / `--proxy ""`), and external media players (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` env overrides; see `05-storage-archiving-and-media.md` §7).
+
 | Command | Arguments | Behavior |
 |---|---|---|
 | `fetch <URL>` | `[--json]` | Fetch a board/catalog/thread/timeline/subreddit/feed/note via the claiming plugin and return normalized JSON (`items`, `title`, `uri`, `plugin_id`). |

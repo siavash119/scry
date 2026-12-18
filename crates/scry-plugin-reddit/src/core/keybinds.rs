@@ -424,8 +424,7 @@ impl RedditCore {
                     )
                 });
                 if let Some(url) = media_url.filter(|u| !u.trim().is_empty()) {
-                    let player = scry_plugin_sdk::ExternalMediaPlayer::new();
-                    let _ = player.play_url(&url, self.is_sandboxed);
+                    let _ = self.build_media_player().play_url(&url, self.is_sandboxed);
                 }
             }
             SharedStreamAction::CopyText => {

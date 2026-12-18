@@ -68,7 +68,7 @@ scraper = "0.29"
 quick-xml = "0.42"
 mime_guess2 = "2.3"
 tokio = { version = "1.54", features = ["rt", "time", "sync", "net", "io-util", "fs", "macros"] }
-reqwest = { version = "0.13", features = ["json", "gzip", "brotli", "deflate", "zstd", "multipart"] }
+reqwest = { version = "0.13", features = ["json", "gzip", "brotli", "deflate", "zstd", "multipart", "socks"] }
 dirs = "7.0.0"
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
 rfd = "0.18"

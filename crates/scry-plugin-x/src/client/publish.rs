@@ -7,8 +7,7 @@ use serde_json::Value;
 use crate::client::conversation::parse_graphql_tweet_node;
 use crate::client::transaction_id::is_cloudflare_challenge_html;
 use crate::client::{
-    PUBLIC_WEB_BEARER_TOKEN, SignerError, XClient, XClientError, log_x_network_error,
-    log_x_request, log_x_response,
+    PUBLIC_WEB_BEARER_TOKEN, SignerError, XClient, XClientError, log_x_request, log_x_response,
 };
 use crate::model::draft::{
     XDraft, XDraftAttachment, XDraftTarget, validate_draft_attachments,
@@ -135,8 +134,8 @@ pub async fn upload_media_chunked(
         .acquire("MediaUpload", RequestPriority::Interactive)
         .await;
 
-    let mut init_req = client
-        .http
+    let http = client.checked_http()?;
+    let mut init_req = http
         .post(init_url.clone())
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .header("Cookie", &session.cookie_header)
@@ -154,10 +153,7 @@ pub async fn upload_media_chunked(
     let init_resp = init_req
         .send()
         .await
-        .map_err(|e| {
-            log_x_network_error("POST", &upload_base, &e);
-            XClientError::Network(e.to_string())
-        })?;
+        .map_err(|e| client.network_err("POST", &upload_base, &e))?;
     log_x_response("POST", &upload_base, init_resp.status());
     let init_status = init_resp.status().as_u16();
     let init_headers: Vec<(String, String)> = init_resp
@@ -215,8 +211,8 @@ pub async fn upload_media_chunked(
             .mime_str("application/octet-stream")
             .map_err(|e| XClientError::Parse(format!("Invalid upload MIME: {e}")))?;
         let form = reqwest::multipart::Form::new().part("media", part);
-        let mut append_req = client
-            .http
+        let http = client.checked_http()?;
+        let mut append_req = http
             .post(append_url.clone())
             .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
             .header("Cookie", &cur_session.cookie_header)
@@ -231,10 +227,10 @@ pub async fn upload_media_chunked(
 
         client.check_sandbox_url(append_url.as_str())?;
         log_x_request("POST", &upload_base);
-        let append_resp = append_req.send().await.map_err(|e| {
-            log_x_network_error("POST", &upload_base, &e);
-            XClientError::Network(e.to_string())
-        })?;
+        let append_resp = append_req
+            .send()
+            .await
+            .map_err(|e| client.network_err("POST", &upload_base, &e))?;
         log_x_response("POST", &upload_base, append_resp.status());
         let append_status = append_resp.status().as_u16();
         let append_headers: Vec<(String, String)> = append_resp
@@ -272,8 +268,8 @@ pub async fn upload_media_chunked(
         .append_pair("command", "FINALIZE")
         .append_pair("media_id", &media_id);
 
-    let mut fin_req = client
-        .http
+    let http = client.checked_http()?;
+    let mut fin_req = http
         .post(fin_url.clone())
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .header("Cookie", &fin_session.cookie_header)
@@ -291,10 +287,7 @@ pub async fn upload_media_chunked(
     let fin_resp = fin_req
         .send()
         .await
-        .map_err(|e| {
-            log_x_network_error("POST", &upload_base, &e);
-            XClientError::Network(e.to_string())
-        })?;
+        .map_err(|e| client.network_err("POST", &upload_base, &e))?;
     log_x_response("POST", &upload_base, fin_resp.status());
     let fin_status = fin_resp.status().as_u16();
     let fin_headers: Vec<(String, String)> = fin_resp
@@ -367,8 +360,8 @@ pub async fn upload_media_chunked(
                     .append_pair("command", "STATUS")
                     .append_pair("media_id", &media_id);
 
-                let mut st_req = client
-                    .http
+                let http = client.checked_http()?;
+                let mut st_req = http
                     .get(st_url.clone())
                     .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
                     .header("Cookie", &st_session.cookie_header)
@@ -382,10 +375,10 @@ pub async fn upload_media_chunked(
 
                 client.check_sandbox_url(st_url.as_str())?;
                 log_x_request("GET", &upload_base);
-                let st_resp = st_req.send().await.map_err(|e| {
-                    log_x_network_error("GET", &upload_base, &e);
-                    XClientError::Network(e.to_string())
-                })?;
+                let st_resp = st_req
+                    .send()
+                    .await
+                    .map_err(|e| client.network_err("GET", &upload_base, &e))?;
                 log_x_response("GET", &upload_base, st_resp.status());
                 let st_status = st_resp.status().as_u16();
                 let st_headers: Vec<(String, String)> = st_resp
@@ -443,10 +436,11 @@ pub async fn set_media_alt_text(
         .session_headers_for_url(&meta_url, &client.endpoints, is_private)
         .ok_or(XClientError::MissingSession)?;
 
+    let http = client.checked_http()?;
     let tx_id = match client
         .signer
         .sign_request(
-            &client.http,
+            &http,
             &client.endpoints,
             "POST",
             "/i/api/1.1/media/metadata/create.json",
@@ -471,8 +465,7 @@ pub async fn set_media_alt_text(
     let body_bytes =
         serde_json::to_vec(&body_json).map_err(|e| XClientError::Parse(e.to_string()))?;
 
-    let mut req = client
-        .http
+    let mut req = http
         .post(&meta_url)
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .header("Cookie", &session.cookie_header)
@@ -492,10 +485,7 @@ pub async fn set_media_alt_text(
     let resp = req
         .send()
         .await
-        .map_err(|e| {
-            log_x_network_error("POST", &meta_url, &e);
-            XClientError::Network(e.to_string())
-        })?;
+        .map_err(|e| client.network_err("POST", &meta_url, &e))?;
     log_x_response("POST", &meta_url, resp.status());
     let status = resp.status().as_u16();
     let headers: Vec<(String, String)> = resp

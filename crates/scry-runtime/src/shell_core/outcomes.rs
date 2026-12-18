@@ -455,10 +455,11 @@ where
             let ctx = self.make_plugin_update_ctx(None);
             let pids: Vec<&'static str> = self.router.as_ref().registered_ids();
             for pid in pids {
-                let pctx = self
+                let mut pctx = self
                     .settings
                     .profile()
                     .plugin_context_for(pid, &self.settings);
+                pctx.proxy_policy = self.effective_proxy_policy_for_plugin(pid);
                 fx.merge(self.dispatch_plugin_event_and_record(
                     pid,
                     ctx,
@@ -468,6 +469,7 @@ where
                     self.settings.save_plugin_settings(pid, &self.router);
                 }
             }
+            self.broadcast_proxy_policies();
         }
         if out.activate_current_tab
             && let Some(wid) = self.workspace.focused_id()

@@ -249,4 +249,154 @@ fn window_title_formats_normal_private_blank_and_active_tabs() {
         "Scry Test [Private] - Private Doc"
     );
 }
+
+struct ProxySpyPlugin {
+    id: &'static str,
+    seen: Arc<std::sync::Mutex<Vec<scry_core::ProxyPolicy>>>,
+}
+
+impl PluginCore for ProxySpyPlugin {
+    type Route = String;
+    type Settings = ();
+    type Message = ();
+    type TabState = ();
+
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn name(&self) -> &'static str {
+        self.id
+    }
+
+    fn init(
+        &mut self,
+        _ctx: &PluginContext,
+        _settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> PluginTask<Self::Message> {
+        PluginTask::none()
+    }
+
+    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        PluginRouteMeta {
+            canonical_uri: Some(format!("{}://{route}", self.id)),
+            default_title: route.clone(),
+            icon: "🔌".to_string(),
+            display_type: self.id.to_string(),
+        }
+    }
+
+    fn parse_url(
+        &mut self,
+        _input: &str,
+        _active: Option<&Self::Route>,
+        _is_private: bool,
+    ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+        None
+    }
+
+    fn update(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        _msg: Self::Message,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        PluginOutcome::none()
+    }
+
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        self.seen.lock().unwrap().push(policy.clone());
+    }
+}
+
+#[test]
+fn proxy_policy_broadcast_on_boot_live_settings_and_ephemeral_cli_override() {
+    use scry_core::{NetworkProxySettings, ProxyPolicy, ShellSettings};
+
+    let sandbox = TestSandbox::new("shell-core-proxy-broadcast");
+    let profile = ShellProfile::sandboxed("scry-test", "Scry Test", false, sandbox.root());
+
+    // Persist initial shell.json with global = Direct and beta override = Manual(http://127.0.0.1:8118).
+    let beta_override = ProxyPolicy::manual("http://127.0.0.1:8118", "localhost");
+    let mut persisted = ShellSettings {
+        network_proxy: NetworkProxySettings {
+            global: ProxyPolicy::direct(),
+            plugin_overrides: [("beta".to_string(), beta_override.clone())]
+                .into_iter()
+                .collect(),
+        },
+        ..ShellSettings::default()
+    };
+    let settings_path = profile.shell_settings_path();
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&persisted).unwrap(),
+    )
+    .unwrap();
+
+    let alpha_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let beta_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let router = RuntimeRouter::new()
+        .with_plugin(ProxySpyPlugin {
+            id: "alpha",
+            seen: Arc::clone(&alpha_seen),
+        })
+        .with_plugin(ProxySpyPlugin {
+            id: "beta",
+            seen: Arc::clone(&beta_seen),
+        });
+
+    let cli_tor = ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+    let boot = ShellBoot::new(profile.clone(), router)
+        .with_capabilities(HostCapabilities::headless())
+        .with_cli_proxy_override(Some(cli_tor.clone()));
+    let (mut core, _fx) = ShellCore::boot(boot);
+
+    // 1. On boot: alpha inherits cli_proxy_override (precedence over persisted global Direct);
+    //    beta keeps its explicit per-plugin override.
+    assert_eq!(core.effective_global_proxy_policy(), cli_tor);
+    assert_eq!(core.effective_proxy_policy_for_plugin("alpha"), cli_tor);
+    assert_eq!(
+        core.effective_proxy_policy_for_plugin("beta"),
+        beta_override
+    );
+    assert_eq!(alpha_seen.lock().unwrap().last(), Some(&cli_tor));
+    assert_eq!(beta_seen.lock().unwrap().last(), Some(&beta_override));
+
+    // Persisted shell.json on disk must NOT be mutated by cli_proxy_override.
+    assert_eq!(
+        core.settings().shell_settings().network_proxy.global,
+        ProxyPolicy::direct()
+    );
+    let on_disk: ShellSettings =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(on_disk.network_proxy.global, ProxyPolicy::direct());
+
+    // 2. Clearing cli_proxy_override live falls back to persisted global Direct for alpha.
+    core.set_cli_proxy_override(None);
+    assert_eq!(
+        core.effective_global_proxy_policy(),
+        ProxyPolicy::direct()
+    );
+    assert_eq!(
+        alpha_seen.lock().unwrap().last(),
+        Some(&ProxyPolicy::direct())
+    );
+    assert_eq!(beta_seen.lock().unwrap().last(), Some(&beta_override));
+
+    // 3. Live settings reload broadcasts updated global + per-plugin overrides.
+    let new_global = ProxyPolicy::manual("http://127.0.0.1:8888", "");
+    persisted.network_proxy.global = new_global.clone();
+    persisted.network_proxy.set_plugin_override("beta", None);
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&persisted).unwrap(),
+    )
+    .unwrap();
+    core.reload_settings_from_io();
+    assert_eq!(alpha_seen.lock().unwrap().last(), Some(&new_global));
+    assert_eq!(beta_seen.lock().unwrap().last(), Some(&new_global));
+}
 }

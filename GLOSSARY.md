@@ -76,6 +76,10 @@ _Avoid_: BrowserFlag, CookieSourcePath, ProfileSpec
 A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing **AccessCookie** or **AccountCookie**, pairing an inline **CookieImportSource** selector with four recovery actions to open the target URL in an external browser, import cookies from the selected browser source, paste cookies from the clipboard into **CookieStore**, and retry the blocked request.
 _Avoid_: ChallengePopup, CaptchaSolver, LoginModal
 
+**ProxyPolicy**:
+A network routing rule — `System`, `Direct`, or `Manual` (with an explicit proxy address and optional bypass list) — configured globally for the browser shell with optional per-`ViewPlugin` overrides and ephemeral command-line overrides, failing closed whenever a configured `Manual` proxy is unreachable.
+_Avoid_: ProxyConfig, ProxySettings, TunnelSpec
+
 **ClosedTabEntry**:
 A snapshot of a closed `TabSubtree` and its former parent/sibling position stored in the closed-tabs history stack for restoration.
 _Avoid_: DeletedTab, TabBackup

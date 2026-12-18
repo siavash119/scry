@@ -874,6 +874,7 @@ impl PluginCore for RssCore {
         self.sync_archive_drafts();
         self.refresh_store_path();
         self.client = RssClient::new(self.settings.request_min_interval_ms, self.is_sandboxed);
+        self.on_proxy_policy_changed(&ctx.proxy_policy);
         self.spawn_refresh_store_stats()
     }
 
@@ -892,6 +893,17 @@ impl PluginCore for RssCore {
         self.refresh_store_path();
         self.client
             .set_min_interval_ms(self.settings.request_min_interval_ms);
+    }
+
+    fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        if let Err(err) = self.client.set_proxy_policy(policy) {
+            tracing::warn!(
+                plugin = "rss",
+                proxy = %policy.redacted_display(),
+                error = %err,
+                "Failed to apply live ProxyPolicy; rss client failing closed"
+            );
+        }
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
@@ -1868,6 +1880,7 @@ impl PluginCore for RssCore {
                 self.refresh_store_path();
                 self.client =
                     RssClient::new(self.settings.request_min_interval_ms, self.is_sandboxed);
+                self.on_proxy_policy_changed(&ctx.proxy_policy);
                 out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::HeaderAction(action_id) => {
@@ -2492,4 +2505,20 @@ fn try_focus_rss_session_item(
             mode: ScrollAlignMode::AlignEdge { align_top: true },
         },
     })
+}
+
+#[cfg(test)]
+mod proxy_wiring_tests {
+    use super::*;
+    use scry_plugin_sdk::PluginCore;
+
+    #[test]
+    fn rss_core_on_proxy_policy_changed_updates_client_live() {
+        let mut core = RssCore::new();
+        let manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        core.on_proxy_policy_changed(&manual);
+        assert_eq!(core.client.proxy_policy(), manual);
+        core.on_proxy_policy_changed(&scry_core::ProxyPolicy::direct());
+        assert_eq!(core.client.proxy_policy(), scry_core::ProxyPolicy::direct());
+    }
 }

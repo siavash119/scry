@@ -1963,6 +1963,7 @@ async fn unified_archive_inheritance_shared_keybinds_and_unarchive_semantics() {
         cookie_import_source: Default::default(),
         external_player_command: scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string(),
         yt_dlp_command: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
+        proxy_policy: scry_core::ProxyPolicy::system(),
         screenshots_directory: sandbox.join("shots"),
         screenshot_storage_mode: Default::default(),
         screenshot_render_width: None,

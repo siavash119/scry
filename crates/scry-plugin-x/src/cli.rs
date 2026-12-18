@@ -324,6 +324,7 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
     );
     let is_sandboxed = ctx.is_sandboxed;
     client.set_sandboxed(is_sandboxed);
+    let _ = client.set_proxy_policy(&ctx.proxy_policy);
 
     let run_res = if let Ok(handle) = tokio::runtime::Handle::try_current() {
         tokio::task::block_in_place(|| {
@@ -415,6 +416,7 @@ fn execute_download(
     let data_dir = ctx.plugin_data_dir.clone();
     let default_ua = ctx.default_user_agent.clone();
     let is_sandboxed = ctx.is_sandboxed;
+    let proxy_policy = ctx.proxy_policy.clone();
     let endpoints_cloned = endpoints.clone();
     let settings_cloned = settings.clone();
 
@@ -425,6 +427,7 @@ fn execute_download(
         let limiter = EndpointRateLimiter::default();
         let client = XClient::new(endpoints_cloned, cookies, ops, limiter);
         client.set_sandboxed(is_sandboxed);
+        let _ = client.set_proxy_policy(&proxy_policy);
         let store = XStore::from_settings(&data_dir, &settings_cloned);
         let db_path = store.db_path().to_path_buf();
 
@@ -700,6 +703,7 @@ pub fn prepare_x_cli_screenshot_from_parsed(
     let data_dir = ctx.plugin_data_dir.clone();
     let default_ua = ctx.default_user_agent.clone();
     let is_sandboxed = ctx.is_sandboxed;
+    let proxy_policy = ctx.proxy_policy.clone();
     let endpoints_cloned = endpoints.clone();
     let route_cloned = route.clone();
     let settings_cloned = settings.clone();
@@ -723,6 +727,7 @@ pub fn prepare_x_cli_screenshot_from_parsed(
                 EndpointRateLimiter::default(),
             );
             client.set_sandboxed(is_sandboxed);
+            let _ = client.set_proxy_policy(&proxy_policy);
             let store = XStore::from_settings(&data_dir, &settings_cloned);
             let private_bytes = SharedPrivateBytes::default();
             let private_media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());

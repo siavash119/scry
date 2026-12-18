@@ -1278,13 +1278,15 @@ impl ChanCore {
         let assets_base = self.settings.extra_flags_assets_base.clone();
         let cache_dir = self.extra_flags_cache_dir.clone();
         let is_sandboxed = self.is_sandboxed();
+        let proxy_policy = self.repo.proxy_policy();
         PluginTask::perform(
             async move {
-                crate::model::repository::ScopedChanRepo::fetch_extra_flag_list(
+                crate::model::repository::ScopedChanRepo::fetch_extra_flag_list_with_proxy(
                     &assets_base,
                     &cache_dir,
                     &prefix,
                     is_sandboxed,
+                    &proxy_policy,
                 )
                 .await
                 .unwrap_or_default()
@@ -1428,13 +1430,15 @@ impl ChanCore {
                 let b_clone = board_code.clone();
                 let q_clone = to_query.clone();
                 let is_sandboxed = self.is_sandboxed();
+                let proxy_policy = self.repo.proxy_policy();
                 tasks.push(PluginTask::perform(
                     async move {
-                        crate::model::repository::ScopedChanRepo::fetch_extra_flags_batch(
+                        crate::model::repository::ScopedChanRepo::fetch_extra_flags_batch_with_proxy(
                             &api_base,
                             &b_for_req,
                             &q_clone,
                             is_sandboxed,
+                            &proxy_policy,
                         )
                         .await
                     },
@@ -1574,20 +1578,23 @@ impl ChanCore {
         let assets_base = self.settings.extra_flags_assets_base.clone();
         let cache_dir = self.extra_flags_cache_dir.clone();
         let is_sandboxed = self.is_sandboxed();
+        let proxy_policy = self.repo.proxy_policy();
         let tasks: Vec<_> = needed_pngs
             .into_iter()
             .map(|(cname, chain, lvl, local_p)| {
                 let ab = assets_base.clone();
                 let cd = cache_dir.clone();
+                let pp = proxy_policy.clone();
                 PluginTask::perform(
                     async move {
-                        match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png(
+                        match crate::model::repository::ScopedChanRepo::fetch_extra_flag_png_with_proxy(
                             &ab,
                             &cd,
                             &cname,
                             &chain,
                             lvl,
                             is_sandboxed,
+                            &pp,
                         )
                         .await
                         {

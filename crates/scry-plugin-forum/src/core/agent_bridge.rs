@@ -61,11 +61,15 @@ impl ForumAgentOps {
     fn build_agent_client(&self, ctx: &PluginContext) -> ForumClient {
         self.cookies
             .set_default_user_agent(&ctx.default_user_agent);
-        ForumClient::new(
+        let client = ForumClient::new(
             Arc::clone(&self.rate_limiter),
             self.cookies.clone(),
             ctx.is_sandboxed,
-        )
+        );
+        if let Err(err) = client.set_proxy_policy(&ctx.proxy_policy) {
+            tracing::warn!(plugin = "forum", error = %err, "AgentBridge failed to apply proxy policy");
+        }
+        client
     }
 }
 

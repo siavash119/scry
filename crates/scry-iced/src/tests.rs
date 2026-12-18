@@ -7030,7 +7030,7 @@ async fn test_iced_session_and_privacy_cookie_manager_multi_plugin_isolation_and
         .settings_mut()
         .set_sandbox_browser_dirs(vec![gecko_dir, chrome_dir]);
 
-    let win_size = Size::new(1280.0, 1400.0);
+    let win_size = Size::new(1280.0, 2400.0);
     let limits = layout::Limits::new(Size::ZERO, win_size);
     let vp = Rectangle::with_size(win_size);
 

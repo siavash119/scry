@@ -10,7 +10,7 @@ For portable contracts, schemas, and keybind registries, see [`docs/spec/README.
 
 Before writing boilerplate, use the shared seams introduced in [ADR 0021](../adr/0021-deepen-plugin-authoring-seams.md) and [ADR 0022](../adr/0022-deepen-tab-toast-standard-views-x-and-policy-seams.md) (modeled on `crates/scry-plugin-forum`, `crates/scry-plugin-hn`, `crates/scry-plugin-reddit`, and `crates/scry-plugin-rss`):
 
-1. **HTTP Transport (`scry_plugin_sdk::OriginHttpSession`)**: Wrap all origin requests in `OriginHttpSession` (`OriginHttpRequest::new(...).accept(...)`) instead of calling `reqwest` directly. You automatically get sandbox loopback enforcement, `EndpointRateLimiter`, imported `User-Agent` matching, `PrivateTab`-aware cookies, HTTP/1.1 title-case headers, `Set-Cookie` ingestion, `429`/`503` backoff, `401`/`403` challenge classification, and capped body reads.
+1. **HTTP Transport (`scry_plugin_sdk::OriginHttpSession`)**: Wrap all origin requests in `OriginHttpSession` (`OriginHttpRequest::new(...).accept(...)`) instead of calling `reqwest` directly. You automatically get sandbox loopback enforcement, live `ProxyPolicy` reloading (`set_proxy_policy`), `EndpointRateLimiter`, imported `User-Agent` matching, `PrivateTab`-aware cookies, HTTP/1.1 title-case headers, `Set-Cookie` ingestion, `429`/`503` backoff, `401`/`403` challenge classification, and capped body reads.
 2. **Inline Flat Reply Expansion & Recursive Trees (`scry_core::{FlatReplyTree, NestedCardNode, build_nested_card_tree, resolve_nested_card_tree_widths}`)**: Store `FlatReplyTree<Id>` on your tab session instead of a raw `HashSet<Vec<Id>>` to get descendant pruning, cycle-safe bounded `L` subtree expansion, and order-independent cache hashing for free.
 3. **Catalog & Stream Keyboard Navigation (`scry_plugin_sdk::{dispatch_catalog_action, dispatch_linear_stream_action, compute_live_catalog_columns}`)**: Delegate `CatalogGrid` (`Linear` vs `VimGrid`, `Alt+Shift+g`, live viewport `cols`, exclusive `Load More` focus) and linear stream/selection/screenshot `SharedStreamAction`s to `StreamNavigationController`.
 4. **Two-Tier SQLite Persistence (`scry_plugin_sdk::{DocumentStore, HashedMediaDir}`)**: Wrap `DocumentStore::new(data_dir.join("<id>_store.sqlite"))` for isolated per-plugin WAL persistence with `ArchivedOnly` no-file guards, throttled rolling eviction, `clear_rolling_cache`, `stats`, and local search. Use `HashedMediaDir` for SHA-256 magic-byte-verified `0600` media files.
@@ -116,9 +116,13 @@ crates/scry-plugin-<id>/
 
 ---
 
-## 5. Networking, Auth & Rate Limiting
+## 5. Networking, Proxy Policy, Auth & Rate Limiting
 
-- Build origin HTTP clients via `scry_plugin_sdk::http::build_origin_http_client(timeout, Some(SandboxRedirectGuard::new(is_sandboxed, 5)))` (or `build_public_cookieless_client` for arbitrary third-party URLs).
+- **HTTP Client Builders & Live `ProxyPolicy` Support:**
+  - Prefer `scry_plugin_sdk::OriginHttpSession` for origin traffic: it stores its underlying `reqwest::Client` behind a live-updatable handle and exposes `OriginHttpSession::set_proxy_policy(&ProxyPolicy) -> Result<(), String>` (failing closed with redacted credentials when a `Manual` policy is invalid).
+  - For custom origin or cookieless media/companion clients, use `scry_plugin_sdk::http::build_origin_http_client_with_proxy(timeout, Some(SandboxRedirectGuard::new(is_sandboxed, 5)), &proxy_policy)` or `build_public_cookieless_client_with_proxy(url, timeout, allow_loopback_http, context_label, &proxy_policy)` (never ad-hoc `reqwest::Client::builder()`).
+  - **Live Settings Propagation:** Implement `PluginCore::on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy)` on your plugin core to call `self.client.set_proxy_policy(policy)` (and update any `ExternalMediaPlayer` handle via `.with_proxy_policy(policy.clone())`). `ShellCore` invokes this hook on boot and whenever global or per-plugin proxy settings change in **Settings → Privacy & Cookies → Network Proxy**, applying updates live without restarting.
+  - **Init & Headless CLI Propagation:** Apply `ctx.proxy_policy` during `PluginCore::init(&mut self, ctx: &PluginContext)` and inside every `PluginCore::execute_cli` subcommand (`download`, `screenshot`, etc.) so headless CLI commands automatically honor both saved `NetworkProxySettings` and ephemeral `--proxy <url|direct|system>` overrides.
 - **Always** read response bodies via `scry_plugin_sdk::http::read_response_bytes_capped(resp, max_bytes, url)` — never unbounded `resp.text().await` or `resp.bytes().await`.
 - Percent-encode all untrusted path segments and query parameters (handles, queries, IDs).
 - Pace every outbound request through `scry_plugin_sdk::rate_limiter::EndpointRateLimiter` and log with `log_http_request` / `log_http_response` / `log_http_error`.

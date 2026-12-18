@@ -65,6 +65,9 @@ fn build_agent_client(ctx: &PluginContext, endpoints: &XEndpoints) -> XClient {
         EndpointRateLimiter::default(),
     );
     client.set_sandboxed(ctx.is_sandboxed);
+    if let Err(err) = client.set_proxy_policy(&ctx.proxy_policy) {
+        tracing::warn!(plugin = "x", error = %err, "AgentBridge failed to apply proxy policy");
+    }
     client
 }
 

@@ -17,7 +17,7 @@ use super::graphql_ops::GraphQlOpsRegistry;
 use super::timelines::{parse_urt_timeline_response, percent_decode_component};
 use super::transaction_id::is_cloudflare_challenge_html;
 use super::{
-    PUBLIC_WEB_BEARER_TOKEN, XClient, XClientError, XEndpoints, log_x_network_error, log_x_request,
+    PUBLIC_WEB_BEARER_TOKEN, XClient, XClientError, XEndpoints, log_x_request,
     log_x_response,
 };
 
@@ -223,16 +223,13 @@ pub async fn fetch_available_trend_locations_with_priority(
     log_x_request("GET", &url);
 
     // Strictly send ONLY the public web Bearer token — NEVER `x-guest-token`!
-    let resp = client
-        .http
+    let http = client.checked_http()?;
+    let resp = http
         .get(&url)
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .send()
         .await
-        .map_err(|e| {
-            log_x_network_error("GET", &url, &e);
-            XClientError::Network(e.to_string())
-        })?;
+        .map_err(|e| client.network_err("GET", &url, &e))?;
 
     log_x_response("GET", &url, resp.status());
     let status = resp.status().as_u16();
@@ -313,16 +310,13 @@ pub async fn fetch_place_trends_with_priority(
     client.limiter.acquire("TrendsPlace", priority).await;
     log_x_request("GET", &url);
 
-    let resp = client
-        .http
+    let http = client.checked_http()?;
+    let resp = http
         .get(&url)
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .send()
         .await
-        .map_err(|e| {
-            log_x_network_error("GET", &url, &e);
-            XClientError::Network(e.to_string())
-        })?;
+        .map_err(|e| client.network_err("GET", &url, &e))?;
 
     log_x_response("GET", &url, resp.status());
     let status = resp.status().as_u16();

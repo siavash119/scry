@@ -39,6 +39,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `external_player_command` | `string` | `""` | External media player command for `open_external_media` (`O`) |
 | `yt_dlp_command` | `string` | `"yt-dlp"` | Executable path/name for video extraction |
 | `default_user_agent` | `string` | `"Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0"` | Default HTTP `User-Agent` |
+| `network_proxy` | `NetworkProxySettings` | See below | Global `ProxyPolicy` and optional per-plugin overrides (persisted `0600`) |
 | `use_account_cookies_in_private_tabs` | `boolean` | `false` | Whether `PrivateTab`s may send `"account"`-class cookies |
 | `cookie_import_source` | `CookieImportSource` | `"auto"` | `"auto"`, `{"browser": Kind}`, `{"browser_profile": {kind, profile}}`, or `{"custom_dir": path}` |
 | `unified_feed_newest_first` | `boolean` | `true` | Sort direction for `UnifiedFeed` |
@@ -83,6 +84,26 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 }
 ```
 Plugins (`chan`, `x`, `reddit`, `rss`) persist an optional `card_layout_override` (`{ "inherit_global": boolean, "settings": CardLayoutSettings }`), defaulting to `inherit_global: true` so every plugin follows Main Appearance defaults until explicitly customized.
+
+### Default `NetworkProxySettings` & `ProxyPolicy`
+```json
+{
+  "global": {
+    "mode": "system",
+    "url": "",
+    "no_proxy": ""
+  },
+  "plugin_overrides": {}
+}
+```
+- **`ProxyMode` (`mode`):**
+  - `"system"` *(default)*: Inherit OS/shell proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
+  - `"direct"`: Connect directly and ignore all environment proxy variables.
+  - `"manual"`: Route traffic through an explicit proxy `url` with an optional comma-separated `no_proxy` bypass list (hosts, domain suffixes, or CIDRs).
+- **Supported Schemes & Validation:** `Manual` mode **MUST** accept only `http://`, `https://`, `socks5://`, and `socks5h://` (remote DNS) URLs with a non-empty host, valid optional port (`1..=65535`), and no whitespace or control characters. Invalid or unreachable `Manual` proxies **MUST** fail closed and **MUST NEVER** silently fall back to a direct connection.
+- **`plugin_overrides`:** Optional `map<string, ProxyPolicy>` keyed by `plugin_id` (omitted when empty). Effective routing for a plugin resolves in priority order: (1) explicit per-plugin override, (2) ephemeral CLI `--proxy` override, (3) `network_proxy.global`.
+- **Persistence & Credential Redaction:** `shell.json` is written atomically with **`0600`** owner-only permissions so optional embedded `user:pass@` proxy credentials are protected at rest. All UI labels, status banners, logs, and error messages **MUST** redact embedded credentials (`user:pass@` → `***@`).
+- **Live Reload:** Valid changes to global or per-plugin proxy policies **MUST** propagate immediately to all active plugins and media subprocesses without restarting the application.
 
 ### Default `ShortProtocolMapping[]`
 ```json
@@ -158,6 +179,7 @@ Allows users to back up and migrate settings across machines (`<config_dir>/<app
 **Portable Export Sanitization Rules:**
 - Strip `custom_config_dir`, `custom_data_dir`, `custom_session_file`, `screenshots_directory_override`, `rolling_cache_dir_override`, `saved_media_dir_override`.
 - Reset `cookie_import_source` from `{"custom_dir": "..."}` to `"auto"`.
+- Strip embedded `user:pass@` credentials from `network_proxy.global.url` and every `network_proxy.plugin_overrides[*].url` (`http://alice:secret@proxy:8080` → `http://proxy:8080`) so portable exports preserve proxy host/port without leaking passwords.
 - **NEVER** include cookies, session tokens, passpins, or `tab_tree_session.json` in `SettingsBundle`.
 
 ---
@@ -174,6 +196,12 @@ Settings are rendered from toolkit-agnostic declarative `SettingsSectionSpec` de
   - **Track 1 (`Fill`):** Action label + modified dot + compact inline `⚠` cross-scope overlap badge with hover tooltip (zero page-shifting warning callouts).
   - **Track 2 (`220px` fixed width at an identical X-coordinate across every row):** Direct-type chord input (`Unbound` placeholder) that stages edits locally without mutating other rows mid-keystroke, commits on `Enter` / `✓ Save` / blur (`""` commits `Unbound`; invalid syntax shows `danger` border and reverts on blur/`Escape`), and swaps in-place to live key capture (`● Press keys…`) with `0.0px` X/Y shift when `Record` is clicked.
   - **Track 3 (`124px` fixed width):** `64px` `Record` / `✓ Save` button + `6px` gap + permanent `54px` `Reset` / `Cancel` button (rendered disabled/muted when unmodified rather than omitted).
+
+### `Privacy & Cookies → Network Proxy` Declarative Controls
+- **Global Proxy Mode:** Segmented selector (`System (Env)` / `Direct (No Proxy)` / `Manual`) with a trailing redacted effective-policy badge and `Reset` chip. When an ephemeral CLI `--proxy` override is active, an info banner displays the redacted active override and notes that saved settings on disk are not modified.
+- **Manual Proxy Inputs:** When `Manual` is selected, displays a `Proxy URL` input (with immediate inline validation rejecting unsupported schemes or malformed URLs before persisting) and a `No Proxy (Bypass List)` input.
+- **On-Demand Connectivity Probe (`Test Proxy`):** Runs an asynchronous connectivity probe against the active/draft policy and displays a credential-redacted pass/fail status callout, alongside a `Reset Network Proxy` button.
+- **Per-Plugin Overrides:** In multi-plugin builds (more than one enabled plugin and not standalone), renders one override row per plugin (`Inherit Global`, `System`, `Direct`, `Manual`, plus inline `Proxy URL` and validation error when `Manual`). In standalone single-plugin builds (`standalone_plugin_id != null`), per-plugin override rows **MUST** be omitted.
 
 ### Canonical Plugin Settings Section Taxonomy
 Content plugins follow a unified section order: (1) `Reading`, (2) `Session & Auth`, (3) `Archiving & Storage`, (4) plugin-specific extras, and (5) `Filters`:

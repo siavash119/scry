@@ -1199,3 +1199,146 @@ async fn test_top_level_scry_download_cli_routes_across_4chan_8chan_moe_and_x_co
         "Disabled plugin must not claim top-level `scry download <URL>`"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_yt_dlp_and_external_media_player_proxy_propagation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use scry_core::ProxyPolicy;
+    use scry_runtime::{ExternalMediaPlayer, download_with_yt_dlp_blocking_with_proxy};
+
+    let sandbox = TestSandbox::new("yt_dlp_and_media_player_proxy_propagation");
+    let data_dir = sandbox.join("data");
+    std::fs::create_dir_all(&data_dir).expect("mkdir data_dir");
+
+    // 1. Mock `yt-dlp` script that logs all args (one per line) and writes a valid MP4 output file.
+    let ytdlp_log = sandbox.join("ytdlp_args.log");
+    let mock_ytdlp = sandbox.join("mock_yt_dlp_proxy.sh");
+    let ytdlp_script = format!(
+        "#!/bin/sh\nset -e\n: > \"{}\"\nOUT=\"\"\nwhile [ $# -gt 0 ]; do\n  printf '%s\\n' \"$1\" >> \"{}\"\n  if [ \"$1\" = \"-o\" ]; then\n    shift\n    printf '%s\\n' \"$1\" >> \"{}\"\n    OUT=\"$1\"\n  fi\n  shift\ndone\nDEST=$(printf '%s' \"$OUT\" | sed 's/%(ext)s/mp4/')\nprintf '\\000\\000\\000\\030ftypmp42\\000\\000\\000\\000mp42isom' > \"$DEST\"\n",
+        ytdlp_log.display(),
+        ytdlp_log.display(),
+        ytdlp_log.display(),
+    );
+    std::fs::write(&mock_ytdlp, ytdlp_script).expect("write mock yt-dlp");
+    std::fs::set_permissions(&mock_ytdlp, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod mock yt-dlp");
+
+    // 1a. Manual proxy -> `--proxy socks5h://127.0.0.1:9050`
+    let manual = ProxyPolicy::manual("socks5h://127.0.0.1:9050", "localhost,127.0.0.1");
+    let dl_manual = download_with_yt_dlp_blocking_with_proxy(
+        &mock_ytdlp.to_string_lossy(),
+        "https://x.com/rustlang/status/42",
+        None,
+        None,
+        None,
+        Some(&data_dir),
+        false,
+        true,
+        &manual,
+    )
+    .expect("yt-dlp manual proxy download must succeed");
+    assert_eq!(dl_manual.extension, "mp4");
+    let args_manual: Vec<String> = std::fs::read_to_string(&ytdlp_log)
+        .expect("read ytdlp log")
+        .lines()
+        .map(String::from)
+        .collect();
+    let proxy_idx = args_manual
+        .iter()
+        .position(|a| a == "--proxy")
+        .expect("Manual mode must pass --proxy to yt-dlp");
+    assert_eq!(
+        args_manual.get(proxy_idx + 1).map(String::as_str),
+        Some("socks5h://127.0.0.1:9050")
+    );
+
+    // 1b. Direct proxy -> `--proxy ""`
+    let dl_direct = download_with_yt_dlp_blocking_with_proxy(
+        &mock_ytdlp.to_string_lossy(),
+        "https://x.com/rustlang/status/42",
+        None,
+        None,
+        None,
+        Some(&data_dir),
+        false,
+        true,
+        &ProxyPolicy::direct(),
+    )
+    .expect("yt-dlp direct proxy download must succeed");
+    assert_eq!(dl_direct.extension, "mp4");
+    let args_direct: Vec<String> = std::fs::read_to_string(&ytdlp_log)
+        .expect("read ytdlp direct log")
+        .lines()
+        .map(String::from)
+        .collect();
+    let direct_idx = args_direct
+        .iter()
+        .position(|a| a == "--proxy")
+        .expect("Direct mode must pass --proxy \"\" to yt-dlp");
+    assert_eq!(args_direct.get(direct_idx + 1).map(String::as_str), Some(""));
+
+    // 1c. System proxy -> omits `--proxy`
+    let dl_sys = download_with_yt_dlp_blocking_with_proxy(
+        &mock_ytdlp.to_string_lossy(),
+        "https://x.com/rustlang/status/42",
+        None,
+        None,
+        None,
+        Some(&data_dir),
+        false,
+        true,
+        &ProxyPolicy::system(),
+    )
+    .expect("yt-dlp system proxy download must succeed");
+    assert_eq!(dl_sys.extension, "mp4");
+    let args_sys: Vec<String> = std::fs::read_to_string(&ytdlp_log)
+        .expect("read ytdlp system log")
+        .lines()
+        .map(String::from)
+        .collect();
+    assert!(
+        !args_sys.iter().any(|a| a == "--proxy"),
+        "System mode must omit --proxy from yt-dlp, got: {args_sys:?}"
+    );
+
+    // 2. Mock external media player script that records proxy env vars to a log file.
+    let player_log = sandbox.join("player_env.log");
+    let mock_player = sandbox.join("mock_player_proxy.sh");
+    let player_script = format!(
+        "#!/bin/sh\nprintf 'HTTP_PROXY=%s\\nHTTPS_PROXY=%s\\nALL_PROXY=%s\\nNO_PROXY=%s\\nTARGET=%s\\n' \"${{HTTP_PROXY:-<unset>}}\" \"${{HTTPS_PROXY:-<unset>}}\" \"${{ALL_PROXY:-<unset>}}\" \"${{NO_PROXY:-<unset>}}\" \"$1\" > \"{}\"\n",
+        player_log.display(),
+    );
+    std::fs::write(&mock_player, player_script).expect("write mock player");
+    std::fs::set_permissions(&mock_player, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod mock player");
+
+    // 2a. Manual proxy on remote URL sets HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY
+    let player_manual = ExternalMediaPlayer::with_command(mock_player.to_string_lossy())
+        .with_proxy_policy(ProxyPolicy::manual(
+            "http://127.0.0.1:8080",
+            "localhost,127.0.0.1",
+        ));
+    player_manual
+        .play_url("https://example.test/video.mp4", true)
+        .expect("play_url manual");
+    let env_manual = std::fs::read_to_string(&player_log).expect("read player manual env");
+    assert!(env_manual.contains("HTTP_PROXY=http://127.0.0.1:8080\n"));
+    assert!(env_manual.contains("HTTPS_PROXY=http://127.0.0.1:8080\n"));
+    assert!(env_manual.contains("ALL_PROXY=http://127.0.0.1:8080\n"));
+    assert!(env_manual.contains("NO_PROXY=localhost,127.0.0.1\n"));
+    assert!(env_manual.contains("TARGET=https://example.test/video.mp4\n"));
+
+    // 2b. Direct proxy on remote URL clears HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY
+    let player_direct = ExternalMediaPlayer::with_command(mock_player.to_string_lossy())
+        .with_proxy_policy(ProxyPolicy::direct());
+    player_direct
+        .play_url("https://example.test/video.mp4", true)
+        .expect("play_url direct");
+    let env_direct = std::fs::read_to_string(&player_log).expect("read player direct env");
+    assert!(env_direct.contains("HTTP_PROXY=<unset>\n"));
+    assert!(env_direct.contains("HTTPS_PROXY=<unset>\n"));
+    assert!(env_direct.contains("ALL_PROXY=<unset>\n"));
+    assert!(env_direct.contains("NO_PROXY=<unset>\n"));
+}

@@ -115,10 +115,15 @@ pub enum TransportOutcome {
 }
 
 #[derive(Debug, Clone)]
+struct ReqwestClients {
+    client: reqwest::Client,
+    no_redirect: reqwest::Client,
+}
+
+#[derive(Debug, Clone)]
 enum HttpTransport {
     Reqwest {
-        client: reqwest::Client,
-        no_redirect: reqwest::Client,
+        clients: Arc<RwLock<Result<ReqwestClients, String>>>,
     },
     Fixture,
 }
@@ -147,6 +152,7 @@ pub(crate) struct ChanClient {
     archive_settings: Arc<RwLock<scry_core::ArchiveSettings>>,
     cookie_store: scry_plugin_sdk::SharedCookieStore,
     sandbox_guard: scry_plugin_sdk::SandboxRedirectGuard,
+    proxy_policy: Arc<RwLock<scry_core::ProxyPolicy>>,
     is_private_scope: bool,
 }
 
@@ -179,8 +185,9 @@ pub fn log_web_response(method: &str, url: &str, status: reqwest::StatusCode) {
     }
 }
 
-/// Helper to log HTTP request errors with tracing with rich diagnostic details.
-pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
+/// Helper to log HTTP request errors with tracing with rich diagnostic details,
+/// redacting any embedded credentials matching `proxy_url`.
+pub fn log_web_error_with_proxy(method: &str, url: &str, err: &reqwest::Error, proxy_url: &str) {
     let mut details = Vec::new();
 
     if let Some(status) = err.status() {
@@ -210,12 +217,14 @@ pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
         details.push("category: Request Error (invalid URL or malformed headers)".to_string());
     }
 
-    details.push(format!("error: \"{}\"", err));
+    let safe_err = scry_core::redact_proxy_error(&err.to_string(), proxy_url);
+    details.push(format!("error: \"{safe_err}\""));
 
     let mut curr = std::error::Error::source(err);
     let mut depth = 1;
     while let Some(src) = curr {
-        details.push(format!("cause[{}]: \"{}\"", depth, src));
+        let safe_src = scry_core::redact_proxy_error(&src.to_string(), proxy_url);
+        details.push(format!("cause[{depth}]: \"{safe_src}\""));
         curr = src.source();
         depth += 1;
     }
@@ -226,6 +235,11 @@ pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
         details = %details.join(" | "),
         "HTTP request error"
     );
+}
+
+/// Helper to log HTTP request errors with tracing with rich diagnostic details.
+pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
+    log_web_error_with_proxy(method, url, err, "");
 }
 
 impl Default for ChanClient {
@@ -241,22 +255,14 @@ impl ChanClient {
 
     pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
         let sandbox_guard = scry_plugin_sdk::SandboxRedirectGuard::new(false, 10);
-        let default_timeout = Some(std::time::Duration::from_secs(30));
-        let client = scry_plugin_sdk::http::build_origin_http_client(
-            default_timeout,
-            Some(sandbox_guard.clone()),
-        )
-        .unwrap_or_default();
-        let no_redirect =
-            scry_plugin_sdk::http::build_origin_http_client(default_timeout, None)
-                .unwrap_or_else(|_| client.clone());
+        let policy = scry_core::ProxyPolicy::system();
+        let clients = Self::build_reqwest_clients(&sandbox_guard, &policy);
         let default_archives = default_external_archive_providers();
         let specs = site.all_cookie_domain_specs(&default_archives);
         let fallback_dom = site.primary_cookie_domain();
         Self {
             transport: HttpTransport::Reqwest {
-                client,
-                no_redirect,
+                clients: Arc::new(RwLock::new(clients)),
             },
             site,
             tracker: Arc::new(DownloadTracker::default()),
@@ -270,7 +276,79 @@ impl ChanClient {
                 &specs,
             ),
             sandbox_guard,
+            proxy_policy: Arc::new(RwLock::new(policy)),
             is_private_scope: false,
+        }
+    }
+
+    fn build_reqwest_clients(
+        sandbox_guard: &scry_plugin_sdk::SandboxRedirectGuard,
+        policy: &scry_core::ProxyPolicy,
+    ) -> Result<ReqwestClients, String> {
+        let default_timeout = Some(std::time::Duration::from_secs(30));
+        let client = scry_plugin_sdk::http::build_origin_http_client_with_proxy(
+            default_timeout,
+            Some(sandbox_guard.clone()),
+            policy,
+        )?;
+        let no_redirect = scry_plugin_sdk::http::build_origin_http_client_with_proxy(
+            default_timeout,
+            None,
+            policy,
+        )?;
+        Ok(ReqwestClients {
+            client,
+            no_redirect,
+        })
+    }
+
+    /// Rebuilds the underlying `reqwest::Client` instances live with `policy`.
+    /// If `policy` is invalid or fails to build, this client **fails closed** by storing the
+    /// redacted error so subsequent requests return an error instead of falling back to direct.
+    pub fn set_proxy_policy(&self, policy: &scry_core::ProxyPolicy) -> Result<(), String> {
+        if let Ok(mut guard) = self.proxy_policy.write() {
+            *guard = policy.clone();
+        }
+        match &self.transport {
+            HttpTransport::Fixture => policy.validate(),
+            HttpTransport::Reqwest { clients } => {
+                let built = Self::build_reqwest_clients(&self.sandbox_guard, policy);
+                match built {
+                    Ok(next) => {
+                        if let Ok(mut guard) = clients.write() {
+                            *guard = Ok(next);
+                        }
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if let Ok(mut guard) = clients.write() {
+                            *guard = Err(err.clone());
+                        }
+                        Err(err)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns a snapshot of the active [`scry_core::ProxyPolicy`].
+    pub fn proxy_policy(&self) -> scry_core::ProxyPolicy {
+        match self.proxy_policy.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    fn reqwest_clients_snapshot(&self) -> Result<Option<ReqwestClients>, String> {
+        match &self.transport {
+            HttpTransport::Fixture => Ok(None),
+            HttpTransport::Reqwest { clients } => {
+                let snap = match clients.read() {
+                    Ok(g) => g.clone(),
+                    Err(p) => p.into_inner().clone(),
+                };
+                snap.map(Some)
+            }
         }
     }
 
@@ -294,6 +372,7 @@ impl ChanClient {
                 &specs,
             ),
             sandbox_guard: scry_plugin_sdk::SandboxRedirectGuard::new(true, 10),
+            proxy_policy: Arc::new(RwLock::new(scry_core::ProxyPolicy::system())),
             is_private_scope: false,
         }
     }
@@ -1403,9 +1482,16 @@ impl ChanClient {
         inflight: Option<&EndpointInflightHandle>,
     ) -> TransportOutcome {
         let bucket = origin.bucket_key();
-        match &self.transport {
-            HttpTransport::Fixture => TransportOutcome::Unavailable,
-            HttpTransport::Reqwest { client, .. } => {
+        let client = match self.reqwest_clients_snapshot() {
+            Ok(Some(rc)) => rc.client,
+            Ok(None) => return TransportOutcome::Unavailable,
+            Err(proxy_err) => {
+                scry_plugin_sdk::http::log_http_error("chan", "GET", url, &proxy_err);
+                return TransportOutcome::Unavailable;
+            }
+        };
+        {
+            let client = &client;
                 for attempt in 0..2_u8 {
                     if attempt == 0
                         && let Some(handle) = inflight
@@ -1437,7 +1523,9 @@ impl ChanClient {
                     let net_result = req.send().await;
                     match &net_result {
                         Ok(resp) => log_web_response("GET", url, resp.status()),
-                        Err(e) => log_web_error("GET", url, e),
+                        Err(e) => {
+                            log_web_error_with_proxy("GET", url, e, &self.proxy_policy().url)
+                        }
                     }
 
                     match net_result {
@@ -1543,7 +1631,6 @@ impl ChanClient {
                 }
                 TransportOutcome::Unavailable
             }
-        }
     }
 
     async fn fetch_cached_json<T, F>(
@@ -2996,10 +3083,17 @@ impl ChanClient {
         archive_source_domain: Option<&str>,
         expected_digest: Option<&scry_plugin_sdk::ExpectedMediaDigest>,
     ) -> Result<MediaKey, ApiError> {
-        let HttpTransport::Reqwest { ref client, .. } = self.transport else {
-            return Err(ApiError::InvalidFormat(
-                "Offline fixture transport".to_string(),
-            ));
+        let client = match self.reqwest_clients_snapshot() {
+            Ok(Some(rc)) => rc.client,
+            Ok(None) => {
+                return Err(ApiError::InvalidFormat(
+                    "Offline fixture transport".to_string(),
+                ));
+            }
+            Err(proxy_err) => {
+                scry_plugin_sdk::http::log_http_error("chan", "GET", url, &proxy_err);
+                return Err(ApiError::InvalidFormat(proxy_err));
+            }
         };
 
         let origin_bucket = self.origin_for_url(url).bucket_key();
@@ -3029,7 +3123,7 @@ impl ChanClient {
             let send_res = req.send().await;
             match &send_res {
                 Ok(resp) => log_web_response("GET", url, resp.status()),
-                Err(e) => log_web_error("GET", url, e),
+                Err(e) => log_web_error_with_proxy("GET", url, e, &self.proxy_policy().url),
             }
 
             match send_res {
@@ -3166,7 +3260,9 @@ impl ChanClient {
                         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
                         continue;
                     }
-                    last_err = format!("Network error: {}", e);
+                    let safe_err =
+                        scry_core::redact_proxy_error(&e.to_string(), &self.proxy_policy().url);
+                    last_err = format!("Network error: {}", safe_err);
                     break;
                 }
             }
@@ -3829,8 +3925,9 @@ impl ChanClient {
         ticket: Option<&str>,
     ) -> Result<super::posting::CaptchaChallenge, String> {
         let url = self.site.captcha_url_with_ticket(board, thread_no, ticket);
-        match &self.transport {
-            HttpTransport::Fixture => {
+        match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(proxy_err),
+            Ok(None) => {
                 let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
                 let json = format!(
                     r#"{{"c":"fixture_challenge_token","ttl":180,"cd":3,"img":"{}","img_width":220,"img_height":80,"bg":"{}","bg_width":270}}"#,
@@ -3838,7 +3935,7 @@ impl ChanClient {
                 );
                 super::posting::parse_captcha_json(&json)
             }
-            HttpTransport::Reqwest { client, .. } => {
+            Ok(Some(ReqwestClients { client, .. })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -3861,8 +3958,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("GET", &url, &e);
-                    format!("Failed to load captcha: {}", e)
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("GET", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    format!("Failed to load captcha: {safe_err}")
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -3926,8 +4025,9 @@ impl ChanClient {
         use super::posting::{ImageTextCaptcha, PostWriteError};
 
         let url = self.site.lynxchan_captcha_url();
-        match &self.transport {
-            HttpTransport::Fixture => {
+        match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(PostWriteError::Message(proxy_err)),
+            Ok(None) => {
                 let set_cookies =
                     vec!["captchaid=65f0a1b2c3d4e5f601234567fixture_session; Path=/".to_string()];
                 self.cookie_store.ingest_set_cookie_headers_for_url(
@@ -3946,10 +4046,10 @@ impl ChanClient {
                     set_cookies,
                 })
             }
-            HttpTransport::Reqwest {
+            Ok(Some(ReqwestClients {
                 client,
                 no_redirect,
-            } => {
+            })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -3971,8 +4071,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("GET", &url, &e);
-                    PostWriteError::Message(format!("Failed to load /captcha.js: {e}"))
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("GET", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    PostWriteError::Message(format!("Failed to load /captcha.js: {safe_err}"))
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -4008,8 +4110,10 @@ impl ChanClient {
                         img_req = img_req.header("Cookie", cookies.as_str());
                     }
                     let img_resp = img_req.send().await.map_err(|e| {
-                        log_web_error("GET", &img_url, &e);
-                        PostWriteError::Message(format!("Failed to fetch CAPTCHA image: {e}"))
+                        let proxy_url = self.proxy_policy().url;
+                        log_web_error_with_proxy("GET", &img_url, &e, &proxy_url);
+                        let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                        PostWriteError::Message(format!("Failed to fetch CAPTCHA image: {safe_err}"))
                     })?;
                     let img_status = img_resp.status();
                     let img_headers = img_resp.headers().clone();
@@ -4119,14 +4223,15 @@ impl ChanClient {
             ("answer", answer.trim()),
         ]);
 
-        match &self.transport {
-            HttpTransport::Fixture => {
+        match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(PostWriteError::Message(proxy_err)),
+            Ok(None) => {
                 if answer.trim().is_empty() || answer.trim().eq_ignore_ascii_case("wrong") {
                     return Err(PostWriteError::Message("Wrong captcha.".to_string()));
                 }
                 Ok(Vec::new())
             }
-            HttpTransport::Reqwest { client, .. } => {
+            Ok(Some(ReqwestClients { client, .. })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -4149,8 +4254,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("POST", &url, &e);
-                    PostWriteError::Message(format!("solveCaptcha.js failed: {e}"))
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    PostWriteError::Message(format!("solveCaptcha.js failed: {safe_err}"))
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -4201,8 +4308,9 @@ impl ChanClient {
         let url = self.site.lynxchan_renew_bypass_url();
         let form = build_lynxchan_multipart_form(&[("captcha", captcha_answer.trim())]);
 
-        match &self.transport {
-            HttpTransport::Fixture => {
+        match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(PostWriteError::Message(proxy_err)),
+            Ok(None) => {
                 if captcha_answer.trim().is_empty()
                     || captcha_answer.trim().eq_ignore_ascii_case("wrong")
                 {
@@ -4218,7 +4326,7 @@ impl ChanClient {
                 );
                 Ok(BypassRenewOutcome::Active { set_cookies })
             }
-            HttpTransport::Reqwest { client, .. } => {
+            Ok(Some(ReqwestClients { client, .. })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -4241,8 +4349,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("POST", &url, &e);
-                    PostWriteError::Message(format!("renewBypass.js failed: {e}"))
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    PostWriteError::Message(format!("renewBypass.js failed: {safe_err}"))
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -4305,8 +4415,9 @@ impl ChanClient {
                 stored_cap.as_deref(),
             )?;
 
-            return match &self.transport {
-                HttpTransport::Fixture => {
+            return match self.reqwest_clients_snapshot() {
+                Err(proxy_err) => Err(PostWriteError::Message(proxy_err)),
+                Ok(None) => {
                     if post_req.comment.trim().is_empty()
                         && post_req.effective_attachments().is_empty()
                     {
@@ -4339,7 +4450,7 @@ impl ChanClient {
                         set_cookies: Vec::new(),
                     })
                 }
-                HttpTransport::Reqwest { client, .. } => {
+                Ok(Some(ReqwestClients { client, .. })) => {
                     self.rate_limiter
                         .acquire(
                             &self.site_rate_limit_origin().bucket_key(),
@@ -4363,8 +4474,10 @@ impl ChanClient {
                         req = req.header("Cookie", cookies.as_str());
                     }
                     let resp = req.send().await.map_err(|e| {
-                        log_web_error("POST", &url, &e);
-                        PostWriteError::Message(format!("Post submission failed: {e}"))
+                        let proxy_url = self.proxy_policy().url;
+                        log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                        let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                        PostWriteError::Message(format!("Post submission failed: {safe_err}"))
                     })?;
                     let status = resp.status();
                     let headers = resp.headers().clone();
@@ -4408,8 +4521,9 @@ impl ChanClient {
         let form =
             super::posting::build_multipart_post_form(post_req).map_err(PostWriteError::Message)?;
 
-        let fourchan_res = match &self.transport {
-            HttpTransport::Fixture => {
+        let fourchan_res = match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(proxy_err),
+            Ok(None) => {
                 if post_req.comment.trim().is_empty()
                     && post_req.file_path.is_none()
                     && post_req.clipboard_image_png.is_none()
@@ -4454,7 +4568,7 @@ impl ChanClient {
                     Vec::new(),
                 )
             }
-            HttpTransport::Reqwest { client, .. } => {
+            Ok(Some(ReqwestClients { client, .. })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -4485,8 +4599,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("POST", &url, &e);
-                    PostWriteError::Message(format!("Post submission failed: {e}"))
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    PostWriteError::Message(format!("Post submission failed: {safe_err}"))
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -4557,8 +4673,9 @@ impl ChanClient {
             super::posting::url_encode_form_value(pin.trim())
         );
 
-        match &self.transport {
-            HttpTransport::Fixture => {
+        match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(proxy_err),
+            Ok(None) => {
                 if token.trim().is_empty() || pin.trim().is_empty() {
                     return Err("Error: You have left one or more fields blank.".to_string());
                 }
@@ -4572,7 +4689,7 @@ impl ChanClient {
                     set_cookies,
                 )
             }
-            HttpTransport::Reqwest { client, .. } => {
+            Ok(Some(ReqwestClients { client, .. })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -4597,8 +4714,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("POST", &url, &e);
-                    format!("4chan Pass request failed: {}", e)
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    format!("4chan Pass request failed: {safe_err}")
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -4643,14 +4762,15 @@ impl ChanClient {
             let url = self.site.lynxchan_content_actions_url();
             let form = super::lynxchan::build_lynxchan_delete_multipart_form(del_req, thread_no);
 
-            return match &self.transport {
-                HttpTransport::Fixture => {
+            return match self.reqwest_clients_snapshot() {
+                Err(proxy_err) => Err(proxy_err),
+                Ok(None) => {
                     if del_req.password.trim().is_empty() || del_req.password.trim() == "wrong" {
                         return Err("Could not delete content (wrong password).".to_string());
                     }
                     Ok(())
                 }
-                HttpTransport::Reqwest { client, .. } => {
+                Ok(Some(ReqwestClients { client, .. })) => {
                     self.rate_limiter
                         .acquire(
                             &self.site_rate_limit_origin().bucket_key(),
@@ -4674,8 +4794,10 @@ impl ChanClient {
                         req = req.header("Cookie", cookies.as_str());
                     }
                     let resp = req.send().await.map_err(|e| {
-                        log_web_error("POST", &url, &e);
-                        format!("Delete request failed: {e}")
+                        let proxy_url = self.proxy_policy().url;
+                        log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                        let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                        format!("Delete request failed: {safe_err}")
                     })?;
                     let status = resp.status();
                     let headers = resp.headers().clone();
@@ -4708,15 +4830,16 @@ impl ChanClient {
         let url = self.site.delete_url(&del_req.board);
         let form_body = super::posting::build_delete_form_body(del_req);
 
-        match &self.transport {
-            HttpTransport::Fixture => {
+        match self.reqwest_clients_snapshot() {
+            Err(proxy_err) => Err(proxy_err),
+            Ok(None) => {
                 if del_req.password.trim().is_empty() || del_req.password.trim() == "wrong" {
                     let err_html = r#"<html><body><span id="errmsg">Error: Password incorrect.</span></body></html>"#;
                     return super::posting::parse_delete_response_html(err_html);
                 }
                 super::posting::parse_delete_response_html("<html><body></body></html>")
             }
-            HttpTransport::Reqwest { client, .. } => {
+            Ok(Some(ReqwestClients { client, .. })) => {
                 self.rate_limiter
                     .acquire(
                         &self.site_rate_limit_origin().bucket_key(),
@@ -4741,8 +4864,10 @@ impl ChanClient {
                     req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
-                    log_web_error("POST", &url, &e);
-                    format!("Delete request failed: {}", e)
+                    let proxy_url = self.proxy_policy().url;
+                    log_web_error_with_proxy("POST", &url, &e, &proxy_url);
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), &proxy_url);
+                    format!("Delete request failed: {safe_err}")
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -4932,5 +5057,47 @@ mod tests {
         assert!(store.find_rolling_thread_dir("g", 2002).is_none());
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn chan_client_live_proxy_policy_and_fail_closed() {
+        let client = ChanClient::new(ChanSite::four_chan());
+        let cloned = client.for_tab(false);
+
+        let direct = scry_core::ProxyPolicy::direct();
+        client.set_proxy_policy(&direct).expect("set direct");
+        assert_eq!(client.proxy_policy(), direct);
+        assert_eq!(cloned.proxy_policy(), direct);
+
+        // Invalid manual proxy fails closed with redacted credentials on both original and clone.
+        let bad_manual = scry_core::ProxyPolicy::manual("ftp://alice:s3cr3t@127.0.0.1:21", "");
+        let err = client
+            .set_proxy_policy(&bad_manual)
+            .expect_err("invalid manual proxy must fail closed");
+        assert!(!err.contains("s3cr3t") && !err.contains("alice"), "got: {err}");
+        assert_eq!(cloned.proxy_policy(), bad_manual);
+
+        let dl_err = cloned
+            .download_bytes(
+                "http://127.0.0.1:1/test.png",
+                &MediaKey::Ephemeral("fail-closed".to_string()),
+                None,
+                1,
+            )
+            .await
+            .expect_err("download after invalid manual proxy must fail closed");
+        let dl_err_str = dl_err.to_string();
+        assert!(
+            !dl_err_str.contains("s3cr3t") && !dl_err_str.contains("alice"),
+            "fail-closed download error must redact credentials, got: {dl_err_str}"
+        );
+
+        // Restoring a valid policy recovers cleanly.
+        let valid_manual = scry_core::ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        client
+            .set_proxy_policy(&valid_manual)
+            .expect("restore valid manual");
+        assert_eq!(cloned.proxy_policy(), valid_manual);
+        assert!(cloned.reqwest_clients_snapshot().is_ok());
     }
 }

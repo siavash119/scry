@@ -461,7 +461,8 @@ impl XTransactionSigner {
                 }
                 Err(e) => {
                     crate::client::log_x_network_error("GET", &safe_page, &e);
-                    last_err = format!("GET {page_url} failed: {e}");
+                    let safe_err = scry_core::redact_proxy_error(&e.to_string(), "");
+                    last_err = format!("GET {page_url} failed: {safe_err}");
                     continue;
                 }
             };

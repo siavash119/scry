@@ -15,6 +15,7 @@ pub mod bookmarks;
 pub mod keybind;
 pub mod palette;
 pub mod profile;
+pub mod proxy;
 pub mod refresh;
 pub mod rich_text;
 pub mod screenshot;
@@ -174,6 +175,10 @@ pub use keybind::{
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
+};
+pub use proxy::{
+    NetworkProxySettings, ProxyMode, ProxyPolicy, SUPPORTED_PROXY_SCHEMES, redact_proxy_error,
+    redact_proxy_url, strip_proxy_args, strip_proxy_credentials,
 };
 pub use refresh::{RefreshWave, TOOLBAR_REFRESH_BUTTON_MIN_WIDTH};
 pub use rich_text::{

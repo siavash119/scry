@@ -700,3 +700,189 @@ fn test_scry_root_binary_multi_plugin_cli_help_and_subcommand_dispatch() {
 }
 
 }
+
+#[test]
+fn test_cli_proxy_flag_help_validation_redaction_and_ephemeral_override() {
+    use scry_core::{ProxyPolicy, ShellSettings};
+    use scry_runtime::{
+        CliDispatchHost, RuntimeCliOutcome, ShellProfile, resolve_and_dispatch_cli,
+    };
+
+    let sandbox = TestSandbox::new("cli_proxy_flag_help_validation_ephemeral");
+
+    // 1. `scry --help` documents `--proxy`.
+    let mut cmd_help = Command::new(env!("CARGO_BIN_EXE_scry"));
+    let out_help = sandbox
+        .isolate_command(&mut cmd_help)
+        .args(["--no-ipc", "--help"])
+        .output()
+        .expect("run scry --help");
+    assert!(out_help.status.success());
+    let help_stdout = String::from_utf8_lossy(&out_help.stdout);
+    assert!(
+        help_stdout.contains("--proxy <URL|direct|system>"),
+        "scry --help must document --proxy flag, got:\n{help_stdout}"
+    );
+
+    // 2. Invalid `--proxy` with embedded credentials fails fast (non-zero) with redacted stderr.
+    let mut cmd_bad = Command::new(env!("CARGO_BIN_EXE_scry"));
+    let out_bad = sandbox
+        .isolate_command(&mut cmd_bad)
+        .args([
+            "--no-ipc",
+            "--proxy",
+            "ftp://alice:SuperSecretProxyPass99@proxy.example.test:21",
+            "--help",
+        ])
+        .output()
+        .expect("run scry --proxy invalid");
+    assert!(
+        !out_bad.status.success(),
+        "invalid --proxy must exit non-zero"
+    );
+    let bad_stderr = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        !bad_stderr.contains("SuperSecretProxyPass99"),
+        "stderr must redact proxy credentials, got:\n{bad_stderr}"
+    );
+    assert!(
+        bad_stderr.contains("***@"),
+        "stderr must contain redacted credential marker, got:\n{bad_stderr}"
+    );
+
+    // 3. Standalone (`scry-chan`, `scry-x`) and multi-plugin `resolve_and_dispatch_cli`:
+    //    - `--help` lists `--proxy`
+    //    - `GuiLaunch` carries ephemeral `cli_proxy_override`
+    //    - Subcommands receive effective proxy (per-plugin override > CLI override > saved global)
+    //    - Saved `shell.json` on disk is NEVER mutated by `--proxy`!
+    struct ProxyCaptureHost {
+        captured: std::sync::Mutex<Vec<(String, ProxyPolicy)>>,
+    }
+    impl CliDispatchHost for ProxyCaptureHost {
+        fn cli_subcommand_specs(
+            &self,
+        ) -> Vec<(&'static str, &'static [scry_core::PluginCliSubcommand])> {
+            static SPECS: &[scry_core::PluginCliSubcommand] = &[scry_core::PluginCliSubcommand {
+                name: "download",
+                args_synopsis: "<TARGET>",
+                summary: "Download test target",
+            }];
+            vec![("alpha", SPECS), ("beta", SPECS)]
+        }
+
+        fn execute_plugin_cli(
+            &self,
+            profile: &ShellProfile,
+            shell_settings: &ShellSettings,
+            plugin_id: &str,
+            _subcommand: &str,
+            _args: &[String],
+        ) -> Result<(), i32> {
+            let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+            self.captured
+                .lock()
+                .expect("lock captured")
+                .push((plugin_id.to_string(), ctx.proxy_policy));
+            Ok(())
+        }
+    }
+
+    for (app_id, standalone) in [("scry", false), ("scry-chan", true), ("scry-x", true)] {
+        let profile = ShellProfile::sandboxed(app_id, app_id, standalone, sandbox.join(app_id));
+        let mut saved = ShellSettings::default();
+        saved.network_proxy.global = ProxyPolicy::direct();
+        saved
+            .network_proxy
+            .set_plugin_override("beta", Some(ProxyPolicy::manual("http://127.0.0.1:8080", "")));
+        saved
+            .save_to(&profile.shell_settings_path())
+            .expect("save shell.json");
+
+        let host = ProxyCaptureHost {
+            captured: std::sync::Mutex::new(Vec::new()),
+        };
+
+        // `--help` contains `--proxy` for all 3 binaries
+        match resolve_and_dispatch_cli(&host, profile.clone(), &["--help".to_string()]) {
+            Ok(RuntimeCliOutcome::Help(help)) => {
+                assert!(
+                    help.contains("--proxy <URL|direct|system>"),
+                    "{app_id} --help must document --proxy, got:\n{help}"
+                );
+            }
+            other => panic!("expected Help for {app_id}, got {other:?}"),
+        }
+
+        // GUI launch receives ephemeral `cli_proxy_override`
+        let cli_tor = ProxyPolicy::manual("socks5h://127.0.0.1:9050", "");
+        match resolve_and_dispatch_cli(
+            &host,
+            profile.clone(),
+            &[
+                "--proxy".to_string(),
+                "socks5h://127.0.0.1:9050".to_string(),
+            ],
+        ) {
+            Ok(RuntimeCliOutcome::GuiLaunch {
+                cli_proxy_override, ..
+            }) => {
+                assert_eq!(cli_proxy_override, Some(cli_tor.clone()));
+            }
+            other => panic!("expected GuiLaunch for {app_id}, got {other:?}"),
+        }
+
+        // Subcommand receives CLI override for plugin without override (`alpha`), while preserving
+        // explicit per-plugin override (`beta`) in multi-plugin mode.
+        let sub_args: Vec<String> = if standalone {
+            vec![
+                "--proxy=socks5h://127.0.0.1:9050".to_string(),
+                "download".to_string(),
+                "target".to_string(),
+            ]
+        } else {
+            vec![
+                "--proxy=socks5h://127.0.0.1:9050".to_string(),
+                "alpha".to_string(),
+                "download".to_string(),
+                "target".to_string(),
+            ]
+        };
+        assert!(matches!(
+            resolve_and_dispatch_cli(&host, profile.clone(), &sub_args),
+            Ok(RuntimeCliOutcome::SubcommandExecuted)
+        ));
+        if !standalone {
+            let beta_args = vec![
+                "--proxy=socks5h://127.0.0.1:9050".to_string(),
+                "beta".to_string(),
+                "download".to_string(),
+                "target".to_string(),
+            ];
+            assert!(matches!(
+                resolve_and_dispatch_cli(&host, profile.clone(), &beta_args),
+                Ok(RuntimeCliOutcome::SubcommandExecuted)
+            ));
+        }
+
+        let cap = host.captured.lock().expect("lock captured");
+        assert_eq!(cap[0], ("alpha".to_string(), cli_tor));
+        if !standalone {
+            assert_eq!(
+                cap[1],
+                (
+                    "beta".to_string(),
+                    ProxyPolicy::manual("http://127.0.0.1:8080", "")
+                )
+            );
+        }
+
+        // Saved `shell.json` on disk MUST remain `Direct` (never mutated by CLI `--proxy`).
+        let reloaded = ShellSettings::load_from(&profile.shell_settings_path())
+            .expect("reload shell.json");
+        assert_eq!(
+            reloaded.network_proxy.global,
+            ProxyPolicy::direct(),
+            "{app_id}: --proxy must be ephemeral and never mutate shell.json"
+        );
+    }
+}

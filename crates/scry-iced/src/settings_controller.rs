@@ -718,6 +718,10 @@ impl SettingsPluginHost for ViewRouterMut<'_> {
         self.sync_shell_settings(settings);
     }
 
+    fn cli_proxy_override(&self) -> Option<&scry_core::ProxyPolicy> {
+        self.runtime().cli_proxy_override()
+    }
+
     fn enabled_plugin_cookie_targets(
         &self,
         settings: &scry_core::ShellSettings,

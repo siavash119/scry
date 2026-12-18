@@ -356,13 +356,14 @@ impl BrowserShell {
             Ok(RuntimeCliOutcome::GuiLaunch {
                 profile,
                 request: ext_req,
+                cli_proxy_override,
             }) => {
                 let profile = Self::ensure_egui_toolkit_profile(*profile);
-                if try_forward_for_profile(&profile, &ext_req) {
+                if cli_proxy_override.is_none() && try_forward_for_profile(&profile, &ext_req) {
                     return Ok(());
                 }
                 let initial_req = (!ext_req.is_empty_default()).then_some(ext_req);
-                Self::run_eframe_native(profile, router, initial_req)
+                Self::run_eframe_native(profile, router, initial_req, cli_proxy_override)
             }
             Err((code, msg)) => {
                 if !msg.is_empty() {
@@ -379,13 +380,14 @@ impl BrowserShell {
         profile: ShellProfile,
         router: ViewRouter,
         initial_open: Option<ExternalOpenRequest>,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
     ) -> eframe::Result {
         let mut shell = if let Some(ref req) = initial_open
             && req.private_window
         {
-            Self::new_private(profile.clone(), router)
+            Self::from_boot(profile.clone(), router, None, true, cli_proxy_override)
         } else {
-            Self::new(profile.clone(), router)
+            Self::from_boot(profile.clone(), router, None, false, cli_proxy_override)
         };
         shell.start_ipc_listener();
         if let Some(req) = initial_open {
@@ -478,6 +480,7 @@ impl BrowserShell {
         _profile: ShellProfile,
         _router: ViewRouter,
         _initial_open: Option<ExternalOpenRequest>,
+        _cli_proxy_override: Option<scry_core::ProxyPolicy>,
     ) -> eframe::Result {
         Err(eframe::Error::AppCreation(Box::new(std::io::Error::other(
             "No eframe GPU renderer feature enabled on scry-egui (enable `wgpu` or `glow`)",
@@ -506,11 +509,11 @@ impl BrowserShell {
     }
 
     pub fn new(profile: ShellProfile, router: ViewRouter) -> Self {
-        Self::from_boot(profile, router, None, false)
+        Self::from_boot(profile, router, None, false, None)
     }
 
     pub fn new_private(profile: ShellProfile, router: ViewRouter) -> Self {
-        Self::from_boot(profile, router, None, true)
+        Self::from_boot(profile, router, None, true, None)
     }
 
     pub fn new_with_tree(
@@ -518,7 +521,7 @@ impl BrowserShell {
         router: ViewRouter,
         tab_tree: TabTree<PluginRoute>,
     ) -> Self {
-        Self::from_boot(profile, router, Some(tab_tree), false)
+        Self::from_boot(profile, router, Some(tab_tree), false, None)
     }
 
     fn from_boot(
@@ -526,6 +529,7 @@ impl BrowserShell {
         router: ViewRouter,
         initial_tree: Option<TabTree<PluginRoute>>,
         private_window: bool,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
     ) -> Self {
         let _rt_guard = enter_shared_tokio_runtime();
         let profile = Self::ensure_egui_toolkit_profile(profile);
@@ -533,6 +537,7 @@ impl BrowserShell {
         let mut boot = ShellBoot::new(profile, runtime)
             .with_capabilities(HostCapabilities::desktop())
             .with_custom_container_plugins(custom_containers)
+            .with_cli_proxy_override(cli_proxy_override)
             .private(private_window);
         if let Some(tree) = initial_tree {
             boot = boot.with_initial_tree(tree);

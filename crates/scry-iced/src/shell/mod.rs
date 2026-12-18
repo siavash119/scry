@@ -350,9 +350,10 @@ impl BrowserShell {
             Ok(RuntimeCliOutcome::GuiLaunch {
                 profile,
                 request: ext_req,
+                cli_proxy_override,
             }) => {
                 let profile = *profile;
-                if try_forward_for_profile(&profile, &ext_req) {
+                if cli_proxy_override.is_none() && try_forward_for_profile(&profile, &ext_req) {
                     return Ok(());
                 }
                 let initial_req = (!ext_req.is_empty_default()).then_some(ext_req);
@@ -361,10 +362,11 @@ impl BrowserShell {
                     .unwrap_or(scry_core::DEFAULT_UI_FONT_SIZE_PT);
                 iced::daemon(
                     move || {
-                        BrowserShell::boot_daemon(
+                        BrowserShell::boot_daemon_with_proxy(
                             profile.clone(),
                             build_router(),
                             initial_req.clone(),
+                            cli_proxy_override.clone(),
                         )
                     },
                     BrowserShell::update,
@@ -412,11 +414,11 @@ impl BrowserShell {
     }
 
     pub fn new(profile: ShellProfile, router: ViewRouter) -> (Self, Task<ShellMessage>) {
-        Self::from_boot(profile, router, None, false)
+        Self::from_boot(profile, router, None, false, None)
     }
 
     pub fn new_private(profile: ShellProfile, router: ViewRouter) -> (Self, Task<ShellMessage>) {
-        Self::from_boot(profile, router, None, true)
+        Self::from_boot(profile, router, None, true, None)
     }
 
     pub fn new_with_tree(
@@ -424,7 +426,7 @@ impl BrowserShell {
         router: ViewRouter,
         tab_tree: TabTree<PluginRoute>,
     ) -> (Self, Task<ShellMessage>) {
-        Self::from_boot(profile, router, Some(tab_tree), false)
+        Self::from_boot(profile, router, Some(tab_tree), false, None)
     }
 
     fn from_boot(
@@ -432,12 +434,14 @@ impl BrowserShell {
         router: ViewRouter,
         initial_tree: Option<TabTree<PluginRoute>>,
         private_window: bool,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
     ) -> (Self, Task<ShellMessage>) {
         let profile = Self::ensure_iced_toolkit_profile(profile);
         let (runtime, mut views, custom_containers) = router.into_parts();
         let mut boot = ShellBoot::new(profile, runtime)
             .with_capabilities(HostCapabilities::desktop().with_chrome_insets(5.0, 56.0))
             .with_custom_container_plugins(custom_containers)
+            .with_cli_proxy_override(cli_proxy_override)
             .private(private_window);
         if let Some(tree) = initial_tree {
             boot = boot.with_initial_tree(tree);
@@ -497,12 +501,26 @@ impl BrowserShell {
         router: ViewRouter,
         initial_open: Option<ExternalOpenRequest>,
     ) -> (Self, Task<ShellMessage>) {
+        Self::boot_daemon_with_proxy(profile, router, initial_open, None)
+    }
+
+    pub fn boot_daemon_with_proxy(
+        profile: ShellProfile,
+        router: ViewRouter,
+        initial_open: Option<ExternalOpenRequest>,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
+    ) -> (Self, Task<ShellMessage>) {
         if let Some(ref req) = initial_open
             && req.private_window
         {
-            return Self::boot_daemon_private(profile, router, initial_open);
+            return Self::boot_daemon_private_with_proxy(
+                profile,
+                router,
+                initial_open,
+                cli_proxy_override,
+            );
         }
-        let (mut shell, init_task) = Self::new(profile, router);
+        let (mut shell, init_task) = Self::from_boot(profile, router, None, false, cli_proxy_override);
         shell.set_progressive_media(true);
         let open_task = shell.ensure_main_window_opened();
         let mut tasks = vec![open_task, init_task];
@@ -520,7 +538,16 @@ impl BrowserShell {
         router: ViewRouter,
         initial_open: Option<ExternalOpenRequest>,
     ) -> (Self, Task<ShellMessage>) {
-        let (mut shell, init_task) = Self::new_private(profile, router);
+        Self::boot_daemon_private_with_proxy(profile, router, initial_open, None)
+    }
+
+    fn boot_daemon_private_with_proxy(
+        profile: ShellProfile,
+        router: ViewRouter,
+        initial_open: Option<ExternalOpenRequest>,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
+    ) -> (Self, Task<ShellMessage>) {
+        let (mut shell, init_task) = Self::from_boot(profile, router, None, true, cli_proxy_override);
         shell.set_progressive_media(true);
         let open_task = shell.ensure_main_window_opened();
         let mut tasks = vec![open_task, init_task];

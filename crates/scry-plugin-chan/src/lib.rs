@@ -54,6 +54,7 @@ fn build_cli_execution_options(ctx: &scry_plugin_sdk::PluginContext) -> cli::Cli
         shell_default_user_agent: Some(ctx.default_user_agent.clone()),
         cookie_import_source: ctx.cookie_import_source.clone(),
         is_sandboxed: ctx.is_sandboxed,
+        proxy_policy: ctx.proxy_policy.clone(),
         screenshots_directory: Some(ctx.screenshots_directory.clone()),
         screenshot_storage_mode: ctx.screenshot_storage_mode,
         screenshot_filename_config: ctx.screenshot_filename_config.clone(),
