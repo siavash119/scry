@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=scry
+GenericName=Tree Style Tab Browser & Archiver
+Comment=Offline-first Tree Style Tab desktop browser and archiver
+Exec=scry %U
+Icon=scry
+Terminal=false
+Categories=Network;WebBrowser;
+StartupWMClass=scry
+StartupNotify=true

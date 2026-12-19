@@ -94,6 +94,79 @@ impl ChanCore {
         }
     }
 
+    fn resolve_notification_thumbnail_path(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        state: &TabSession,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> Option<std::path::PathBuf> {
+        if topo.is_tab_private(tab_id) || tabs.is_tab_private(tab_id) || state.unread_count() == 0 {
+            return None;
+        }
+        let Some(TabKind::View(ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        })) = Self::tab_kind(topo, tab_id)
+        else {
+            return None;
+        };
+        let thread = state.thread_data()?;
+        let posts = &thread.posts;
+        let unread = state.unread_count().min(posts.len());
+        let tail_start = posts.len().saturating_sub(unread);
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let site_repo = self.repo.for_site(&site_id);
+        let is_os_notification_image = |path: &std::path::Path| -> bool {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "gif" | "bmp"
+                    )
+                })
+        };
+        let peek_post_thumb = |p: &crate::model::api::post::Post| -> Option<std::path::PathBuf> {
+            let thumb_ref = p.thread_thumb_ref(&board_code, thread_no);
+            match site_repo.peek_media(false, &thumb_ref) {
+                Some(MediaKey::Disk(path)) if is_os_notification_image(&path) => Some(path),
+                _ => None,
+            }
+        };
+        if state.unread_you_count() > 0
+            && let Some(path) = posts[tail_start..]
+                .iter()
+                .rev()
+                .filter(|p| state.post_quotes_you(&board_code, p))
+                .find_map(peek_post_thumb)
+        {
+            return Some(path);
+        }
+        if let Some(path) = posts[tail_start..].iter().rev().find_map(peek_post_thumb) {
+            return Some(path);
+        }
+        posts.first().and_then(peek_post_thumb)
+    }
+
+    fn push_tab_badge_with_notification_icon(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        badge: TabBadge,
+    ) {
+        if let Some(state) = tabs.get(tab_id)
+            && let Some(thumb_path) =
+                self.resolve_notification_thumbnail_path(tabs, state, topo, tab_id)
+        {
+            out.notification_icon_updates.push((tab_id, thumb_path));
+        }
+        out.badge_updates.push((tab_id, badge));
+    }
+
     pub(crate) fn sync_tab_unread_badges(
         &self,
         tabs: &PluginTabStore<TabSession>,
@@ -110,7 +183,7 @@ impl ChanCore {
             state.unread_you_count(),
             effective_dead,
         );
-        out.badge_updates.push((tab_id, badge));
+        self.push_tab_badge_with_notification_icon(tabs, topo, out, tab_id, badge);
     }
 
     pub(crate) fn apply_prepared_thread_fetch_result(
@@ -281,7 +354,7 @@ impl ChanCore {
                 self.settings_state.sync_cookies(&self.cookie_store);
 
                 if let Some(badge) = tr.badge {
-                    out.badge_updates.push((tab_id, badge));
+                    self.push_tab_badge_with_notification_icon(tabs, topo, out, tab_id, badge);
                 } else {
                     self.sync_tab_unread_badges(tabs, topo, out, tab_id);
                 }

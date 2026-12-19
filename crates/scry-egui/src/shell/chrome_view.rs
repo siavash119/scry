@@ -123,6 +123,13 @@ impl BrowserShell {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(primary_title.clone()));
                 self.last_window_titles.insert(primary_wid, primary_title);
             }
+            let cur_icon_variant = self.core.settings().shell_settings().app_icon_variant();
+            if self.last_applied_icon_variant != Some(cur_icon_variant) {
+                if let Some(icon) = crate::icons::app_window_icon(cur_icon_variant) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon)));
+                }
+                self.last_applied_icon_variant = Some(cur_icon_variant);
+            }
         }
 
         for &sec_wid in all_wids.iter().skip(1) {
@@ -147,10 +154,13 @@ impl BrowserShell {
                     .insert(vp_id, (before, app_id.clone(), app_id.clone()));
             }
             let has_pending_x11 = self.pending_x11_wm_snapshots.contains_key(&vp_id);
-            let mut builder = egui::ViewportBuilder::default()
-                .with_title(win_title)
-                .with_app_id(&app_id)
-                .with_min_inner_size([480.0, 360.0]);
+            let mut builder = crate::icons::with_app_icon(
+                egui::ViewportBuilder::default()
+                    .with_title(win_title)
+                    .with_app_id(&app_id)
+                    .with_min_inner_size([480.0, 360.0]),
+                self.core.settings().shell_settings().app_icon_variant(),
+            );
             if is_initial {
                 builder = builder.with_inner_size([geom.width.max(480.0), geom.height.max(360.0)]);
                 if has_pending_x11 {
@@ -727,13 +737,16 @@ impl BrowserShell {
                 .insert(vp_id, (before, "settings".to_string(), app_id.clone()));
         }
         let has_pending_x11 = self.pending_x11_wm_snapshots.contains_key(&vp_id);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title(format!(
-                "{} — Settings",
-                self.core.settings().profile().app_name
-            ))
-            .with_app_id(&app_id)
-            .with_min_inner_size([560.0, 420.0]);
+        let mut builder = crate::icons::with_app_icon(
+            egui::ViewportBuilder::default()
+                .with_title(format!(
+                    "{} — Settings",
+                    self.core.settings().profile().app_name
+                ))
+                .with_app_id(&app_id)
+                .with_min_inner_size([560.0, 420.0]),
+            self.core.settings().shell_settings().app_icon_variant(),
+        );
         if is_initial {
             builder = builder.with_inner_size([w, h]);
             if has_pending_x11 {

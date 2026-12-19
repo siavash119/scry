@@ -1101,6 +1101,11 @@ impl Default for ShellSettings {
 }
 
 impl ShellSettings {
+    /// Returns the light/dark application icon variant matching this settings theme.
+    pub fn app_icon_variant(&self) -> crate::AppIconVariant {
+        crate::AppIconVariant::from_theme(&self.theme, self.custom_colors.as_ref())
+    }
+
     pub fn normalized(mut self) -> Self {
         self.ui_scale = normalize_ui_scale(self.ui_scale);
         self.ui_font_size = normalize_ui_font_size(self.ui_font_size);

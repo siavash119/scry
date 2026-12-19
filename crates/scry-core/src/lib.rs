@@ -54,7 +54,7 @@ pub use hint_mode::{
     HintModeState, HintTarget, HintTargetAction, clean_hint_label_alphabet_draft,
     generate_prefix_free_hint_labels, inject_hint_badges_in_spans, normalize_hint_label_alphabet,
 };
-pub use icons::IconId;
+pub use icons::{AppIconVariant, IconId};
 pub use toast::{TabToast, TabToastTone};
 pub use toolbar::{ToolbarBadgeTone, ToolbarFilterSpec, ToolbarItem, ToolbarSpec};
 pub use cookie::{

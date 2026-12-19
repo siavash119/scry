@@ -1830,6 +1830,7 @@ impl SettingsController {
             }
             m @ (ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(_)
             | ShellSettingsMessage::SetDesktopNotifications(_)
+            | ShellSettingsMessage::TestDesktopNotification
             | ShellSettingsMessage::SetDefaultUserAgent(_)
             | ShellSettingsMessage::ResetDefaultUserAgent
             | ShellSettingsMessage::SetGlobalProxyMode(_)

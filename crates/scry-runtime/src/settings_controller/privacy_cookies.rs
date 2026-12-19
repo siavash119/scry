@@ -1355,6 +1355,35 @@ impl SettingsController {
                 ))));
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::TestDesktopNotification => {
+                if !self.profile.is_sandboxed {
+                    let icon_variant = self.settings.app_icon_variant();
+                    let icon = crate::profile::ensure_default_notification_icon_for_variant(
+                        &self.profile.cache_dir,
+                        icon_variant,
+                    );
+                    if let Err(err) = crate::profile::try_send_desktop_notification(
+                        &self.profile.app_name,
+                        &format!("{} Test Notification", self.profile.app_name),
+                        "Desktop notifications are working!",
+                        icon.as_deref(),
+                    ) {
+                        self.set_status(Some(SettingsStatus::Error(format!(
+                            "Could not send test notification: {err}"
+                        ))));
+                        return SettingsOutcome::none();
+                    }
+                }
+                let msg = if self.settings.desktop_notifications
+                    == scry_core::DesktopNotificationMode::Off
+                {
+                    "Test desktop notification sent (Background Tab Alerts is currently Off)."
+                } else {
+                    "Test desktop notification sent."
+                };
+                self.set_status(Some(SettingsStatus::Success(msg.to_string())));
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(enabled) => {
                 self.set_use_account_cookies_in_private_tabs(enabled);
                 host.sync_shell_settings(&self.settings);
@@ -1930,21 +1959,35 @@ impl SettingsController {
         cards.push(
             SettingsCardSpec::new(
                 "Desktop Notifications",
-                vec![SettingsControlSpec::SegmentedChoices {
-                    label: Some("Background Tab Alerts".to_string()),
-                    description: Some(
-                        "Off disables all OS notifications. Highlights & Watched notifies on (You) highlights across any non-private tab and on all new items in watched tabs or watched Container folders. All Unread notifies on all new unread items across all non-private tabs. Notifications are suppressed while viewing the active tab in a focused window; Private Tabs and Private Windows never emit notifications."
-                            .to_string(),
-                    ),
-                    options: notif_opts,
-                    trailing_badges: Vec::new(),
-                    reset: Some(SettingsButtonSpec::reset_chip_if(
-                        notif_mode != scry_core::DesktopNotificationMode::Off,
-                        ShellSettingsMessage::SetDesktopNotifications(
-                            scry_core::DesktopNotificationMode::Off,
+                vec![
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Background Tab Alerts".to_string()),
+                        description: Some(
+                            "Off disables all OS notifications. Highlights & Watched notifies on (You) highlights across any non-private tab and on all new items in watched tabs or watched Container folders. All Unread notifies on all new unread items across all non-private tabs. Notifications are suppressed while viewing the active tab in a focused window; Private Tabs and Private Windows never emit notifications."
+                                .to_string(),
                         ),
-                    )),
-                }],
+                        options: notif_opts,
+                        trailing_badges: Vec::new(),
+                        reset: Some(SettingsButtonSpec::reset_chip_if(
+                            notif_mode != scry_core::DesktopNotificationMode::Off,
+                            ShellSettingsMessage::SetDesktopNotifications(
+                                scry_core::DesktopNotificationMode::Off,
+                            ),
+                        )),
+                    },
+                    SettingsControlSpec::ButtonRow {
+                        label: None,
+                        description: None,
+                        buttons: vec![
+                            SettingsButtonSpec::secondary(
+                                "Test Notification",
+                                ShellSettingsMessage::TestDesktopNotification,
+                            )
+                            .with_icon(scry_core::IconId::Bell)
+                            .with_id("scry_settings_test_notification_btn"),
+                        ],
+                    },
+                ],
             )
             .with_id("scry_settings_desktop_notifications_card")
             .with_subtitle(

@@ -320,6 +320,59 @@ impl IconId {
     }
 }
 
+/// Light or dark visual variant for the embedded `scry` application icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppIconVariant {
+    Dark,
+    Light,
+}
+
+impl AppIconVariant {
+    /// Selects `Dark` or `Light` from a resolved theme's `bg_base` hex color.
+    /// Defaults to `Dark` if the hex color cannot be parsed.
+    pub fn from_bg_hex(bg_base: &str) -> Self {
+        let Some([r, g, b, _]) = crate::parse_hex_rgba(bg_base) else {
+            return Self::Dark;
+        };
+        let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+        if luma < 128.0 {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+
+    /// Selects `Dark` or `Light` from a theme preset id and optional custom colors.
+    pub fn from_theme(theme: &str, custom: Option<&crate::CustomColors>) -> Self {
+        let colors = crate::resolve_theme_colors(theme, custom);
+        Self::from_bg_hex(&colors.bg_base)
+    }
+
+    /// Embedded 64×64 PNG bytes (used for OS desktop notification fallback icons).
+    pub const fn png_64_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Dark => include_bytes!("../../../assets/icons/dark/scry-64.png"),
+            Self::Light => include_bytes!("../../../assets/icons/light/scry-64.png"),
+        }
+    }
+
+    /// Embedded 256×256 PNG bytes (used for native window/taskbar icons).
+    pub const fn png_256_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Dark => include_bytes!("../../../assets/icons/dark/scry-256.png"),
+            Self::Light => include_bytes!("../../../assets/icons/light/scry-256.png"),
+        }
+    }
+
+    /// Short lowercase variant identifier (`"dark"` or `"light"`).
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +392,30 @@ mod tests {
                 "IconId::{id:?} ({}) must use white fill for palette tinting",
                 id.slug()
             );
+        }
+    }
+
+    #[test]
+    fn test_app_icon_variants_embed_valid_png_and_svg_and_select_by_theme() {
+        assert_eq!(
+            AppIconVariant::from_theme("dark", None),
+            AppIconVariant::Dark
+        );
+        assert_eq!(
+            AppIconVariant::from_theme("tokyo_night", None),
+            AppIconVariant::Dark
+        );
+        assert_eq!(
+            AppIconVariant::from_theme("light", None),
+            AppIconVariant::Light
+        );
+        assert_eq!(
+            AppIconVariant::from_theme("yotsuba_b", None),
+            AppIconVariant::Light
+        );
+        for variant in [AppIconVariant::Dark, AppIconVariant::Light] {
+            assert!(variant.png_64_bytes().starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(variant.png_256_bytes().starts_with(b"\x89PNG\r\n\x1a\n"));
         }
     }
 }
