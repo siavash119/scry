@@ -5431,3 +5431,464 @@ fn test_reddit_flat_expanded_reply_renders_indented_under_parent() {
         "Inline reply must be indented right of parent ({px}) while chronological root stays flush-left: child_xs={child_xs:?}"
     );
 }
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_reddit_thread_expanded_image_stretches_to_fit_viewport() {
+    use scry_core::{
+        ImageScalingMode, KeyModifiers, MediaExpansionMode, MediaKey, PluginTabStore, ScrollPrefs,
+        TabId,
+    };
+    use scry_egui::{AppPalette, EguiViewContext, PluginView};
+    use scry_plugin_reddit::egui_view::RedditEguiView;
+    use scry_runtime::{MediaStore, PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    let core = RedditCore::new();
+    let mut view = RedditEguiView::new();
+    let workspace = ShellWorkspace::new();
+    let media = MediaStore::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+
+    let tab_id: TabId = 902;
+    let route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "img_fit".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+
+    // Write a real 1024x1024 PNG in a TestSandbox so EguiMediaStore loads real image bytes.
+    let sandbox = scry_core::TestSandbox::new("reddit_expanded_img_fit");
+    let img_path = sandbox.path().join("full_1024.png");
+    std::fs::write(
+        &img_path,
+        include_bytes!("../../../assets/icons/dark/scry-1024.png"),
+    )
+    .expect("save 1024x1024 png");
+
+    let full_url = "https://i.redd.it/full_1024x1024.png".to_string();
+    let thumb_url = "https://preview.redd.it/thumb_1024x1024.png".to_string();
+
+    let sub = RedditSubmission {
+        id: "img_fit".to_string(),
+        fullname: "t3_img_fit".to_string(),
+        subreddit: "rust".to_string(),
+        author: "ferris".to_string(),
+        title: "High-res image thread".to_string(),
+        selftext: String::new(),
+        permalink: "/r/rust/comments/img_fit/high_res_image_thread/".to_string(),
+        url: full_url.clone(),
+        domain: "i.redd.it".to_string(),
+        score: 42,
+        num_comments: 0,
+        created_utc: 1_700_000_000,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        flair_text: None,
+        media: RedditMediaKind::Image {
+            url: full_url.clone(),
+            thumb_url: Some(thumb_url.clone()),
+            width: Some(1024),
+            height: Some(1024),
+        },
+        crosspost: None,
+    };
+
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = route.clone();
+        sess.thread = Some(RedditCommentTree {
+            submission: sub,
+            roots: Vec::new(),
+        });
+        sess.downloaded_media
+            .insert(full_url.clone(), MediaKey::Disk(img_path.clone()));
+        sess.downloaded_media
+            .insert(thumb_url, MediaKey::Disk(img_path));
+        sess.stream
+            .set_media_expansion_mode(0, None, MediaExpansionMode::Fit);
+    }
+
+    let egui_ctx = egui::Context::default();
+    scry_egui::install_scry_image_loaders(&egui_ctx, media.private_bytes().clone());
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1400.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+
+    fn find_largest_image_rect(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+        fn walk(shape: &egui::epaint::Shape, best: &mut Option<egui::Rect>) {
+            match shape {
+                egui::epaint::Shape::Mesh(mesh) => {
+                    if mesh.texture_id != egui::TextureId::Managed(0) {
+                        let r = mesh.calc_bounds();
+                        if best.is_none_or(|b| r.width() * r.height() > b.width() * b.height()) {
+                            *best = Some(r);
+                        }
+                    }
+                }
+                egui::epaint::Shape::Rect(rect_shape) => {
+                    if rect_shape.fill_texture_id() != egui::TextureId::Managed(0) {
+                        let r = rect_shape.rect;
+                        if best.is_none_or(|b| r.width() * r.height() > b.width() * b.height()) {
+                            *best = Some(r);
+                        }
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, best);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut best = None;
+        for cs in shapes {
+            walk(&cs.shape, &mut best);
+        }
+        best
+    }
+
+    let mut run_frame = |tabs: &PluginTabStore<RedditTabSession>| -> Option<egui::Rect> {
+        let snap = PluginSnapshot {
+            tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &media,
+        };
+        let mut out = egui_ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let vctx = EguiViewContext {
+                    is_private: false,
+                    search: None,
+                    hint_mode: None,
+                    palette: AppPalette::default(),
+                    window_size: egui::Vec2::new(1400.0, 1000.0),
+                    sidebar_width: 0.0,
+                    scale_factor: 1.0,
+                    post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+                    image_scaling_mode: ImageScalingMode::default(),
+                    timestamp_display_mode: TimestampDisplayMode::Relative,
+                    scroll: ScrollPrefs::default(),
+                    smooth_wheel_scrolling: false,
+                    smooth_keyboard_scrolling: false,
+                    modifiers: KeyModifiers::EMPTY,
+                };
+                view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |_| {});
+            });
+        });
+        let rect = find_largest_image_rect(&out.shapes);
+        out.textures_delta.clear();
+        rect
+    };
+
+    let mut max_textured_rect: Option<egui::Rect> = None;
+    for frame in 0..20 {
+        if frame > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        max_textured_rect = run_frame(&tabs);
+        if max_textured_rect.is_some_and(|r| r.width() >= 100.0) {
+            break;
+        }
+    }
+
+    let rect = max_textured_rect.expect("expanded Reddit image must render a textured quad");
+    // In a 1400x1000 viewport (max_expanded_height = 1000 - 140 = 860), a 1024x1024 (1:1) image
+    // expanded in Fit mode must stretch to fit the viewport (~860x860), NOT stay stuck at 263x263
+    // inside a narrow Tight card or hardcoded 520px cap.
+    assert!(
+        rect.width() >= 840.0 && rect.height() >= 840.0,
+        "Expanded Reddit 1024x1024 image in 1400x1000 viewport did not stretch to fit viewport: got {:.1}x{:.1}",
+        rect.width(),
+        rect.height()
+    );
+
+    // Also verify missing JSON dimensions (width: None, height: None) still resolve real disk
+    // dimensions via MediaStore and stretch to ~860x860 instead of falling back to 320x240.
+    if let Some(sess) = tabs.get_mut(tab_id)
+        && let Some(ref mut tree) = sess.thread
+        && let RedditMediaKind::Image {
+            ref mut width,
+            ref mut height,
+            ..
+        } = tree.submission.media
+    {
+        *width = None;
+        *height = None;
+    }
+    let mut no_meta_rect: Option<egui::Rect> = None;
+    for _ in 0..3 {
+        no_meta_rect = run_frame(&tabs);
+    }
+    let no_meta = no_meta_rect.expect("expanded image without JSON dims must still render");
+    assert!(
+        no_meta.width() >= 840.0 && no_meta.height() >= 840.0,
+        "Expanded Reddit image without JSON dims must resolve disk dims and fit viewport: got {:.1}x{:.1}",
+        no_meta.width(),
+        no_meta.height()
+    );
+}
+
+#[test]
+fn test_stream_card_expanded_media_and_nested_child_width_resolution() {
+    use scry_core::{
+        CardMediaTileKind, CardPadding, CardWidthMode, MediaExpansionMode, NestedCardNode,
+        StreamCardSpec, StreamMediaGridSpec, StreamMediaTileSpec, compute_universal_card_width,
+        resolve_nested_card_tree_widths,
+    };
+
+    let make_card = |item_key: u64, raw_depth: u16| StreamCardSpec::<()> {
+        key: format!("c:{item_key}"),
+        item_key,
+        title: None,
+        header_chips: Vec::new(),
+        body_spans: Vec::new(),
+        media_grid: None,
+        quoted_card: None,
+        media_pills: Vec::new(),
+        embeds: Vec::new(),
+        footer_pills: Vec::new(),
+        raw_depth,
+        is_focused: false,
+        is_selected: false,
+        is_matched: false,
+        is_op: raw_depth == 0,
+        is_sticky: false,
+        is_category_header: false,
+        dimmed: false,
+        is_filtered_stub: false,
+        filtered_stub_label: None,
+        on_reveal_stub: None,
+        on_click: None,
+        on_middle_click: None,
+        width_mode: CardWidthMode::Tight,
+        max_width_px: 760,
+    };
+
+    let parent = make_card(1, 0);
+    let mut child = make_card(2, 1);
+    child.media_grid = Some(StreamMediaGridSpec {
+        tiles: vec![StreamMediaTileSpec {
+            thumbnail: None,
+            full_media: None,
+            natural_dims: Some((1200, 900)),
+            kind: CardMediaTileKind::Image,
+            badge_label: None,
+            on_press: None,
+            on_toggle_zoom: None,
+            on_reveal_sensitive: None,
+        }],
+        expansion_mode: MediaExpansionMode::Fit,
+        sensitive_blurred: false,
+        max_expanded_height: 520.0,
+    });
+
+    let root = NestedCardNode {
+        card_idx: 0,
+        item_key: 1,
+        raw_depth: 0,
+        spec: parent,
+        children: vec![NestedCardNode {
+            card_idx: 1,
+            item_key: 2,
+            raw_depth: 1,
+            spec: child,
+            children: Vec::new(),
+        }],
+    };
+
+    let tree = resolve_nested_card_tree_widths(
+        &root,
+        1360.0,
+        5,
+        CardPadding::new(8.0, 12.0, 8.0, 12.0),
+        CardPadding::new(6.0, 10.0, 6.0, 10.0),
+        36.0,
+        32.0,
+        &|spec| spec.width_mode,
+        &|spec| spec.effective_max_width_px(false),
+        &|spec, padding, avail_w| {
+            let u_spec = spec.to_universal_card_spec_with_media(1.0, padding, false, 1000.0, |t| {
+                t.natural_dims
+            });
+            compute_universal_card_width(&u_spec, avail_w, spec.effective_max_width_px(false), None)
+        },
+    );
+
+    let child_w = tree.children[0].outer_width;
+    assert!(
+        child_w > 1000.0,
+        "Expanded 1200x900 child image in 1360x1000 viewport must stretch past 760px cap, got {child_w}"
+    );
+    assert!(
+        tree.outer_width >= child_w + 36.0 - 0.5,
+        "Parent card ({}) must expand to enclose expanded child ({child_w} + 36 rail overhead)",
+        tree.outer_width
+    );
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_reddit_egui_catalog_tile_border_fully_encloses_card() {
+    use scry_core::{
+        ImageScalingMode, KeyModifiers, ListingViewMode, MediaKey, PluginTabStore, ScrollPrefs,
+        TabId,
+    };
+    use scry_egui::{AppPalette, EguiViewContext, PluginView};
+    use scry_plugin_reddit::egui_view::RedditEguiView;
+    use scry_plugin_reddit::model::submission::RedditListingPage;
+    use scry_runtime::{MediaStore, PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    let core = RedditCore::new();
+    let mut view = RedditEguiView::new();
+    let workspace = ShellWorkspace::new();
+    let media = MediaStore::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+
+    let tab_id: TabId = 903;
+    let route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+
+    let sandbox = scry_core::TestSandbox::new("reddit_egui_catalog_border");
+    let img_path = sandbox.path().join("thumb.png");
+    std::fs::write(
+        &img_path,
+        include_bytes!("../../../assets/icons/dark/scry-256.png"),
+    )
+    .expect("save thumb png");
+    let thumb_url = "https://preview.redd.it/cat_thumb.png".to_string();
+
+    let sub = RedditSubmission {
+        id: "cat1".to_string(),
+        fullname: "t3_cat1".to_string(),
+        subreddit: "rust".to_string(),
+        author: "ferris_the_crab".to_string(),
+        title: "A catalog post with flair, thumbnail, and stats line".to_string(),
+        selftext: "Teaser text inside catalog card.".to_string(),
+        permalink: "/r/rust/comments/cat1/catalog_post/".to_string(),
+        url: thumb_url.clone(),
+        domain: "i.redd.it".to_string(),
+        score: 123,
+        num_comments: 45,
+        created_utc: 1_700_000_000,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        flair_text: Some("Discussion".to_string()),
+        media: RedditMediaKind::Image {
+            url: thumb_url.clone(),
+            thumb_url: Some(thumb_url.clone()),
+            width: Some(256),
+            height: Some(256),
+        },
+        crosspost: None,
+    };
+
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = route.clone();
+        sess.listing_view_mode = Some(ListingViewMode::Catalog);
+        sess.listing = Some(RedditListingPage {
+            submissions: vec![sub],
+            after: None,
+            before: None,
+        });
+        sess.downloaded_media
+            .insert(thumb_url, MediaKey::Disk(img_path));
+    }
+
+    let egui_ctx = egui::Context::default();
+    scry_egui::install_scry_image_loaders(&egui_ctx, media.private_bytes().clone());
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1280.0, 900.0),
+        )),
+        ..Default::default()
+    };
+
+    let mut tile_borders: Vec<(egui::Rect, egui::Rect, f32)> = Vec::new();
+    for _ in 0..2 {
+        tile_borders.clear();
+        let snap = PluginSnapshot {
+            tabs: &tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &media,
+        };
+        let mut out = egui_ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let vctx = EguiViewContext {
+                    is_private: false,
+                    search: None,
+                    hint_mode: None,
+                    palette: AppPalette::default(),
+                    window_size: egui::Vec2::new(1280.0, 900.0),
+                    sidebar_width: 0.0,
+                    scale_factor: 1.0,
+                    post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+                    image_scaling_mode: ImageScalingMode::default(),
+                    timestamp_display_mode: TimestampDisplayMode::Relative,
+                    scroll: ScrollPrefs::default(),
+                    smooth_wheel_scrolling: false,
+                    smooth_keyboard_scrolling: false,
+                    modifiers: KeyModifiers::EMPTY,
+                };
+                view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |_| {});
+            });
+        });
+
+        fn collect_tile_borders(
+            clip: egui::Rect,
+            shape: &egui::epaint::Shape,
+            out: &mut Vec<(egui::Rect, egui::Rect, f32)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Rect(rs) => {
+                    if rs.stroke.width >= 1.0 && rs.rect.width() >= 150.0 && rs.rect.height() >= 150.0
+                    {
+                        out.push((rs.rect, clip, rs.stroke.width));
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect_tile_borders(clip, s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            collect_tile_borders(cs.clip_rect, &cs.shape, &mut tile_borders);
+        }
+        out.textures_delta.clear();
+    }
+
+    assert!(
+        !tile_borders.is_empty(),
+        "Expected at least one catalog tile border rect"
+    );
+    for (rect, clip, sw) in &tile_borders {
+        // Every side of the stroked tile border (including half-stroke extent) must fit inside
+        // its clip_rect so no edge (bottom/right/top/left) is clipped off!
+        assert!(
+            rect.min.x >= clip.min.x - 0.1
+                && rect.min.y >= clip.min.y - 0.1
+                && rect.max.x <= clip.max.x + 0.1
+                && rect.max.y <= clip.max.y + 0.1,
+            "Catalog tile border is clipped! rect={rect:?}, clip={clip:?}, stroke_w={sw}"
+        );
+    }
+}

@@ -946,11 +946,19 @@ impl<'a> UniversalCard<'a> {
         let target_outer_w = self
             .explicit_outer_width
             .unwrap_or_else(|| {
+                let eff_max_card_width = if !self.for_screenshot
+                    && matches!(self.width_mode, CardWidthMode::Tight)
+                    && self.spec.is_some_and(UniversalCardSpec::has_expanded_media)
+                {
+                    0.0
+                } else {
+                    self.max_card_width
+                };
                 resolve_card_outer_width(
                     ui.ctx(),
                     self.spec,
                     self.width_mode,
-                    self.max_card_width,
+                    eff_max_card_width,
                     avail_stream_w,
                 )
             })

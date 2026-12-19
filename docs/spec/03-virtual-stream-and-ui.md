@@ -83,6 +83,7 @@ All stream plugins project their items into a unified declarative `UniversalCard
 - `"fixed"`: Fixed column width (`min(viewport_width, max_card_width)`), centered.
 - `"expand"`: Fills available viewport width up to `max_card_width`.
 - Default `unified_feed_max_card_width = 860 px` (`320..=2400 px`).
+- **Expanded Media Viewport Fit:** In interactive `"tight"` mode, when a card (or any nested child card inside its inline reply tree) has inline media expanded beyond thumbnail mode (`Fit` or `FullResolution`), its `max_card_width` cap relaxes to the available viewport width so expanded media stretches cleanly to fit the viewport (while `"fixed"` mode and offscreen screenshots continue to honor explicit column caps). Interactive expanded media scales its maximum fitted height to `max(viewport_height - 140 px, baseline)`, while offscreen screenshots preserve deterministic per-plugin height bounds.
 
 ---
 

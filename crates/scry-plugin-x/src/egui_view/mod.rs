@@ -1555,9 +1555,14 @@ fn render_egui_post_card(
             let avail_w = ui.available_width().max(160.0);
             let media_count = post.media.len().min(4);
             let active_tile = tab.active_tile_for_root_post(post.status_id, media_count);
+            let max_exp_h = if for_screenshot {
+                560.0
+            } else {
+                (ui.ctx().content_rect().height() - 140.0).max(560.0)
+            };
             let mut grid = CardMediaGrid::for_item(post.status_id)
                 .tab_id(Some(tab_id))
-                .layout_bounds(avail_w, 560.0)
+                .layout_bounds(avail_w, max_exp_h)
                 .after_body(true);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                 let tile_u8 = t_idx as u8;
@@ -2106,9 +2111,14 @@ fn render_egui_nested_nodes_with_widths(
                                 focused_media_tile,
                                 media_count,
                             );
+                            let max_exp_h = if for_screenshot {
+                                480.0
+                            } else {
+                                (ui.ctx().content_rect().height() - 140.0).max(480.0)
+                            };
                             let mut grid = CardMediaGrid::for_item(post.status_id)
                                 .tab_id(Some(tab_id))
-                                .layout_bounds(avail_w, 480.0)
+                                .layout_bounds(avail_w, max_exp_h)
                                 .after_body(true);
                             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                                 let tile_u8 = t_idx as u8;

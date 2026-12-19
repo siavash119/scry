@@ -53,16 +53,38 @@ fn tone_color(tone: StreamTone, p: &AppPalette) -> egui::Color32 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct EguiCardMeasureCtx<'a> {
+    viewport_height: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+    media: Option<&'a scry_runtime::MediaStore>,
+}
+
 fn egui_card_tight_width<M>(
     ctx: &egui::Context,
     spec: &StreamCardSpec<M>,
     padding: CardPadding,
     avail_w: f32,
-    font_scale: f32,
-    for_screenshot: bool,
+    mctx: EguiCardMeasureCtx<'_>,
 ) -> f32 {
-    let u_spec = spec.to_universal_card_spec(font_scale, padding, for_screenshot);
-    compute_egui_card_width(ctx, &u_spec, avail_w.max(160.0), spec.max_width_px as f32)
+    let u_spec = spec.to_universal_card_spec_with_media(
+        mctx.font_scale,
+        padding,
+        mctx.for_screenshot,
+        mctx.viewport_height,
+        |tile| {
+            mctx.media
+                .and_then(|s| s.resolve_stream_media_tile_dims(tile))
+                .or_else(|| tile.natural_dims.filter(|&(w, h)| w > 0 && h > 0))
+        },
+    );
+    compute_egui_card_width(
+        ctx,
+        &u_spec,
+        avail_w.max(160.0),
+        spec.effective_max_width_px(mctx.for_screenshot),
+    )
 }
 
 fn egui_card_outer_width<M>(
@@ -70,17 +92,16 @@ fn egui_card_outer_width<M>(
     spec: &StreamCardSpec<M>,
     padding: CardPadding,
     avail_w: f32,
-    font_scale: f32,
-    for_screenshot: bool,
+    mctx: EguiCardMeasureCtx<'_>,
 ) -> f32 {
     let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
-        egui_card_tight_width(ctx, spec, padding, avail_w, font_scale, for_screenshot)
+        egui_card_tight_width(ctx, spec, padding, avail_w, mctx)
     } else {
         0.0
     };
     compute_nested_card_outer_width(
         spec.width_mode,
-        spec.max_width_px as f32,
+        spec.effective_max_width_px(mctx.for_screenshot),
         avail_w.max(160.0),
         own_tight_w,
         0.0,
@@ -93,8 +114,7 @@ fn resolve_egui_nested_widths<M>(
     root: &NestedCardNode<StreamCardSpec<M>>,
     stream_avail_w: f32,
     max_visual_depth: u16,
-    font_scale: f32,
-    for_screenshot: bool,
+    mctx: EguiCardMeasureCtx<'_>,
 ) -> NestedCardWidthTree {
     let root_overhead =
         nested_card_rail_overhead(STANDARD_ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
@@ -109,10 +129,8 @@ fn resolve_egui_nested_widths<M>(
         root_overhead,
         nested_overhead,
         &|spec| spec.width_mode,
-        &|spec| spec.max_width_px as f32,
-        &|spec, padding, avail_w| {
-            egui_card_tight_width(ctx, spec, padding, avail_w, font_scale, for_screenshot)
-        },
+        &|spec| spec.effective_max_width_px(mctx.for_screenshot),
+        &|spec, padding, avail_w| egui_card_tight_width(ctx, spec, padding, avail_w, mctx),
     )
 }
 
@@ -418,7 +436,9 @@ impl StandardEguiView {
                             {
                                 h += match grid.expansion_mode {
                                     scry_core::MediaExpansionMode::Thumbnail => 150.0,
-                                    _ => grid.max_expanded_height.clamp(180.0, 420.0),
+                                    _ => n
+                                        .spec
+                                        .effective_max_expanded_height(ctx.window_size.y, false),
                                 };
                             }
                             if n.spec.quoted_card.is_some() {
@@ -442,6 +462,7 @@ impl StandardEguiView {
                                 0,
                                 max_visual_depth,
                                 stream_avail_w,
+                                ctx.window_size.y,
                                 font_scale,
                                 false,
                                 &p,
@@ -948,6 +969,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     visual_depth: u16,
     max_visual_depth: u16,
     avail_width: f32,
+    viewport_height: f32,
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
@@ -956,14 +978,19 @@ fn render_egui_standard_nested_node<M: Clone>(
     emit: &mut dyn FnMut(M),
 ) -> CardSlotRects {
     let avail_w = avail_width.max(MIN_NESTED_CARD_WIDTH_PX);
+    let mctx = EguiCardMeasureCtx {
+        viewport_height,
+        font_scale,
+        for_screenshot,
+        media,
+    };
     let computed_tree = if width_tree.is_none() {
         Some(resolve_egui_nested_widths(
             ui.ctx(),
             node,
             avail_w,
             max_visual_depth.saturating_sub(visual_depth),
-            font_scale,
-            for_screenshot,
+            mctx,
         ))
     } else {
         None
@@ -977,7 +1004,7 @@ fn render_egui_standard_nested_node<M: Clone>(
         STANDARD_ROOT_CARD_PADDING
     };
     let outer_w = active_tree.map_or_else(
-        || egui_card_outer_width(ui.ctx(), &node.spec, padding, avail_w, font_scale, for_screenshot),
+        || egui_card_outer_width(ui.ctx(), &node.spec, padding, avail_w, mctx),
         |t| t.outer_width,
     );
     let bg_override = if !is_nested {
@@ -1073,11 +1100,12 @@ fn render_egui_standard_nested_node<M: Clone>(
         && let Some(store) = media
     {
         let inner_w = (outer_w - padding.left - padding.right - 4.0).max(200.0);
+        let max_exp_h = spec.effective_max_expanded_height(viewport_height, for_screenshot);
         let item_key = spec.item_key;
         card = card.media_after_body(move |ui| {
             let mut card_grid = CardMediaGrid::for_item(item_key)
                 .tab_id(Some(tab_id))
-                .layout_bounds(inner_w, grid.max_expanded_height.max(240.0))
+                .layout_bounds(inner_w, max_exp_h)
                 .after_body(true);
             for tile in grid.tiles.iter().take(scry_core::MAX_CARD_MEDIA_GRID_TILES) {
                 let mut t = CardMediaGridTile::new()
@@ -1164,6 +1192,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                         visual_depth.saturating_add(1),
                         max_visual_depth,
                         child_avail,
+                        viewport_height,
                         font_scale,
                         for_screenshot,
                         p,
@@ -1204,6 +1233,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 visual_depth,
                 max_visual_depth,
                 avail_w,
+                viewport_height,
                 font_scale,
                 for_screenshot,
                 p,
@@ -1256,6 +1286,7 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
                 0,
                 max_visual_depth,
                 avail_w,
+                0.0,
                 font_scale,
                 true,
                 &palette,

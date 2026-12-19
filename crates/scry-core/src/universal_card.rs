@@ -1054,6 +1054,21 @@ impl<'a> UniversalCardSpec<'a> {
         self.media_items = Self::media_items_from_single(media);
     }
 
+    /// Returns `true` when any media item on this card is expanded beyond `Thumbnail` mode
+    /// (`ExpandedImage`, `FullResImage`, or a `Grid` with any expanded tile).
+    pub fn has_expanded_media(&self) -> bool {
+        self.media_items.iter().any(|m| match m {
+            CardMediaSpec::ExpandedImage { .. } | CardMediaSpec::FullResImage { .. } => true,
+            CardMediaSpec::Grid(g) => g
+                .active_tiles()
+                .iter()
+                .any(CardMediaTileSpec::is_effectively_expanded),
+            CardMediaSpec::None
+            | CardMediaSpec::Fixed { .. }
+            | CardMediaSpec::Thumbnail { .. } => false,
+        })
+    }
+
     /// Returns the primary (first active) [`CardMediaSpec`] on this card, or [`CardMediaSpec::None`].
     pub fn primary_media(&self) -> CardMediaSpec {
         self.media_items
