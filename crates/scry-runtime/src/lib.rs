@@ -81,8 +81,8 @@ pub use shell_core::{
     resolve_target_window,
 };
 pub use system_tray::{
-    SystemTrayEvent, SystemTrayHandle, SystemTraySnapshot, TrayWakeCallback, rgba_to_sni_argb32,
-    toggle_visibility_menu_label,
+    SystemTrayEvent, SystemTrayHandle, SystemTraySnapshot, TrayWakeCallback, is_wayland_display,
+    rgba_to_sni_argb32, toggle_visibility_menu_label,
 };
 pub use unified_feed_spec::{
     UnifiedFeedMediaClickAction, UnifiedFeedMediaKind, format_unified_feed_source_badge,

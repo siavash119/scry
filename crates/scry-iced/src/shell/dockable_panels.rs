@@ -159,6 +159,8 @@ impl BrowserShell {
             })
             .collect();
         let can_detach = self.can_detach_panels();
+        let tray_hidden_wayland =
+            self.tray_hide_closes_os_windows && self.core.is_hidden_in_tray();
         let Some(st) = self.panel_ui.get_mut(panel_id) else {
             return Task::none();
         };
@@ -169,6 +171,9 @@ impl BrowserShell {
                 } else {
                     Task::none()
                 };
+            }
+            if tray_hidden_wayland {
+                return Task::none();
             }
             if let Some(mut pt) = st.detached_position {
                 for _ in 0..32 {
@@ -210,6 +215,7 @@ impl BrowserShell {
                 )),
                 position,
                 level,
+                exit_on_close_request: false,
                 icon: crate::icons::app_window_icon(icon_variant),
                 #[cfg(target_os = "linux")]
                 platform_specific: iced::window::settings::PlatformSpecific {

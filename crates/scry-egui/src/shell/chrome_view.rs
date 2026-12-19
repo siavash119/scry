@@ -116,6 +116,7 @@ impl BrowserShell {
             && self.core.settings().shell_settings().close_to_tray
             && self.tray_active
             && !self.quitting
+            && !scry_runtime::is_wayland_display()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let _ = self.dispatch_shell(ShellAction::HideToTray);
@@ -126,6 +127,7 @@ impl BrowserShell {
             && !self.core.is_hidden_in_tray()
             && !self.quitting
             && self.core.workspace().len() <= 1
+            && !scry_runtime::is_wayland_display()
             && ctx.input(|i| i.viewport().minimized) == Some(true)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -136,10 +138,16 @@ impl BrowserShell {
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if std::mem::take(&mut self.pending_tray_hide) {
-            if self.tray_active {
+            if self.tray_active && !scry_runtime::is_wayland_display() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             } else {
-                tracing::warn!("cannot hide to system tray: no host tray service available");
+                if scry_runtime::is_wayland_display() {
+                    tracing::warn!(
+                        "egui/eframe cannot hide root viewport on Wayland (set_visible(false) is a no-op); use the iced frontend or WINIT_UNIX_BACKEND=x11 for hide-to-tray"
+                    );
+                } else {
+                    tracing::warn!("cannot hide to system tray: no host tray service available");
+                }
                 self.tray_session_override = false;
                 self.core.set_hidden_in_tray(false);
             }

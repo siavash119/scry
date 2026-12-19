@@ -582,6 +582,7 @@ impl IcedSettingsChrome {
                 MIN_SETTINGS_WINDOW_HEIGHT,
             )),
             position: iced::window::Position::Centered,
+            exit_on_close_request: false,
             icon: crate::icons::app_window_icon(icon_variant),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {

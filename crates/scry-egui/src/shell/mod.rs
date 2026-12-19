@@ -579,6 +579,14 @@ impl BrowserShell {
                 .with_min_inner_size([480.0, 360.0]),
             icon_variant,
         );
+        let start_minimized = if start_minimized && scry_runtime::is_wayland_display() {
+            tracing::warn!(
+                "--start-minimized is unsupported by egui/eframe on Wayland (set_visible(false) is a no-op); opening window normally"
+            );
+            false
+        } else {
+            start_minimized
+        };
         if start_minimized {
             viewport = viewport.with_visible(false);
         }

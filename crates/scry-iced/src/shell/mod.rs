@@ -231,6 +231,12 @@ pub struct BrowserShell {
     pub(crate) tray_session_override: bool,
     pub(crate) tray_spawn_failed: bool,
     pub(crate) start_primary_window_hidden: bool,
+    /// When `true` (Linux Wayland, where `winit::Window::set_visible(false)` is a no-op),
+    /// `HideToTray` closes OS windows and `RestoreFromTray` re-opens them while keeping the
+    /// `iced::daemon` process and workspace alive.
+    pub(crate) tray_hide_closes_os_windows: bool,
+    pub(crate) tray_hidden_os_windows: std::collections::HashSet<iced::window::Id>,
+    pub(crate) tray_hidden_os_window_rids: std::collections::HashSet<RuntimeWindowId>,
     pub(crate) quitting: bool,
 }
 
@@ -505,6 +511,9 @@ impl BrowserShell {
             tray_session_override: false,
             tray_spawn_failed: false,
             start_primary_window_hidden: false,
+            tray_hide_closes_os_windows: scry_runtime::is_wayland_display(),
+            tray_hidden_os_windows: std::collections::HashSet::new(),
+            tray_hidden_os_window_rids: std::collections::HashSet::new(),
             quitting: false,
         };
 
@@ -561,10 +570,15 @@ impl BrowserShell {
         shell.set_progressive_media(true);
         let start_hidden = shell
             .apply_start_minimized_boot(initial_open.as_ref().is_some_and(|r| r.start_minimized));
-        let open_task = shell.ensure_main_window_opened();
-        let mut tasks = vec![open_task, init_task];
-        if start_hidden {
+        let mut tasks = vec![init_task];
+        if start_hidden && shell.tray_hide_closes_os_windows {
+            shell.start_primary_window_hidden = false;
             tasks.push(shell.dispatch_core(ShellAction::HideToTray));
+        } else {
+            tasks.push(shell.ensure_main_window_opened());
+            if start_hidden {
+                tasks.push(shell.dispatch_core(ShellAction::HideToTray));
+            }
         }
         if let Some(mut req) = initial_open {
             req.new_window = false;
@@ -593,10 +607,15 @@ impl BrowserShell {
         shell.set_progressive_media(true);
         let start_hidden = shell
             .apply_start_minimized_boot(initial_open.as_ref().is_some_and(|r| r.start_minimized));
-        let open_task = shell.ensure_main_window_opened();
-        let mut tasks = vec![open_task, init_task];
-        if start_hidden {
+        let mut tasks = vec![init_task];
+        if start_hidden && shell.tray_hide_closes_os_windows {
+            shell.start_primary_window_hidden = false;
             tasks.push(shell.dispatch_core(ShellAction::HideToTray));
+        } else {
+            tasks.push(shell.ensure_main_window_opened());
+            if start_hidden {
+                tasks.push(shell.dispatch_core(ShellAction::HideToTray));
+            }
         }
         if let Some(mut req) = initial_open
             && !req.urls.is_empty()
@@ -1360,6 +1379,7 @@ impl BrowserShell {
             size: iced::Size::new(width, height),
             position,
             visible,
+            exit_on_close_request: false,
             icon: crate::icons::app_window_icon(icon_variant),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
@@ -1974,8 +1994,32 @@ impl BrowserShell {
                 self.sync_system_tray();
             }
             if self.system_tray.is_some() {
-                for wid in self.all_open_os_window_ids() {
-                    tasks.push(iced::window::set_mode(wid, iced::window::Mode::Hidden));
+                if self.tray_hide_closes_os_windows {
+                    if self.primary_os_window_opened {
+                        for &rid in self.core.workspace().window_ids() {
+                            if !self.tray_hidden_os_window_rids.contains(&rid)
+                                && let Some(wid) = self.to_iced_wid(rid)
+                            {
+                                self.tray_hidden_os_windows.insert(wid);
+                                self.tray_hidden_os_window_rids.insert(rid);
+                                tasks.push(iced::window::close(wid));
+                            }
+                        }
+                    }
+                    if let Some(settings_wid) = self.settings_chrome.window_id.take() {
+                        self.tray_hidden_os_windows.insert(settings_wid);
+                        tasks.push(iced::window::close(settings_wid));
+                    }
+                    for st in self.panel_ui.values_mut() {
+                        if let Some(panel_wid) = st.detached_window_id.take() {
+                            self.tray_hidden_os_windows.insert(panel_wid);
+                            tasks.push(iced::window::close(panel_wid));
+                        }
+                    }
+                } else {
+                    for wid in self.all_open_os_window_ids() {
+                        tasks.push(iced::window::set_mode(wid, iced::window::Mode::Hidden));
+                    }
                 }
             } else {
                 tracing::warn!("cannot hide to system tray: no host tray service available");
@@ -1983,14 +2027,90 @@ impl BrowserShell {
             }
         }
         if fx.restore_from_tray {
-            for wid in self.all_open_os_window_ids() {
-                tasks.push(iced::window::set_mode(wid, iced::window::Mode::Windowed));
-            }
-            if let Some(focus_wid) = self
-                .focused_window_id()
-                .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
+            if self.tray_hide_closes_os_windows
+                || !self.tray_hidden_os_window_rids.is_empty()
+                || !self.primary_os_window_opened
             {
-                tasks.push(iced::window::gain_focus(focus_wid));
+                let mut hidden_rids = std::mem::take(&mut self.tray_hidden_os_window_rids);
+                if !self.primary_os_window_opened {
+                    tasks.push(self.ensure_main_window_opened());
+                    if let Some(primary_rid) = self.core.workspace().primary_id() {
+                        hidden_rids.remove(&primary_rid);
+                    }
+                }
+                let mut focus_wid: Option<iced::window::Id> = None;
+                let ordered_rids: Vec<RuntimeWindowId> =
+                    self.core.workspace().window_ids().to_vec();
+                for rid in ordered_rids {
+                    if !hidden_rids.contains(&rid) {
+                        continue;
+                    }
+                    let geom = self
+                        .core
+                        .workspace()
+                        .window(rid)
+                        .map(|w| WindowGeometry {
+                            width: w.geometry.width.max(480.0),
+                            height: w.geometry.height.max(360.0),
+                            sidebar_visible: w.geometry.sidebar_visible,
+                        })
+                        .unwrap_or_else(|| self.default_window_geometry());
+                    let pos = self
+                        .window_positions
+                        .get(&rid)
+                        .copied()
+                        .map(iced::window::Position::Specific)
+                        .unwrap_or(iced::window::Position::Centered);
+                    let icon_variant = self.app_icon_variant();
+                    let (new_wid, open_task) = iced::window::open(Self::window_settings(
+                        &self.core.settings().profile().app_id,
+                        geom.width,
+                        geom.height,
+                        pos,
+                        icon_variant,
+                        true,
+                    ));
+                    self.bind_os_window_id(rid, new_wid);
+                    if self.core.workspace().focused_id() == Some(rid) || focus_wid.is_none() {
+                        focus_wid = Some(new_wid);
+                    }
+                    tasks.push(open_task.discard());
+                }
+                if self.core.settings().is_window_open() && self.settings_chrome.window_id.is_none()
+                {
+                    tasks.push(self.settings_chrome.open_window(
+                        self.core.settings_mut(),
+                        None,
+                        ShellMessage::SettingsWindowOpened,
+                    ));
+                }
+                let panel_ids: Vec<DockablePanelId> = self
+                    .panel_ui
+                    .iter()
+                    .filter_map(|(id, st)| {
+                        (st.is_open && st.is_detached && st.detached_window_id.is_none())
+                            .then_some(id.clone())
+                    })
+                    .collect();
+                for panel_id in panel_ids {
+                    tasks.push(self.sync_detached_panel_window(&panel_id, false));
+                }
+                if let Some(wid) = focus_wid
+                    .or_else(|| self.focused_window_id())
+                    .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
+                {
+                    tasks.push(iced::window::gain_focus(wid));
+                }
+            } else {
+                for wid in self.all_open_os_window_ids() {
+                    tasks.push(iced::window::set_mode(wid, iced::window::Mode::Windowed));
+                }
+                if let Some(focus_wid) = self
+                    .focused_window_id()
+                    .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
+                {
+                    tasks.push(iced::window::gain_focus(focus_wid));
+                }
             }
         }
         self.sync_system_tray();
@@ -2588,6 +2708,9 @@ impl BrowserShell {
                 if let Some(rid) = self.window_ids.to_runtime(window_id) {
                     self.sidebar_scroll_viewports.remove(&rid);
                 }
+                if self.tray_hidden_os_windows.remove(&window_id) {
+                    return Task::none();
+                }
                 if self
                     .settings_chrome
                     .on_window_closed(self.core.settings_mut(), window_id)
@@ -3066,8 +3189,12 @@ impl BrowserShell {
             self.persist_session();
             self.quitting = true;
             self.system_tray = None;
-            let mut tasks = vec![close_settings_task, commit_task, iced::exit()];
+            let mut tasks = vec![close_settings_task, commit_task];
+            if emit_os_close {
+                tasks.push(iced::window::close(window_id));
+            }
             tasks.extend(close_panel_tasks);
+            tasks.push(iced::exit());
             return Task::batch(tasks);
         }
 
@@ -4059,5 +4186,95 @@ pub(crate) fn clipboard_content_to_read_data(
             }
         }
         _ => ClipboardReadData::default(),
+    }
+}
+
+#[cfg(test)]
+mod tray_wayland_tests {
+    use super::*;
+
+    #[test]
+    fn window_settings_disables_exit_on_close_request_for_tray_interception() {
+        let settings = BrowserShell::window_settings(
+            "scry",
+            1280.0,
+            800.0,
+            iced::window::Position::Centered,
+            scry_core::AppIconVariant::Dark,
+            true,
+        );
+        assert!(
+            !settings.exit_on_close_request,
+            "iced window settings must set exit_on_close_request: false so WindowCloseRequested reaches BrowserShell::update"
+        );
+    }
+
+    #[test]
+    fn wayland_tray_hide_closes_os_window_without_quitting_and_restore_rebinds_new_os_window() {
+        let sb = scry_core::TestSandbox::new("iced_wayland_tray_close_reopen");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sb.path());
+        let (mut shell, _) = BrowserShell::from_boot(profile, ViewRouter::new(), None, false, None);
+        shell.tray_hide_closes_os_windows = true;
+        shell.primary_os_window_opened = true;
+        let primary_rid = shell.core.workspace().primary_id().expect("primary rid");
+        let initial_wid = shell.to_iced_wid(primary_rid).expect("initial iced wid");
+
+        // Simulate Wayland HideToTray closing the OS window (recorded in tray_hidden_os_windows).
+        shell.tray_hidden_os_windows.insert(initial_wid);
+        shell.tray_hidden_os_window_rids.insert(primary_rid);
+        shell.core.set_hidden_in_tray(true);
+
+        // WindowClosed for a tray-hidden OS window must NOT quit or remove the workspace window.
+        let _ = shell.update(ShellMessage::WindowClosed(initial_wid));
+        assert!(
+            !shell.quitting,
+            "Tray-hidden Wayland WindowClosed must not set quitting"
+        );
+        assert_eq!(shell.core.workspace().len(), 1);
+        assert!(shell.tray_hidden_os_windows.is_empty());
+
+        // RestoreFromTray must re-open and bind a fresh OS window ID for primary_rid.
+        let _ = shell.dispatch_core(ShellAction::RestoreFromTray);
+        assert!(!shell.core.is_hidden_in_tray());
+        assert!(shell.tray_hidden_os_window_rids.is_empty());
+        let restored_wid = shell.to_iced_wid(primary_rid).expect("restored iced wid");
+        assert_ne!(
+            restored_wid, initial_wid,
+            "Wayland RestoreFromTray must open and bind a fresh OS window ID"
+        );
+
+        // Now with close_to_tray disabled, WindowCloseRequested on restored_wid must quit cleanly.
+        let _ = shell.update(ShellMessage::WindowCloseRequested(restored_wid));
+        assert!(
+            shell.quitting,
+            "WindowCloseRequested with close_to_tray=false must quit cleanly"
+        );
+    }
+
+    #[test]
+    fn wayland_start_minimized_and_double_hide_do_not_leak_or_duplicate_windows() {
+        let sb = scry_core::TestSandbox::new("iced_wayland_start_min_double_hide");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sb.path());
+        let (mut shell, _) = BrowserShell::from_boot(profile, ViewRouter::new(), None, false, None);
+        shell.tray_hide_closes_os_windows = true;
+        assert!(!shell.primary_os_window_opened);
+
+        // HideToTray before primary_os_window_opened must NOT leak synthetic IDs into tray_hidden_os_windows.
+        shell.core.set_hidden_in_tray(true);
+        let _ = shell.apply_host_effects_with_policy(
+            scry_runtime::HostEffects {
+                hide_to_tray: true,
+                ..Default::default()
+            },
+            false,
+            false,
+        );
+        assert!(shell.tray_hidden_os_windows.is_empty());
+        assert!(shell.tray_hidden_os_window_rids.is_empty());
+
+        // RestoreFromTray opens the primary window exactly once (setting primary_os_window_opened = true).
+        let _ = shell.dispatch_core(ShellAction::RestoreFromTray);
+        assert!(shell.primary_os_window_opened);
+        assert!(shell.tray_hidden_os_window_rids.is_empty());
     }
 }

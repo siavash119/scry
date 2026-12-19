@@ -12,6 +12,23 @@
 use std::sync::mpsc;
 use std::sync::Arc;
 
+/// Returns `true` when running on a Linux Wayland display (not forced to XWayland via
+/// `WINIT_UNIX_BACKEND=x11`), where `winit::window::Window::set_visible(false)` is a no-op.
+pub fn is_wayland_display() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let forced_x11 = std::env::var("WINIT_UNIX_BACKEND")
+            .ok()
+            .is_some_and(|v| v.eq_ignore_ascii_case("x11"));
+        has_wayland && !forced_x11
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Callback invoked whenever a host OS `SystemTray` event arrives so the UI event loop can wake
 /// immediately without idle timer polling.
 pub type TrayWakeCallback = Arc<dyn Fn() + Send + Sync>;
