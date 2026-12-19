@@ -64,32 +64,52 @@ fn tone_color(tone: StreamTone, p: &AppPalette) -> iced::Color {
     }
 }
 
+#[derive(Clone, Copy)]
+struct IcedCardMeasureCtx<'a> {
+    viewport_height: f32,
+    font_scale: f32,
+    for_screenshot: bool,
+    media_cache: Option<&'a MediaCache>,
+}
+
 fn iced_card_tight_width<M>(
     spec: &StreamCardSpec<M>,
     padding: CardPadding,
     avail_w: f32,
-    font_scale: f32,
-    for_screenshot: bool,
+    mctx: IcedCardMeasureCtx<'_>,
 ) -> f32 {
-    let u_spec = spec.to_universal_card_spec(font_scale, padding, for_screenshot);
-    compute_universal_card_width(&u_spec, avail_w.max(160.0), spec.max_width_px as f32)
+    let u_spec = spec.to_universal_card_spec_with_media(
+        mctx.font_scale,
+        padding,
+        mctx.for_screenshot,
+        mctx.viewport_height,
+        |tile| {
+            mctx.media_cache
+                .and_then(|c| c.store().resolve_stream_media_tile_dims(tile))
+                .or_else(|| tile.natural_dims.filter(|&(w, h)| w > 0 && h > 0))
+        },
+    );
+    compute_universal_card_width(
+        &u_spec,
+        avail_w.max(160.0),
+        spec.effective_max_width_px(mctx.for_screenshot),
+    )
 }
 
 fn iced_card_outer_width<M>(
     spec: &StreamCardSpec<M>,
     padding: CardPadding,
     avail_w: f32,
-    font_scale: f32,
-    for_screenshot: bool,
+    mctx: IcedCardMeasureCtx<'_>,
 ) -> f32 {
     let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
-        iced_card_tight_width(spec, padding, avail_w, font_scale, for_screenshot)
+        iced_card_tight_width(spec, padding, avail_w, mctx)
     } else {
         0.0
     };
     compute_nested_card_outer_width(
         spec.width_mode,
-        spec.max_width_px as f32,
+        spec.effective_max_width_px(mctx.for_screenshot),
         avail_w.max(160.0),
         own_tight_w,
         0.0,
@@ -101,8 +121,7 @@ fn resolve_iced_nested_widths<M>(
     root: &NestedCardNode<StreamCardSpec<M>>,
     stream_avail_w: f32,
     max_visual_depth: u16,
-    font_scale: f32,
-    for_screenshot: bool,
+    mctx: IcedCardMeasureCtx<'_>,
 ) -> NestedCardWidthTree {
     let root_overhead =
         nested_card_rail_overhead(STANDARD_ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
@@ -117,10 +136,8 @@ fn resolve_iced_nested_widths<M>(
         root_overhead,
         nested_overhead,
         &|spec| spec.width_mode,
-        &|spec| spec.max_width_px as f32,
-        &|spec, padding, avail_w| {
-            iced_card_tight_width(spec, padding, avail_w, font_scale, for_screenshot)
-        },
+        &|spec| spec.effective_max_width_px(mctx.for_screenshot),
+        &|spec, padding, avail_w| iced_card_tight_width(spec, padding, avail_w, mctx),
     )
 }
 
@@ -463,8 +480,12 @@ impl StandardIcedView {
                                 &roots[idx],
                                 stream_avail_w,
                                 max_visual_depth,
-                                font_scale,
-                                false,
+                                IcedCardMeasureCtx {
+                                    viewport_height: vp_h,
+                                    font_scale,
+                                    for_screenshot: false,
+                                    media_cache: Some(media_cache),
+                                },
                             );
                             (wt.outer_width, 120.0)
                         },
@@ -477,6 +498,7 @@ impl StandardIcedView {
                                 0,
                                 max_visual_depth,
                                 stream_avail_w,
+                                vp_h,
                                 font_scale,
                                 false,
                                 &p,
@@ -601,6 +623,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     prefix: &str,
     tab_id: TabId,
     outer_w: f32,
+    viewport_height: f32,
     padding: CardPadding,
     bg_override: Option<iced::Color>,
     semantic_border: Option<(iced::Color, f32)>,
@@ -955,9 +978,10 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         && let Some((media_cache, view_ctx)) = media_ctx
     {
         let inner_w = (outer_w - padding.left - padding.right - 4.0).max(200.0);
+        let max_exp_h = spec.effective_max_expanded_height(viewport_height, for_screenshot);
         let mut card_grid = CardMediaGrid::for_item(spec.item_key)
             .tab_id(Some(tab_id))
-            .layout_bounds(inner_w, grid.max_expanded_height.max(240.0))
+            .layout_bounds(inner_w, max_exp_h)
             .after_body(true)
             .view_context(view_ctx);
         for (tile_idx, tile) in grid
@@ -1052,19 +1076,25 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
     visual_depth: u16,
     max_visual_depth: u16,
     avail_width: f32,
+    viewport_height: f32,
     font_scale: f32,
     for_screenshot: bool,
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
     media_ctx: Option<(&'a MediaCache, &PluginViewContext<'a>)>,
 ) -> Element<'a, M> {
+    let mctx = IcedCardMeasureCtx {
+        viewport_height,
+        font_scale,
+        for_screenshot,
+        media_cache: media_ctx.map(|(mc, _)| mc),
+    };
     let computed_tree = if width_tree.is_none() {
         Some(resolve_iced_nested_widths(
             node,
             avail_width,
             max_visual_depth.saturating_sub(visual_depth),
-            font_scale,
-            for_screenshot,
+            mctx,
         ))
     } else {
         None
@@ -1078,7 +1108,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
         STANDARD_ROOT_CARD_PADDING
     };
     let outer_w = active_tree.map_or_else(
-        || iced_card_outer_width(&node.spec, padding, avail_width, font_scale, for_screenshot),
+        || iced_card_outer_width(&node.spec, padding, avail_width, mctx),
         |t| t.outer_width,
     );
     let bg_override = if !is_nested {
@@ -1114,6 +1144,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
         prefix,
         tab_id,
         outer_w,
+        viewport_height,
         padding,
         bg_override,
         semantic_border,
@@ -1150,6 +1181,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
                 },
                 max_visual_depth,
                 child_avail,
+                viewport_height,
                 font_scale,
                 for_screenshot,
                 p,
@@ -1271,6 +1303,7 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
             0,
             max_visual_depth,
             avail_w,
+            0.0,
             font_scale,
             true,
             &palette,

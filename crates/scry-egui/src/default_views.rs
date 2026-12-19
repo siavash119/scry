@@ -1143,7 +1143,7 @@ fn render_unified_feed(
     let h_pad = 16.0;
     let v_pad = 12.0;
     let est_inner_w = unified_feed_est_inner_width(vp_w, h_pad, card_width_mode, max_card_width);
-    let max_exp_h = (vp_h * 0.82).clamp(200.0, 560.0);
+    let max_exp_h = (vp_h - 140.0).max(240.0);
 
     {
         let core_uf = shell.core.unified_feed_stream_mut(container_id, is_private);

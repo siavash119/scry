@@ -93,22 +93,30 @@ pub fn ui_catalog_tile(
     }
 
     let bg = if hovered { p.bg_card_hover } else { p.bg_card };
+    ui.painter().rect(
+        card_rect,
+        CornerRadius::same(6),
+        bg,
+        Stroke::new(border_width, border_color),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner_rect = card_rect.shrink(8.0);
     let mut child_ui = ui.new_child(
         UiBuilder::new()
-            .max_rect(card_rect)
+            .max_rect(inner_rect)
             .layout(Layout::top_down(Align::Min)),
     );
-    child_ui.set_clip_rect(card_rect.intersect(ui.clip_rect()));
-
-    Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(border_width, border_color))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(8))
-        .show(&mut child_ui, |ui| {
-            ui.set_width(metrics.inner_width);
-            ui.set_height((card_h - 16.0).max(40.0));
-            ui.spacing_mut().item_spacing.y = 4.0;
+    child_ui.set_clip_rect(
+        card_rect
+            .shrink(border_width)
+            .intersect(ui.clip_rect()),
+    );
+    {
+        let ui = &mut child_ui;
+        ui.set_width(metrics.inner_width);
+        ui.set_height((card_h - 16.0).max(40.0));
+        ui.spacing_mut().item_spacing.y = 4.0;
 
             // 1. Optional eyebrow + sticky/flair
             if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
@@ -294,7 +302,7 @@ pub fn ui_catalog_tile(
                     .truncate(),
                 );
             }
-        });
+    }
 
     let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
     let clicked = resp.clicked();

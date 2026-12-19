@@ -524,10 +524,15 @@ impl XIcedView {
             |idx| items[idx].stream_key(),
             |idx, exact| {
                 let spec = build_spec(idx);
+                let eff_max_w = if width_mode == CardWidthMode::Tight && spec.has_expanded_media() {
+                    0.0
+                } else {
+                    max_card_width
+                };
                 let (_, outer_w, outer_h) = compute_universal_card_geometry(
                     &spec,
                     width_mode,
-                    max_card_width,
+                    eff_max_w,
                     vp_w,
                     vp_h,
                     h_stream_pad,
@@ -536,14 +541,21 @@ impl XIcedView {
                 (outer_w, outer_h)
             },
             |idx, cached_exact| {
+                let spec_for_w = build_spec(idx);
+                let eff_max_w =
+                    if width_mode == CardWidthMode::Tight && spec_for_w.has_expanded_media() {
+                        0.0
+                    } else {
+                        max_card_width
+                    };
                 let (width_len, outer_w) = resolve_stream_card_width(
                     width_mode,
-                    max_card_width,
+                    eff_max_w,
                     vp_w,
                     vp_h,
                     h_stream_pad,
                     cached_exact,
-                    || build_spec(idx),
+                    || spec_for_w,
                 );
                 let item = &items[idx];
                 let item_key = item.stream_key();
@@ -1477,8 +1489,13 @@ fn render_iced_post_card<'a>(
     if !post.media.is_empty() {
         let media_count = post.media.len().min(4);
         let active_tile = tab.active_tile_for_root_post(post.status_id, media_count);
+        let max_exp_h = if rcx.for_screenshot {
+            560.0
+        } else {
+            (rcx.view_ctx.window_size.height - 140.0).max(560.0)
+        };
         let mut grid = CardMediaGrid::for_item(post.status_id)
-            .layout_bounds(inner_w, 560.0)
+            .layout_bounds(inner_w, max_exp_h)
             .after_body(true)
             .view_context(rcx.view_ctx);
         for (t_idx, att) in post.media.iter().take(4).enumerate() {
@@ -1879,8 +1896,13 @@ fn render_iced_nested_nodes_with_widths<'a>(
             };
             let active_tile =
                 tab.active_tile_for_nested_path(node.path, focused_media_tile, media_count);
+            let max_exp_h = if rcx.for_screenshot {
+                480.0
+            } else {
+                (rcx.view_ctx.window_size.height - 140.0).max(480.0)
+            };
             let mut grid = CardMediaGrid::for_item(post.status_id)
-                .layout_bounds(child_inner_w.max(MIN_NESTED_CARD_WIDTH_PX), 480.0)
+                .layout_bounds(child_inner_w.max(MIN_NESTED_CARD_WIDTH_PX), max_exp_h)
                 .after_body(true)
                 .view_context(rcx.view_ctx);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {

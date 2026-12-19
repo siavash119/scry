@@ -465,7 +465,7 @@ pub fn estimate_unified_feed_item_heights_with_config(
     let vp_w = stream_ctrl.stream.viewport_width.max(320.0);
     let vp_h = stream_ctrl.stream.viewport_height.max(240.0);
     let est_inner_w = unified_feed_est_inner_width(vp_w, card_width_mode, max_card_width);
-    let max_exp_h = (vp_h * 0.82).clamp(200.0, 560.0);
+    let max_exp_h = (vp_h - 140.0).max(240.0);
     let mut cfg = VirtualStreamConfig::new("unified_feed_est");
     cfg.width_mode = card_width_mode;
     cfg.max_card_width = max_card_width;
@@ -1201,7 +1201,7 @@ pub fn view_container_unified_feed<'a>(
         let vp_w = stream_ctrl.stream.viewport_width.max(320.0);
         let vp_h = stream_ctrl.stream.viewport_height.max(240.0);
         let est_inner_w = unified_feed_est_inner_width(vp_w, card_width_mode, max_card_width);
-        let max_exp_h = (vp_h * 0.82).clamp(200.0, 560.0);
+        let max_exp_h = (vp_h - 140.0).max(240.0);
 
         let focused_idx = stream_ctrl
             .focused_idx()

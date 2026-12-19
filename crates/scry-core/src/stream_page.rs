@@ -170,13 +170,77 @@ pub struct StreamCardSpec<M> {
 }
 
 impl<M> StreamCardSpec<M> {
+    /// Returns `true` when this card has a non-empty media grid expanded beyond `Thumbnail` mode
+    /// (`Fit` or `FullResolution`).
+    pub fn has_expanded_media(&self) -> bool {
+        self.media_grid.as_ref().is_some_and(|g| {
+            !g.tiles.is_empty() && g.expansion_mode != MediaExpansionMode::Thumbnail
+        })
+    }
+
+    /// Resolves the effective outer max width cap (`0.0` = full available viewport width).
+    /// In interactive [`CardWidthMode::Tight`], when media is expanded (`Fit` / `FullResolution`),
+    /// relaxes `max_width_px` so the expanded image can stretch cleanly to fit the viewport while
+    /// [`CardWidthMode::Fixed`] and offscreen screenshots continue to honor explicit column caps.
+    pub fn effective_max_width_px(&self, for_screenshot: bool) -> f32 {
+        if !for_screenshot
+            && self.width_mode == CardWidthMode::Tight
+            && self.has_expanded_media()
+        {
+            0.0
+        } else {
+            self.max_width_px as f32
+        }
+    }
+
+    /// Resolves the effective maximum expanded image height in logical pixels, scaling with the
+    /// interactive viewport height (`viewport_height - 140.0`) while preserving deterministic
+    /// per-plugin bounds for offscreen screenshots.
+    pub fn effective_max_expanded_height(
+        &self,
+        viewport_height: f32,
+        for_screenshot: bool,
+    ) -> f32 {
+        let base = self
+            .media_grid
+            .as_ref()
+            .map_or(240.0, |g| g.max_expanded_height)
+            .max(240.0);
+        if for_screenshot || !viewport_height.is_finite() || viewport_height <= 0.0 {
+            base
+        } else {
+            (viewport_height - 140.0).max(base)
+        }
+    }
+
     /// Builds a declarative [`UniversalCardSpec`] matching the rendered header, body, code blocks,
-    /// media/embed pills, and footer pills so frontend font measurers compute exact `Tight` widths.
+    /// media/embed pills, media grid, and footer pills so frontend font measurers compute exact
+    /// `Tight` widths.
     pub fn to_universal_card_spec(
         &self,
         font_scale: f32,
         padding: CardPadding,
         for_screenshot: bool,
+    ) -> UniversalCardSpec<'static> {
+        self.to_universal_card_spec_with_media(
+            font_scale,
+            padding,
+            for_screenshot,
+            0.0,
+            |tile| tile.natural_dims,
+        )
+    }
+
+    /// Like [`Self::to_universal_card_spec`], but accepts interactive `viewport_height` and a
+    /// `resolve_dims` callback so expanded media grids resolve real decoded image dimensions and
+    /// viewport-fitted heights when computing card widths.
+    pub fn to_universal_card_spec_with_media(
+        &self,
+        font_scale: f32,
+        padding: CardPadding,
+        for_screenshot: bool,
+        viewport_height: f32,
+        resolve_dims: impl Fn(&StreamMediaTileSpec<M>) -> Option<(u32, u32)>,
     ) -> UniversalCardSpec<'static> {
         let scale = font_scale.clamp(0.5, 3.0);
         let header_pt = (12.0 * scale).round().max(8.0);
@@ -283,6 +347,35 @@ impl<M> StreamCardSpec<M> {
             .filter(|(t, _)| !t.is_empty())
             .map(|(t, _)| Cow::Owned(t.clone()));
 
+        let media = if let Some(ref grid) = self.media_grid
+            && !grid.tiles.is_empty()
+        {
+            let tile_specs: Vec<crate::CardMediaTileSpec> = grid
+                .tiles
+                .iter()
+                .take(crate::MAX_CARD_MEDIA_GRID_TILES)
+                .map(|tile| {
+                    let dims = resolve_dims(tile);
+                    crate::CardMediaTileSpec {
+                        kind: tile.kind,
+                        thumb_dims: dims,
+                        natural_dims: dims,
+                        expansion_mode: grid.expansion_mode,
+                        full_ready: tile.full_media.is_some(),
+                        sensitive_blurred: grid.sensitive_blurred,
+                    }
+                })
+                .collect();
+            let eff_max_exp_h = self.effective_max_expanded_height(viewport_height, for_screenshot);
+            crate::CardMediaSpec::Grid(
+                crate::CardMediaGridSpec::from_slice(&tile_specs)
+                    .with_max_expanded_height(eff_max_exp_h)
+                    .with_after_body(true),
+            )
+        } else {
+            crate::CardMediaSpec::None
+        };
+
         UniversalCardSpec {
             font_scale: scale,
             is_compact: false,
@@ -290,6 +383,7 @@ impl<M> StreamCardSpec<M> {
             header_items,
             heading_text,
             body_text,
+            media_items: UniversalCardSpec::media_items_from_single(media),
             footer_min_width,
             min_inner_width: 240.0,
             ..UniversalCardSpec::default()

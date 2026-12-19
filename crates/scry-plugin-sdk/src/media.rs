@@ -2954,6 +2954,28 @@ impl MediaStore {
         self.probe_header_dimensions(&key)
     }
 
+    /// Resolves pixel dimensions for a [`scry_core::StreamMediaTileSpec`], preferring its declared
+    /// `natural_dims` and falling back to header-probed full or thumbnail media dimensions.
+    pub fn resolve_stream_media_tile_dims<M>(
+        &self,
+        tile: &scry_core::StreamMediaTileSpec<M>,
+    ) -> Option<(u32, u32)> {
+        if let Some(dims) = tile.natural_dims.filter(|&(w, h)| w > 0 && h > 0) {
+            return Some(dims);
+        }
+        if let Some(ref fk) = tile.full_media
+            && let Some(dims) = self.resolve_full_dimensions(fk)
+        {
+            return Some(dims);
+        }
+        if let Some(ref tk) = tile.thumbnail
+            && let Some(dims) = self.resolve_full_dimensions(tk)
+        {
+            return Some(dims);
+        }
+        None
+    }
+
     pub fn is_media_available(&self, key: impl Into<MediaKey>) -> bool {
         let key = key.into();
         if self.peek_preview_buffer(&key).is_some() {

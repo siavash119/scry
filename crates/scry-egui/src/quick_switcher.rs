@@ -155,7 +155,7 @@ pub fn show_quick_switcher(
                                     .max_rect(inner_rect)
                                     .layout(Layout::top_down(Align::Min)),
                             );
-                            row_ui.set_clip_rect(inner_rect);
+                            row_ui.set_clip_rect(inner_rect.intersect(ui.clip_rect()));
                             row_ui.spacing_mut().item_spacing.y = 2.0;
 
                             let badge_fg = badge_accent_color(&item.kind, palette);

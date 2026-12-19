@@ -385,17 +385,29 @@ pub fn resolve_nested_card_tree_widths<T>(
         } else {
             0.0
         };
+        let own_max = max_width_of(&node.spec);
+        let child_overhead = if children.is_empty() {
+            0.0
+        } else {
+            rail_overhead
+        };
+        let child_needed = if max_child_outer > 0.0 && !children.is_empty() {
+            max_child_outer + child_overhead
+        } else {
+            0.0
+        };
+        let eff_max = if own_max > 0.0 && child_needed > own_max {
+            child_needed
+        } else {
+            own_max
+        };
         let outer_width = compute_nested_card_outer_width(
             width_mode,
-            max_width_of(&node.spec),
+            eff_max,
             avail_w,
             own_tight_w,
             max_child_outer,
-            if children.is_empty() {
-                0.0
-            } else {
-                rail_overhead
-            },
+            child_overhead,
         );
         NestedCardWidthTree {
             outer_width,
