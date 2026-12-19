@@ -71,10 +71,10 @@ jobs:
           cache-on-failure: true
 
       - name: Clippy (all targets, all features)
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Headless runtime & root tests
-        run: cargo test --no-default-features
+        run: cargo test --locked --no-default-features
 
       - name: Full workspace tests
-        run: cargo test --workspace --all-features
+        run: cargo test --locked --workspace --all-features

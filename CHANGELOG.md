@@ -2,6 +2,23 @@
 
 All notable changes to **scry** are documented in this file.
 
+## [2026.12.1] — 2026-12-19
+
+### Highlights
+- **Cross-Platform System Tray (`SystemTray`) & Minimize/Close to Tray:**
+  - Added optional system tray integration (`tray_icon_enabled`, `close_to_tray`, `minimize_to_tray` in Settings → General, `--start-minimized` CLI flag, `Quit Application` `Ctrl+Shift+q`, and `QuickSwitcher` Hide/Quit commands).
+  - Zero-GTK Linux backend via pure-Rust D-Bus StatusNotifierItem (`ksni 0.3.9`) plus native Windows & macOS tray support (`tray-icon 0.28.0`), with dedicated full-bleed bold Tetraskele tray icons (`32×32` and `64×64` dark/light variants) and strict private-tab tooltip sanitization.
+- **Desktop Notifications, `WatchedTab` Subscriptions & App Icons:**
+  - Added `WatchedTab` subscriptions (`Alt+Shift+w` / tab context menu / container inheritance) with combined per-thread alerts (`HighlightsAndWatched` mode), OS window-focus suppression, Windows WinRT toast notifications, post-thumbnail notification icons with app-icon fallback, and a Settings **Test Notification** button.
+  - Replaced app icons with the new Tetraskele icon pack (`dark` / `light` PNGs `16`–`1024`, `.ico`, `.icns`, `.svg`, and symbolic SVG) and added Linux **AppImage** (`x86_64` & `aarch64`) release targets.
+- **First-Class `ProxyPolicy` Support:**
+  - Added system/direct/custom HTTP, HTTPS, and SOCKS5(h) proxy configuration across core, SDK, all plugins, `yt-dlp` / external media player, `--proxy` CLI override, and Settings → Privacy & Network (with live reload and credential redaction).
+- **XDG User-Directory Defaults for Screenshots & Saved Media:**
+  - Defaulted `StreamScreenshot` output to `<Pictures>/<profile>` and `SavedMedia` output to `<Downloads>/<profile>` (honoring `XDG_PICTURES_DIR`, `XDG_DOWNLOAD_DIR`, and `~/.config/user-dirs.dirs`, with portable-mode fallback notes in Settings).
+- **UI, Composer, Media & Reddit Fixes:**
+  - Underlined and color-differentiated quote links vs. hyperlinks across `iced` and `egui`, harmonized nested reply / quoted card surfaces & Quick Reply sub-boxes (including Yotsuba `bg_base` and softened dark-theme quote links), and fixed Quick Reply clipboard file attachments, focus-on-quote, `iced` wrapped-line arrow navigation, orphaned `TextInput` drag autoscroll freeze, and `egui` 2-frame scrollbar oscillation.
+  - Stretched expanded media to fit the viewport cleanly across plugins, fixed `egui` catalog tile border clipping, fixed Reddit GIF/video playback on `'o'` (`preview.reddit_video_preview`, RedGIFs, Imgur `.gifv`, crosspost videos, HTML-scraped listings, comment inline GIFs, and `iced` 40ms GIF animation ticking), and fixed `'e'` expanded-media scroll alignment across `iced` and `egui`.
+
 ## [2026.12.0] — 2026-12-16
 
 Adopts `YYYY.M.PATCH` calendar versioning (CalVer) starting with this release.
