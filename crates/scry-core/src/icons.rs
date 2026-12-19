@@ -364,6 +364,22 @@ impl AppIconVariant {
         }
     }
 
+    /// Embedded 64×64 full-bleed bold PNG bytes optimized for OS system tray panels.
+    pub const fn tray_png_64_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Dark => include_bytes!("../../../assets/icons/dark/scry-tray-64.png"),
+            Self::Light => include_bytes!("../../../assets/icons/light/scry-tray-64.png"),
+        }
+    }
+
+    /// Embedded 32×32 full-bleed bold PNG bytes optimized for compact OS system tray panels.
+    pub const fn tray_png_32_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Dark => include_bytes!("../../../assets/icons/dark/scry-tray-32.png"),
+            Self::Light => include_bytes!("../../../assets/icons/light/scry-tray-32.png"),
+        }
+    }
+
     /// Short lowercase variant identifier (`"dark"` or `"light"`).
     pub const fn slug(self) -> &'static str {
         match self {

@@ -57,6 +57,9 @@ where
             ShellCommand::NextUnreadTab => {
                 return self.jump_to_next_unread_tab_internal(current_window);
             }
+            ShellCommand::QuitApplication => {
+                return self.quit_application_internal();
+            }
             ShellCommand::IncreaseUiScale => {
                 self.settings.step_ui_scale(UI_SCALE_STEP);
             }

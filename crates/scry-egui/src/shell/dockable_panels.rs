@@ -193,6 +193,7 @@ impl BrowserShell {
         &mut self,
         ctx: &egui::Context,
         active_viewports: &mut HashSet<egui::ViewportId>,
+        restoring_from_tray: bool,
     ) {
         let can_detach =
             self.core.capabilities().multi_window && self.core.capabilities().detached_auxiliary_windows;
@@ -286,15 +287,15 @@ impl BrowserShell {
                 if let Some((x, y)) = st.detached_pos {
                     builder = builder.with_position([x, y]);
                 }
-                if has_pending_x11 {
-                    builder = builder.with_visible(false);
-                }
-            } else if self.x11_wm_class.is_active_x11()
-                && !ctx.embed_viewports()
-                && !has_pending_x11
-            {
-                builder = builder.with_visible(true);
             }
+            builder = self.apply_child_viewport_tray_visibility(
+                ctx,
+                vp_id,
+                builder,
+                is_initial,
+                has_pending_x11,
+                restoring_from_tray,
+            );
             if st.always_on_top {
                 builder = builder.with_always_on_top();
             }

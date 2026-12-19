@@ -166,6 +166,11 @@ pub enum ShellMessage {
     WindowClosed(iced::window::Id),
     WindowFocused(iced::window::Id),
     WindowUnfocused(iced::window::Id),
+    WindowMinimizedChecked {
+        window_id: iced::window::Id,
+        is_minimized: Option<bool>,
+    },
+    SystemTrayWake,
     WindowScoped(iced::window::Id, Box<ShellMessage>),
     AsyncMediaReady,
     SaveScreenshotAsPicked {
@@ -222,10 +227,16 @@ pub struct BrowserShell {
     pub(crate) empty_unified_feed: VirtualStreamController<u8>,
     pub(crate) last_clipboard_content: Option<iced::clipboard::Content>,
     pub(crate) captured_plugin_tasks: Option<Vec<scry_runtime::PluginTask<RouterMessage>>>,
+    pub(crate) system_tray: Option<scry_runtime::SystemTrayHandle>,
+    pub(crate) tray_session_override: bool,
+    pub(crate) tray_spawn_failed: bool,
+    pub(crate) start_primary_window_hidden: bool,
+    pub(crate) quitting: bool,
 }
 
 impl Drop for BrowserShell {
     fn drop(&mut self) {
+        self.system_tray = None;
         self.core.screenshot_pool().abort_and_wait();
     }
 }
@@ -490,6 +501,11 @@ impl BrowserShell {
             empty_unified_feed: VirtualStreamController::new(),
             last_clipboard_content: None,
             captured_plugin_tasks: None,
+            system_tray: None,
+            tray_session_override: false,
+            tray_spawn_failed: false,
+            start_primary_window_hidden: false,
+            quitting: false,
         };
 
         shell.sync_smooth_scrolling_prefs();
@@ -504,6 +520,25 @@ impl BrowserShell {
         initial_open: Option<ExternalOpenRequest>,
     ) -> (Self, Task<ShellMessage>) {
         Self::boot_daemon_with_proxy(profile, router, initial_open, None)
+    }
+
+    fn apply_start_minimized_boot(&mut self, start_minimized: bool) -> bool {
+        if !start_minimized {
+            return false;
+        }
+        self.tray_session_override = true;
+        self.tray_spawn_failed = false;
+        self.sync_system_tray();
+        if self.system_tray.is_some() {
+            self.start_primary_window_hidden = true;
+            true
+        } else {
+            self.tray_session_override = false;
+            tracing::warn!(
+                "--start-minimized requested but system tray is unavailable; opening window normally"
+            );
+            false
+        }
     }
 
     pub fn boot_daemon_with_proxy(
@@ -524,8 +559,13 @@ impl BrowserShell {
         }
         let (mut shell, init_task) = Self::from_boot(profile, router, None, false, cli_proxy_override);
         shell.set_progressive_media(true);
+        let start_hidden = shell
+            .apply_start_minimized_boot(initial_open.as_ref().is_some_and(|r| r.start_minimized));
         let open_task = shell.ensure_main_window_opened();
         let mut tasks = vec![open_task, init_task];
+        if start_hidden {
+            tasks.push(shell.dispatch_core(ShellAction::HideToTray));
+        }
         if let Some(mut req) = initial_open {
             req.new_window = false;
             if !req.urls.is_empty() || req.private_tab {
@@ -551,8 +591,13 @@ impl BrowserShell {
     ) -> (Self, Task<ShellMessage>) {
         let (mut shell, init_task) = Self::from_boot(profile, router, None, true, cli_proxy_override);
         shell.set_progressive_media(true);
+        let start_hidden = shell
+            .apply_start_minimized_boot(initial_open.as_ref().is_some_and(|r| r.start_minimized));
         let open_task = shell.ensure_main_window_opened();
         let mut tasks = vec![open_task, init_task];
+        if start_hidden {
+            tasks.push(shell.dispatch_core(ShellAction::HideToTray));
+        }
         if let Some(mut req) = initial_open
             && !req.urls.is_empty()
         {
@@ -1192,12 +1237,14 @@ impl BrowserShell {
             })
             .unwrap_or_else(|| self.default_window_geometry());
         let icon_variant = self.app_icon_variant();
+        let visible = !std::mem::take(&mut self.start_primary_window_hidden);
         let (main_id, open_task) = iced::window::open(Self::window_settings(
             &self.core.settings().profile().app_id,
             geom.width,
             geom.height,
             iced::window::Position::Centered,
             icon_variant,
+            visible,
         ));
         if let Some(primary_rid) = self.core.workspace().primary_id() {
             self.window_ids.sync_from_workspace(self.core.workspace());
@@ -1220,6 +1267,60 @@ impl BrowserShell {
 
     pub(super) fn app_icon_variant(&self) -> scry_core::AppIconVariant {
         self.core.settings().shell_settings().app_icon_variant()
+    }
+
+    fn system_tray_snapshot(&self) -> scry_runtime::SystemTraySnapshot {
+        let profile = self.core.settings().profile();
+        scry_runtime::SystemTraySnapshot {
+            app_id: profile.app_id.clone(),
+            app_name: profile.app_name.clone(),
+            tooltip: self.core.tray_tooltip_summary(),
+            is_hidden: self.core.is_hidden_in_tray(),
+            icon_variant: self.app_icon_variant(),
+        }
+    }
+
+    fn sync_system_tray(&mut self) {
+        if self.quitting {
+            self.system_tray = None;
+            self.tray_spawn_failed = false;
+            return;
+        }
+        let desired = self.tray_session_override
+            || self.core.settings().shell_settings().tray_icon_enabled;
+        if desired {
+            let snapshot = self.system_tray_snapshot();
+            if let Some(ref mut tray) = self.system_tray {
+                tray.update(snapshot);
+            } else if !self.tray_spawn_failed {
+                let is_sandboxed = self.core.settings().profile().is_sandboxed;
+                self.system_tray = scry_runtime::SystemTrayHandle::try_spawn_with_waker(
+                    is_sandboxed,
+                    snapshot,
+                    None,
+                );
+                if self.system_tray.is_none() {
+                    self.tray_spawn_failed = true;
+                    self.tray_session_override = false;
+                }
+            }
+        } else {
+            self.system_tray = None;
+            self.tray_spawn_failed = false;
+        }
+    }
+
+    fn all_open_os_window_ids(&self) -> Vec<iced::window::Id> {
+        let mut ids: Vec<iced::window::Id> = self.window_ids.ordered_iced_ids().to_vec();
+        if let Some(settings_wid) = self.settings_chrome.window_id {
+            ids.push(settings_wid);
+        }
+        for st in self.panel_ui.values() {
+            if let Some(panel_wid) = st.detached_window_id {
+                ids.push(panel_wid);
+            }
+        }
+        ids
     }
 
     fn sync_window_icons(&mut self, tasks: &mut Vec<Task<ShellMessage>>) {
@@ -1253,10 +1354,12 @@ impl BrowserShell {
         height: f32,
         position: iced::window::Position,
         icon_variant: scry_core::AppIconVariant,
+        visible: bool,
     ) -> iced::window::Settings {
         iced::window::Settings {
             size: iced::Size::new(width, height),
             position,
+            visible,
             icon: crate::icons::app_window_icon(icon_variant),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
@@ -1475,6 +1578,7 @@ impl BrowserShell {
                     h,
                     iced::window::Position::Default,
                     icon_variant,
+                    !self.core.is_hidden_in_tray(),
                 ));
                 self.bind_os_window_id(rid, real_wid);
                 tasks.push(open_task.map(ShellMessage::AppWindowOpened));
@@ -1845,6 +1949,52 @@ impl BrowserShell {
         self.views
             .sync_before_view(self.core.router(), &mut self.media_cache);
         self.sync_active_unified_feed_bodies();
+
+        // 12. SystemTray hide / restore / quit & live snapshot sync
+        if fx.quit_application {
+            self.quitting = true;
+            self.system_tray = None;
+            let close_settings_task = self.close_settings_window();
+            let detached_ids: Vec<iced::window::Id> = self
+                .panel_ui
+                .values_mut()
+                .filter_map(|st| st.detached_window_id.take())
+                .collect();
+            tasks.push(close_settings_task);
+            for wid in detached_ids {
+                tasks.push(iced::window::close(wid));
+            }
+            tasks.push(iced::exit());
+            return Task::batch(tasks);
+        }
+        if fx.hide_to_tray {
+            if self.system_tray.is_none() {
+                self.tray_session_override = true;
+                self.tray_spawn_failed = false;
+                self.sync_system_tray();
+            }
+            if self.system_tray.is_some() {
+                for wid in self.all_open_os_window_ids() {
+                    tasks.push(iced::window::set_mode(wid, iced::window::Mode::Hidden));
+                }
+            } else {
+                tracing::warn!("cannot hide to system tray: no host tray service available");
+                self.core.set_hidden_in_tray(false);
+            }
+        }
+        if fx.restore_from_tray {
+            for wid in self.all_open_os_window_ids() {
+                tasks.push(iced::window::set_mode(wid, iced::window::Mode::Windowed));
+            }
+            if let Some(focus_wid) = self
+                .focused_window_id()
+                .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
+            {
+                tasks.push(iced::window::gain_focus(focus_wid));
+            }
+        }
+        self.sync_system_tray();
+
         Task::batch(tasks)
     }
 
@@ -2273,7 +2423,72 @@ impl BrowserShell {
                 {
                     self.handle_dockable_panel_pointer_released();
                 }
+                if self.core.settings().shell_settings().minimize_to_tray
+                    && self.system_tray.is_some()
+                    && !self.core.is_hidden_in_tray()
+                    && !self.quitting
+                    && self.is_app_window(window_id)
+                    && self.core.workspace().len() <= 1
+                {
+                    return iced::window::is_minimized(window_id).map(move |is_minimized| {
+                        ShellMessage::WindowMinimizedChecked {
+                            window_id,
+                            is_minimized,
+                        }
+                    });
+                }
                 Task::none()
+            }
+            ShellMessage::WindowMinimizedChecked {
+                window_id,
+                is_minimized,
+            } => {
+                if is_minimized == Some(true)
+                    && self.core.settings().shell_settings().minimize_to_tray
+                    && self.system_tray.is_some()
+                    && !self.core.is_hidden_in_tray()
+                    && !self.quitting
+                    && self.is_app_window(window_id)
+                    && self.core.workspace().len() <= 1
+                {
+                    return Task::batch(vec![
+                        iced::window::minimize(window_id, false),
+                        self.dispatch_core(ShellAction::HideToTray),
+                    ]);
+                }
+                Task::none()
+            }
+            ShellMessage::SystemTrayWake => {
+                let mut tasks = Vec::new();
+                let events = self
+                    .system_tray
+                    .as_ref()
+                    .map(scry_runtime::SystemTrayHandle::poll_events)
+                    .unwrap_or_default();
+                for event in events {
+                    match event {
+                        scry_runtime::SystemTrayEvent::ToggleVisibility => {
+                            if self.core.is_hidden_in_tray() {
+                                tasks.push(self.dispatch_core(ShellAction::RestoreFromTray));
+                            } else {
+                                tasks.push(self.dispatch_core(ShellAction::HideToTray));
+                            }
+                        }
+                        scry_runtime::SystemTrayEvent::OpenSettings => {
+                            if self.core.is_hidden_in_tray() {
+                                tasks.push(self.dispatch_core(ShellAction::RestoreFromTray));
+                            }
+                            tasks.push(
+                                self.dispatch_core(ShellAction::OpenSettings { section: None }),
+                            );
+                        }
+                        scry_runtime::SystemTrayEvent::QuitApplication => {
+                            tasks.push(self.dispatch_core(ShellAction::QuitApplication));
+                        }
+                    }
+                }
+                self.sync_system_tray();
+                Task::batch(tasks)
             }
             ShellMessage::WindowResized {
                 window_id,
@@ -2357,6 +2572,14 @@ impl BrowserShell {
                         panel_id,
                         action: LogicalPanelUiAction::Close,
                     });
+                }
+                if self.is_app_window(window_id)
+                    && self.core.workspace().len() <= 1
+                    && self.core.settings().shell_settings().close_to_tray
+                    && self.system_tray.is_some()
+                    && !self.quitting
+                {
+                    return self.dispatch_core(ShellAction::HideToTray);
                 }
                 self.close_browser_window_by_id(window_id, true)
             }
@@ -2841,6 +3064,8 @@ impl BrowserShell {
             let fx = self.core.commit_workspace(ws_fx);
             let commit_task = self.apply_host_effects_with_policy(fx, false, false);
             self.persist_session();
+            self.quitting = true;
+            self.system_tray = None;
             let mut tasks = vec![close_settings_task, commit_task, iced::exit()];
             tasks.extend(close_panel_tasks);
             return Task::batch(tasks);
@@ -3637,6 +3862,16 @@ impl BrowserShell {
             );
         }
 
+        if let Some(ref tray) = self.system_tray {
+            subs.push(
+                iced::Subscription::run_with(
+                    TrayNotifySubscriptionData(tray.event_notify()),
+                    build_tray_wake_stream,
+                )
+                .map(|()| ShellMessage::SystemTrayWake),
+            );
+        }
+
         if self.media_cache.is_progressive_async() {
             subs.push(
                 self.media_cache
@@ -3647,6 +3882,32 @@ impl BrowserShell {
 
         Subscription::batch(subs)
     }
+}
+
+struct TrayNotifySubscriptionData(std::sync::Arc<tokio::sync::Notify>);
+
+impl std::hash::Hash for TrayNotifySubscriptionData {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::sync::Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+fn build_tray_wake_stream(
+    data: &TrayNotifySubscriptionData,
+) -> impl iced::futures::Stream<Item = ()> + use<> {
+    let notify = std::sync::Arc::clone(&data.0);
+    iced::stream::channel(
+        32,
+        move |mut output: iced::futures::channel::mpsc::Sender<()>| async move {
+            use iced::futures::SinkExt;
+            loop {
+                notify.notified().await;
+                if output.send(()).await.is_err() {
+                    break;
+                }
+            }
+        },
+    )
 }
 
 fn shell_action_to_iced_msg(action: ShellAction) -> Option<ShellMessage> {

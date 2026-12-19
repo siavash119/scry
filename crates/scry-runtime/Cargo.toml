@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+tray = ["dep:ksni", "dep:tray-icon"]
+
 [dependencies]
 image.workspace = true
 scry-core.workspace = true
@@ -16,6 +19,12 @@ sha2 = "0.11"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { workspace = true, optional = true }
 
 [dev-dependencies]
 rusqlite = { version = "0.44.0", features = ["bundled"] }

@@ -12,6 +12,7 @@ pub mod ipc;
 pub mod router;
 pub mod settings_controller;
 pub mod shell_core;
+pub mod system_tray;
 pub mod unified_feed_spec;
 
 pub use scry_plugin_sdk::{
@@ -78,6 +79,10 @@ pub use shell_core::{
     balance_keybind_groups_into_columns, build_keybind_cheat_sheet_groups, fit_contained_rect,
     format_archive_entry_metadata, format_archive_entry_scope, resolve_container_view_mode,
     resolve_target_window,
+};
+pub use system_tray::{
+    SystemTrayEvent, SystemTrayHandle, SystemTraySnapshot, TrayWakeCallback, rgba_to_sni_argb32,
+    toggle_visibility_menu_label,
 };
 pub use unified_feed_spec::{
     UnifiedFeedMediaClickAction, UnifiedFeedMediaKind, format_unified_feed_source_badge,

@@ -1384,6 +1384,36 @@ impl SettingsController {
                 self.set_status(Some(SettingsStatus::Success(msg.to_string())));
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::ToggleTrayIcon(enabled) => {
+                self.settings.set_tray_icon_enabled(enabled);
+                self.persist_shell_settings();
+                self.set_status(Some(SettingsStatus::Success(if enabled {
+                    "System tray icon enabled.".to_string()
+                } else {
+                    "System tray icon disabled (Close and Minimize to Tray turned off).".to_string()
+                })));
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleCloseToTray(enabled) => {
+                self.settings.set_close_to_tray(enabled);
+                self.persist_shell_settings();
+                self.set_status(Some(SettingsStatus::Success(if enabled {
+                    "Close to System Tray enabled.".to_string()
+                } else {
+                    "Close to System Tray disabled.".to_string()
+                })));
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleMinimizeToTray(enabled) => {
+                self.settings.set_minimize_to_tray(enabled);
+                self.persist_shell_settings();
+                self.set_status(Some(SettingsStatus::Success(if enabled {
+                    "Minimize to System Tray enabled.".to_string()
+                } else {
+                    "Minimize to System Tray disabled.".to_string()
+                })));
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(enabled) => {
                 self.set_use_account_cookies_in_private_tabs(enabled);
                 host.sync_shell_settings(&self.settings);
@@ -1992,6 +2022,49 @@ impl SettingsController {
             .with_id("scry_settings_desktop_notifications_card")
             .with_subtitle(
                 "Stay notified on highlights, watched tabs, and background activity across workspaces.",
+            ),
+        );
+
+        // 1c. System Tray Card
+        cards.push(
+            SettingsCardSpec::new(
+                "System Tray",
+                vec![
+                    SettingsControlSpec::toggle_with_id(
+                        "scry_settings_tray_icon_enabled",
+                        "Enable System Tray Icon",
+                        Some(
+                            "Show a persistent theme-matched icon in the host OS notification area. Disabling this also turns off Close to System Tray and Minimize to System Tray."
+                                .to_string(),
+                        ),
+                        self.settings.tray_icon_enabled,
+                        ShellSettingsMessage::ToggleTrayIcon,
+                    ),
+                    SettingsControlSpec::toggle_with_id(
+                        "scry_settings_close_to_tray",
+                        "Close to System Tray",
+                        Some(
+                            "Hide to the system tray instead of exiting when closing the last browser window. Automatically enables the system tray icon."
+                                .to_string(),
+                        ),
+                        self.settings.close_to_tray,
+                        ShellSettingsMessage::ToggleCloseToTray,
+                    ),
+                    SettingsControlSpec::toggle_with_id(
+                        "scry_settings_minimize_to_tray",
+                        "Minimize to System Tray",
+                        Some(
+                            "Hide to the system tray when minimizing a window (automatically enables the system tray icon). Note: Wayland compositors such as Sway do not report client minimize events; use Close to System Tray or --start-minimized on Wayland."
+                                .to_string(),
+                        ),
+                        self.settings.minimize_to_tray,
+                        ShellSettingsMessage::ToggleMinimizeToTray,
+                    ),
+                ],
+            )
+            .with_id("scry_settings_system_tray_card")
+            .with_subtitle(
+                "Keep background polling, watched tab alerts, and single-instance IPC active while browser windows are hidden.",
             ),
         );
 

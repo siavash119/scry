@@ -1831,6 +1831,9 @@ impl SettingsController {
             m @ (ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(_)
             | ShellSettingsMessage::SetDesktopNotifications(_)
             | ShellSettingsMessage::TestDesktopNotification
+            | ShellSettingsMessage::ToggleTrayIcon(_)
+            | ShellSettingsMessage::ToggleCloseToTray(_)
+            | ShellSettingsMessage::ToggleMinimizeToTray(_)
             | ShellSettingsMessage::SetDefaultUserAgent(_)
             | ShellSettingsMessage::ResetDefaultUserAgent
             | ShellSettingsMessage::SetGlobalProxyMode(_)
@@ -2196,9 +2199,9 @@ mod tests {
         });
         assert!(has_collision_badge, "Expected collision badge on overlapping plugin KeybindCaptureRow");
 
-        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, network proxy, short protocols, archiving, desktop notifications & cookie class row
+        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, network proxy, short protocols, archiving, desktop notifications, system tray & cookie class row
         let priv_spec = ctrl.global_section_spec("privacy", &router);
-        assert_eq!(priv_spec.cards.len(), 9);
+        assert_eq!(priv_spec.cards.len(), 10);
         assert!(priv_spec.cards.iter().any(|c| c.title == "Network Proxy"));
         assert!(priv_spec.cards.iter().any(|c| c.title == "Short Protocols"));
         assert!(priv_spec.cards.iter().any(|c| c.title == "Archiving & Rolling Cache"));

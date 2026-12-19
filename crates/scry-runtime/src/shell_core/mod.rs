@@ -312,6 +312,9 @@ pub struct HostEffects {
     pub session_saved: bool,
     pub key_consumed: bool,
     pub export_keybind_cheat_sheet_png: Option<RuntimeWindowId>,
+    pub hide_to_tray: bool,
+    pub restore_from_tray: bool,
+    pub quit_application: bool,
 }
 
 impl HostEffects {
@@ -368,6 +371,15 @@ impl HostEffects {
         }
         if other.export_keybind_cheat_sheet_png.is_some() {
             self.export_keybind_cheat_sheet_png = other.export_keybind_cheat_sheet_png;
+        }
+        if other.hide_to_tray {
+            self.hide_to_tray = true;
+        }
+        if other.restore_from_tray {
+            self.restore_from_tray = true;
+        }
+        if other.quit_application {
+            self.quit_application = true;
         }
     }
 }
@@ -744,6 +756,14 @@ pub enum ShellAction {
         focused: bool,
     },
     CloseWindow(RuntimeWindowId),
+    /// Hides the browser windows into the host OS `SystemTray` while keeping background polling,
+    /// `WatchedTab` alerts, `PrivateTab`s in RAM, and single-instance IPC active.
+    HideToTray,
+    /// Restores browser windows from the host OS `SystemTray`.
+    RestoreFromTray,
+    /// Explicitly terminates the application: persists non-private session, purges all private
+    /// tabs/windows/media/cookies, and emits `HostEffects::quit_application = true`.
+    QuitApplication,
     ResizeWindow {
         window_id: RuntimeWindowId,
         width: f32,
@@ -856,6 +876,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     router: R,
     workspace: ShellWorkspace,
     os_focused_window: Option<RuntimeWindowId>,
+    hidden_in_tray: bool,
     media: MediaStore,
     screenshot_pool: ScreenshotWorkerPool,
     chrome: HashMap<RuntimeWindowId, RuntimeWindowChrome>,
@@ -981,6 +1002,7 @@ where
             router,
             workspace,
             os_focused_window: None,
+            hidden_in_tray: false,
             media,
             screenshot_pool: ScreenshotWorkerPool::new_lazy(screenshot_worker_concurrency()),
             chrome,
@@ -2169,6 +2191,9 @@ where
                 let ws_fx = self.workspace.close_window(wid);
                 self.commit_workspace_effects(ws_fx)
             }
+            ShellAction::HideToTray => self.hide_to_tray_internal(),
+            ShellAction::RestoreFromTray => self.restore_from_tray_internal(),
+            ShellAction::QuitApplication => self.quit_application_internal(),
             ShellAction::ResizeWindow {
                 window_id,
                 width,

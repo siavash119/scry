@@ -78,10 +78,76 @@ impl BrowserShell {
         });
     }
 
+    pub(crate) fn apply_child_viewport_tray_visibility(
+        &self,
+        ctx: &egui::Context,
+        vp_id: egui::ViewportId,
+        mut builder: egui::ViewportBuilder,
+        is_initial: bool,
+        has_pending_x11: bool,
+        restoring_from_tray: bool,
+    ) -> egui::ViewportBuilder {
+        let hide_in_tray = self.core.is_hidden_in_tray() && self.tray_active;
+        if is_initial {
+            if has_pending_x11 || hide_in_tray {
+                builder = builder.with_visible(false);
+            }
+        } else if hide_in_tray {
+            builder = builder.with_visible(false);
+        } else if !has_pending_x11
+            && (restoring_from_tray
+                || (self.x11_wm_class.is_active_x11() && !ctx.embed_viewports()))
+        {
+            builder = builder.with_visible(true);
+        }
+        if restoring_from_tray && !has_pending_x11 {
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
+        }
+        builder
+    }
+
     // --- Immediate-Mode Rendering ---
 
     pub fn ui_root(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.core.workspace().len() <= 1
+            && self.core.settings().shell_settings().close_to_tray
+            && self.tray_active
+            && !self.quitting
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let _ = self.dispatch_shell(ShellAction::HideToTray);
+        }
+
+        if self.core.settings().shell_settings().minimize_to_tray
+            && self.tray_active
+            && !self.core.is_hidden_in_tray()
+            && !self.quitting
+            && self.core.workspace().len() <= 1
+            && ctx.input(|i| i.viewport().minimized) == Some(true)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            let _ = self.dispatch_shell(ShellAction::HideToTray);
+        }
+
+        let mut restoring_from_tray = false;
+        if self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if std::mem::take(&mut self.pending_tray_hide) {
+            if self.tray_active {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                tracing::warn!("cannot hide to system tray: no host tray service available");
+                self.tray_session_override = false;
+                self.core.set_hidden_in_tray(false);
+            }
+        } else if std::mem::take(&mut self.pending_tray_restore) {
+            restoring_from_tray = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
 
         let mut upfront_evicted = std::mem::take(&mut self.pending_purged_private_keys);
         upfront_evicted.extend(self.core.media_store().drain_evicted_keys());
@@ -163,15 +229,15 @@ impl BrowserShell {
             );
             if is_initial {
                 builder = builder.with_inner_size([geom.width.max(480.0), geom.height.max(360.0)]);
-                if has_pending_x11 {
-                    builder = builder.with_visible(false);
-                }
-            } else if self.x11_wm_class.is_active_x11()
-                && !ctx.embed_viewports()
-                && !has_pending_x11
-            {
-                builder = builder.with_visible(true);
             }
+            builder = self.apply_child_viewport_tray_visibility(
+                &ctx,
+                vp_id,
+                builder,
+                is_initial,
+                has_pending_x11,
+                restoring_from_tray,
+            );
 
             if ctx.embed_viewports() {
                 ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
@@ -194,10 +260,10 @@ impl BrowserShell {
             }
         }
 
-        self.ui_detached_panels(&ctx, &mut active_viewports);
+        self.ui_detached_panels(&ctx, &mut active_viewports, restoring_from_tray);
 
         if self.is_settings_window_open() {
-            self.ui_settings_viewport(&ctx, &mut active_viewports);
+            self.ui_settings_viewport(&ctx, &mut active_viewports, restoring_from_tray);
         }
 
         self.initialized_viewports
@@ -720,6 +786,7 @@ impl BrowserShell {
         &mut self,
         ctx: &egui::Context,
         active_viewports: &mut HashSet<egui::ViewportId>,
+        restoring_from_tray: bool,
     ) {
         let global_p = self.global_palette();
         let vp_id = Self::settings_viewport_id();
@@ -749,15 +816,15 @@ impl BrowserShell {
         );
         if is_initial {
             builder = builder.with_inner_size([w, h]);
-            if has_pending_x11 {
-                builder = builder.with_visible(false);
-            }
-        } else if self.x11_wm_class.is_active_x11()
-            && !ctx.embed_viewports()
-            && !has_pending_x11
-        {
-            builder = builder.with_visible(true);
         }
+        builder = self.apply_child_viewport_tray_visibility(
+            ctx,
+            vp_id,
+            builder,
+            is_initial,
+            has_pending_x11,
+            restoring_from_tray,
+        );
 
         if ctx.embed_viewports() {
             ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {

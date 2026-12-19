@@ -152,16 +152,144 @@ impl RepaintBroadcast {
 #[cfg(any(feature = "wgpu", feature = "glow"))]
 struct EframeShellApp {
     shell: Arc<Mutex<BrowserShell>>,
+    system_tray: Option<scry_runtime::SystemTrayHandle>,
+    tray_spawn_failed: bool,
+    tray_wake: scry_runtime::TrayWakeCallback,
+}
+
+#[cfg(any(feature = "wgpu", feature = "glow"))]
+impl Drop for EframeShellApp {
+    fn drop(&mut self) {
+        self.system_tray = None;
+    }
+}
+
+#[cfg(any(feature = "wgpu", feature = "glow"))]
+impl EframeShellApp {
+    fn sync_system_tray(&mut self) {
+        let (quitting, desired, is_sandboxed, snapshot) = {
+            let Ok(mut sh) = self.shell.lock() else {
+                return;
+            };
+            if sh.quitting {
+                sh.tray_active = false;
+                (true, false, false, None)
+            } else {
+                let desired = sh.tray_session_override
+                    || sh.core.settings().shell_settings().tray_icon_enabled;
+                let is_sandboxed = sh.core.settings().profile().is_sandboxed;
+                let snapshot = desired.then(|| sh.system_tray_snapshot());
+                (false, desired, is_sandboxed, snapshot)
+            }
+        };
+
+        if quitting {
+            self.system_tray = None;
+            self.tray_spawn_failed = false;
+            return;
+        }
+
+        if desired {
+            if let Some(snapshot) = snapshot {
+                if let Some(ref mut tray) = self.system_tray {
+                    tray.update(snapshot);
+                } else if !self.tray_spawn_failed {
+                    self.system_tray = scry_runtime::SystemTrayHandle::try_spawn_with_waker(
+                        is_sandboxed,
+                        snapshot,
+                        Some(Arc::clone(&self.tray_wake)),
+                    );
+                    if self.system_tray.is_none() {
+                        self.tray_spawn_failed = true;
+                        if let Ok(mut sh) = self.shell.lock() {
+                            sh.tray_session_override = false;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.system_tray = None;
+            self.tray_spawn_failed = false;
+        }
+
+        if let Ok(mut sh) = self.shell.lock() {
+            sh.tray_active = self.system_tray.is_some();
+        }
+    }
+
+    fn ensure_tray_for_pending_hide(&mut self) {
+        let has_pending_hide = self
+            .shell
+            .lock()
+            .map(|sh| sh.pending_tray_hide)
+            .unwrap_or(false);
+        if !has_pending_hide {
+            return;
+        }
+        if self.system_tray.is_none() {
+            if let Ok(mut sh) = self.shell.lock() {
+                sh.tray_session_override = true;
+            }
+            self.tray_spawn_failed = false;
+            self.sync_system_tray();
+            if self.system_tray.is_none() {
+                tracing::warn!("cannot hide to system tray: no host tray service available");
+                if let Ok(mut sh) = self.shell.lock() {
+                    sh.pending_tray_hide = false;
+                    sh.tray_session_override = false;
+                    sh.core.set_hidden_in_tray(false);
+                }
+            }
+        }
+    }
+
+    fn poll_system_tray_events(&mut self) {
+        let Some(events) = self
+            .system_tray
+            .as_ref()
+            .map(scry_runtime::SystemTrayHandle::poll_events)
+        else {
+            return;
+        };
+        if events.is_empty() {
+            return;
+        }
+        if let Ok(mut sh) = self.shell.lock() {
+            for event in events {
+                match event {
+                    scry_runtime::SystemTrayEvent::ToggleVisibility => {
+                        if sh.core.is_hidden_in_tray() {
+                            let _ = sh.dispatch_shell(ShellAction::RestoreFromTray);
+                        } else {
+                            let _ = sh.dispatch_shell(ShellAction::HideToTray);
+                        }
+                    }
+                    scry_runtime::SystemTrayEvent::OpenSettings => {
+                        if sh.core.is_hidden_in_tray() {
+                            let _ = sh.dispatch_shell(ShellAction::RestoreFromTray);
+                        }
+                        let _ = sh.dispatch_shell(ShellAction::OpenSettings { section: None });
+                    }
+                    scry_runtime::SystemTrayEvent::QuitApplication => {
+                        let _ = sh.dispatch_shell(ShellAction::QuitApplication);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(any(feature = "wgpu", feature = "glow"))]
 impl eframe::App for EframeShellApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let _rt_guard = enter_shared_tokio_runtime();
+        self.poll_system_tray_events();
         if let Ok(mut sh) = self.shell.lock() {
             sh.sync_visible_viewports_from_input(ctx);
             sh.drain_async_events();
         }
+        self.ensure_tray_for_pending_hide();
+        self.sync_system_tray();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -171,9 +299,12 @@ impl eframe::App for EframeShellApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.ensure_tray_for_pending_hide();
         if let Ok(mut sh) = self.shell.lock() {
             eframe::App::ui(&mut *sh, ui, frame);
         }
+        self.ensure_tray_for_pending_hide();
+        self.sync_system_tray();
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -228,6 +359,11 @@ pub struct BrowserShell {
     timer_aborts: HashMap<String, tokio::task::AbortHandle>,
     wakeup_aborts: HashMap<String, tokio::task::AbortHandle>,
     ipc_abort: Option<tokio::task::AbortHandle>,
+    pub(crate) tray_active: bool,
+    pub(crate) tray_session_override: bool,
+    pub(crate) pending_tray_hide: bool,
+    pub(crate) pending_tray_restore: bool,
+    pub(crate) quitting: bool,
 }
 
 impl Drop for BrowserShell {
@@ -390,6 +526,7 @@ impl BrowserShell {
         } else {
             Self::from_boot(profile.clone(), router, None, false, cli_proxy_override)
         };
+        let start_minimized = initial_open.as_ref().is_some_and(|r| r.start_minimized);
         shell.start_ipc_listener();
         if let Some(req) = initial_open {
             if req.private_window {
@@ -400,9 +537,12 @@ impl BrowserShell {
                     open_in_priv.private_tab = true;
                     shell.handle_external_open(open_in_priv);
                 }
-            } else {
+            } else if !req.urls.is_empty() || req.private_tab || req.new_window {
                 shell.handle_external_open(req);
             }
+        }
+        if start_minimized {
+            shell.tray_session_override = true;
         }
 
         let geom = scry_core::WindowGeometry {
@@ -431,7 +571,7 @@ impl BrowserShell {
         };
         let icon_variant = shell.settings().shell_settings().app_icon_variant();
         shell.last_applied_icon_variant = Some(icon_variant);
-        let viewport = crate::icons::with_app_icon(
+        let mut viewport = crate::icons::with_app_icon(
             egui::ViewportBuilder::default()
                 .with_title(&initial_title)
                 .with_app_id(&app_id)
@@ -439,6 +579,9 @@ impl BrowserShell {
                 .with_min_inner_size([480.0, 360.0]),
             icon_variant,
         );
+        if start_minimized {
+            viewport = viewport.with_visible(false);
+        }
         let native_options = eframe::NativeOptions {
             viewport,
             renderer,
@@ -459,9 +602,35 @@ impl BrowserShell {
                     .init_from_creation_context(cc, &root_class, &root_class);
                 shell.install_loaders(&cc.egui_ctx);
                 let shared_shell = shell.into_shared();
-                Ok(Box::new(EframeShellApp {
+                let wake_ctx = cc.egui_ctx.clone();
+                let tray_wake: scry_runtime::TrayWakeCallback =
+                    Arc::new(move || wake_ctx.request_repaint());
+                let mut app = EframeShellApp {
                     shell: shared_shell,
-                }))
+                    system_tray: None,
+                    tray_spawn_failed: false,
+                    tray_wake,
+                };
+                app.sync_system_tray();
+                if start_minimized {
+                    if app.system_tray.is_some() {
+                        if let Ok(mut sh) = app.shell.lock() {
+                            let _ = sh.dispatch_shell(ShellAction::HideToTray);
+                            sh.pending_tray_hide = false;
+                        }
+                        app.sync_system_tray();
+                    } else {
+                        tracing::warn!(
+                            "--start-minimized requested but system tray is unavailable; opening window normally"
+                        );
+                        if let Ok(mut sh) = app.shell.lock() {
+                            sh.tray_session_override = false;
+                            sh.pending_tray_restore = true;
+                        }
+                        cc.egui_ctx.request_repaint();
+                    }
+                }
+                Ok(Box::new(app))
             }),
         )
     }
@@ -592,6 +761,11 @@ impl BrowserShell {
             timer_aborts: HashMap::new(),
             wakeup_aborts: HashMap::new(),
             ipc_abort: None,
+            tray_active: false,
+            tray_session_override: false,
+            pending_tray_hide: false,
+            pending_tray_restore: false,
+            quitting: false,
         };
         shell.apply_host_effects(boot_fx);
         shell.sync_plugin_subscriptions();
@@ -1090,5 +1264,18 @@ impl eframe::App for BrowserShell {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.global_palette().bg_base.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tray_send_tests {
+    use super::*;
+
+    #[test]
+    fn browser_shell_remains_send_for_deferred_viewports() {
+        fn assert_send<T: Send>() {}
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send::<BrowserShell>();
+        assert_send_sync::<Arc<Mutex<BrowserShell>>>();
     }
 }

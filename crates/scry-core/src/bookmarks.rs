@@ -197,6 +197,7 @@ pub enum QuickSwitcherKind {
     History,
     Archive,
     Command { command: crate::ShellCommand },
+    HideToTray,
 }
 
 impl QuickSwitcherKind {
@@ -206,7 +207,7 @@ impl QuickSwitcherKind {
             Self::Bookmark => "Bookmark",
             Self::History => "History",
             Self::Archive => "Archive",
-            Self::Command { .. } => "Command",
+            Self::Command { .. } | Self::HideToTray => "Command",
         }
     }
 
@@ -217,7 +218,7 @@ impl QuickSwitcherKind {
             Self::Bookmark => 30,
             Self::History => 20,
             Self::Archive => 15,
-            Self::Command { .. } => 10,
+            Self::Command { .. } | Self::HideToTray => 10,
         }
     }
 }

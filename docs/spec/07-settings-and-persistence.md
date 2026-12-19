@@ -58,6 +58,9 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `rolling_cache_dir_override` | `string \| null` | `null` | Custom root for `RollingCache` |
 | `saved_media_dir_override` | `string \| null` | `null` | Custom root for `SavedMedia` (default `<Downloads>/<app_id>/` on standard OS profiles, or `<data_dir>/saved_media/` in portable/sandboxed mode or when no OS Downloads dir is available) |
 | `desktop_notifications` | `"off" \| "highlights_and_watched" \| "all_unread"` | `"off"` | OS desktop notification mode (`"highlights_only"` accepted as a backwards-compatible alias for `"highlights_and_watched"`) |
+| `tray_icon_enabled` | `boolean` | `false` | Show persistent `SystemTray` icon (`TrayBehavior`). Disabling automatically disables `close_to_tray` and `minimize_to_tray` |
+| `close_to_tray` | `boolean` | `false` | Hide last browser window (and open detached auxiliary windows) to `SystemTray` on close instead of exiting; enabling automatically enables `tray_icon_enabled` |
+| `minimize_to_tray` | `boolean` | `false` | Hide to `SystemTray` when minimized (X11, Windows, macOS; Wayland compositors such as Sway do not report client minimize events); enabling automatically enables `tray_icon_enabled` |
 | `hint_label_alphabet` | `string` | `"sadfjklewcmpgh"` | Configurable lowercase alphabet for prefix-free `HintMode` jump labels (minimum 2 unique characters) |
 | `custom_config_dir` | `string \| null` | `null` | Override config directory |
 | `custom_data_dir` | `string \| null` | `null` | Override data directory |
@@ -202,6 +205,12 @@ Settings are rendered from toolkit-agnostic declarative `SettingsSectionSpec` de
 - **Manual Proxy Inputs:** When `Manual` is selected, displays a `Proxy URL` input (with immediate inline validation rejecting unsupported schemes or malformed URLs before persisting) and a `No Proxy (Bypass List)` input.
 - **On-Demand Connectivity Probe (`Test Proxy`):** Runs an asynchronous connectivity probe against the active/draft policy and displays a credential-redacted pass/fail status callout, alongside a `Reset Network Proxy` button.
 - **Per-Plugin Overrides:** In multi-plugin builds (more than one enabled plugin and not standalone), renders one override row per plugin (`Inherit Global`, `System`, `Direct`, `Manual`, plus inline `Proxy URL` and validation error when `Manual`). In standalone single-plugin builds (`standalone_plugin_id != null`), per-plugin override rows **MUST** be omitted.
+
+### `Privacy & Cookies → System Tray` Declarative Controls
+- Renders a **System Tray** card (`TrayBehavior`) with three toggles (all `Off` by default):
+  1. **Enable System Tray Icon** (`tray_icon_enabled`): Disabling automatically disables both **Close to System Tray** and **Minimize to System Tray**.
+  2. **Close to System Tray** (`close_to_tray`): Enabling automatically enables **Enable System Tray Icon**.
+  3. **Minimize to System Tray** (`minimize_to_tray`): Enabling automatically enables **Enable System Tray Icon**; includes a clear description noting that Wayland compositors (such as Sway) do not report client minimize events and that Close-to-Tray / `--start-minimized` are the primary Wayland workflows.
 
 ### Canonical Plugin Settings Section Taxonomy
 Content plugins follow a unified section order: (1) `Reading`, (2) `Session & Auth`, (3) `Archiving & Storage`, (4) plugin-specific extras, and (5) `Filters`:

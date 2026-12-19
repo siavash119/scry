@@ -10,6 +10,10 @@ Every `AgentBridge` CLI subcommand executes headlessly (no GUI required) and sup
 - **Ephemeral Scope:** Overrides the global `ProxyPolicy` for the lifetime of the current process **without** mutating `network_proxy` in `shell.json` on disk; explicit per-plugin overrides in `shell.json` remain respected.
 - Propagates identically to plugin HTTP clients, `PublicCookieless` fetches, `yt-dlp` (`--proxy <URL>` / `--proxy ""`), and external media players (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` env overrides; see `05-storage-archiving-and-media.md` §7).
 
+### GUI Launch `--start-minimized` Flag
+- Passing `--start-minimized` on a GUI launch starts the application hidden in the `SystemTray` without flashing a window, temporarily enabling the tray icon for the session even if `tray_icon_enabled == false`.
+- If no host OS tray service is available (or in sandboxed mode), the application logs a warning and falls back to opening the main window normally.
+
 | Command | Arguments | Behavior |
 |---|---|---|
 | `fetch <URL>` | `[--json]` | Fetch a board/catalog/thread/timeline/subreddit/feed/note via the claiming plugin and return normalized JSON (`items`, `title`, `uri`, `plugin_id`). |
@@ -85,8 +89,8 @@ The server distinguishes two mutually exclusive request envelopes on each connec
 
 #### A. External URL Open (`ExternalOpenRequest`)
 Sent when a second CLI invocation launches with positional URLs (without `--no-ipc`):
-- **Request:** `{"urls": ["https://boards.4chan.org/g/"], "new_window": false, "private_tab": false, "private_window": false, "background": false, "profile_dir": null}\n` (or legacy plain-text newline-separated URLs).
-- **Response:** `OK\n` (server brings focused window to front and opens URLs).
+- **Request:** `{"urls": ["https://boards.4chan.org/g/"], "new_window": false, "private_tab": false, "private_window": false, "background": false, "start_minimized": false, "profile_dir": null}\n` (or legacy plain-text newline-separated URLs).
+- **Response:** `OK\n` (server restores the window from `SystemTray` if hidden—unless `background` or `start_minimized` is `true`—brings the focused window to front, and opens URLs).
 
 #### B. Structured IPC RPC (`IpcRpcRequest` / `IpcRpcResponse`)
 Used by `scry tabs`, `scry open`, and MCP `scry_tabs` / `scry_open` (client reply timeout: **`3 seconds`**):

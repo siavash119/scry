@@ -1025,6 +1025,15 @@ pub struct ShellSettings {
     /// Opt-in OS desktop notification mode for non-private background tab activity.
     #[serde(default)]
     pub desktop_notifications: DesktopNotificationMode,
+    /// Whether to show a persistent host-OS `SystemTray` icon (`false` by default).
+    #[serde(default)]
+    pub tray_icon_enabled: bool,
+    /// Whether closing the last browser window hides to `SystemTray` instead of exiting (`false` by default).
+    #[serde(default)]
+    pub close_to_tray: bool,
+    /// Whether minimizing hides to `SystemTray` on platforms that report client minimize events (`false` by default).
+    #[serde(default)]
+    pub minimize_to_tray: bool,
     /// Configurable home-row-first alphabet used to generate prefix-free `HintLabel`s in
     /// `HintMode` (defaults to `foot` terminal's `"sadfjklewcmpgh"`).
     #[serde(default = "default_hint_label_alphabet")]
@@ -1092,6 +1101,9 @@ impl Default for ShellSettings {
             rolling_cache_dir_override: None,
             saved_media_dir_override: None,
             desktop_notifications: DesktopNotificationMode::Off,
+            tray_icon_enabled: false,
+            close_to_tray: false,
+            minimize_to_tray: false,
             hint_label_alphabet: default_hint_label_alphabet(),
             custom_config_dir: None,
             custom_data_dir: None,
@@ -1162,8 +1174,37 @@ impl ShellSettings {
             *prefs = std::mem::take(prefs).normalized();
         }
         self.network_proxy = std::mem::take(&mut self.network_proxy).normalized();
+        if self.close_to_tray || self.minimize_to_tray {
+            self.tray_icon_enabled = true;
+        }
         self.normalize_keybinds();
         self
+    }
+
+    /// Updates `tray_icon_enabled`, automatically disabling `close_to_tray` and `minimize_to_tray`
+    /// when turned off.
+    pub fn set_tray_icon_enabled(&mut self, enabled: bool) {
+        self.tray_icon_enabled = enabled;
+        if !enabled {
+            self.close_to_tray = false;
+            self.minimize_to_tray = false;
+        }
+    }
+
+    /// Updates `close_to_tray`, automatically enabling `tray_icon_enabled` when turned on.
+    pub fn set_close_to_tray(&mut self, enabled: bool) {
+        self.close_to_tray = enabled;
+        if enabled {
+            self.tray_icon_enabled = true;
+        }
+    }
+
+    /// Updates `minimize_to_tray`, automatically enabling `tray_icon_enabled` when turned on.
+    pub fn set_minimize_to_tray(&mut self, enabled: bool) {
+        self.minimize_to_tray = enabled;
+        if enabled {
+            self.tray_icon_enabled = true;
+        }
     }
 
     /// Canonicalizes and deduplicates `shell_keybinds`, `stream_keybinds`, and `plugin_keybinds`
@@ -1550,6 +1591,8 @@ pub struct ExternalOpenRequest {
     pub private_tab: bool,
     pub private_window: bool,
     pub background: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_dir: Option<std::path::PathBuf>,
 }
@@ -1565,7 +1608,11 @@ pub fn is_agent_bridge_cli_subcommand(subcommand: &str) -> bool {
 
 impl ExternalOpenRequest {
     pub fn is_empty_default(&self) -> bool {
-        self.urls.is_empty() && !self.new_window && !self.private_tab && !self.private_window
+        self.urls.is_empty()
+            && !self.new_window
+            && !self.private_tab
+            && !self.private_window
+            && !self.start_minimized
     }
 }
 
@@ -1733,6 +1780,7 @@ where
             "--private-tab" => req.private_tab = true,
             "--private-window" | "--private" | "-p" => req.private_window = true,
             "--background" | "--bg" => req.background = true,
+            "--start-minimized" => req.start_minimized = true,
             "--" => {
                 for rem in &raw[idx + 1..] {
                     req.urls.push(rem.clone());
@@ -1832,6 +1880,7 @@ pub fn format_shell_help(
 \x20   --private-tab             Open URLs (or a blank tab) as private tabs in an existing regular window\n\
 \x20   -p, --private-window      Open a Private Window (no local session, history, or media saved)\n\
 \x20   --background, --bg        Open tabs in the background without stealing window focus\n\
+\x20   --start-minimized         Start hidden in the system tray (opens normally if no tray is available)\n\
 \x20   --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket\n\
 \x20   -V, --version             Print version information\n\
 \x20   -h, --help                Print this help message\n",
@@ -2400,5 +2449,98 @@ mod tests {
         assert!(!json.contains("s3cr3tChanPass"));
         assert!(!json.contains("alice:"));
         assert!(!json.contains("bob:"));
+    }
+
+    #[test]
+    fn test_tray_behavior_settings_defaults_invariants_and_persistence() {
+        let def = ShellSettings::default();
+        assert!(!def.tray_icon_enabled);
+        assert!(!def.close_to_tray);
+        assert!(!def.minimize_to_tray);
+
+        // Legacy shell.json without tray fields deserializes to all false.
+        let legacy: ShellSettings = serde_json::from_str(r#"{"theme":"dark"}"#).expect("legacy");
+        assert!(!legacy.tray_icon_enabled);
+        assert!(!legacy.close_to_tray);
+        assert!(!legacy.minimize_to_tray);
+
+        // Normalization invariant: close_to_tray or minimize_to_tray forces tray_icon_enabled = true.
+        let bad_close = serde_json::from_str::<ShellSettings>(r#"{"close_to_tray":true}"#)
+            .expect("parse")
+            .normalized();
+        assert!(bad_close.tray_icon_enabled);
+        assert!(bad_close.close_to_tray);
+        assert!(!bad_close.minimize_to_tray);
+
+        let bad_min = serde_json::from_str::<ShellSettings>(r#"{"minimize_to_tray":true}"#)
+            .expect("parse")
+            .normalized();
+        assert!(bad_min.tray_icon_enabled);
+        assert!(bad_min.minimize_to_tray);
+        assert!(!bad_min.close_to_tray);
+
+        // Setter invariants: enabling close/minimize enables icon; disabling icon disables both.
+        let mut s = ShellSettings::default();
+        s.set_close_to_tray(true);
+        assert!(s.tray_icon_enabled);
+        assert!(s.close_to_tray);
+        s.set_minimize_to_tray(true);
+        assert!(s.tray_icon_enabled);
+        assert!(s.minimize_to_tray);
+        s.set_tray_icon_enabled(false);
+        assert!(!s.tray_icon_enabled);
+        assert!(!s.close_to_tray);
+        assert!(!s.minimize_to_tray);
+
+        // Save/load & SettingsBundle roundtrip.
+        s.set_close_to_tray(true);
+        let sandbox = TestSandbox::new("tray_behavior_prefs");
+        let shell_path = sandbox.join("shell.json");
+        s.save_to(&shell_path).expect("save shell.json");
+        let loaded = ShellSettings::load_from(&shell_path).expect("load shell.json");
+        assert!(loaded.tray_icon_enabled);
+        assert!(loaded.close_to_tray);
+        assert!(!loaded.minimize_to_tray);
+
+        let bundle = SettingsBundle::new(s.for_portable_export(), HashMap::new());
+        let json = bundle.to_json_pretty().expect("serialize bundle");
+        let imported = SettingsBundle::from_json_str(&json).expect("import bundle");
+        assert!(imported.shell.tray_icon_enabled);
+        assert!(imported.shell.close_to_tray);
+        assert!(!imported.shell.minimize_to_tray);
+    }
+
+    #[test]
+    fn test_start_minimized_cli_parsing_and_help_text() {
+        let multi = parse_shell_cli_args(["--start-minimized"], None, &[]).expect("parse scry");
+        match multi {
+            ParsedShellCli::GuiLaunch(req) => {
+                assert!(req.start_minimized);
+                assert!(!req.is_empty_default());
+                assert!(req.urls.is_empty());
+            }
+            other => panic!("expected GuiLaunch, got {other:?}"),
+        }
+
+        let standalone = parse_shell_cli_args(
+            ["--start-minimized", "https://boards.4chan.org/g/"],
+            Some(("chan", &["download"])),
+            &[],
+        )
+        .expect("parse scry-chan");
+        match standalone {
+            ParsedShellCli::GuiLaunch(req) => {
+                assert!(req.start_minimized);
+                assert_eq!(req.urls, vec!["https://boards.4chan.org/g/".to_string()]);
+            }
+            other => panic!("expected GuiLaunch, got {other:?}"),
+        }
+
+        let multi_help = format_shell_help("scry", "scry", false, &[]);
+        assert!(multi_help.contains("--start-minimized"));
+        let chan_help = format_shell_help("scry-chan", "scry-chan", true, &[]);
+        assert!(chan_help.contains("--start-minimized"));
+        let x_help = format_shell_help("scry-x", "scry-x", true, &[]);
+        assert!(x_help.contains("--start-minimized"));
     }
 }

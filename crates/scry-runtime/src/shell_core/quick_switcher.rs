@@ -78,6 +78,7 @@ const QUICK_SWITCHER_COMMANDS: &[ShellCommand] = &[
     ShellCommand::SearchOpenTabs,
     ShellCommand::EnterHintMode,
     ShellCommand::ReopenClosedTab,
+    ShellCommand::QuitApplication,
 ];
 
 impl<R> ShellCore<R>
@@ -375,6 +376,21 @@ where
                 });
             }
         }
+        {
+            let label = "Hide to System Tray";
+            let haystack = format!("{label} hide_to_tray system_tray");
+            if let Some(m) = score_fuzzy_match(&query, &haystack) {
+                let kind = QuickSwitcherKind::HideToTray;
+                let score = m + kind.base_rank();
+                candidates.push(QuickSwitcherItem {
+                    kind,
+                    title: label.to_string(),
+                    subtitle: "Shell command".to_string(),
+                    url: None,
+                    score,
+                });
+            }
+        }
 
         candidates.sort_by_key(|item| std::cmp::Reverse(item.score));
         candidates.truncate(MAX_QUICK_SWITCHER_RESULTS);
@@ -498,6 +514,9 @@ where
                     }
                     QuickSwitcherKind::Command { command } => {
                         fx.merge(self.execute_shell_command_internal(target_wid, command));
+                    }
+                    QuickSwitcherKind::HideToTray => {
+                        fx.merge(self.hide_to_tray_internal());
                     }
                 }
                 fx

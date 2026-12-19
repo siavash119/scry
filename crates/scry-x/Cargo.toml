@@ -8,9 +8,10 @@ description = "Standalone personal-session X browser, trends reader, publisher, 
 
 [features]
 default = ["iced"]
-iced = ["dep:scry-iced", "scry-plugin-x/iced"]
-egui = ["dep:scry-egui", "scry-egui/wgpu", "scry-plugin-x/egui"]
-egui-glow = ["dep:scry-egui", "scry-egui/glow", "scry-plugin-x/egui"]
+tray = ["scry-runtime/tray"]
+iced = ["tray", "dep:scry-iced", "scry-plugin-x/iced"]
+egui = ["tray", "dep:scry-egui", "scry-egui/wgpu", "scry-plugin-x/egui"]
+egui-glow = ["tray", "dep:scry-egui", "scry-egui/glow", "scry-plugin-x/egui"]
 
 [dependencies]
 mimalloc.workspace = true

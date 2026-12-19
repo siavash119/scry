@@ -837,30 +837,68 @@ pub(crate) fn build_windows_toast_xml(
     )
 }
 
-/// Decoded RGBA8 application icon pixels cached for the process lifetime.
-pub fn load_app_icon_rgba(variant: scry_core::AppIconVariant) -> Option<(&'static [u8], u32, u32)> {
-    static DARK_ICON: std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>> = std::sync::OnceLock::new();
-    static LIGHT_ICON: std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>> =
-        std::sync::OnceLock::new();
+type CachedIconRgba = std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>>;
 
+fn decode_cached_icon_rgba(
+    dark_cell: &'static CachedIconRgba,
+    light_cell: &'static CachedIconRgba,
+    variant: scry_core::AppIconVariant,
+    png_bytes: &'static [u8],
+    label: &'static str,
+) -> Option<(&'static [u8], u32, u32)> {
     let cell = match variant {
-        scry_core::AppIconVariant::Dark => &DARK_ICON,
-        scry_core::AppIconVariant::Light => &LIGHT_ICON,
+        scry_core::AppIconVariant::Dark => dark_cell,
+        scry_core::AppIconVariant::Light => light_cell,
     };
-    let decoded = cell.get_or_init(|| match image::load_from_memory(variant.png_256_bytes()) {
+    let decoded = cell.get_or_init(|| match image::load_from_memory(png_bytes) {
         Ok(img) => {
             let rgba = img.to_rgba8();
             let (w, h) = rgba.dimensions();
             Some((rgba.into_raw(), w, h))
         }
         Err(err) => {
-            tracing::warn!(%err, variant = variant.slug(), "failed to decode embedded app icon PNG");
+            tracing::warn!(%err, variant = variant.slug(), label, "failed to decode embedded icon PNG");
             None
         }
     });
     decoded
         .as_ref()
         .map(|(bytes, w, h)| (bytes.as_slice(), *w, *h))
+}
+
+/// Decoded RGBA8 application icon pixels cached for the process lifetime.
+pub fn load_app_icon_rgba(variant: scry_core::AppIconVariant) -> Option<(&'static [u8], u32, u32)> {
+    static DARK_ICON: CachedIconRgba = std::sync::OnceLock::new();
+    static LIGHT_ICON: CachedIconRgba = std::sync::OnceLock::new();
+    decode_cached_icon_rgba(&DARK_ICON, &LIGHT_ICON, variant, variant.png_256_bytes(), "app-256")
+}
+
+/// Decoded RGBA8 full-bleed bold system-tray icon pixels (64×64) cached for the process lifetime.
+pub fn load_tray_icon_rgba(variant: scry_core::AppIconVariant) -> Option<(&'static [u8], u32, u32)> {
+    static DARK_TRAY: CachedIconRgba = std::sync::OnceLock::new();
+    static LIGHT_TRAY: CachedIconRgba = std::sync::OnceLock::new();
+    decode_cached_icon_rgba(
+        &DARK_TRAY,
+        &LIGHT_TRAY,
+        variant,
+        variant.tray_png_64_bytes(),
+        "tray-64",
+    )
+}
+
+/// Decoded RGBA8 full-bleed bold system-tray icon pixels (32×32) cached for the process lifetime.
+pub fn load_tray_icon_32_rgba(
+    variant: scry_core::AppIconVariant,
+) -> Option<(&'static [u8], u32, u32)> {
+    static DARK_TRAY_32: CachedIconRgba = std::sync::OnceLock::new();
+    static LIGHT_TRAY_32: CachedIconRgba = std::sync::OnceLock::new();
+    decode_cached_icon_rgba(
+        &DARK_TRAY_32,
+        &LIGHT_TRAY_32,
+        variant,
+        variant.tray_png_32_bytes(),
+        "tray-32",
+    )
 }
 
 /// Lazily materializes the embedded 64×64 PNG fallback app icon at

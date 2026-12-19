@@ -393,3 +393,11 @@ _Avoid_: InlineTex, InlineFormula
 **MathBlock**:
 A `RichTextStyle` variant representing a display-mode TeX equation block (such as `[eqn]...[/eqn]`, with an optional `boxed` indicator for `\boxed{...}`) formatted into multi-line Unicode mathematical typography and rendered on a tinted surface distinct from surrounding prose.
 _Avoid_: EqnBlock, DisplayTex, FormulaBox
+
+**SystemTray**:
+An optional host-OS notification-area resident icon and menu owned by `BrowserShell` (keyed per application identity) that toggles visibility of the application's windows, surfaces non-private unread summaries in its tooltip, and keeps background polling, `WatchedTab` alerts, and local IPC active while windows are hidden, strictly excluding `PrivateTab` and `PrivateWindow` state from all tray text and indicators.
+_Avoid_: TrayWidget, StatusBarIcon, BackgroundDaemon
+
+**TrayBehavior**:
+The user-configured set of shell preferences governing whether `SystemTray` is shown, whether closing the last browser window hides to `SystemTray` instead of exiting, and whether minimizing hides to `SystemTray` on platforms that report client minimize state.
+_Avoid_: TrayConfig, MinimizeFlags, ClosePolicy

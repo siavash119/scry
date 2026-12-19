@@ -8,9 +8,10 @@ description = "Standalone multi-site imageboard browser and SQLite archiver buil
 
 [features]
 default = ["iced"]
-iced = ["dep:scry-iced", "scry-plugin-chan/iced"]
-egui = ["dep:scry-egui", "scry-egui/wgpu", "scry-plugin-chan/egui"]
-egui-glow = ["dep:scry-egui", "scry-egui/glow", "scry-plugin-chan/egui"]
+tray = ["scry-runtime/tray"]
+iced = ["tray", "dep:scry-iced", "scry-plugin-chan/iced"]
+egui = ["tray", "dep:scry-egui", "scry-egui/wgpu", "scry-plugin-chan/egui"]
+egui-glow = ["tray", "dep:scry-egui", "scry-egui/glow", "scry-plugin-chan/egui"]
 
 [dependencies]
 mimalloc.workspace = true

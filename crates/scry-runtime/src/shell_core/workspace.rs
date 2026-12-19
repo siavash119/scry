@@ -1043,11 +1043,153 @@ where
         fx
     }
 
+    /// Returns `true` when browser windows are currently hidden in the host OS `SystemTray`.
+    pub fn is_hidden_in_tray(&self) -> bool {
+        self.hidden_in_tray
+    }
+
+    /// Updates the `hidden_in_tray` flag directly (used by hosts to roll back a hide request
+    /// when no host OS `SystemTray` service is available).
+    pub fn set_hidden_in_tray(&mut self, hidden: bool) {
+        self.hidden_in_tray = hidden;
+    }
+
+    /// Computes the host-OS `SystemTray` tooltip summary (e.g. `"scry"`, `"scry — 3 unread"`, or
+    /// `"scry — 3 unread (1 (You))"`), strictly excluding all `PrivateTab`s and `PrivateWindow`s.
+    pub fn tray_tooltip_summary(&self) -> String {
+        let app_name = &self.settings.profile().app_name;
+        let mut total_unread: usize = 0;
+        let mut total_highlights: usize = 0;
+        let mut highlight_label: Option<String> = None;
+
+        for &wid in self.workspace.window_ids() {
+            let Some(win) = self.workspace.window(wid) else {
+                continue;
+            };
+            if win.is_private_window() {
+                continue;
+            }
+            let tree = win.tab_tree();
+            for tab_id in tree.all_tab_ids_dfs() {
+                let Some(node) = tree.nodes.get(&tab_id) else {
+                    continue;
+                };
+                if node.is_private || node.is_container() {
+                    continue;
+                }
+                total_unread = total_unread.saturating_add(node.badge.primary_count);
+                if node.badge.highlight_count > 0 {
+                    total_highlights = total_highlights.saturating_add(node.badge.highlight_count);
+                    if highlight_label.is_none()
+                        && let Some(lbl) = node
+                            .badge
+                            .highlight_label
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        highlight_label = Some(lbl.to_string());
+                    }
+                }
+            }
+        }
+
+        if total_unread == 0 && total_highlights == 0 {
+            return app_name.clone();
+        }
+        let lbl = highlight_label.as_deref().unwrap_or("highlight");
+        if total_unread > 0 && total_highlights > 0 {
+            format!("{app_name} — {total_unread} unread ({total_highlights} {lbl})")
+        } else if total_unread > 0 {
+            format!("{app_name} — {total_unread} unread")
+        } else {
+            format!("{app_name} — {total_highlights} {lbl}")
+        }
+    }
+
+    pub(super) fn hide_to_tray_internal(&mut self) -> HostEffects {
+        self.hidden_in_tray = true;
+        // Clear OS window focus so active WatchedTab / (You) desktop notifications fire while hidden.
+        self.os_focused_window = None;
+        let mut fx = HostEffects::none();
+        fx.hide_to_tray = true;
+        fx
+    }
+
+    pub(super) fn restore_from_tray_internal(&mut self) -> HostEffects {
+        self.hidden_in_tray = false;
+        let mut fx = HostEffects::none();
+        fx.restore_from_tray = true;
+        if let Some(wid) = self
+            .workspace
+            .focused_id()
+            .or_else(|| self.workspace.window_ids().first().copied())
+        {
+            fx.focused_window = Some(wid);
+        }
+        fx
+    }
+
+    pub(super) fn quit_application_internal(&mut self) -> HostEffects {
+        self.hidden_in_tray = false;
+        self.os_focused_window = None;
+        let mut fx = HostEffects::none();
+
+        // Persist non-private session state before tearing down private contexts.
+        if let Some(json) = self.workspace.to_session_json() {
+            self.settings.persist_session_json(&json);
+            fx.session_saved = true;
+        }
+
+        // Purge all PrivateWindows and PrivateTabs and emit AllPrivateClosed / PurgeAllPrivate.
+        let mut ws_fx = WorkspaceEffects::default();
+        let private_windows: Vec<RuntimeWindowId> = self
+            .workspace
+            .window_ids()
+            .iter()
+            .copied()
+            .filter(|&wid| {
+                self.workspace
+                    .window(wid)
+                    .is_some_and(|w| w.is_private_window())
+            })
+            .collect();
+        for wid in private_windows {
+            ws_fx.merge(self.workspace.close_window(wid));
+        }
+
+        let mut private_tabs: Vec<TabId> = Vec::new();
+        for &wid in self.workspace.window_ids() {
+            if let Some(win) = self.workspace.window(wid)
+                && !win.is_private_window()
+            {
+                for (&tid, node) in &win.tab_tree().nodes {
+                    if node.is_private {
+                        private_tabs.push(tid);
+                    }
+                }
+            }
+        }
+        if !private_tabs.is_empty() {
+            ws_fx.merge(self.workspace.close_tabs(&private_tabs));
+        }
+        // Always ensure private overlays/media/state are purged on explicit application quit.
+        ws_fx.all_private_closed = true;
+        fx.merge(self.commit_workspace_effects(ws_fx));
+        fx.quit_application = true;
+        fx
+    }
+
     pub(super) fn handle_external_open_internal(&mut self, req: ExternalOpenRequest) -> HostEffects {
         let mut fx = HostEffects::none();
         let mut ws_fx = WorkspaceEffects::default();
         let geom = self.default_window_geometry();
         let focus = !req.background;
+        let should_restore_tray = self.hidden_in_tray && !req.start_minimized && !req.background;
+        if should_restore_tray {
+            self.hidden_in_tray = false;
+            fx.restore_from_tray = true;
+        }
 
         if self.capabilities.multi_window && (req.private_window || req.new_window) {
             let mut tree = if req.private_window {
@@ -1075,6 +1217,12 @@ where
                 }
             }
             fx.merge(self.commit_workspace_effects(ws_fx));
+            if should_restore_tray && fx.focused_window.is_none() {
+                fx.focused_window = self
+                    .workspace
+                    .focused_id()
+                    .or_else(|| self.workspace.window_ids().first().copied());
+            }
             return fx;
         }
 
@@ -1113,6 +1261,12 @@ where
                 ));
             }
             fx.merge(self.commit_workspace_effects(ws_fx));
+            if should_restore_tray && fx.focused_window.is_none() {
+                fx.focused_window = self
+                    .workspace
+                    .focused_id()
+                    .or_else(|| self.workspace.window_ids().first().copied());
+            }
             return fx;
         }
 
@@ -1125,6 +1279,12 @@ where
             }
         }
         fx.merge(self.commit_workspace_effects(ws_fx));
+        if should_restore_tray && fx.focused_window.is_none() {
+            fx.focused_window = self
+                .workspace
+                .focused_id()
+                .or_else(|| self.workspace.window_ids().first().copied());
+        }
         fx
     }
 
@@ -1223,6 +1383,10 @@ where
                 let mut fx = HostEffects::none();
                 let mut ws_fx = WorkspaceEffects::default();
                 let focus = !background;
+                if self.hidden_in_tray && focus {
+                    self.hidden_in_tray = false;
+                    fx.restore_from_tray = true;
+                }
                 let target_wid = self
                     .workspace
                     .focused_id()

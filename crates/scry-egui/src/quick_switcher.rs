@@ -20,7 +20,9 @@ fn badge_accent_color(kind: &QuickSwitcherKind, palette: &AppPalette) -> Color32
         QuickSwitcherKind::Bookmark => palette.accent_orange,
         QuickSwitcherKind::History => palette.text_secondary,
         QuickSwitcherKind::Archive => palette.accent_green,
-        QuickSwitcherKind::Command { .. } => palette.match_highlight,
+        QuickSwitcherKind::Command { .. } | QuickSwitcherKind::HideToTray => {
+            palette.match_highlight
+        }
     }
 }
 

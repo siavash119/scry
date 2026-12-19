@@ -182,3 +182,27 @@ A dedicated modal full-text search overlay (`OpenTabsSearch`) over the bodies, t
   - **Sidebar indicator & strictly notification-only semantics:** Watched tabs display a subtle bell indicator in the sidebar tab row. Marking a tab as watched never forces background network polling when auto-refresh is disabled.
   - **Platform delivery & notification image:** Native OS notifications are dispatched via `notify-send` on Linux (`-i <path>`), `osascript` on macOS, and hidden Windows PowerShell WinRT toast notifications on Windows (`appLogoOverride` image). When a non-private tab provides a locally cached post thumbnail (e.g., latest unread `(You)` reply, latest unread post, or OP thumbnail), that image is attached to the notification; otherwise, notifications fall back to a locally cached default application icon. Settings also provides a **Test Notification** action to verify host OS delivery.
   - **Privacy invariant:** `PrivateTab`s and `PrivateWindow`s **MUST** never emit OS desktop notifications (even if marked watched), so private titles or activity never appear in OS notification history.
+
+---
+
+## 8. System Tray & Background Residency (`SystemTray` / `TrayBehavior`)
+
+Scry optionally registers a persistent host OS notification-area icon (`SystemTray`) keyed off `ShellProfile.app_id` (so standalone `scry-chan` and `scry-x` coexist alongside `scry` without collisions) displaying the embedded theme-matched Tetraskele icon:
+
+- **Tray Interactions & Context Menu:**
+  - Primary activation (left-click) toggles window visibility (`Hide` ↔ `Show`).
+  - Context menu provides **Show** / **Hide**, **Open Settings** (restoring the window if hidden before opening Settings), and **Quit** (explicit clean exit).
+  - Tooltip displays `<app_name>` when no non-private unread activity exists, or `<app_name> — N unread` (and `(M highlights)` when highlights exist) across non-private tabs only.
+- **Close-to-Tray (`close_to_tray`):**
+  - Closing a secondary browser window while another browser window remains open closes only that secondary window normally.
+  - Closing the **last remaining browser window** when `close_to_tray == true` and a host tray icon is active hides the browser window—along with any open detached `SettingsWindow` or detached `DockablePanel` windows—instead of exiting. Background polling, `WatchedTab` desktop notifications, and single-instance local IPC remain active.
+  - If `close_to_tray == false` or no host tray service is available, closing the last browser window exits cleanly.
+- **Minimize-to-Tray (`minimize_to_tray`):**
+  - When `minimize_to_tray == true` and a host tray icon is active, minimizing the last remaining browser window un-minimizes and hides the window (and auxiliary windows) to the tray on platforms that report client minimize events (X11, Windows, macOS). Wayland compositors that do not expose client minimize events rely on Close-to-Tray and `--start-minimized`.
+- **Focus Clearing for `WatchedTab` Alerts:**
+  - Hiding to the tray **MUST** clear OS window focus state so even the tab that was active prior to hiding emits desktop notifications while hidden.
+- **Privacy & Explicit Quit Invariants:**
+  - Open `PrivateTab`s and `PrivateWindow`s remain alive in RAM while hidden in the tray, **MUST NEVER** leak titles, unread counts, or highlight counts into the tray tooltip or context menu, and **MUST** be purged (`AllPrivateClosed`) on explicit **Quit** (`quit_application`, default `Ctrl+Shift+q`, tray menu **Quit**, or `QuickSwitcher` **Quit**).
+  - `QuickSwitcher` also provides **Hide to System Tray** and **Quit** commands.
+- **Single-Instance IPC Restore:**
+  - Launching `scry` again or sending an `ExternalOpen` / `open_urls` IPC request (unless `--background` or `--start-minimized`) while hidden in the tray **MUST** automatically restore and focus the window (along with any hidden auxiliary windows).

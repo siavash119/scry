@@ -407,6 +407,7 @@ fn test_cli_parsing_standalone_vs_multi_plugin_and_feed_sorting() {
             private_tab: true,
             private_window: false,
             background: false,
+            start_minimized: false,
             profile_dir: None,
         })
     );
@@ -442,6 +443,7 @@ fn test_cli_parsing_standalone_vs_multi_plugin_and_feed_sorting() {
             private_tab: false,
             private_window: false,
             background: true,
+            start_minimized: false,
             profile_dir: None,
         })
     );
@@ -655,6 +657,7 @@ fn test_photon_and_light_preset_tokens_and_cli_flags() {
             private_tab: false,
             private_window: false,
             background: false,
+            start_minimized: false,
             profile_dir: Some(std::path::PathBuf::from("/tmp/custom-prof")),
         })
     );

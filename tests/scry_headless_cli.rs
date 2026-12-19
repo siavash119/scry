@@ -886,3 +886,20 @@ fn test_cli_proxy_flag_help_validation_redaction_and_ephemeral_override() {
         );
     }
 }
+
+#[test]
+fn test_scry_cli_help_documents_start_minimized_and_parses_flag() {
+    let sandbox = TestSandbox::new("scry_cli_start_minimized_help");
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_scry"));
+    sandbox.isolate_command(&mut cmd);
+    let out = cmd
+        .arg("--help")
+        .output()
+        .expect("run scry --help");
+    assert!(out.status.success(), "scry --help must succeed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("--start-minimized"),
+        "scry --help must document --start-minimized; got:\n{stdout}"
+    );
+}

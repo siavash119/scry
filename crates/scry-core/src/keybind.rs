@@ -1794,6 +1794,7 @@ pub enum ShellCommand {
     ToggleBookmark,
     ToggleWatchTab,
     NextUnreadTab,
+    QuitApplication,
     CloseOverlay,
 }
 
@@ -1853,6 +1854,7 @@ impl ShellCommand {
         Self::ToggleBookmark,
         Self::ToggleWatchTab,
         Self::NextUnreadTab,
+        Self::QuitApplication,
         Self::CloseOverlay,
     ];
 
@@ -1912,6 +1914,7 @@ impl ShellCommand {
             Self::ToggleBookmark => "toggle_bookmark",
             Self::ToggleWatchTab => "toggle_watch_tab",
             Self::NextUnreadTab => "next_unread_tab",
+            Self::QuitApplication => "quit_application",
             Self::CloseOverlay => "close_overlay",
         }
     }
@@ -1972,6 +1975,7 @@ impl ShellCommand {
             Self::ToggleBookmark => "Bookmark / Unbookmark Active Tab",
             Self::ToggleWatchTab => "Watch / Unwatch Tab",
             Self::NextUnreadTab => "Jump to Next Unread / Highlighted Tab",
+            Self::QuitApplication => "Quit Application",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
     }
@@ -2007,7 +2011,8 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::SelectAllTabs
         | ShellCommand::ClearTabSelection
         | ShellCommand::RenameActiveTab
-        | ShellCommand::ToggleWatchTab => "Tabs & Windows",
+        | ShellCommand::ToggleWatchTab
+        | ShellCommand::QuitApplication => "Tabs & Windows",
         ShellCommand::SwitchParentTab
         | ShellCommand::SwitchChildTab
         | ShellCommand::SwitchPrevSiblingTab
@@ -2128,6 +2133,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "move_tab_to_new_window".to_string(),
         vec!["Ctrl+Shift+w".to_string(), "Alt+w".to_string()],
+    );
+    m.insert(
+        "quit_application".to_string(),
+        vec!["Ctrl+Shift+q".to_string()],
     );
     m.insert("clear_closed_history".to_string(), Vec::new());
     m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
@@ -3136,6 +3145,7 @@ impl KeybindAction for ShellCommand {
             "toggle_bookmark" => Some(Self::ToggleBookmark),
             "toggle_watch_tab" => Some(Self::ToggleWatchTab),
             "next_unread_tab" => Some(Self::NextUnreadTab),
+            "quit_application" => Some(Self::QuitApplication),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,
         }

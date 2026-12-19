@@ -1425,4 +1425,273 @@ async fn test_hint_mode_enter_modifiers_cancel_and_private_isolation() {
     assert!(!core.hint_mode().active);
 }
 
+#[test]
+fn test_system_tray_settings_hide_restore_quit_notifications_and_privacy() {
+    use scry_core::{
+        DesktopNotificationMode, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
+        KeyPressInput, QuickSwitcherKind, ShellCommand, ShellTabKind, TabBadge, TabModifyOp,
+    };
+    use scry_runtime::{
+        IpcRpcRequest, PluginOutcome, QuickSwitcherAction, SettingsControlSpec, SettingsEvent,
+        ShellAction, ShellBoot, ShellCore, ShellProfile, ShellSettingsMessage, ViewLifecycleStep,
+    };
+
+    let sandbox = TestSandbox::new("system_tray_core");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    // 1. Declarative System Tray card exists in Settings ("privacy") with all 3 toggles + Wayland note.
+    let spec = core.settings().global_section_spec("privacy", core.router());
+    let tray_card = spec
+        .cards
+        .iter()
+        .find(|c| c.id.as_deref() == Some("scry_settings_system_tray_card"))
+        .expect("scry_settings_system_tray_card present");
+    let mut toggle_ids = Vec::new();
+    let mut min_desc = String::new();
+    for ctrl in &tray_card.controls {
+        if let SettingsControlSpec::Toggle {
+            id: Some(id_str),
+            description,
+            ..
+        } = ctrl
+        {
+            toggle_ids.push(id_str.clone());
+            if id_str == "scry_settings_minimize_to_tray" {
+                min_desc = description.clone().unwrap_or_default();
+            }
+        }
+    }
+    assert_eq!(
+        toggle_ids,
+        vec![
+            "scry_settings_tray_icon_enabled",
+            "scry_settings_close_to_tray",
+            "scry_settings_minimize_to_tray",
+        ]
+    );
+    assert!(
+        min_desc.contains("Wayland") && min_desc.contains("Sway"),
+        "Minimize to System Tray description must note Wayland/Sway limitation: {min_desc}"
+    );
+
+    // Toggle coupling invariants via ShellSettingsMessage.
+    assert!(!core.settings().tray_icon_enabled);
+    assert!(!core.settings().close_to_tray);
+    assert!(!core.settings().minimize_to_tray);
+
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleCloseToTray(true),
+        false,
+    )));
+    assert!(core.settings().tray_icon_enabled);
+    assert!(core.settings().close_to_tray);
+
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleMinimizeToTray(true),
+        false,
+    )));
+    assert!(core.settings().tray_icon_enabled);
+    assert!(core.settings().minimize_to_tray);
+
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleTrayIcon(false),
+        false,
+    )));
+    assert!(!core.settings().tray_icon_enabled);
+    assert!(!core.settings().close_to_tray);
+    assert!(!core.settings().minimize_to_tray);
+
+    // 2. Enable HighlightsAndWatched notifications, open a normal watched tab and a PrivateTab.
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::SetDesktopNotifications(
+            DesktopNotificationMode::HighlightsAndWatched,
+        ),
+        false,
+    )));
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win1),
+        url: Some("note:watched-normal".to_string()),
+    });
+    let normal_tab = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.active_tab_id())
+        .expect("normal tab");
+    let _ = core.dispatch(ShellAction::ToggleWatchTab(normal_tab));
+
+    // Create a PrivateTab in the same window and set a badge on it; verify it never leaks into tray tooltip.
+    let priv_add = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::AddBlankTab {
+            parent_id: None,
+            force_private: true,
+            select: false,
+        },
+    );
+    let priv_tab = priv_add.affected_tab.expect("private tab");
+    let _ = core.workspace_mut().modify_tab(
+        win1,
+        TabModifyOp::SetBadge {
+            tab_id: priv_tab,
+            badge: TabBadge {
+                primary_count: 99,
+                highlight_count: 7,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        },
+    );
+    assert_eq!(
+        core.tray_tooltip_summary(),
+        "scry",
+        "PrivateTab badges must NEVER appear in tray tooltip summary"
+    );
+
+    // Focus the OS window on the watched normal tab -> notifications suppressed while focused.
+    let _ = core.dispatch(ShellAction::SetOsWindowFocused {
+        window_id: win1,
+        focused: true,
+    });
+    assert!(!core.is_hidden_in_tray());
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            normal_tab,
+            TabBadge {
+                primary_count: 1,
+                highlight_count: 0,
+                highlight_label: None,
+                alert_label: None,
+            },
+        ),
+    );
+    assert!(
+        core.recorded_notifications().is_empty(),
+        "Active watched tab in focused OS window must suppress notifications"
+    );
+
+    // 3. HideToTray via QuickSwitcher "Hide to System Tray":
+    //    sets hidden_in_tray, clears OS focus, emits hide_to_tray, keeps PrivateTab alive.
+    let _ = core.dispatch(ShellAction::QuickSwitcher {
+        window_id: Some(win1),
+        action: QuickSwitcherAction::Open,
+    });
+    let _ = core.dispatch(ShellAction::QuickSwitcher {
+        window_id: Some(win1),
+        action: QuickSwitcherAction::SetQuery("Hide to System Tray".to_string()),
+    });
+    assert!(
+        core.quick_switcher()
+            .items
+            .first()
+            .is_some_and(|i| i.kind == QuickSwitcherKind::HideToTray),
+        "QuickSwitcher must match 'Hide to System Tray'"
+    );
+    let fx_hide = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+        is_input_focused: true,
+    });
+    assert!(fx_hide.hide_to_tray);
+    assert!(core.is_hidden_in_tray());
+    assert!(
+        core.workspace()
+            .window(win1)
+            .is_some_and(|w| w.tab_tree().nodes.contains_key(&priv_tab)),
+        "PrivateTab must stay alive in RAM while hidden in tray"
+    );
+
+    // While hidden in tray, even the previously active WatchedTab must emit a desktop notification
+    // AND update tray_tooltip_summary (excluding PrivateTab's 99 unread).
+    let _ = core.apply_plugin_outcome(
+        Some("notes"),
+        PluginOutcome::none().with_badge(
+            normal_tab,
+            TabBadge {
+                primary_count: 3,
+                highlight_count: 1,
+                highlight_label: Some("(You)".to_string()),
+                alert_label: None,
+            },
+        ),
+    );
+    assert_eq!(
+        core.recorded_notifications().len(),
+        1,
+        "HideToTray must clear OS window focus so active WatchedTab alerts fire while hidden"
+    );
+    assert_eq!(core.recorded_notifications()[0].tab_id, normal_tab);
+    assert_eq!(core.tray_tooltip_summary(), "scry — 3 unread (1 (You))");
+
+    // 4. Single-instance IPC open while hidden: background=true stays hidden; foreground restores!
+    let fx_bg = core.dispatch(ShellAction::ExternalOpen(ExternalOpenRequest {
+        urls: vec!["note:bg-while-hidden".to_string()],
+        background: true,
+        ..ExternalOpenRequest::default()
+    }));
+    assert!(!fx_bg.restore_from_tray);
+    assert!(core.is_hidden_in_tray());
+
+    let fx_ipc_restore = core.dispatch(ShellAction::ExternalOpen(ExternalOpenRequest::default()));
+    assert!(fx_ipc_restore.restore_from_tray);
+    assert!(!core.is_hidden_in_tray());
+    assert!(fx_ipc_restore.focused_window.is_some());
+
+    // Hide again, then verify IpcRpcRequest::OpenUrls (foreground) also restores from tray.
+    let _ = core.dispatch(ShellAction::HideToTray);
+    assert!(core.is_hidden_in_tray());
+    let (_resp, fx_rpc) = core.handle_ipc_rpc(IpcRpcRequest::OpenUrls {
+        urls: vec!["note:rpc-restore".to_string()],
+        container_title: None,
+        background: false,
+    });
+    assert!(fx_rpc.restore_from_tray);
+    assert!(!core.is_hidden_in_tray());
+
+    // 5. QuitApplication via Ctrl+Shift+q keybind: purges PrivateTab, saves session, sets quit_application.
+    let fx_quit = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("q", DomainKeyCode::KeyQ)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert!(fx_quit.quit_application);
+    assert!(fx_quit.session_saved);
+    assert!(
+        fx_quit
+            .view_events
+            .iter()
+            .any(|ev| matches!(ev, ViewLifecycleStep::PurgeAllPrivate)),
+        "QuitApplication must emit ViewLifecycleStep::PurgeAllPrivate"
+    );
+    assert!(
+        !core.workspace().has_any_private_context(),
+        "QuitApplication must purge all private tabs and windows"
+    );
+
+    // Also verify QuickSwitcher "Quit" command resolves to ShellCommand::QuitApplication.
+    let _ = core.dispatch(ShellAction::QuickSwitcher {
+        window_id: Some(win1),
+        action: QuickSwitcherAction::Open,
+    });
+    let _ = core.dispatch(ShellAction::QuickSwitcher {
+        window_id: Some(win1),
+        action: QuickSwitcherAction::SetQuery("Quit".to_string()),
+    });
+    assert!(
+        core.quick_switcher().items.iter().any(|i| matches!(
+            i.kind,
+            QuickSwitcherKind::Command {
+                command: ShellCommand::QuitApplication
+            }
+        )),
+        "QuickSwitcher must expose Quit Application command"
+    );
+    let _ = ShellTabKind::<scry_runtime::PluginRoute>::Blank;
+}
+
 }
