@@ -91,6 +91,7 @@ struct DownloadTracker {
     media_updated: AtomicBool,
     media_notify: Arc<tokio::sync::Notify>,
     in_flight: Mutex<HashSet<MediaKey>>,
+    catalog_thumb_gen: Mutex<HashMap<(String, bool), u64>>,
 }
 
 pub const FIXTURE_INDEX_PAGE: &str = include_str!("../../../tests/fixtures/index_page.json");
@@ -2994,6 +2995,16 @@ impl ChanClient {
             return;
         }
         let clean_board = ArchiveStore::clean_board(board);
+        let gen_key = (clean_board.clone(), store.is_none());
+        let my_gen = {
+            let mut gens = match self.tracker.catalog_thumb_gen.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let entry = gens.entry(gen_key.clone()).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
         let store_cloned = store.cloned();
         let site = self.site.clone();
         let client = self.clone();
@@ -3001,16 +3012,30 @@ impl ChanClient {
         let b = clean_board;
 
         self.spawn_background_download(async move {
-            for page in pages {
+            let mut ensured_dirs: HashSet<(String, String)> = HashSet::new();
+            'outer: for page in pages {
                 for thread in page.threads {
+                    let is_current = match client.tracker.catalog_thumb_gen.lock() {
+                        Ok(g) => g.get(&gen_key).copied() == Some(my_gen),
+                        Err(p) => p.into_inner().get(&gen_key).copied() == Some(my_gen),
+                    };
+                    if !is_current {
+                        break 'outer;
+                    }
                     if let (Some(stem), Some(t_url)) = (
                         thread.thumb_stem(),
                         thread.thumbnail_url(&site, thread.effective_board(&b)),
                     ) {
                         let eff_b = ArchiveStore::clean_board(thread.effective_board(&b));
                         let ym = ArchiveStore::year_month_from_timestamp(thread.time);
-                        if let Some(ref s) = store_cloned {
-                            let _ = std::fs::create_dir_all(s.board_index_thumbnails_dir(&eff_b, &ym));
+                        if let Some(ref s) = store_cloned
+                            && ensured_dirs.insert((eff_b.clone(), ym.clone()))
+                        {
+                            let dir = s.board_index_thumbnails_dir(&eff_b, &ym);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = std::fs::create_dir_all(dir);
+                            })
+                            .await;
                         }
                         let fname = match Self::url_known_thumb_ext(&t_url) {
                             Some(ext) => format!("{stem}{ext}"),
@@ -3170,21 +3195,38 @@ impl ChanClient {
                         ) {
                             return Err(ApiError::InvalidFormat(verify_err));
                         }
-                        self.rate_limiter.record_success(&origin_bucket);
+                        self.rate_limiter.record_media_success(&origin_bucket);
                         match (dest, store) {
                             (MediaKey::Disk(path), Some(s)) => {
-                                let written_path = if path.extension().is_none()
-                                    && let (Some(parent), Some(stem)) =
-                                        (path.parent(), path.file_name().and_then(|n| n.to_str()))
-                                {
-                                    s.write_sniffed_thumbnail(parent, stem, &bytes)
-                                        .map_err(ApiError::InvalidFormat)?
-                                } else {
-                                    s.write_media_file(path, &bytes)
-                                        .map_err(ApiError::InvalidFormat)?;
-                                    path.clone()
-                                };
-                                self.mark_media_updated(Some(s));
+                                let store_for_write = s.clone();
+                                let path_for_write = path.clone();
+                                let bytes_for_write = bytes.clone();
+                                let written_path = tokio::task::spawn_blocking(move || {
+                                    if path_for_write.extension().is_none()
+                                        && let (Some(parent), Some(stem)) = (
+                                            path_for_write.parent(),
+                                            path_for_write.file_name().and_then(|n| n.to_str()),
+                                        )
+                                    {
+                                        store_for_write.write_sniffed_thumbnail(
+                                            parent,
+                                            stem,
+                                            &bytes_for_write,
+                                        )
+                                    } else {
+                                        store_for_write
+                                            .write_media_file(&path_for_write, &bytes_for_write)?;
+                                        Ok(path_for_write)
+                                    }
+                                })
+                                .await
+                                .map_err(|e| {
+                                    ApiError::InvalidFormat(format!(
+                                        "media write worker failed: {e}"
+                                    ))
+                                })?
+                                .map_err(ApiError::InvalidFormat)?;
+                                self.mark_media_updated(None);
                                 return Ok(MediaKey::Disk(written_path));
                             }
                             (MediaKey::Ephemeral(raw), _) => {
@@ -3230,7 +3272,7 @@ impl ChanClient {
                         }
                         if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
                             self.rate_limiter
-                                .record_backoff(&origin_bucket, retry_after.as_deref());
+                                .record_media_backoff(&origin_bucket, retry_after.as_deref());
                             if !rate_limit_retried {
                                 rate_limit_retried = true;
                                 continue;
@@ -3246,7 +3288,7 @@ impl ChanClient {
                         self.ingest_response_cookies_from_headers(url, &headers, false);
                         drop(permit);
                         self.rate_limiter
-                            .record_backoff(&origin_bucket, retry_after);
+                            .record_media_backoff(&origin_bucket, retry_after);
                         if !rate_limit_retried {
                             rate_limit_retried = true;
                             continue;

@@ -334,6 +334,8 @@ struct MediaBucketState {
     in_flight: usize,
     interactive_q: VecDeque<oneshot::Sender<()>>,
     background_q: VecDeque<oneshot::Sender<()>>,
+    backoff_until: Option<Instant>,
+    consecutive_backoffs: u32,
 }
 
 #[derive(Debug)]
@@ -592,6 +594,35 @@ impl EndpointRateLimiter {
         }
     }
 
+    /// Records a successful media transfer on `origin`, resetting media backoff escalation.
+    pub fn record_media_success(&self, origin: &str) {
+        if let Some(ctrl) = self.inner.peek_media_controller(origin)
+            && let Ok(mut st) = ctrl.state.lock()
+        {
+            st.consecutive_backoffs = 0;
+        }
+    }
+
+    /// Records a `429` or `503` server backoff on the **media** lane for `origin` only, honoring
+    /// integer-second or HTTP-date `Retry-After` headers and falling back to bounded exponential
+    /// backoff (`500ms ..= 30s`). Unlike [`Self::record_backoff`], this never stalls API calls
+    /// (e.g. `catalog.json` / `thread.json`) on the same site.
+    pub fn record_media_backoff(&self, origin: &str, retry_after_header: Option<&str>) -> Duration {
+        let ctrl = self.inner.get_media_controller(origin);
+        let mut st = match ctrl.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        st.consecutive_backoffs = st.consecutive_backoffs.saturating_add(1).min(8);
+        let delay = compute_backoff_delay(st.consecutive_backoffs, retry_after_header);
+        let target_until = Instant::now() + delay;
+        st.backoff_until = Some(match st.backoff_until {
+            Some(prev) if prev > target_until => prev,
+            _ => target_until,
+        });
+        delay
+    }
+
     /// Records a `429` or `503` server backoff on `bucket`, honoring integer-second or HTTP-date
     /// `Retry-After` headers and falling back to bounded exponential backoff (`500ms ..= 30s`).
     pub fn record_backoff(&self, bucket: &str, retry_after_header: Option<&str>) -> Duration {
@@ -601,36 +632,7 @@ impl EndpointRateLimiter {
             Err(p) => p.into_inner(),
         };
         st.consecutive_backoffs = st.consecutive_backoffs.saturating_add(1).min(8);
-
-        let parsed_delay = retry_after_header.and_then(|raw| {
-            let trimmed = raw.trim();
-            if let Ok(secs) = trimmed.parse::<u64>() {
-                if secs == 0 {
-                    Some(Duration::from_millis(50))
-                } else {
-                    Some(Duration::from_secs(secs.min(120)))
-                }
-            } else if let Some(target_epoch) = parse_http_date_epoch_secs(trimmed) {
-                let now_epoch = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let delta_secs = target_epoch.saturating_sub(now_epoch);
-                if delta_secs == 0 {
-                    Some(Duration::from_millis(50))
-                } else {
-                    Some(Duration::from_secs(delta_secs.min(120)))
-                }
-            } else {
-                None
-            }
-        });
-
-        let delay = parsed_delay.unwrap_or_else(|| {
-            let shift = st.consecutive_backoffs.saturating_sub(1).min(6);
-            let ms = 500_u64.saturating_mul(1_u64 << shift).min(30_000);
-            Duration::from_millis(ms)
-        });
+        let delay = compute_backoff_delay(st.consecutive_backoffs, retry_after_header);
 
         let now = Instant::now();
         let target_until = now + delay;
@@ -948,6 +950,14 @@ impl EndpointRateLimiterInner {
         created
     }
 
+    fn peek_media_controller(&self, origin: &str) -> Option<Arc<MediaBucketController>> {
+        let map = match self.media_buckets.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        map.get(origin).cloned()
+    }
+
     fn get_media_controller(&self, origin: &str) -> Arc<MediaBucketController> {
         let mut map = match self.media_buckets.lock() {
             Ok(g) => g,
@@ -962,6 +972,8 @@ impl EndpointRateLimiterInner {
                 in_flight: 0,
                 interactive_q: VecDeque::new(),
                 background_q: VecDeque::new(),
+                backoff_until: None,
+                consecutive_backoffs: 0,
             }),
         });
         map.insert(origin.to_string(), Arc::clone(&created));
@@ -1176,14 +1188,25 @@ impl EndpointRateLimiterInner {
         priority: RequestPriority,
     ) -> EndpointMediaPermit {
         loop {
-            let backoff = self.peek_api_controller(origin).and_then(|api_ctrl| {
+            let now = Instant::now();
+            let api_backoff = self.peek_api_controller(origin).and_then(|api_ctrl| {
                 let st = match api_ctrl.state.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
-                let now = Instant::now();
                 st.backoff_until.filter(|&u| u > now)
             });
+            let media_backoff = self.peek_media_controller(origin).and_then(|media_ctrl| {
+                let st = match media_ctrl.state.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                st.backoff_until.filter(|&u| u > now)
+            });
+            let backoff = match (api_backoff, media_backoff) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
             match backoff {
                 Some(until) => tokio::time::sleep_until(until).await,
                 None => break,
@@ -1272,5 +1295,61 @@ impl EndpointRateLimiterInner {
                 st.in_flight += 1;
             }
         }
+    }
+}
+
+fn compute_backoff_delay(consecutive_backoffs: u32, retry_after_header: Option<&str>) -> Duration {
+    let parsed_delay = retry_after_header.and_then(|raw| {
+        let trimmed = raw.trim();
+        if let Ok(secs) = trimmed.parse::<u64>() {
+            if secs == 0 {
+                Some(Duration::from_millis(50))
+            } else {
+                Some(Duration::from_secs(secs.min(120)))
+            }
+        } else if let Some(target_epoch) = parse_http_date_epoch_secs(trimmed) {
+            let now_epoch = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let delta_secs = target_epoch.saturating_sub(now_epoch);
+            if delta_secs == 0 {
+                Some(Duration::from_millis(50))
+            } else {
+                Some(Duration::from_secs(delta_secs.min(120)))
+            }
+        } else {
+            None
+        }
+    });
+
+    parsed_delay.unwrap_or_else(|| {
+        let shift = consecutive_backoffs.saturating_sub(1).min(6);
+        let ms = 500_u64.saturating_mul(1_u64 << shift).min(30_000);
+        Duration::from_millis(ms)
+    })
+}
+
+#[cfg(test)]
+mod media_backoff_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn media_backoff_does_not_stall_api_acquire() {
+        let limiter = EndpointRateLimiter::new(EndpointRateLimitConfig::default());
+        let bucket = "chan:site:4chan";
+
+        // Record a 2-second 429/503 backoff on the media lane only.
+        let delay = limiter.record_media_backoff(bucket, Some("2"));
+        assert_eq!(delay, Duration::from_secs(2));
+
+        // API catalog.json acquire on the exact same site bucket must NOT stall.
+        let start = Instant::now();
+        limiter.acquire(bucket, RequestPriority::Interactive).await;
+        assert!(
+            start.elapsed() < Duration::from_millis(250),
+            "API acquire must not stall on media backoff (elapsed={:?})",
+            start.elapsed()
+        );
     }
 }

@@ -437,6 +437,9 @@ impl ChanCore {
                     _ => false,
                 };
                 if !route_matches {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.manual_refresh_mut().clear();
+                    }
                     return PluginTask::none();
                 }
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
@@ -746,6 +749,9 @@ impl ChanCore {
                     _ => false,
                 };
                 if !route_matches {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.manual_refresh_mut().clear();
+                    }
                     return PluginTask::none();
                 }
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
@@ -799,6 +805,9 @@ impl ChanCore {
                     _ => false,
                 };
                 if !route_matches {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.manual_refresh_mut().clear();
+                    }
                     return PluginTask::none();
                 }
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
@@ -858,6 +867,9 @@ impl ChanCore {
                     _ => false,
                 };
                 if !route_matches {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.manual_refresh_mut().clear();
+                    }
                     return PluginTask::none();
                 }
                 if !self.is_tab_private(tabs, topo, tab_id) {
