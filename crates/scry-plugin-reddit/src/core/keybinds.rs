@@ -695,28 +695,25 @@ impl RedditCore {
                     }
                     return out;
                 }
-                // Inside a thread, activating the OP card when it is an inline-expandable image or
-                // gallery expands/collapses the media inline instead of opening `i.redd.it` in the
-                // external web browser. External link posts still open their link URL as before.
-                let is_thread_op_inline_media = state.tab(tab_id).is_some_and(|sess| {
+                // Inside a thread, activating any focused card (OP or comment) that has playable
+                // video/GIF or inline-expandable image/gallery media plays or expands it directly
+                // instead of doing nothing or opening `i.redd.it` in the external web browser.
+                // External link posts (`is_external_link`) still fall through to open their URL.
+                let is_thread_focused_media = state.tab(tab_id).is_some_and(|sess| {
                     if !matches!(sess.route, RedditRoute::Thread { .. }) {
                         return false;
                     }
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-                    let focused_is_op = cards
+                    cards
                         .get(sess.stream.focused_idx)
-                        .is_some_and(|(k, _)| k.starts_with("sub:"));
-                    focused_is_op
-                        && sess.thread.as_ref().is_some_and(|th| {
-                            matches!(
-                                th.submission.media,
-                                crate::model::submission::RedditMediaKind::Image { .. }
-                                    | crate::model::submission::RedditMediaKind::Gallery { .. }
-                            )
+                        .and_then(|(_, spec)| spec.media_grid.as_ref())
+                        .is_some_and(|grid| {
+                            !grid.tiles.is_empty()
+                                && grid.tiles.iter().any(|t| !t.is_external_link)
                         })
                 });
-                if is_thread_op_inline_media
+                if is_thread_focused_media
                     && let Some(msg_opt) =
                         self.resolve_focused_media_inline_action(&mut state, tab_id, count)
                 {

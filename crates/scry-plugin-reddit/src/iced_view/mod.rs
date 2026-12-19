@@ -158,6 +158,23 @@ impl PluginView<RedditCore> for RedditIcedView {
         self.inner.execute_scroll_intents("reddit", scroll_intents)
     }
 
+    fn visual_subscription(
+        &self,
+        core: &RedditCore,
+        snap: PluginSnapshot<'_, RedditRoute, RedditTabSession>,
+    ) -> iced::Subscription<ViewEvent<RedditMessage, Self::ViewMessage>> {
+        let has_expanded_gifs = snap
+            .tabs
+            .iter_live()
+            .any(|(_, sess)| sess.has_expanded_gif(&core.settings));
+        if has_expanded_gifs {
+            iced::time::every(std::time::Duration::from_millis(40))
+                .map(|_| ViewEvent::View(RedditIcedViewMsg::Noop))
+        } else {
+            iced::Subscription::none()
+        }
+    }
+
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
         Some(scry_iced::standard_screenshot_renderer())
     }

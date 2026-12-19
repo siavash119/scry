@@ -396,6 +396,18 @@ fn infer_shreddit_media(
             height: None,
         };
     }
+    if let Some(video_url) = crate::model::submission::resolve_imgur_gifv_mp4(url)
+        .or_else(|| crate::model::submission::is_redgifs_video_url(url).then(|| url.to_string()))
+    {
+        return RedditMediaKind::Video {
+            fallback_url: video_url,
+            dash_url: None,
+            poster_url: extract_first_img_src(el),
+            width: None,
+            height: None,
+            duration_secs: None,
+        };
+    }
     if post_type == "text"
         || domain.starts_with("self.")
         || lower_url.contains("/comments/")

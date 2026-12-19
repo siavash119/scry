@@ -202,6 +202,50 @@ pub fn is_gif_url(url: &str) -> bool {
     without_query.ends_with(".gif") || resolve_giphy_urls(url).is_some()
 }
 
+/// Resolves Imgur `.gifv` page URLs (`i.imgur.com/<id>.gifv`, `imgur.com/<id>.gifv`,
+/// `m.imgur.com/<id>.gifv`) into their direct playable `.mp4` stream URL
+/// (`https://i.imgur.com/<id>.mp4`).
+pub fn resolve_imgur_gifv_mp4(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "i.imgur.com"
+        && host != "imgur.com"
+        && host != "www.imgur.com"
+        && host != "m.imgur.com"
+    {
+        return None;
+    }
+    let path = parsed.path().trim_matches('/');
+    if path.contains('/') {
+        return None;
+    }
+    let (stem, ext) = path.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("gifv")
+        || stem.is_empty()
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(format!("https://i.imgur.com/{stem}.mp4"))
+}
+
+/// Returns `true` when `raw_url` points to a RedGIFs watch/iframe video page (`redgifs.com/watch/...`).
+pub fn is_redgifs_video_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    let is_redgifs = host_lower == "redgifs.com" || host_lower.ends_with(".redgifs.com");
+    if !is_redgifs {
+        return false;
+    }
+    let path = parsed.path().trim_matches('/');
+    path.starts_with("watch/") || path.starts_with("ifr/")
+}
+
 /// Resolves Giphy page/embed/CDN URLs (`giphy.com/gifs/...-<id>`, `giphy.com/embed/<id>`,
 /// `media*.giphy.com/media/<id>/...`, `i.giphy.com/<id>.gif`) into `(full_gif_url, thumb_gif_url)`.
 pub fn resolve_giphy_urls(raw_url: &str) -> Option<(String, String)> {
@@ -343,18 +387,34 @@ impl RedditSubmission {
                 })
             });
 
-        // Media classification (6 shapes)
+        // Media classification (Video, Gallery, SelfText, Image, ExternalLink)
+        let crosspost_parent = d
+            .get("crosspost_parent_list")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first());
         let reddit_video = d
             .get("secure_media")
             .or_else(|| d.get("media"))
-            .and_then(|m| m.get("reddit_video"));
-        let media = if is_video || reddit_video.is_some() {
-            let rv = reddit_video;
+            .and_then(|m| m.get("reddit_video"))
+            .or_else(|| {
+                crosspost_parent
+                    .and_then(|cp| cp.get("secure_media").or_else(|| cp.get("media")))
+                    .and_then(|m| m.get("reddit_video"))
+            });
+        let reddit_video_preview = d
+            .get("preview")
+            .and_then(|p| p.get("reddit_video_preview"))
+            .or_else(|| {
+                crosspost_parent
+                    .and_then(|cp| cp.get("preview"))
+                    .and_then(|p| p.get("reddit_video_preview"))
+            });
+        let video_from_obj = |rv: Option<&Value>, fallback_default: String, poster: Option<String>| {
             let fallback_url = clean_opt_url(
                 rv.and_then(|v| v.get("fallback_url"))
                     .and_then(Value::as_str),
             )
-            .unwrap_or_else(|| url.clone());
+            .unwrap_or(fallback_default);
             let dash_url = clean_opt_url(
                 rv.and_then(|v| v.get("dash_url")).and_then(Value::as_str),
             );
@@ -375,11 +435,14 @@ impl RedditSubmission {
             RedditMediaKind::Video {
                 fallback_url,
                 dash_url,
-                poster_url: preview_url.or(thumb_url),
+                poster_url: poster,
                 duration_secs,
                 width,
                 height,
             }
+        };
+        let media = if is_video || reddit_video.is_some() {
+            video_from_obj(reddit_video, url.clone(), preview_url.or(thumb_url))
         } else if is_gallery {
             let items = extract_gallery_items(d);
             if !items.is_empty() {
@@ -404,6 +467,19 @@ impl RedditSubmission {
             RedditMediaKind::Image {
                 url: url.clone(),
                 thumb_url: thumb_url.or(preview_url),
+                width: preview_w,
+                height: preview_h,
+            }
+        } else if reddit_video_preview.is_some() {
+            video_from_obj(reddit_video_preview, url.clone(), preview_url.or(thumb_url))
+        } else if let Some(video_url) = resolve_imgur_gifv_mp4(&url)
+            .or_else(|| is_redgifs_video_url(&url).then(|| url.clone()))
+        {
+            RedditMediaKind::Video {
+                fallback_url: video_url,
+                dash_url: None,
+                poster_url: preview_url.or(thumb_url),
+                duration_secs: None,
                 width: preview_w,
                 height: preview_h,
             }

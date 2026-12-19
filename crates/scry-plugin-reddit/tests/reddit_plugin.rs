@@ -5892,3 +5892,506 @@ fn test_reddit_egui_catalog_tile_border_fully_encloses_card() {
         );
     }
 }
+
+#[test]
+fn reddit_gif_posts_and_comment_gifs_play_on_activate_keybind() {
+    use scry_core::{MediaExpansionMode, PluginTabStore, STREAM_ACTION_ACTIVATE, TabId};
+    use scry_plugin_reddit::model::comment::RedditComment;
+    use scry_plugin_sdk::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+
+    // 1. RedGIFs post with `preview.reddit_video_preview` must parse as Video (not ExternalLink).
+    let redgifs_json = serde_json::json!({
+        "id": "rg1",
+        "subreddit": "gifs",
+        "author": "gif_op",
+        "title": "RedGIFs animated clip",
+        "selftext": "",
+        "permalink": "/r/gifs/comments/rg1/redgifs_clip/",
+        "url": "https://www.redgifs.com/watch/exampleclip",
+        "domain": "redgifs.com",
+        "score": 420,
+        "num_comments": 12,
+        "created_utc": 1700001000.0,
+        "is_self": false,
+        "is_video": false,
+        "preview": {
+            "images": [{
+                "source": {
+                    "url": "https://external-preview.redd.it/poster.jpg?auto=webp&amp;s=abc",
+                    "width": 720,
+                    "height": 1280
+                }
+            }],
+            "reddit_video_preview": {
+                "fallback_url": "https://v.redd.it/preview123/DASH_720.mp4",
+                "dash_url": "https://v.redd.it/preview123/DASHPlaylist.mpd",
+                "duration": 8,
+                "width": 720,
+                "height": 1280,
+                "is_gif": true
+            }
+        }
+    });
+    let redgifs_sub = RedditSubmission::from_json_data(&redgifs_json).expect("parse redgifs");
+    assert!(
+        matches!(
+            &redgifs_sub.media,
+            RedditMediaKind::Video { fallback_url, .. }
+                if fallback_url == "https://v.redd.it/preview123/DASH_720.mp4"
+        ),
+        "RedGIFs with preview.reddit_video_preview must parse as Video, got {:?}",
+        redgifs_sub.media
+    );
+
+    // 2. Imgur `.gifv` link (including `m.imgur.com` & mixed-case `.Gifv`) resolves to MP4 Video.
+    let imgur_gifv_json = serde_json::json!({
+        "id": "ig1",
+        "subreddit": "gifs",
+        "author": "imgur_op",
+        "title": "Imgur gifv clip",
+        "selftext": "",
+        "permalink": "/r/gifs/comments/ig1/imgur_gifv/",
+        "url": "https://m.imgur.com/sample99.Gifv",
+        "domain": "m.imgur.com",
+        "score": 88,
+        "num_comments": 3,
+        "created_utc": 1700001010.0,
+        "is_self": false,
+        "is_video": false
+    });
+    let imgur_sub = RedditSubmission::from_json_data(&imgur_gifv_json).expect("parse imgur gifv");
+    assert!(
+        matches!(
+            &imgur_sub.media,
+            RedditMediaKind::Video { fallback_url, .. }
+                if fallback_url == "https://i.imgur.com/sample99.mp4"
+        ),
+        "Imgur .gifv must parse as Video with .mp4 fallback_url, got {:?}",
+        imgur_sub.media
+    );
+
+    // 2b. HTML-scraped Subreddit listings must also classify RedGIFs & Imgur .gifv as Video.
+    let scraped_html = r#"
+        <html><body>
+        <shreddit-post id="t3_hrg1" post-title="HTML RedGIFs" author="op1" subreddit-prefixed-name="r/gifs"
+            permalink="/r/gifs/comments/hrg1/html_redgifs/" content-href="https://www.redgifs.com/watch/htmlclip"
+            domain="redgifs.com" score="12" comment-count="1" post-type="link" created-timestamp="2024-01-01T00:00:00Z">
+        </shreddit-post>
+        <shreddit-post id="t3_hig1" post-title="HTML Imgur gifv" author="op2" subreddit-prefixed-name="r/gifs"
+            permalink="/r/gifs/comments/hig1/html_imgur/" content-href="https://i.imgur.com/html99.gifv"
+            domain="i.imgur.com" score="9" comment-count="0" post-type="link" created-timestamp="2024-01-01T00:00:00Z">
+        </shreddit-post>
+        </body></html>
+    "#;
+    let scraped = scry_plugin_reddit::model::html_scrape::parse_subreddit_html(scraped_html, "gifs")
+        .expect("parse shreddit html");
+    assert_eq!(scraped.submissions.len(), 2);
+    assert!(
+        matches!(
+            &scraped.submissions[0].media,
+            RedditMediaKind::Video { fallback_url, .. }
+                if fallback_url == "https://www.redgifs.com/watch/htmlclip"
+        ),
+        "HTML-scraped RedGIFs must parse as Video, got {:?}",
+        scraped.submissions[0].media
+    );
+    assert!(
+        matches!(
+            &scraped.submissions[1].media,
+            RedditMediaKind::Video { fallback_url, .. }
+                if fallback_url == "https://i.imgur.com/html99.mp4"
+        ),
+        "HTML-scraped Imgur .gifv must parse as Video, got {:?}",
+        scraped.submissions[1].media
+    );
+
+    // 3. Crosspost wrapping a `v.redd.it` video/GIF must inherit Video from crosspost_parent_list.
+    let xpost_vid_json = serde_json::json!({
+        "id": "xpv1",
+        "subreddit": "all",
+        "author": "xposter",
+        "title": "Crossposted v.redd.it GIF",
+        "selftext": "",
+        "permalink": "/r/all/comments/xpv1/crossposted_gif/",
+        "url": "https://v.redd.it/parentclip",
+        "domain": "v.redd.it",
+        "score": 50,
+        "num_comments": 2,
+        "created_utc": 1700001020.0,
+        "is_self": false,
+        "is_video": false,
+        "crosspost_parent_list": [{
+            "id": "orig_v1",
+            "subreddit": "gifs",
+            "author": "orig_op",
+            "title": "Original GIF",
+            "permalink": "/r/gifs/comments/orig_v1/original_gif/",
+            "score": 900,
+            "num_comments": 40,
+            "created_utc": 1700000500.0,
+            "is_video": true,
+            "secure_media": {
+                "reddit_video": {
+                    "fallback_url": "https://v.redd.it/parentclip/DASH_480.mp4",
+                    "duration": 6,
+                    "is_gif": true
+                }
+            }
+        }]
+    });
+    let xpost_sub = RedditSubmission::from_json_data(&xpost_vid_json).expect("parse xpost video");
+    assert!(
+        matches!(
+            &xpost_sub.media,
+            RedditMediaKind::Video { fallback_url, .. }
+                if fallback_url == "https://v.redd.it/parentclip/DASH_480.mp4"
+        ),
+        "Crosspost wrapping v.redd.it must parse as Video, got {:?}",
+        xpost_sub.media
+    );
+
+    // 4. RedGIFs watch URL without `preview.reddit_video_preview` still parses as Video.
+    let redgifs_bare_json = serde_json::json!({
+        "id": "rg2",
+        "subreddit": "gifs",
+        "author": "gif_op",
+        "title": "Bare RedGIFs clip",
+        "selftext": "",
+        "permalink": "/r/gifs/comments/rg2/bare_redgifs/",
+        "url": "https://www.redgifs.com/watch/bareclip",
+        "domain": "redgifs.com",
+        "score": 10,
+        "num_comments": 1,
+        "created_utc": 1700001030.0,
+        "is_self": false,
+        "is_video": false
+    });
+    let redgifs_bare = RedditSubmission::from_json_data(&redgifs_bare_json).expect("parse bare redgifs");
+    assert!(
+        matches!(
+            &redgifs_bare.media,
+            RedditMediaKind::Video { fallback_url, .. }
+                if fallback_url == "https://www.redgifs.com/watch/bareclip"
+        ),
+        "Bare RedGIFs watch URL must parse as Video, got {:?}",
+        redgifs_bare.media
+    );
+
+    // 5. Inside a thread, pressing lowercase 'o' (`STREAM_ACTION_ACTIVATE`):
+    //    - On a RedGIFs OP post -> must NOT open external browser (`cross_url_actions` empty).
+    //    - On a comment with an inline Giphy GIF -> must expand the comment GIF inline!
+    let mut core = RedditCore::new();
+    core.is_sandboxed = true;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let mut media = MediaStore::new();
+    let workspace = ShellWorkspace::new();
+    let route = RedditRoute::Thread {
+        subreddit: "gifs".to_string(),
+        submission_id: "rg1".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+    let tab_id: TabId = 904;
+    let comment_with_gif = RedditComment {
+        id: "c_gif".to_string(),
+        fullname: "t1_c_gif".to_string(),
+        parent_id: "t3_rg1".to_string(),
+        author: "commenter".to_string(),
+        body: "Nice clip!".to_string(),
+        score: 15,
+        created_utc: 1700001050,
+        depth: 0,
+        is_submitter: false,
+        stickied: false,
+        distinguished: None,
+        author_flair: None,
+        permalink: "/r/gifs/comments/rg1/redgifs_clip/c_gif/".to_string(),
+        inline_media: vec![scry_plugin_reddit::model::comment::RedditInlineMedia {
+            id: "giphy|abc12345".to_string(),
+            url: "https://media.giphy.com/media/abc12345/giphy.gif".to_string(),
+            thumb_url: Some("https://media.giphy.com/media/abc12345/200w.gif".to_string()),
+            is_gif: true,
+            width: Some(480),
+            height: Some(360),
+        }],
+    };
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = route.clone();
+        sess.thread = Some(RedditCommentTree {
+            submission: redgifs_sub,
+            roots: vec![scry_plugin_reddit::model::comment::RedditCommentNode::Comment {
+                comment: comment_with_gif,
+                replies: Vec::new(),
+            }],
+        });
+        sess.stream.focused_idx = 0;
+    }
+
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // Press 'o' on OP (RedGIFs video): must NOT open external browser.
+    let out_op = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_ACTIVATE.to_string()),
+    );
+    assert!(
+        out_op.cross_url_actions.is_empty(),
+        "Pressing 'o' on RedGIFs OP must play video, not open external browser: {:?}",
+        out_op.cross_url_actions
+    );
+
+    assert!(
+        !tabs.get(tab_id).unwrap().has_expanded_gif(&core.settings),
+        "No GIF should be reported expanded before activating the comment GIF"
+    );
+
+    // Move focus to comment 1 (with inline Giphy GIF) and press 'o': must expand inline!
+    tabs.get_mut(tab_id).unwrap().stream.focused_idx = 1;
+    let _out_comment = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_ACTIVATE.to_string()),
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .unwrap()
+            .stream
+            .media_expansion_mode(1, None),
+        MediaExpansionMode::Fit,
+        "Pressing 'o' on a comment with an inline GIF must expand & play the GIF inline"
+    );
+    assert!(
+        tabs.get(tab_id).unwrap().has_expanded_gif(&core.settings),
+        "Expanded inline GIF must report has_expanded_gif() == true so iced ticks animation frames"
+    );
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn reddit_expanding_image_with_e_scrolls_expanded_media_into_view() {
+    use scry_core::{
+        ImageScalingMode, KeyModifiers, MediaKey, PluginTabStore,
+        STREAM_ACTION_TOGGLE_INLINE_EXPAND, ScrollPrefs, TabId, TimestampDisplayMode,
+    };
+    use scry_egui::{AppPalette, EguiViewContext, PluginView};
+    use scry_plugin_reddit::egui_view::RedditEguiView;
+    use scry_plugin_reddit::model::submission::RedditListingPage;
+    use scry_plugin_sdk::plugin::{
+        PluginEvent, PluginSnapshot, PluginStateRef, PluginTopology, PluginUpdateContext,
+    };
+    use scry_plugin_sdk::{ScrollAlignMode, ScrollOp, ScrollSlot};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+
+    let sb = scry_core::TestSandbox::new("reddit_expand_scroll_e");
+    let img_path = sb.path().join("tall_post.png");
+    std::fs::write(
+        &img_path,
+        include_bytes!("../../../assets/icons/dark/scry-256.png"),
+    )
+    .expect("write png");
+
+    let mut core = RedditCore::new();
+    core.is_sandboxed = true;
+    let mut view = RedditEguiView::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let mut media = MediaStore::new();
+    let workspace = ShellWorkspace::new();
+    let route = RedditRoute::Thread {
+        subreddit: "pics".to_string(),
+        submission_id: "tall1".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+    let tab_id: TabId = 905;
+    let img_url = "https://i.redd.it/tall_post.png".to_string();
+
+    // OP post with multi-line selftext BEFORE the image so that when the image expands inside a
+    // 700px viewport, card_height > viewport_height while card_top is near the top of the viewport.
+    let op_sub = RedditSubmission {
+        id: "tall1".to_string(),
+        fullname: "t3_tall1".to_string(),
+        subreddit: "pics".to_string(),
+        author: "photographer".to_string(),
+        title: "Tall photo with long description above it".to_string(),
+        selftext: "Line 1 of context.\n\nLine 2 of context.\n\nLine 3 of context.\n\nLine 4 of context.\n\nLine 5 of context.\n\nLine 6 of context.".to_string(),
+        permalink: "/r/pics/comments/tall1/tall_photo/".to_string(),
+        url: img_url.clone(),
+        domain: "i.redd.it".to_string(),
+        score: 500,
+        num_comments: 2,
+        created_utc: 1_700_000_000,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        flair_text: None,
+        media: RedditMediaKind::Image {
+            url: img_url.clone(),
+            thumb_url: Some(img_url.clone()),
+            width: Some(800),
+            height: Some(1200),
+        },
+        crosspost: None,
+    };
+
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = route.clone();
+        sess.thread = Some(RedditCommentTree {
+            submission: op_sub,
+            roots: Vec::new(),
+        });
+        sess.listing = Some(RedditListingPage::default());
+        sess.stream.focused_idx = 0;
+        sess.downloaded_media
+            .insert(img_url.clone(), MediaKey::Disk(img_path));
+    }
+
+    let egui_ctx = egui::Context::default();
+    scry_egui::install_scry_image_loaders(&egui_ctx, media.private_bytes().clone());
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1280.0, 700.0),
+        )),
+        ..Default::default()
+    };
+
+    let run_frame = |egui_ctx: &egui::Context,
+                     view: &mut RedditEguiView,
+                     core: &RedditCore,
+                     tabs: &PluginTabStore<RedditTabSession>,
+                     workspace: &ShellWorkspace,
+                     media: &MediaStore| {
+        let snap = PluginSnapshot {
+            tabs,
+            topology: PluginTopology::new(workspace, "reddit", Some(tab_id), &[]),
+            media,
+        };
+        let mut out = egui_ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let vctx = EguiViewContext {
+                    is_private: false,
+                    search: None,
+                    hint_mode: None,
+                    palette: AppPalette::default(),
+                    window_size: egui::Vec2::new(1280.0, 700.0),
+                    sidebar_width: 0.0,
+                    scale_factor: 1.0,
+                    post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+                    image_scaling_mode: ImageScalingMode::default(),
+                    timestamp_display_mode: TimestampDisplayMode::Relative,
+                    scroll: ScrollPrefs::default(),
+                    smooth_wheel_scrolling: false,
+                    smooth_keyboard_scrolling: false,
+                    modifiers: KeyModifiers::EMPTY,
+                };
+                view.ui(ui, core, tab_id, &route, snap, &vctx, &mut |_| {});
+            });
+        });
+        out.textures_delta.clear();
+    };
+
+    // Prime initial collapsed layout.
+    for _ in 0..2 {
+        run_frame(&egui_ctx, &mut view, &core, &tabs, &workspace, &media);
+    }
+
+    // Press 'e' (`STREAM_ACTION_TOGGLE_INLINE_EXPAND`) on the OP card.
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+    let outcome = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_TOGGLE_INLINE_EXPAND.to_string()),
+    );
+
+    // 1. Assert ScrollIntent targets the Media slot with ExpandedMedia alignment (not Card/ExpandedCard).
+    assert!(
+        outcome.scroll_intents.iter().any(|intent| matches!(
+            &intent.op,
+            ScrollOp::AlignItem {
+                item_key: 0,
+                slot: ScrollSlot::Media | ScrollSlot::MediaAttachment(_),
+                mode: ScrollAlignMode::ExpandedMedia { is_expanded: true, .. },
+                ..
+            }
+        )),
+        "Expanding Reddit image with 'e' must emit ScrollAlignMode::ExpandedMedia on Media slot, got {:?}",
+        outcome.scroll_intents
+    );
+
+    for intent in &outcome.scroll_intents {
+        view.on_scroll_intent(intent);
+    }
+    for _ in 0..3 {
+        run_frame(&egui_ctx, &mut view, &core, &tabs, &workspace, &media);
+    }
+
+    // 2. Assert viewport actually scrolled down so the expanded image below the selftext is in view!
+    let scroll_y = view
+        .stream_state(tab_id)
+        .map(|s| s.stream.scroll_y)
+        .unwrap_or(0.0);
+    assert!(
+        scroll_y > 20.0,
+        "Expected viewport to scroll down to reveal expanded image below selftext, but scroll_y={scroll_y}"
+    );
+
+    // 3. Assert async `MediaFetched { is_orig: true }` for the focused expanded card also re-emits
+    //    `ScrollAlignMode::ExpandedMedia` on `ScrollSlot::Media` so images without upfront dims align.
+    let fetched_out = core.update(
+        PluginUpdateContext {
+            active_tab: Some(tab_id),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        scry_plugin_reddit::RedditMessage::MediaFetched {
+            tab_id,
+            key: MediaKey::ephemeral("reddit_async_test"),
+            url: img_url,
+            is_orig: true,
+            bytes: Some(include_bytes!("../../../assets/icons/dark/scry-256.png").to_vec()),
+        },
+    );
+    assert!(
+        fetched_out.scroll_intents.iter().any(|intent| matches!(
+            &intent.op,
+            ScrollOp::AlignItem {
+                item_key: 0,
+                slot: ScrollSlot::Media,
+                mode: ScrollAlignMode::ExpandedMedia { is_expanded: true, .. },
+                ..
+            }
+        )),
+        "Async MediaFetched for focused expanded card must re-emit ExpandedMedia scroll intent, got {:?}",
+        fetched_out.scroll_intents
+    );
+}

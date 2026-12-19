@@ -62,6 +62,22 @@ pub fn reddit_card_stream_key(card_key: &str) -> u64 {
     hash
 }
 
+fn expanded_media_scroll_intent(tab_id: TabId, item_key: u64, is_expanded: bool) -> ScrollIntent {
+    ScrollIntent {
+        tab_id,
+        scroller: StreamScrollerKind::Primary,
+        op: ScrollOp::AlignItem {
+            item_key,
+            sub_path: None,
+            slot: ScrollSlot::Media,
+            mode: ScrollAlignMode::ExpandedMedia {
+                is_expanded,
+                is_selected: true,
+            },
+        },
+    }
+}
+
 /// Deterministic ephemeral [`MediaKey`] for a tab-scoped Reddit image/GIF/thumbnail URL.
 pub fn reddit_media_key(tab_id: TabId, is_orig: bool, url: &str) -> MediaKey {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -277,6 +293,82 @@ impl RedditTabSession {
     /// Resolves the [`MediaKey`] stored in `MediaStore` for a downloaded media URL, if ready.
     pub fn media_key_for_url(&self, url: &str) -> Option<MediaKey> {
         self.downloaded_media.get(url).cloned()
+    }
+
+    /// Returns `true` when this tab has at least one currently expanded inline animated GIF
+    /// (submission `.gif`/Giphy or comment inline GIF) so the `iced` frontend keeps its frame
+    /// animation tick subscription active. Runs in O(expanded) / zero markdown allocation.
+    pub fn has_expanded_gif(&self, settings: &RedditSettings) -> bool {
+        if self.stream.expanded_media.is_empty() {
+            return false;
+        }
+        let submission_has_gif = |sub: &RedditSubmission| match &sub.media {
+            RedditMediaKind::Image { url, .. } => {
+                crate::model::submission::is_gif_url(url)
+            }
+            RedditMediaKind::Gallery { items } => items
+                .iter()
+                .any(|it| crate::model::submission::is_gif_url(&it.url)),
+            _ => false,
+        };
+        if let Some(ref tree) = self.thread {
+            if self.stream.media_expansion_mode(0, None) != MediaExpansionMode::Thumbnail
+                && submission_has_gif(&tree.submission)
+            {
+                return true;
+            }
+            // Any non-OP expanded media item in a thread is an inline comment attachment;
+            // check if any comment in the tree carries a GIF (without projecting markdown).
+            let any_non_op_expanded = self
+                .stream
+                .expanded_media
+                .iter()
+                .any(|k| k.item_key != 0);
+            if any_non_op_expanded {
+                fn tree_has_comment_gif(
+                    nodes: &[crate::model::comment::RedditCommentNode],
+                ) -> bool {
+                    nodes.iter().any(|n| match n {
+                        crate::model::comment::RedditCommentNode::Comment { comment, replies } => {
+                            comment.inline_media.iter().any(|m| m.is_gif)
+                                || tree_has_comment_gif(replies)
+                        }
+                        crate::model::comment::RedditCommentNode::More(_) => false,
+                    })
+                }
+                return tree_has_comment_gif(&tree.roots);
+            }
+            return false;
+        }
+        if let Some(ref page) = self.listing {
+            let visible = self.visible_submission_indices(settings);
+            if self.stream.is_selected_only() {
+                let selected_visible: Vec<usize> = visible
+                    .into_iter()
+                    .filter(|&raw_idx| {
+                        page.submissions.get(raw_idx).is_some_and(|sub| {
+                            self.stream.is_card_selected(reddit_card_stream_key(&format!(
+                                "sub:{}",
+                                sub.id
+                            )))
+                        })
+                    })
+                    .collect();
+                return self.stream.expanded_media.iter().any(|k| {
+                    selected_visible
+                        .get(k.item_key as usize)
+                        .and_then(|&raw_idx| page.submissions.get(raw_idx))
+                        .is_some_and(submission_has_gif)
+                });
+            }
+            return self.stream.expanded_media.iter().any(|k| {
+                visible
+                    .get(k.item_key as usize)
+                    .and_then(|&raw_idx| page.submissions.get(raw_idx))
+                    .is_some_and(submission_has_gif)
+            });
+        }
+        false
     }
 
     /// Returns `true` if the open thread has at least one full-media URL not yet verified in
@@ -3089,7 +3181,35 @@ impl PluginCore for RedditCore {
                         if is_orig {
                             state.media.pin_tab_expanded(tab_id, &key);
                         }
-                        sess.downloaded_media.insert(url, key);
+                        sess.downloaded_media.insert(url.clone(), key);
+                        if is_orig {
+                            let focused_idx = sess.stream.focused_idx;
+                            let focused_key = focused_idx as u64;
+                            if sess.stream.media_expansion_mode(focused_key, None)
+                                != MediaExpansionMode::Thumbnail
+                            {
+                                let cards = sess.project_cards(
+                                    &self.settings,
+                                    TimestampDisplayMode::SystemTime,
+                                );
+                                let matches_focused = cards
+                                    .get(focused_idx)
+                                    .and_then(|(_, spec)| spec.media_grid.as_ref())
+                                    .is_some_and(|grid| {
+                                        grid.tiles.iter().any(|t| {
+                                            t.full_key.as_deref() == Some(url.as_str())
+                                                || t.thumb_key == url
+                                        })
+                                    });
+                                if matches_focused {
+                                    out.scroll_intents.push(expanded_media_scroll_intent(
+                                        tab_id,
+                                        focused_key,
+                                        true,
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3115,20 +3235,11 @@ impl PluginCore for RedditCore {
                     } else if let Some(k) = sess.downloaded_media.get(&full_url) {
                         state.media.notify_media_collapsed(Some(tab_id), k);
                     }
-                    out.scroll_intents.push(ScrollIntent {
+                    out.scroll_intents.push(expanded_media_scroll_intent(
                         tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::AlignItem {
-                            item_key,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: if next != MediaExpansionMode::Thumbnail {
-                                ScrollAlignMode::ExpandedCard
-                            } else {
-                                ScrollAlignMode::CollapsedCard
-                            },
-                        },
-                    });
+                        item_key,
+                        next != MediaExpansionMode::Thumbnail,
+                    ));
                 }
             }
             RedditMessage::ToggleMediaZoom {
@@ -3146,6 +3257,7 @@ impl PluginCore for RedditCore {
                     sess.stream.set_media_expansion_mode(item_key, None, next);
                     out.tasks =
                         self.ensure_expanded_media_resident(tab_id, sess, state.media, full_url);
+                    out.scroll_intents.push(expanded_media_scroll_intent(tab_id, item_key, true));
                 }
             }
             RedditMessage::ToggleThreadViewMode(tab_id) => {

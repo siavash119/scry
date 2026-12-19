@@ -48,6 +48,11 @@ pub fn standard_card_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
     Id::from(format!("{prefix}_card_{tab_id}_{item_key}"))
 }
 
+/// Deterministic Iced media-slot widget ID for a [`StandardIcedView`] card's inline media grid.
+pub fn standard_media_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
+    Id::from(format!("{prefix}_media_{tab_id}_{item_key}"))
+}
+
 fn scaled_pt(base: f32, font_scale: f32) -> f32 {
     (base * font_scale).clamp(8.0, 48.0)
 }
@@ -218,7 +223,15 @@ impl StandardIcedView {
             scroll_intents,
             self.scroll_prefs,
             move |tid, _| standard_scroller_id(&pfx1, tid),
-            move |tid, item_key, _, _| standard_card_id(&pfx2, tid, item_key),
+            move |tid, item_key, _, slot| match slot {
+                scry_runtime::ScrollSlot::Media
+                | scry_runtime::ScrollSlot::MediaAttachment(_) => {
+                    standard_media_id(&pfx2, tid, item_key)
+                }
+                scry_runtime::ScrollSlot::Card | scry_runtime::ScrollSlot::Body => {
+                    standard_card_id(&pfx2, tid, item_key)
+                }
+            },
         )
     }
 
@@ -1013,7 +1026,15 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             }
             card_grid = card_grid.push_tile(t);
         }
-        card = card.media_after_body(card_grid.build(media_cache, &palette).element);
+        let raw_media_el = card_grid.build(media_cache, &palette).element;
+        let media_el = if for_screenshot {
+            raw_media_el
+        } else {
+            container(raw_media_el)
+                .id(standard_media_id(prefix, tab_id, spec.item_key))
+                .boxed()
+        };
+        card = card.media_after_body(media_el);
     }
 
     if !spec.footer_pills.is_empty() && !for_screenshot {
