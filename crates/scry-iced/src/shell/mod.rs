@@ -200,6 +200,7 @@ pub struct BrowserShell {
     pub(crate) window_positions: HashMap<RuntimeWindowId, iced::Point>,
     pub(crate) window_scale_factors: HashMap<iced::window::Id, f32>,
     pub(crate) primary_os_window_opened: bool,
+    pub(crate) last_applied_icon_variant: Option<scry_core::AppIconVariant>,
     pub(crate) media_cache: MediaCache,
     pub(crate) panel_ui: HashMap<DockablePanelId, DockablePanelState>,
     pending_detached_panel_focus: HashMap<iced::window::Id, (iced::widget::Id, bool)>,
@@ -467,6 +468,7 @@ impl BrowserShell {
             window_positions: HashMap::new(),
             window_scale_factors: HashMap::new(),
             primary_os_window_opened: false,
+            last_applied_icon_variant: None,
             media_cache,
             panel_ui: HashMap::new(),
             pending_detached_panel_focus: HashMap::new(),
@@ -1189,11 +1191,13 @@ impl BrowserShell {
                 sidebar_visible: win.geometry.sidebar_visible,
             })
             .unwrap_or_else(|| self.default_window_geometry());
+        let icon_variant = self.app_icon_variant();
         let (main_id, open_task) = iced::window::open(Self::window_settings(
             &self.core.settings().profile().app_id,
             geom.width,
             geom.height,
             iced::window::Position::Centered,
+            icon_variant,
         ));
         if let Some(primary_rid) = self.core.workspace().primary_id() {
             self.window_ids.sync_from_workspace(self.core.workspace());
@@ -1210,7 +1214,37 @@ impl BrowserShell {
             self.bind_os_window_id(primary_rid, main_id);
         }
         self.primary_os_window_opened = true;
+        self.last_applied_icon_variant = Some(icon_variant);
         open_task.map(ShellMessage::MainWindowOpened)
+    }
+
+    pub(super) fn app_icon_variant(&self) -> scry_core::AppIconVariant {
+        self.core.settings().shell_settings().app_icon_variant()
+    }
+
+    fn sync_window_icons(&mut self, tasks: &mut Vec<Task<ShellMessage>>) {
+        if !self.primary_os_window_opened {
+            return;
+        }
+        let variant = self.app_icon_variant();
+        if self.last_applied_icon_variant == Some(variant) {
+            return;
+        }
+        self.last_applied_icon_variant = Some(variant);
+        let Some(icon) = crate::icons::app_window_icon(variant) else {
+            return;
+        };
+        for &wid in self.window_ids.ordered_iced_ids() {
+            tasks.push(iced::window::set_icon(wid, icon.clone()));
+        }
+        if let Some(settings_wid) = self.settings_chrome.window_id {
+            tasks.push(iced::window::set_icon(settings_wid, icon.clone()));
+        }
+        for st in self.panel_ui.values() {
+            if let Some(panel_wid) = st.detached_window_id {
+                tasks.push(iced::window::set_icon(panel_wid, icon.clone()));
+            }
+        }
     }
 
     fn window_settings(
@@ -1218,10 +1252,12 @@ impl BrowserShell {
         width: f32,
         height: f32,
         position: iced::window::Position,
+        icon_variant: scry_core::AppIconVariant,
     ) -> iced::window::Settings {
         iced::window::Settings {
             size: iced::Size::new(width, height),
             position,
+            icon: crate::icons::app_window_icon(icon_variant),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
                 application_id: app_id.to_string(),
@@ -1432,11 +1468,13 @@ impl BrowserShell {
                 }
                 let w = geom.width.max(480.0);
                 let h = geom.height.max(360.0);
+                let icon_variant = self.app_icon_variant();
                 let (real_wid, open_task) = iced::window::open(Self::window_settings(
                     &self.core.settings().profile().app_id,
                     w,
                     h,
                     iced::window::Position::Default,
+                    icon_variant,
                 ));
                 self.bind_os_window_id(rid, real_wid);
                 tasks.push(open_task.map(ShellMessage::AppWindowOpened));
@@ -1595,6 +1633,7 @@ impl BrowserShell {
         self.media_cache.sync_evictions();
         tasks.push(self.sync_panel_ui_from_core(&fx.opened_auxiliary_panels));
         self.sync_feed_ui_from_core();
+        self.sync_window_icons(&mut tasks);
 
         for (cid, op) in fx.unified_feed_scroll_ops {
             tasks.push(self.execute_unified_feed_scroll_op(cid, op));

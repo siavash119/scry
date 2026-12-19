@@ -160,6 +160,7 @@ pub enum ShellSettingsMessage {
     ClearClosedHistory,
     ToggleUseAccountCookiesInPrivateTabs(bool),
     SetDesktopNotifications(scry_core::DesktopNotificationMode),
+    TestDesktopNotification,
     SetDefaultUserAgent(String),
     ResetDefaultUserAgent,
     SetGlobalProxyMode(scry_core::ProxyMode),

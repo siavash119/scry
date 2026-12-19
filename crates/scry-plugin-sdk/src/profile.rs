@@ -779,14 +779,123 @@ pub(crate) fn escape_xml_text(s: &str) -> String {
     out
 }
 
-/// Builds the escaped WinRT `ToastGeneric` XML payload for Windows desktop notifications.
+/// Encodes a local filesystem path as a valid `file://` URI for Windows WinRT toast XML,
+/// stripping extended `\\?\` prefixes, preserving UNC `\\server\share` authority, and
+/// percent-encoding spaces and URI-reserved characters (`%`, `#`, `?`, etc.).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn build_windows_toast_xml(title: &str, body: &str) -> String {
+fn encode_windows_file_uri(raw: &str) -> String {
+    let trimmed = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or_else(|| raw.to_string());
+    let normalized = trimmed.replace('\\', "/");
+    let (prefix, body) = if let Some(unc) = normalized.strip_prefix("//") {
+        ("file://", unc)
+    } else if normalized.starts_with('/') {
+        ("file://", normalized.as_str())
+    } else {
+        ("file:///", normalized.as_str())
+    };
+    let mut uri = String::with_capacity(prefix.len() + body.len());
+    uri.push_str(prefix);
+    for b in body.bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b':' | b'-' | b'_' | b'.' | b'~');
+        if keep {
+            uri.push(char::from(b));
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut uri, format_args!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+/// Builds the escaped WinRT `ToastGeneric` XML payload for Windows desktop notifications,
+/// optionally embedding a local `appLogoOverride` image URI when `icon_path` is provided.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn build_windows_toast_xml(
+    title: &str,
+    body: &str,
+    icon_path: Option<&Path>,
+) -> String {
     let xml_title = escape_xml_text(title);
     let xml_body = escape_xml_text(body);
+    let image_tag = icon_path
+        .and_then(|p| p.to_str())
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let uri = encode_windows_file_uri(raw);
+            format!(
+                "<image placement=\"appLogoOverride\" src=\"{}\"/>",
+                escape_xml_text(&uri)
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "<toast><visual><binding template=\"ToastGeneric\"><text>{xml_title}</text><text>{xml_body}</text></binding></visual></toast>"
+        "<toast><visual><binding template=\"ToastGeneric\">{image_tag}<text>{xml_title}</text><text>{xml_body}</text></binding></visual></toast>"
     )
+}
+
+/// Decoded RGBA8 application icon pixels cached for the process lifetime.
+pub fn load_app_icon_rgba(variant: scry_core::AppIconVariant) -> Option<(&'static [u8], u32, u32)> {
+    static DARK_ICON: std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>> = std::sync::OnceLock::new();
+    static LIGHT_ICON: std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>> =
+        std::sync::OnceLock::new();
+
+    let cell = match variant {
+        scry_core::AppIconVariant::Dark => &DARK_ICON,
+        scry_core::AppIconVariant::Light => &LIGHT_ICON,
+    };
+    let decoded = cell.get_or_init(|| match image::load_from_memory(variant.png_256_bytes()) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            Some((rgba.into_raw(), w, h))
+        }
+        Err(err) => {
+            tracing::warn!(%err, variant = variant.slug(), "failed to decode embedded app icon PNG");
+            None
+        }
+    });
+    decoded
+        .as_ref()
+        .map(|(bytes, w, h)| (bytes.as_slice(), *w, *h))
+}
+
+/// Lazily materializes the embedded 64×64 PNG fallback app icon at
+/// `<cache_dir>/scry-notification-icon-<dark|light>.png` for OS desktop notifications
+/// when a post has no locally cached thumbnail. Memoizes materialized paths per
+/// `(cache_dir, variant)` so steady-state calls avoid repeated disk reads and `fsync`s.
+pub fn ensure_default_notification_icon_for_variant(
+    cache_dir: &Path,
+    variant: scry_core::AppIconVariant,
+) -> Option<PathBuf> {
+    type CacheKey = (PathBuf, scry_core::AppIconVariant);
+    static MATERIALIZED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<CacheKey, PathBuf>>> =
+        std::sync::OnceLock::new();
+
+    let key = (cache_dir.to_path_buf(), variant);
+    let cache = MATERIALIZED.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&key)
+        && cached.is_file()
+    {
+        return Some(cached.clone());
+    }
+
+    let icon_path = cache_dir.join(format!("scry-notification-icon-{}.png", variant.slug()));
+    let png_bytes = variant.png_64_bytes();
+    if std::fs::read(&icon_path).ok().as_deref() != Some(png_bytes)
+        && let Err(err) = crate::write_atomic_0600(&icon_path, png_bytes)
+    {
+        tracing::warn!(%err, path = %icon_path.display(), "failed to write default notification icon PNG");
+        return None;
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, icon_path.clone());
+    }
+    Some(icon_path)
 }
 
 /// Static PowerShell script for Windows WinRT toast delivery. Reads `SCRY_TOAST_XML` and
@@ -803,39 +912,56 @@ $toast = New-Object Windows.UI.Notifications.ToastNotification $xml; \
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:SCRY_TOAST_APP).Show($toast)";
 
 /// Sends a non-blocking OS desktop notification (`notify-send` on Linux, `osascript` on macOS,
-/// hidden PowerShell WinRT toast on Windows).
-/// Silently ignores failures if the platform notification helper is unavailable.
+/// hidden PowerShell WinRT toast on Windows), returning `Err` if spawning the OS helper fails.
 /// Callers MUST skip this when `ShellProfile::is_sandboxed` is `true` or for `PrivateTab`s.
-pub fn send_desktop_notification(app_name: &str, title: &str, body: &str) {
+pub fn try_send_desktop_notification(
+    app_name: &str,
+    title: &str,
+    body: &str,
+    icon_path: Option<&Path>,
+) -> Result<(), String> {
+    let canonical_icon = icon_path
+        .filter(|p| p.is_file())
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", app_name, "--", title, body])
+        let _ = app_name;
+        // Omit `-a`: `tinynotify-send` interprets `-a` as `--action DESC:CMD` instead of `--app-name`.
+        // `-i <icon>` is supported by both `libnotify` and `tinynotify-send`.
+        let mut cmd = std::process::Command::new("notify-send");
+        if let Some(icon) = canonical_icon.as_deref() {
+            cmd.arg("-i").arg(icon);
+        }
+        cmd.args(["--", title, body])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("failed to launch notify-send: {err}"))
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = app_name;
+        let _ = (app_name, canonical_icon);
         let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
         let escaped_body = body.replace('\\', "\\\\").replace('"', "\\\"");
         let script =
             format!("display notification \"{escaped_body}\" with title \"{escaped_title}\"");
-        let _ = std::process::Command::new("osascript")
+        std::process::Command::new("osascript")
             .args(["-e", &script])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("failed to launch osascript: {err}"))
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let toast_xml = build_windows_toast_xml(title, body);
-        let _ = std::process::Command::new("powershell.exe")
+        let toast_xml = build_windows_toast_xml(title, body, canonical_icon.as_deref());
+        std::process::Command::new("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -850,11 +976,26 @@ pub fn send_desktop_notification(app_name: &str, title: &str, body: &str) {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("failed to launch powershell.exe: {err}"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
-        let _ = (app_name, title, body);
+        let _ = (app_name, title, body, canonical_icon);
+        Err("desktop notifications are unsupported on this platform".to_string())
+    }
+}
+
+/// Fire-and-forget wrapper around [`try_send_desktop_notification`] that logs spawn failures.
+pub fn send_desktop_notification(
+    app_name: &str,
+    title: &str,
+    body: &str,
+    icon_path: Option<&Path>,
+) {
+    if let Err(err) = try_send_desktop_notification(app_name, title, body, icon_path) {
+        tracing::warn!(%err, "desktop notification dispatch failed");
     }
 }
 
@@ -1170,6 +1311,21 @@ mod tests {
         let xml = build_windows_toast_xml(
             "What\u{2019}s new <script> & \"quotes\"",
             "+5 new items (1 (You)) 'here' $env:PATH\x00",
+            Some(Path::new(r"C:\Users\Jane Doe\thumb #1&%20.jpg")),
+        );
+        assert!(
+            xml.contains(
+                "<image placement=\"appLogoOverride\" src=\"file:///C:/Users/Jane%20Doe/thumb%20%231%26%2520.jpg\"/>"
+            ),
+            "icon_path must be URI percent-encoded into appLogoOverride image tag: {xml}"
+        );
+        assert_eq!(
+            encode_windows_file_uri(r"\\server\share\dir\pic.png"),
+            "file://server/share/dir/pic.png"
+        );
+        assert_eq!(
+            encode_windows_file_uri(r"\\?\C:\Users\Jane Doe\pic.png"),
+            "file:///C:/Users/Jane%20Doe/pic.png"
         );
         assert!(
             xml.contains("<text>What\u{2019}s new &lt;script&gt; &amp; &quot;quotes&quot;</text>"),
@@ -1184,5 +1340,21 @@ mod tests {
             WINDOWS_TOAST_POWERSHELL_SCRIPT
                 .contains("CreateToastNotifier($env:SCRY_TOAST_APP).Show($toast)")
         );
+
+        let sandbox = TestSandbox::new("default_notif_icon");
+        for variant in [
+            scry_core::AppIconVariant::Dark,
+            scry_core::AppIconVariant::Light,
+        ] {
+            let (rgba, w, h) = load_app_icon_rgba(variant).expect("embedded app icon rgba");
+            assert_eq!((w, h), (256, 256));
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+
+            let icon = ensure_default_notification_icon_for_variant(sandbox.path(), variant)
+                .expect("default icon png");
+            assert!(icon.is_file());
+            let bytes = std::fs::read(&icon).expect("read png");
+            assert_eq!(bytes.as_slice(), variant.png_64_bytes());
+        }
     }
 }

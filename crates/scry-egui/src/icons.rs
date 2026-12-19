@@ -18,6 +18,39 @@ use crate::theme::AppPalette;
 const ICON_CACHE_ID: &str = "scry_egui_svg_icon_texture_cache";
 const MAX_ICON_PX: u32 = 128;
 
+/// Returns the cached native [`egui::IconData`] for the requested light/dark app icon variant.
+pub fn app_window_icon(variant: scry_core::AppIconVariant) -> Option<Arc<egui::IconData>> {
+    static DARK_ICON: std::sync::OnceLock<Option<Arc<egui::IconData>>> =
+        std::sync::OnceLock::new();
+    static LIGHT_ICON: std::sync::OnceLock<Option<Arc<egui::IconData>>> =
+        std::sync::OnceLock::new();
+    let cell = match variant {
+        scry_core::AppIconVariant::Dark => &DARK_ICON,
+        scry_core::AppIconVariant::Light => &LIGHT_ICON,
+    };
+    cell.get_or_init(|| {
+        let (rgba, width, height) = scry_runtime::load_app_icon_rgba(variant)?;
+        Some(Arc::new(egui::IconData {
+            rgba: rgba.to_vec(),
+            width,
+            height,
+        }))
+    })
+    .clone()
+}
+
+/// Attaches the embedded light/dark application icon to an [`egui::ViewportBuilder`].
+pub fn with_app_icon(
+    builder: egui::ViewportBuilder,
+    variant: scry_core::AppIconVariant,
+) -> egui::ViewportBuilder {
+    if let Some(icon) = app_window_icon(variant) {
+        builder.with_icon(icon)
+    } else {
+        builder
+    }
+}
+
 #[derive(Clone, Default)]
 struct IconTextureCache {
     textures: Arc<Mutex<HashMap<(IconId, u16), TextureHandle>>>,

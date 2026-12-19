@@ -196,6 +196,7 @@ pub struct BrowserShell {
     pub(crate) folder_ui: PluginTabStore<FolderOverviewState>,
     pub(crate) last_content_sizes: HashMap<RuntimeWindowId, (f32, f32)>,
     pub(crate) last_window_titles: HashMap<RuntimeWindowId, String>,
+    pub(crate) last_applied_icon_variant: Option<scry_core::AppIconVariant>,
     pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) last_sidebar_scroll_y: HashMap<RuntimeWindowId, f32>,
     pub(crate) pending_reveal_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
@@ -428,12 +429,18 @@ impl BrowserShell {
                 eframe::Renderer::Glow
             }
         };
-        let native_options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
+        let icon_variant = shell.settings().shell_settings().app_icon_variant();
+        shell.last_applied_icon_variant = Some(icon_variant);
+        let viewport = crate::icons::with_app_icon(
+            egui::ViewportBuilder::default()
                 .with_title(&initial_title)
                 .with_app_id(&app_id)
                 .with_inner_size([geom.width, geom.height])
                 .with_min_inner_size([480.0, 360.0]),
+            icon_variant,
+        );
+        let native_options = eframe::NativeOptions {
+            viewport,
             renderer,
             #[cfg(feature = "wgpu")]
             wgpu_options: egui_wgpu::WgpuConfiguration::default()
@@ -553,6 +560,7 @@ impl BrowserShell {
             folder_ui: PluginTabStore::new(),
             last_content_sizes: HashMap::new(),
             last_window_titles: HashMap::new(),
+            last_applied_icon_variant: None,
             last_scrolled_sidebar_tabs: HashMap::new(),
             last_sidebar_scroll_y: HashMap::new(),
             pending_reveal_sidebar_tabs: HashMap::new(),

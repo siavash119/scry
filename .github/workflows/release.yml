@@ -46,6 +46,8 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libfontconfig1-dev \
+            desktop-file-utils \
+            file \
             mesa-vulkan-drivers
 
       - name: Install Rust stable toolchain
@@ -166,7 +168,9 @@ jobs:
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
-            libfontconfig1-dev
+            libfontconfig1-dev \
+            desktop-file-utils \
+            file
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -202,13 +206,35 @@ jobs:
           fi
           cp "${BIN_PATH}" "${STAGE_DIR}/${BIN_NAME}"
           cp LICENSE README.md "${STAGE_DIR}/"
+          if [[ "${{ matrix.os_target }}" == linux-* ]]; then
+            mkdir -p "${STAGE_DIR}/packaging/linux" "${STAGE_DIR}/scripts" "${STAGE_DIR}/assets"
+            cp packaging/linux/scry.desktop "${STAGE_DIR}/packaging/linux/"
+            cp scripts/install-icons.sh "${STAGE_DIR}/scripts/"
+            cp -R assets/icons "${STAGE_DIR}/assets/"
+          elif [[ "${{ matrix.os_target }}" == macos-* ]]; then
+            mkdir -p "${STAGE_DIR}/assets/icons"
+            cp assets/icons/scry.icns assets/icons/scry-light.icns "${STAGE_DIR}/assets/icons/"
+          fi
           if [[ "${{ matrix.archive_ext }}" == "zip" ]]; then
-            (cd "${STAGE_DIR}" && 7z a -tzip "../../${ARCHIVE_NAME}" "${BIN_NAME}" LICENSE README.md >/dev/null)
+            (cd "${STAGE_DIR}" && 7z a -tzip "../../${ARCHIVE_NAME}" . >/dev/null)
           else
-            tar -C "${STAGE_DIR}" -czf "dist/${ARCHIVE_NAME}" "${BIN_NAME}" LICENSE README.md
+            tar -C "${STAGE_DIR}" -czf "dist/${ARCHIVE_NAME}" .
           fi
           rm -rf dist/stage
           ls -lh "dist/${ARCHIVE_NAME}"
+
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          BIN_PATH="target/release/scry"
+          if [[ -n "${{ matrix.rust_target }}" ]]; then
+            BIN_PATH="target/${{ matrix.rust_target }}/release/scry"
+          fi
+          APPIMAGE_ARCH="${{ matrix.os_target }}"
+          APPIMAGE_ARCH="${APPIMAGE_ARCH#linux-}"
+          APPIMAGE_PATH="dist/scry-${{ matrix.frontend }}-${{ matrix.os_target }}.AppImage"
+          ./scripts/build-appimage.sh "${BIN_PATH}" "${APPIMAGE_PATH}" "${APPIMAGE_ARCH}" dark
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -231,7 +257,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
-          LC_ALL=C sha256sum ./*.tar.gz ./*.zip | sed 's| \./| |' | sort -k2 > SHA256SUMS.txt
+          LC_ALL=C sha256sum ./*.tar.gz ./*.zip ./*.AppImage | sed 's| \./| |' | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload combined release bundle artifact
@@ -250,4 +276,5 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.AppImage
             dist/SHA256SUMS.txt

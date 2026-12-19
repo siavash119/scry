@@ -1953,6 +1953,7 @@ pub struct PluginOutcome<R, M> {
     pub private_nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub cross_url_actions: Vec<CrossUrlRequest>,
     pub badge_updates: Vec<(TabId, TabBadge)>,
+    pub notification_icon_updates: Vec<(TabId, std::path::PathBuf)>,
     pub title_updates: Vec<(TabId, String)>,
     pub route_updates: Vec<RouteInPlaceUpdate<R>>,
     pub shell_commands: Vec<ShellCommand>,
@@ -1989,6 +1990,7 @@ impl<R, M> PluginOutcome<R, M> {
             private_nav_actions: Vec::new(),
             cross_url_actions: Vec::new(),
             badge_updates: Vec::new(),
+            notification_icon_updates: Vec::new(),
             title_updates: Vec::new(),
             route_updates: Vec::new(),
             shell_commands: Vec::new(),
@@ -2042,6 +2044,8 @@ impl<R, M> PluginOutcome<R, M> {
         self.private_nav_actions.extend(other.private_nav_actions);
         self.cross_url_actions.extend(other.cross_url_actions);
         self.badge_updates.extend(other.badge_updates);
+        self.notification_icon_updates
+            .extend(other.notification_icon_updates);
         self.title_updates.extend(other.title_updates);
         self.route_updates.extend(other.route_updates);
         self.shell_commands.extend(other.shell_commands);
@@ -2151,6 +2155,11 @@ impl<R, M> PluginOutcome<R, M> {
 
     pub fn with_badge(mut self, tab_id: TabId, badge: TabBadge) -> Self {
         self.badge_updates.push((tab_id, badge));
+        self
+    }
+
+    pub fn with_notification_icon(mut self, tab_id: TabId, path: std::path::PathBuf) -> Self {
+        self.notification_icon_updates.push((tab_id, path));
         self
     }
 

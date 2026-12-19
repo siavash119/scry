@@ -219,8 +219,14 @@ where
                         .modify_tab_by_id(tid, TabModifyOp::Rename { tab_id: tid, title }),
                 );
             }
+            let mut notification_icons: std::collections::HashMap<TabId, std::path::PathBuf> =
+                std::collections::HashMap::new();
+            for (tid, icon_path) in outcome.notification_icon_updates {
+                notification_icons.insert(tid, icon_path);
+            }
             for (tid, badge) in outcome.badge_updates {
-                self.maybe_emit_badge_notification(tid, &badge);
+                let icon_opt = notification_icons.get(&tid).map(std::path::PathBuf::as_path);
+                self.maybe_emit_badge_notification(tid, &badge, icon_opt);
                 ws_fx.merge(
                     self.workspace
                         .modify_tab_by_id(tid, TabModifyOp::SetBadge { tab_id: tid, badge }),
@@ -516,7 +522,12 @@ where
     /// Strictly suppressed for all `PrivateTab`s, `PrivateWindow`s, `Container` rollups (children
     /// inherit watched status and notify individually), and the active tab of the currently
     /// OS-focused window.
-    fn maybe_emit_badge_notification(&mut self, tid: TabId, new_badge: &scry_core::TabBadge) {
+    fn maybe_emit_badge_notification(
+        &mut self,
+        tid: TabId,
+        new_badge: &scry_core::TabBadge,
+        post_thumb_icon: Option<&std::path::Path>,
+    ) {
         let mode = self.settings.desktop_notifications;
         if mode == scry_core::DesktopNotificationMode::Off {
             return;
@@ -580,6 +591,16 @@ where
         } else {
             node.title.clone()
         };
+        let icon_variant = self.settings.shell_settings().app_icon_variant();
+        let effective_icon: Option<std::path::PathBuf> = post_thumb_icon
+            .filter(|p| p.is_file())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| {
+                crate::profile::ensure_default_notification_icon_for_variant(
+                    &self.settings.profile().cache_dir,
+                    icon_variant,
+                )
+            });
         const MAX_RECORDED_NOTIFICATIONS: usize = 64;
         if self.recorded_notifications.len() >= MAX_RECORDED_NOTIFICATIONS {
             let overflow = self.recorded_notifications.len() + 1 - MAX_RECORDED_NOTIFICATIONS;
@@ -590,12 +611,14 @@ where
                 tab_id: tid,
                 title: title.clone(),
                 body: body.clone(),
+                icon_path: effective_icon.clone(),
             });
         if !self.settings.profile().is_sandboxed {
             crate::profile::send_desktop_notification(
                 &self.settings.profile().app_name,
                 &title,
                 &body,
+                effective_icon.as_deref(),
             );
         }
     }

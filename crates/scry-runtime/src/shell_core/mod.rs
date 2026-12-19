@@ -835,6 +835,7 @@ pub struct DesktopNotificationRecord {
     pub tab_id: TabId,
     pub title: String,
     pub body: String,
+    pub icon_path: Option<std::path::PathBuf>,
 }
 
 /// Toolkit-independent browser shell state machine owning `ShellWorkspace`, `SettingsController`,

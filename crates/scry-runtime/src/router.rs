@@ -1047,6 +1047,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
             private_nav_actions,
             cross_url_actions: outcome.cross_url_actions,
             badge_updates: outcome.badge_updates,
+            notification_icon_updates: outcome.notification_icon_updates,
             title_updates: outcome.title_updates,
             route_updates,
             shell_commands: outcome.shell_commands,

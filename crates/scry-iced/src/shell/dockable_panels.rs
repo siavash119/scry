@@ -201,6 +201,7 @@ impl BrowserShell {
                 &format!("panel-{}", panel_id.panel_key),
                 &app_id_base,
             );
+            let icon_variant = self.core.settings().shell_settings().app_icon_variant();
             let (win_id, open_task) = iced::window::open(iced::window::Settings {
                 size: iced::Size::new(w, h),
                 min_size: Some(iced::Size::new(
@@ -209,6 +210,7 @@ impl BrowserShell {
                 )),
                 position,
                 level,
+                icon: crate::icons::app_window_icon(icon_variant),
                 #[cfg(target_os = "linux")]
                 platform_specific: iced::window::settings::PlatformSpecific {
                     application_id: app_id_full,

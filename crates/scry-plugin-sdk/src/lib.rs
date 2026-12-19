@@ -132,7 +132,8 @@ pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,
     launch_external_url, open_local_folder, persist_file_atomic_nonblocking,
     persist_file_nonblocking, resolve_browser_binary_in_dirs, resolve_browser_binary_on_path,
-    send_desktop_notification, take_sandboxed_clipboard_png, user_home_dir,
+    ensure_default_notification_icon_for_variant, load_app_icon_rgba, send_desktop_notification,
+    take_sandboxed_clipboard_png, try_send_desktop_notification, user_home_dir,
 };
 pub use rate_limiter::{
     BYPASS_MEDIA_CONCURRENCY_CEILING, DEFAULT_BACKGROUND_QUOTA_FLOOR, EndpointBucketConfig,

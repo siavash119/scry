@@ -270,14 +270,17 @@ impl BrowserShell {
                     .insert(vp_id, (before, wm_instance.clone(), wm_class.clone()));
             }
             let has_pending_x11 = self.pending_x11_wm_snapshots.contains_key(&vp_id);
-            let mut builder = egui::ViewportBuilder::default()
-                .with_title(format!(
-                    "{} — {}",
-                    self.core.settings().profile().app_name,
-                    meta.title
-                ))
-                .with_app_id(&wm_class)
-                .with_min_inner_size([min_w, min_h]);
+            let mut builder = crate::icons::with_app_icon(
+                egui::ViewportBuilder::default()
+                    .with_title(format!(
+                        "{} — {}",
+                        self.core.settings().profile().app_name,
+                        meta.title
+                    ))
+                    .with_app_id(&wm_class)
+                    .with_min_inner_size([min_w, min_h]),
+                self.core.settings().shell_settings().app_icon_variant(),
+            );
             if is_initial {
                 builder = builder.with_inner_size([st.effective_width(), st.effective_height()]);
                 if let Some((x, y)) = st.detached_pos {

@@ -12,6 +12,12 @@ use crate::toolbar::{toolbar_button_style, toolbar_toggle_button_style};
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(350);
 
+/// Returns the native [`iced::window::Icon`] for the requested light/dark app icon variant.
+pub fn app_window_icon(variant: scry_core::AppIconVariant) -> Option<iced::window::Icon> {
+    let (rgba, w, h) = scry_runtime::load_app_icon_rgba(variant)?;
+    iced::window::icon::from_rgba(rgba.to_vec(), w, h).ok()
+}
+
 /// Returns the cached [`svg::Handle`] for `id` (lazily initialized once per `IconId`).
 pub fn svg_handle(id: IconId) -> svg::Handle {
     static HANDLES: [OnceLock<svg::Handle>; IconId::COUNT] =

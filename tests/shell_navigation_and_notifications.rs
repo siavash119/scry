@@ -222,6 +222,19 @@ fn test_watched_tabs_combined_notifications_focus_suppression_and_container_inhe
     let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
     let win1 = core.workspace().focused_id().expect("initial window");
 
+    // Test Notification button works in sandboxed mode (no OS spawn) and notes when alerts are Off.
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::TestDesktopNotification,
+        false,
+    )));
+    assert!(
+        matches!(
+            core.settings().status(),
+            Some(scry_runtime::SettingsStatus::Success(msg)) if msg.contains("currently Off")
+        ),
+        "TestDesktopNotification when Off should note alerts are Off"
+    );
+
     // Enable HighlightsAndWatched mode.
     let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
         ShellSettingsMessage::SetDesktopNotifications(
@@ -229,6 +242,17 @@ fn test_watched_tabs_combined_notifications_focus_suppression_and_container_inhe
         ),
         false,
     )));
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::TestDesktopNotification,
+        false,
+    )));
+    assert!(
+        matches!(
+            core.settings().status(),
+            Some(scry_runtime::SettingsStatus::Success(msg)) if msg == "Test desktop notification sent."
+        ),
+        "TestDesktopNotification when enabled should report sent status"
+    );
 
     // Tab 1 (watched via Ctrl+Alt+b)
     let _ = core.dispatch(ShellAction::SubmitUrl {
@@ -327,8 +351,18 @@ fn test_watched_tabs_combined_notifications_focus_suppression_and_container_inhe
         core.recorded_notifications()[0].body,
         "+5 new items (1 (You))"
     );
+    assert!(
+        core.recorded_notifications()[0]
+            .icon_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("scry-notification-icon-dark.png") && p.is_file()),
+        "Notification without a post thumbnail must fall back to the cached theme-matched default app icon"
+    );
 
-    // 3. Re-focus OS window on unwatched_tid -> background watched_tid STILL notifies (+1 new item)!
+    // 3. Re-focus OS window on unwatched_tid -> background watched_tid STILL notifies (+1 new item)
+    //    and attaches its locally cached post thumbnail when provided!
+    let custom_thumb = sandbox.path().join("reply_thumb.png");
+    std::fs::write(&custom_thumb, b"\x89PNG\r\n\x1a\n").expect("write mock thumb");
     let _ = core.dispatch(ShellAction::SelectTab {
         window_id: Some(win1),
         tab_id: unwatched_tid,
@@ -339,7 +373,9 @@ fn test_watched_tabs_combined_notifications_focus_suppression_and_container_inhe
     });
     let _ = core.apply_plugin_outcome(
         Some("notes"),
-        PluginOutcome::none().with_badge(
+        PluginOutcome::none()
+            .with_notification_icon(watched_tid, custom_thumb.clone())
+            .with_badge(
             watched_tid,
             TabBadge {
                 primary_count: 8,
@@ -351,6 +387,11 @@ fn test_watched_tabs_combined_notifications_focus_suppression_and_container_inhe
     );
     assert_eq!(core.recorded_notifications().len(), 2);
     assert_eq!(core.recorded_notifications()[1].body, "+1 new item");
+    assert_eq!(
+        core.recorded_notifications()[1].icon_path.as_ref(),
+        Some(&custom_thumb),
+        "Locally cached post thumbnail must take precedence over fallback app icon"
+    );
 
     // 4. Container inheritance & no double-firing on Container rollups:
     let add_container_fx = core.workspace_mut().modify_tab(

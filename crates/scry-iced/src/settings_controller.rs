@@ -574,6 +574,7 @@ impl IcedSettingsChrome {
             .max(MIN_SETTINGS_WINDOW_HEIGHT);
         #[allow(unused_variables)]
         let app_id_full = format_linux_window_application_id("settings", &ctrl.profile().app_id);
+        let icon_variant = ctrl.shell_settings().app_icon_variant();
         let (win_id, open_task) = iced::window::open(iced::window::Settings {
             size: Size::new(w, h),
             min_size: Some(Size::new(
@@ -581,6 +582,7 @@ impl IcedSettingsChrome {
                 MIN_SETTINGS_WINDOW_HEIGHT,
             )),
             position: iced::window::Position::Centered,
+            icon: crate::icons::app_window_icon(icon_variant),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
                 application_id: app_id_full,
