@@ -454,6 +454,24 @@ impl BrowserShell {
         private_window: bool,
         cli_proxy_override: Option<scry_core::ProxyPolicy>,
     ) -> (Self, Task<ShellMessage>) {
+        Self::from_boot_with_options(
+            profile,
+            router,
+            initial_tree,
+            private_window,
+            cli_proxy_override,
+            false,
+        )
+    }
+
+    fn from_boot_with_options(
+        profile: ShellProfile,
+        router: ViewRouter,
+        initial_tree: Option<TabTree<PluginRoute>>,
+        private_window: bool,
+        cli_proxy_override: Option<scry_core::ProxyPolicy>,
+        defer_wayland_os_windows: bool,
+    ) -> (Self, Task<ShellMessage>) {
         let profile = Self::ensure_iced_toolkit_profile(profile);
         let (runtime, mut views, custom_containers) = router.into_parts();
         let mut boot = ShellBoot::new(profile, runtime)
@@ -518,8 +536,8 @@ impl BrowserShell {
         };
 
         shell.sync_smooth_scrolling_prefs();
-        let boot_task =
-            shell.apply_host_effects_with_policy(boot_fx, open_multi_os_windows, false);
+        let open_multi = open_multi_os_windows && !(defer_wayland_os_windows && shell.tray_hide_closes_os_windows);
+        let boot_task = shell.apply_host_effects_with_policy(boot_fx, open_multi, false);
         (shell, boot_task)
     }
 
@@ -550,6 +568,31 @@ impl BrowserShell {
         }
     }
 
+    fn boot_initial_window_tasks(
+        &mut self,
+        init_task: Task<ShellMessage>,
+        start_minimized: bool,
+    ) -> Vec<Task<ShellMessage>> {
+        let start_hidden = self.apply_start_minimized_boot(start_minimized);
+        let mut tasks = vec![init_task];
+        if start_hidden && self.tray_hide_closes_os_windows {
+            self.start_primary_window_hidden = false;
+            let primary_rid = self.core.workspace().primary_id();
+            for &rid in self.core.workspace().window_ids() {
+                if Some(rid) != primary_rid {
+                    self.tray_hidden_os_window_rids.insert(rid);
+                }
+            }
+            tasks.push(self.dispatch_core(ShellAction::HideToTray));
+        } else {
+            tasks.push(self.ensure_main_window_opened());
+            if start_hidden {
+                tasks.push(self.dispatch_core(ShellAction::HideToTray));
+            }
+        }
+        tasks
+    }
+
     pub fn boot_daemon_with_proxy(
         profile: ShellProfile,
         router: ViewRouter,
@@ -566,20 +609,17 @@ impl BrowserShell {
                 cli_proxy_override,
             );
         }
-        let (mut shell, init_task) = Self::from_boot(profile, router, None, false, cli_proxy_override);
+        let start_minimized = initial_open.as_ref().is_some_and(|r| r.start_minimized);
+        let (mut shell, init_task) = Self::from_boot_with_options(
+            profile,
+            router,
+            None,
+            false,
+            cli_proxy_override,
+            start_minimized,
+        );
         shell.set_progressive_media(true);
-        let start_hidden = shell
-            .apply_start_minimized_boot(initial_open.as_ref().is_some_and(|r| r.start_minimized));
-        let mut tasks = vec![init_task];
-        if start_hidden && shell.tray_hide_closes_os_windows {
-            shell.start_primary_window_hidden = false;
-            tasks.push(shell.dispatch_core(ShellAction::HideToTray));
-        } else {
-            tasks.push(shell.ensure_main_window_opened());
-            if start_hidden {
-                tasks.push(shell.dispatch_core(ShellAction::HideToTray));
-            }
-        }
+        let mut tasks = shell.boot_initial_window_tasks(init_task, start_minimized);
         if let Some(mut req) = initial_open {
             req.new_window = false;
             if !req.urls.is_empty() || req.private_tab {
@@ -603,20 +643,17 @@ impl BrowserShell {
         initial_open: Option<ExternalOpenRequest>,
         cli_proxy_override: Option<scry_core::ProxyPolicy>,
     ) -> (Self, Task<ShellMessage>) {
-        let (mut shell, init_task) = Self::from_boot(profile, router, None, true, cli_proxy_override);
+        let start_minimized = initial_open.as_ref().is_some_and(|r| r.start_minimized);
+        let (mut shell, init_task) = Self::from_boot_with_options(
+            profile,
+            router,
+            None,
+            true,
+            cli_proxy_override,
+            start_minimized,
+        );
         shell.set_progressive_media(true);
-        let start_hidden = shell
-            .apply_start_minimized_boot(initial_open.as_ref().is_some_and(|r| r.start_minimized));
-        let mut tasks = vec![init_task];
-        if start_hidden && shell.tray_hide_closes_os_windows {
-            shell.start_primary_window_hidden = false;
-            tasks.push(shell.dispatch_core(ShellAction::HideToTray));
-        } else {
-            tasks.push(shell.ensure_main_window_opened());
-            if start_hidden {
-                tasks.push(shell.dispatch_core(ShellAction::HideToTray));
-            }
-        }
+        let mut tasks = shell.boot_initial_window_tasks(init_task, start_minimized);
         if let Some(mut req) = initial_open
             && !req.urls.is_empty()
         {
@@ -1580,28 +1617,39 @@ impl BrowserShell {
 
         // 2. Newly opened OS browser windows
         if !fx.opened_windows.is_empty() && open_os_windows {
-            let was_primary_opened = self.primary_os_window_opened;
-            let main_task = self.ensure_main_window_opened();
-            tasks.push(main_task);
-
-            for (idx, (rid, geom)) in fx.opened_windows.iter().copied().enumerate() {
-                if !was_primary_opened && idx == 0 && Some(rid) == self.core.workspace().primary_id()
-                {
-                    continue;
+            if self.tray_hide_closes_os_windows && self.core.is_hidden_in_tray() {
+                for &(rid, _) in &fx.opened_windows {
+                    if self.primary_os_window_opened || Some(rid) != self.core.workspace().primary_id()
+                    {
+                        self.tray_hidden_os_window_rids.insert(rid);
+                    }
                 }
-                let w = geom.width.max(480.0);
-                let h = geom.height.max(360.0);
-                let icon_variant = self.app_icon_variant();
-                let (real_wid, open_task) = iced::window::open(Self::window_settings(
-                    &self.core.settings().profile().app_id,
-                    w,
-                    h,
-                    iced::window::Position::Default,
-                    icon_variant,
-                    !self.core.is_hidden_in_tray(),
-                ));
-                self.bind_os_window_id(rid, real_wid);
-                tasks.push(open_task.map(ShellMessage::AppWindowOpened));
+            } else {
+                let was_primary_opened = self.primary_os_window_opened;
+                let main_task = self.ensure_main_window_opened();
+                tasks.push(main_task);
+
+                for (idx, (rid, geom)) in fx.opened_windows.iter().copied().enumerate() {
+                    if !was_primary_opened
+                        && idx == 0
+                        && Some(rid) == self.core.workspace().primary_id()
+                    {
+                        continue;
+                    }
+                    let w = geom.width.max(480.0);
+                    let h = geom.height.max(360.0);
+                    let icon_variant = self.app_icon_variant();
+                    let (real_wid, open_task) = iced::window::open(Self::window_settings(
+                        &self.core.settings().profile().app_id,
+                        w,
+                        h,
+                        iced::window::Position::Default,
+                        icon_variant,
+                        !self.core.is_hidden_in_tray(),
+                    ));
+                    self.bind_os_window_id(rid, real_wid);
+                    tasks.push(open_task.map(ShellMessage::AppWindowOpened));
+                }
             }
         }
 
@@ -1988,134 +2036,144 @@ impl BrowserShell {
             return Task::batch(tasks);
         }
         if fx.hide_to_tray {
-            if self.system_tray.is_none() {
-                self.tray_session_override = true;
-                self.tray_spawn_failed = false;
-                self.sync_system_tray();
-            }
-            if self.system_tray.is_some() {
-                if self.tray_hide_closes_os_windows {
-                    if self.primary_os_window_opened {
-                        for &rid in self.core.workspace().window_ids() {
-                            if !self.tray_hidden_os_window_rids.contains(&rid)
-                                && let Some(wid) = self.to_iced_wid(rid)
-                            {
-                                self.tray_hidden_os_windows.insert(wid);
-                                self.tray_hidden_os_window_rids.insert(rid);
-                                tasks.push(iced::window::close(wid));
-                            }
-                        }
-                    }
-                    if let Some(settings_wid) = self.settings_chrome.window_id.take() {
-                        self.tray_hidden_os_windows.insert(settings_wid);
-                        tasks.push(iced::window::close(settings_wid));
-                    }
-                    for st in self.panel_ui.values_mut() {
-                        if let Some(panel_wid) = st.detached_window_id.take() {
-                            self.tray_hidden_os_windows.insert(panel_wid);
-                            tasks.push(iced::window::close(panel_wid));
-                        }
-                    }
-                } else {
-                    for wid in self.all_open_os_window_ids() {
-                        tasks.push(iced::window::set_mode(wid, iced::window::Mode::Hidden));
-                    }
-                }
-            } else {
-                tracing::warn!("cannot hide to system tray: no host tray service available");
-                self.core.set_hidden_in_tray(false);
-            }
+            tasks.extend(self.hide_os_windows_for_tray());
         }
         if fx.restore_from_tray {
-            if self.tray_hide_closes_os_windows
-                || !self.tray_hidden_os_window_rids.is_empty()
-                || !self.primary_os_window_opened
-            {
-                let mut hidden_rids = std::mem::take(&mut self.tray_hidden_os_window_rids);
-                if !self.primary_os_window_opened {
-                    tasks.push(self.ensure_main_window_opened());
-                    if let Some(primary_rid) = self.core.workspace().primary_id() {
-                        hidden_rids.remove(&primary_rid);
-                    }
-                }
-                let mut focus_wid: Option<iced::window::Id> = None;
-                let ordered_rids: Vec<RuntimeWindowId> =
-                    self.core.workspace().window_ids().to_vec();
-                for rid in ordered_rids {
-                    if !hidden_rids.contains(&rid) {
-                        continue;
-                    }
-                    let geom = self
-                        .core
-                        .workspace()
-                        .window(rid)
-                        .map(|w| WindowGeometry {
-                            width: w.geometry.width.max(480.0),
-                            height: w.geometry.height.max(360.0),
-                            sidebar_visible: w.geometry.sidebar_visible,
-                        })
-                        .unwrap_or_else(|| self.default_window_geometry());
-                    let pos = self
-                        .window_positions
-                        .get(&rid)
-                        .copied()
-                        .map(iced::window::Position::Specific)
-                        .unwrap_or(iced::window::Position::Centered);
-                    let icon_variant = self.app_icon_variant();
-                    let (new_wid, open_task) = iced::window::open(Self::window_settings(
-                        &self.core.settings().profile().app_id,
-                        geom.width,
-                        geom.height,
-                        pos,
-                        icon_variant,
-                        true,
-                    ));
-                    self.bind_os_window_id(rid, new_wid);
-                    if self.core.workspace().focused_id() == Some(rid) || focus_wid.is_none() {
-                        focus_wid = Some(new_wid);
-                    }
-                    tasks.push(open_task.discard());
-                }
-                if self.core.settings().is_window_open() && self.settings_chrome.window_id.is_none()
-                {
-                    tasks.push(self.settings_chrome.open_window(
-                        self.core.settings_mut(),
-                        None,
-                        ShellMessage::SettingsWindowOpened,
-                    ));
-                }
-                let panel_ids: Vec<DockablePanelId> = self
-                    .panel_ui
-                    .iter()
-                    .filter_map(|(id, st)| {
-                        (st.is_open && st.is_detached && st.detached_window_id.is_none())
-                            .then_some(id.clone())
-                    })
-                    .collect();
-                for panel_id in panel_ids {
-                    tasks.push(self.sync_detached_panel_window(&panel_id, false));
-                }
-                if let Some(wid) = focus_wid
-                    .or_else(|| self.focused_window_id())
-                    .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
-                {
-                    tasks.push(iced::window::gain_focus(wid));
-                }
-            } else {
-                for wid in self.all_open_os_window_ids() {
-                    tasks.push(iced::window::set_mode(wid, iced::window::Mode::Windowed));
-                }
-                if let Some(focus_wid) = self
-                    .focused_window_id()
-                    .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
-                {
-                    tasks.push(iced::window::gain_focus(focus_wid));
-                }
-            }
+            tasks.extend(self.restore_os_windows_from_tray());
         }
         self.sync_system_tray();
 
         Task::batch(tasks)
+    }
+
+    fn hide_os_windows_for_tray(&mut self) -> Vec<Task<ShellMessage>> {
+        let mut tasks = Vec::new();
+        if self.system_tray.is_none() {
+            self.tray_session_override = true;
+            self.tray_spawn_failed = false;
+            self.sync_system_tray();
+        }
+        if self.system_tray.is_none() {
+            tracing::warn!("cannot hide to system tray: no host tray service available");
+            self.core.set_hidden_in_tray(false);
+            return tasks;
+        }
+        if self.tray_hide_closes_os_windows {
+            if self.primary_os_window_opened {
+                for &rid in self.core.workspace().window_ids() {
+                    if !self.tray_hidden_os_window_rids.contains(&rid)
+                        && let Some(wid) = self.to_iced_wid(rid)
+                    {
+                        self.tray_hidden_os_windows.insert(wid);
+                        self.tray_hidden_os_window_rids.insert(rid);
+                        tasks.push(iced::window::close(wid));
+                    }
+                }
+            }
+            if let Some(settings_wid) = self.settings_chrome.window_id.take() {
+                self.tray_hidden_os_windows.insert(settings_wid);
+                tasks.push(iced::window::close(settings_wid));
+            }
+            for st in self.panel_ui.values_mut() {
+                if let Some(panel_wid) = st.detached_window_id.take() {
+                    self.tray_hidden_os_windows.insert(panel_wid);
+                    tasks.push(iced::window::close(panel_wid));
+                }
+            }
+        } else {
+            for wid in self.all_open_os_window_ids() {
+                tasks.push(iced::window::set_mode(wid, iced::window::Mode::Hidden));
+            }
+        }
+        tasks
+    }
+
+    fn restore_os_windows_from_tray(&mut self) -> Vec<Task<ShellMessage>> {
+        let mut tasks = Vec::new();
+        if self.tray_hide_closes_os_windows
+            || !self.tray_hidden_os_window_rids.is_empty()
+            || !self.primary_os_window_opened
+        {
+            let mut hidden_rids = std::mem::take(&mut self.tray_hidden_os_window_rids);
+            if !self.primary_os_window_opened {
+                tasks.push(self.ensure_main_window_opened());
+                if let Some(primary_rid) = self.core.workspace().primary_id() {
+                    hidden_rids.remove(&primary_rid);
+                }
+            }
+            let mut focus_wid: Option<iced::window::Id> = None;
+            let ordered_rids: Vec<RuntimeWindowId> = self.core.workspace().window_ids().to_vec();
+            for rid in ordered_rids {
+                if !hidden_rids.contains(&rid) {
+                    continue;
+                }
+                let geom = self
+                    .core
+                    .workspace()
+                    .window(rid)
+                    .map(|w| WindowGeometry {
+                        width: w.geometry.width.max(480.0),
+                        height: w.geometry.height.max(360.0),
+                        sidebar_visible: w.geometry.sidebar_visible,
+                    })
+                    .unwrap_or_else(|| self.default_window_geometry());
+                let pos = self
+                    .window_positions
+                    .get(&rid)
+                    .copied()
+                    .map(iced::window::Position::Specific)
+                    .unwrap_or(iced::window::Position::Centered);
+                let icon_variant = self.app_icon_variant();
+                let (new_wid, open_task) = iced::window::open(Self::window_settings(
+                    &self.core.settings().profile().app_id,
+                    geom.width,
+                    geom.height,
+                    pos,
+                    icon_variant,
+                    true,
+                ));
+                self.bind_os_window_id(rid, new_wid);
+                if self.core.workspace().focused_id() == Some(rid) || focus_wid.is_none() {
+                    focus_wid = Some(new_wid);
+                }
+                tasks.push(open_task.discard());
+            }
+            if self.core.settings().is_window_open() && self.settings_chrome.window_id.is_none() {
+                tasks.push(self.settings_chrome.open_window(
+                    self.core.settings_mut(),
+                    None,
+                    ShellMessage::SettingsWindowOpened,
+                ));
+            }
+            let panel_ids: Vec<DockablePanelId> = self
+                .panel_ui
+                .iter()
+                .filter_map(|(id, st)| {
+                    (st.is_open && st.is_detached && st.detached_window_id.is_none())
+                        .then_some(id.clone())
+                })
+                .collect();
+            for panel_id in panel_ids {
+                tasks.push(self.sync_detached_panel_window(&panel_id, false));
+            }
+            if let Some(wid) = focus_wid
+                .or_else(|| self.focused_window_id())
+                .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
+            {
+                tasks.push(iced::window::gain_focus(wid));
+            }
+        } else {
+            for wid in self.all_open_os_window_ids() {
+                tasks.push(iced::window::set_mode(wid, iced::window::Mode::Windowed));
+            }
+            if let Some(focus_wid) = self
+                .focused_window_id()
+                .or_else(|| self.window_ids.ordered_iced_ids().first().copied())
+            {
+                tasks.push(iced::window::gain_focus(focus_wid));
+            }
+        }
+        tasks
     }
 
     fn execute_runtime_effect_batch(

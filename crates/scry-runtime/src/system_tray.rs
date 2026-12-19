@@ -12,8 +12,8 @@
 use std::sync::mpsc;
 use std::sync::Arc;
 
-/// Returns `true` when running on a Linux Wayland display (not forced to XWayland via
-/// `WINIT_UNIX_BACKEND=x11`), where `winit::window::Window::set_visible(false)` is a no-op.
+/// Returns `true` when running under a Linux Wayland display session (unless forced to X11),
+/// where compositors do not support hiding an existing top-level window without unmapping it.
 pub fn is_wayland_display() -> bool {
     #[cfg(target_os = "linux")]
     {

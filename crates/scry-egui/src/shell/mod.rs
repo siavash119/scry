@@ -363,6 +363,7 @@ pub struct BrowserShell {
     pub(crate) tray_session_override: bool,
     pub(crate) pending_tray_hide: bool,
     pub(crate) pending_tray_restore: bool,
+    pub(crate) is_wayland: bool,
     pub(crate) quitting: bool,
 }
 
@@ -541,6 +542,14 @@ impl BrowserShell {
                 shell.handle_external_open(req);
             }
         }
+        let start_minimized = if start_minimized && shell.is_wayland {
+            tracing::warn!(
+                "--start-minimized is unsupported by egui/eframe on Wayland (set_visible(false) is a no-op); opening window normally"
+            );
+            false
+        } else {
+            start_minimized
+        };
         if start_minimized {
             shell.tray_session_override = true;
         }
@@ -579,14 +588,6 @@ impl BrowserShell {
                 .with_min_inner_size([480.0, 360.0]),
             icon_variant,
         );
-        let start_minimized = if start_minimized && scry_runtime::is_wayland_display() {
-            tracing::warn!(
-                "--start-minimized is unsupported by egui/eframe on Wayland (set_visible(false) is a no-op); opening window normally"
-            );
-            false
-        } else {
-            start_minimized
-        };
         if start_minimized {
             viewport = viewport.with_visible(false);
         }
@@ -773,6 +774,7 @@ impl BrowserShell {
             tray_session_override: false,
             pending_tray_hide: false,
             pending_tray_restore: false,
+            is_wayland: scry_runtime::is_wayland_display(),
             quitting: false,
         };
         shell.apply_host_effects(boot_fx);

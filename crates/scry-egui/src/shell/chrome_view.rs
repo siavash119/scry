@@ -116,7 +116,7 @@ impl BrowserShell {
             && self.core.settings().shell_settings().close_to_tray
             && self.tray_active
             && !self.quitting
-            && !scry_runtime::is_wayland_display()
+            && !self.is_wayland
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let _ = self.dispatch_shell(ShellAction::HideToTray);
@@ -127,7 +127,7 @@ impl BrowserShell {
             && !self.core.is_hidden_in_tray()
             && !self.quitting
             && self.core.workspace().len() <= 1
-            && !scry_runtime::is_wayland_display()
+            && !self.is_wayland
             && ctx.input(|i| i.viewport().minimized) == Some(true)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -138,10 +138,10 @@ impl BrowserShell {
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if std::mem::take(&mut self.pending_tray_hide) {
-            if self.tray_active && !scry_runtime::is_wayland_display() {
+            if self.tray_active && !self.is_wayland {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             } else {
-                if scry_runtime::is_wayland_display() {
+                if self.is_wayland {
                     tracing::warn!(
                         "egui/eframe cannot hide root viewport on Wayland (set_visible(false) is a no-op); use the iced frontend or WINIT_UNIX_BACKEND=x11 for hide-to-tray"
                     );
