@@ -688,13 +688,15 @@ fn build_unified_feed_card<'a>(
                     iced::widget::rich_text(built)
                         .size(13.5 * font_scale)
                         .color(p.accent)
+                        .selectable(!for_screenshot)
                         .boxed(),
                 );
             } else {
                 card = card.push_header_item(
-                    text(t.clone())
+                    iced::widget::rich_text([iced::widget::span(t.clone()).color(p.accent)])
+                        .on_link_click(iced::never)
                         .size(13.5 * font_scale)
-                        .color(p.accent)
+                        .selectable(!for_screenshot)
                         .boxed(),
                 );
             }
@@ -719,13 +721,15 @@ fn build_unified_feed_card<'a>(
                 iced::widget::rich_text(built)
                     .size(13.5 * font_scale)
                     .color(p.accent)
+                    .selectable(!for_screenshot)
                     .boxed(),
             );
         } else {
             card = card.push_header_item(
-                text(hdr_txt)
+                iced::widget::rich_text([iced::widget::span(hdr_txt).color(p.accent)])
+                    .on_link_click(iced::never)
                     .size(13.5 * font_scale)
-                    .color(p.accent)
+                    .selectable(!for_screenshot)
                     .boxed(),
             );
         }
@@ -821,11 +825,15 @@ fn build_unified_feed_card<'a>(
                     },
                 )
             } else {
-                text(item.body_summary.clone())
-                    .size(13.0 * font_scale)
-                    .color(p.text_primary)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                    .boxed()
+                iced::widget::rich_text([
+                    iced::widget::span(item.body_summary.clone()).color(p.text_primary)
+                ])
+                .on_link_click(iced::never)
+                .size(13.0 * font_scale)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .selectable(true)
+                .boxed()
             }
         };
         card = card.body(body_el);
@@ -992,73 +1000,50 @@ fn build_unified_feed_card<'a>(
                 .size(12.0 * font_scale)
                 .color(p.text_primary)
                 .boxed(),
-            text(qc.body_text.clone())
-                .size(12.5 * font_scale)
-                .color(p.text_secondary)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                .boxed(),
+            iced::widget::rich_text([
+                iced::widget::span(qc.body_text.clone()).color(p.text_secondary)
+            ])
+            .on_link_click(iced::never)
+            .size(12.5 * font_scale)
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .selectable(!for_screenshot)
+            .boxed(),
         ]
         .spacing(4)
         .width(Length::Fill);
 
+        let qbox: Element<'a, DefaultViewMessage> = container(q_content)
+            .padding(Padding::from([8.0, 10.0]))
+            .width(Length::Fill)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(
+                    crate::universal_card::nested_card_surface(&p_copy, false).into(),
+                ),
+                border: iced::Border {
+                    color: p_copy.border_color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed();
+
         let quote_el = if for_screenshot {
-            container(q_content)
-                .padding(Padding::from([8.0, 10.0]))
-                .width(Length::Fill)
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(
-                        crate::universal_card::nested_card_surface(&p_copy, false).into(),
-                    ),
-                    border: iced::Border {
-                        color: p_copy.border_color,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .boxed()
+            qbox
         } else {
             let q_target = if qc.target_url.trim().is_empty() {
                 item.target_url.clone()
             } else {
                 qc.target_url.clone()
             };
-            button(q_content)
-                .padding(Padding::from([8.0, 10.0]))
-                .width(Length::Fill)
-                .style(move |_theme, status| {
-                    let hov = matches!(
-                        status,
-                        iced::widget::button::Status::Hovered
-                            | iced::widget::button::Status::Pressed
-                    );
-                    iced::widget::button::Style {
-                        background: Some(
-                            if hov {
-                                p_copy.bg_card_hover
-                            } else {
-                                crate::universal_card::nested_card_surface(&p_copy, false)
-                            }
-                            .into(),
-                        ),
-                        text_color: p_copy.text_primary,
-                        border: iced::Border {
-                            color: if hov {
-                                p_copy.accent
-                            } else {
-                                p_copy.border_color
-                            },
-                            width: 1.0,
-                            radius: 6.0.into(),
-                        },
-                        ..Default::default()
-                    }
-                })
-                .on_press(DefaultViewMessage::OpenFeedItem {
+            crate::rich_text::link_yielding_click_area(
+                qbox,
+                Some(DefaultViewMessage::OpenFeedItem {
                     source_tab_id: item.source_tab_id,
                     target_url: q_target,
-                })
-                .boxed()
+                }),
+            )
         };
         card = card.push_extra_child(quote_el);
     }

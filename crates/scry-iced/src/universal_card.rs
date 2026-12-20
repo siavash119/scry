@@ -2,7 +2,7 @@
 //! and Iced wrappers over [`scry_core::UniversalCardSpec`] geometry calculation.
 
 use scry_core::{CardOuterWidth, CardWidthMode, Size2D};
-use iced::widget::{button, column, container, mouse_area, row, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Size, Widget};
 
 pub use scry_core::{
@@ -974,7 +974,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                             on_press: item.on_select,
                             on_alt_press: None,
                             on_middle_press: None,
-                            alt_held: false,
+                            alt_held: self.modifiers.alt(),
                             pointer_interaction: false,
                         }
                         .boxed()
@@ -1112,30 +1112,24 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                 || self.on_alt_press.is_some()
                 || self.on_middle_press.is_some())
         {
-            if self.on_middle_press.is_some() || self.on_alt_press.is_some() {
-                UniversalCardMouseArea {
-                    child: outer.boxed(),
-                    on_press: self.on_press,
-                    on_alt_press: self.on_alt_press,
-                    on_middle_press: self.on_middle_press,
-                    alt_held: self.modifiers.alt(),
-                    pointer_interaction: show_pointer,
-                }
-                .boxed()
-            } else {
-                let mut area = mouse_area(outer);
-                if let Some(msg) = self.on_press {
-                    area = area.on_press(msg);
-                }
-                if show_pointer {
-                    area = area.interaction(iced::mouse::Interaction::Pointer);
-                }
-                area.boxed()
+            UniversalCardMouseArea {
+                child: outer.boxed(),
+                on_press: self.on_press,
+                on_alt_press: self.on_alt_press,
+                on_middle_press: self.on_middle_press,
+                alt_held: self.modifiers.alt(),
+                pointer_interaction: show_pointer,
             }
+            .boxed()
         } else {
             outer.boxed()
         }
     }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct UniversalCardMouseState {
+    click: crate::rich_text::DeferredClickState,
 }
 
 struct UniversalCardMouseArea<'a, Message> {
@@ -1153,11 +1147,11 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
     for UniversalCardMouseArea<'a, Message>
 {
     fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        iced::advanced::widget::tree::Tag::of::<iced::keyboard::Modifiers>()
+        iced::advanced::widget::tree::Tag::of::<UniversalCardMouseState>()
     }
 
     fn state(&self) -> iced::advanced::widget::tree::State {
-        iced::advanced::widget::tree::State::new(iced::keyboard::Modifiers::empty())
+        iced::advanced::widget::tree::State::new(UniversalCardMouseState::default())
     }
 
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
@@ -1200,9 +1194,10 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
-        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) = event {
-            *tree.state.downcast_mut::<iced::keyboard::Modifiers>() = *mods;
-        }
+        tree.state
+            .downcast_mut::<UniversalCardMouseState>()
+            .click
+            .observe_modifiers(event);
         self.child.update(
             &mut tree.children[0],
             event,
@@ -1212,29 +1207,39 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
             shell,
             viewport,
         );
-        if shell.is_event_captured() {
-            return;
-        }
+        let st = tree.state.downcast_mut::<UniversalCardMouseState>();
         match event {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
-            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
-                if cursor.is_over(layout.bounds()) =>
-            {
-                let alt_active = self.alt_held
-                    || tree
-                        .state
-                        .downcast_ref::<iced::keyboard::Modifiers>()
-                        .alt();
-                if alt_active && let Some(ref alt_msg) = self.on_alt_press {
-                    shell.publish(alt_msg.clone());
-                    shell.capture_event();
-                } else if let Some(ref msg) = self.on_press {
-                    shell.publish(msg.clone());
-                    shell.capture_event();
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                let press_pos = match event {
+                    iced::Event::Touch(iced::touch::Event::FingerPressed { position, .. }) => {
+                        Some(*position)
+                    }
+                    _ => cursor.position(),
+                };
+                // Alt+Click is reserved for multi-select (`on_alt_press`) on outer
+                // selectable cards; always suppress deferred `on_press` while Alt is
+                // held so nested cards/media slots never double-fire on release.
+                let alt_active = self.alt_held || st.click.alt_held();
+                if alt_active
+                    && !shell.is_event_captured()
+                    && let Some(pos) = press_pos
+                    && layout.bounds().contains(pos)
+                {
+                    st.click.clear();
+                    if let Some(ref alt_msg) = self.on_alt_press {
+                        shell.publish(alt_msg.clone());
+                        shell.capture_event();
+                    }
+                } else {
+                    // Do NOT capture ButtonPressed(Left) so iced_winit's native TextSelection
+                    // can begin drag-selecting across selectable `rich_text` children.
+                    st.click
+                        .record_press(event, cursor, layout.bounds(), shell.is_event_captured());
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle))
-                if cursor.is_over(layout.bounds()) =>
+                if !shell.is_event_captured() && cursor.is_over(layout.bounds()) =>
             {
                 if !crate::media::take_iced_middle_over_full_res_media()
                     && let Some(ref mid) = self.on_middle_press
@@ -1243,7 +1248,23 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
                     shell.capture_event();
                 }
             }
-            _ => {}
+            _ => {
+                if st.click.handle_release_or_cancel(
+                    event,
+                    cursor,
+                    layout,
+                    viewport,
+                    renderer,
+                    &mut self.child,
+                    &mut tree.children[0],
+                    shell.is_event_captured(),
+                    self.on_press.is_some(),
+                ) && let Some(ref msg) = self.on_press
+                {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
         }
     }
 
@@ -1811,5 +1832,513 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn universal_card_on_press_does_not_capture_left_press_so_selectable_body_can_drag_select() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum CardMsg {
+            FocusCard,
+            LinkClicked,
+        }
+
+        let palette = crate::theme::resolve_palette(scry_core::ThemePreset::TokyoNight.id(), None);
+        let spans = vec![scry_core::RichTextSpan::<()>::plain(
+            "Hello selectable X post text for drag selection",
+        )];
+        let body = crate::rich_text::render_rich_text_spans(
+            &spans,
+            14.0,
+            palette.text_primary,
+            &palette,
+            true,
+            false,
+            |()| CardMsg::LinkClicked,
+        );
+        let mut el: Element<'static, CardMsg> = UniversalCard::new(0, &palette)
+            .width(Length::Fixed(480.0))
+            .on_press(CardMsg::FocusCard)
+            .body(body)
+            .into_element();
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("vello-cpu"),
+        )
+        .await
+        .expect("vello-cpu");
+        let viewport = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(600.0, 200.0));
+        let limits = Limits::new(iced::Size::ZERO, viewport.size());
+        let mut tree = Tree::new(&el);
+        el.diff(&mut tree);
+        el.layout(&mut tree, &renderer, &limits);
+        let lay = iced::advanced::Layout::new(tree.size);
+
+        // 1. Left-press on body prose must NOT capture the event so iced_winit's native
+        //    TextSelection can begin a drag-to-select across selectable `rich_text`.
+        let p_start = iced::Point::new(24.0, 18.0);
+        let p_drag = iced::Point::new(140.0, 18.0);
+        let mut bus = iced::advanced::shell::Bus::new();
+        let press_captured = {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(p_start),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            let captured = sh.is_event_captured();
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: p_drag }),
+                lay,
+                iced::mouse::Cursor::Available(p_drag),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p_drag),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            captured
+        };
+        assert!(
+            !press_captured,
+            "UniversalCard must NOT capture ButtonPressed(Left) over selectable body text"
+        );
+        let drag_msgs: Vec<CardMsg> = bus.drain().map(|(m, _)| m).collect();
+        assert!(
+            drag_msgs.is_empty(),
+            "Dragging across selectable body text must not fire card on_press, got {drag_msgs:?}"
+        );
+
+        // 2. Plain click (press + release within slop, no selection) MUST still fire FocusCard.
+        let mut bus2 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus2,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(p_start),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p_start),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let click_msgs: Vec<CardMsg> = bus2.drain().map(|(m, _)| m).collect();
+        assert_eq!(click_msgs, vec![CardMsg::FocusCard]);
+    }
+
+    #[tokio::test]
+    async fn universal_card_respects_pre_captured_events_unfocus_and_touch() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum CardMsg {
+            Focus,
+            AltFocus,
+            Middle,
+        }
+
+        let palette = crate::theme::resolve_palette(scry_core::ThemePreset::TokyoNight.id(), None);
+        let mut el: Element<'static, CardMsg> = UniversalCard::new(0, &palette)
+            .width(Length::Fixed(320.0))
+            .on_press(CardMsg::Focus)
+            .on_alt_press(CardMsg::AltFocus)
+            .on_middle_press(CardMsg::Middle)
+            .body(iced::widget::text("Hello card").size(14.0).boxed())
+            .into_element();
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("vello-cpu"),
+        )
+        .await
+        .expect("vello-cpu");
+        let viewport = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(400.0, 200.0));
+        let limits = Limits::new(iced::Size::ZERO, viewport.size());
+        let mut tree = Tree::new(&el);
+        el.diff(&mut tree);
+        el.layout(&mut tree, &renderer, &limits);
+        let lay = iced::advanced::Layout::new(tree.size);
+        let p = iced::Point::new(20.0, 16.0);
+
+        // 1. Pre-captured events (e.g. from an overlay/modal) must NEVER fire card handlers.
+        let mut bus = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            sh.capture_event();
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Middle,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        assert!(
+            bus.drain().next().is_none(),
+            "Pre-captured events must not trigger UniversalCard handlers"
+        );
+
+        // 2. Window::Unfocused cancels an in-progress press.
+        let mut bus2 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus2,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::Unfocused),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        assert!(
+            bus2.drain().next().is_none(),
+            "Window::Unfocused must clear pending press state"
+        );
+
+        // 3. Touch tap works even with Cursor::Unavailable, and FingerLost cancels press.
+        let mut bus3 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus3,
+            );
+            let id = iced::touch::Finger(1);
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerPressed { id, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerLost { id, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerLifted { id, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        assert!(
+            bus3.drain().next().is_none(),
+            "Touch::FingerLost must cancel pending press state"
+        );
+
+        let mut bus4 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus4,
+            );
+            let id = iced::touch::Finger(2);
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerPressed { id, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerLifted { id, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let touch_msgs: Vec<CardMsg> = bus4.drain().map(|(m, _)| m).collect();
+        assert_eq!(touch_msgs, vec![CardMsg::Focus]);
+
+        // 4. Multi-touch finger ID isolation: a second finger press/lift/lost must not
+        //    clobber an active primary finger tap.
+        let mut bus5 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus5,
+            );
+            let f1 = iced::touch::Finger(10);
+            let f2 = iced::touch::Finger(11);
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerPressed { id: f1, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerPressed { id: f2, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerLost { id: f2, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Touch(iced::touch::Event::FingerLifted { id: f1, position: p }),
+                lay,
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let multi_touch_msgs: Vec<CardMsg> = bus5.drain().map(|(m, _)| m).collect();
+        assert_eq!(multi_touch_msgs, vec![CardMsg::Focus]);
+    }
+
+    #[tokio::test]
+    async fn alt_click_on_quoted_link_yielding_area_does_not_double_fire_and_unfocus_clears_alt() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Msg {
+            FocusCard,
+            AltSelectCard,
+            OpenQuoted,
+        }
+
+        let palette = crate::theme::resolve_palette(scry_core::ThemePreset::TokyoNight.id(), None);
+        let quoted = crate::rich_text::link_yielding_click_area(
+            iced::widget::container(iced::widget::text("Quoted post").size(13.0))
+                .padding(8)
+                .width(Length::Fill)
+                .boxed(),
+            Some(Msg::OpenQuoted),
+        );
+        let mut el: Element<'static, Msg> = UniversalCard::new(0, &palette)
+            .width(Length::Fixed(320.0))
+            .on_press(Msg::FocusCard)
+            .on_alt_press(Msg::AltSelectCard)
+            .push_extra_child(quoted)
+            .into_element();
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("vello-cpu"),
+        )
+        .await
+        .expect("vello-cpu");
+        let viewport = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(400.0, 200.0));
+        let limits = Limits::new(iced::Size::ZERO, viewport.size());
+        let mut tree = Tree::new(&el);
+        el.diff(&mut tree);
+        el.layout(&mut tree, &renderer, &limits);
+        let lay = iced::advanced::Layout::new(tree.size);
+        let p = lay.bounds().center();
+
+        // 1. Alt+Click over nested LinkYieldingClickArea must emit ONLY AltSelectCard,
+        //    never OpenQuoted on ButtonReleased.
+        let mut bus = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                    iced::keyboard::Modifiers::ALT,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let alt_msgs: Vec<Msg> = bus.drain().map(|(m, _)| m).collect();
+        assert_eq!(alt_msgs, vec![Msg::AltSelectCard]);
+
+        // 2. Window::Unfocused (e.g. Alt+Tab away) clears cached ALT modifier so a
+        //    subsequent plain click fires OpenQuoted cleanly.
+        let mut bus2 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus2,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::Unfocused),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(p),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let post_unfocus_msgs: Vec<Msg> = bus2.drain().map(|(m, _)| m).collect();
+        assert_eq!(post_unfocus_msgs, vec![Msg::OpenQuoted]);
     }
 }

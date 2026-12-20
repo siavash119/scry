@@ -171,9 +171,16 @@ impl PluginView<NotesCore> for NotesIcedView {
                             iced::widget::span(para[cursor..].to_string()).color(p.text_primary),
                         );
                     }
-                    iced::widget::rich_text(spans).size(para_pt).boxed()
+                    iced::widget::rich_text(spans)
+                        .size(para_pt)
+                        .selectable(true)
+                        .boxed()
                 } else {
-                    text(para.clone()).size(para_pt).color(p.text_primary).boxed()
+                    iced::widget::rich_text([iced::widget::span(para.clone()).color(p.text_primary)])
+                        .on_link_click(iced::never)
+                        .size(para_pt)
+                        .selectable(true)
+                        .boxed()
                 };
                 col = col.push(
                     container(para_el)

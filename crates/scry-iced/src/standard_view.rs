@@ -756,26 +756,21 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if let Some((ref title, ref on_title_click)) = spec.title
             && !title.is_empty()
         {
-            let lbl = text(title.clone())
-                .size(scaled_pt(13.5, font_scale))
+            let title_font = iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            };
+            let lbl: Element<'a, M> = iced::widget::rich_text([iced::widget::span(title.clone())
                 .color(text_color)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                });
+                .font(title_font)])
+            .on_link_click(iced::never)
+            .size(scaled_pt(13.5, font_scale))
+            .selectable(!for_screenshot)
+            .boxed();
             let title_el: Element<'a, M> = if !for_screenshot && let Some(msg) = on_title_click {
-                button(lbl)
-                    .padding(0)
-                    .style(move |_, _| button::Style {
-                        background: None,
-                        text_color,
-                        border: iced::Border::default(),
-                        ..Default::default()
-                    })
-                    .on_press(msg.clone())
-                    .boxed()
+                crate::rich_text::link_yielding_click_area(lbl, Some(msg.clone()))
             } else {
-                lbl.boxed()
+                lbl
             };
             if let Some(badge) = card_hint_badge {
                 body_col = body_col.push(
@@ -884,7 +879,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 })
                 .boxed();
             let qel = if !for_screenshot && let Some(ref msg) = q.on_click {
-                iced::widget::mouse_area(qbox).on_press(msg.clone()).boxed()
+                crate::rich_text::link_yielding_click_area(qbox, Some(msg.clone()))
             } else {
                 qbox
             };
@@ -1217,20 +1212,15 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
         }
     }
 
-    let mut el = card.into_element();
-    if !for_screenshot
-        && !node.spec.is_filtered_stub
-        && (node.spec.on_click.is_some() || node.spec.on_middle_click.is_some())
-    {
-        let mut ma = iced::widget::mouse_area(el);
+    if !for_screenshot && !node.spec.is_filtered_stub {
         if let Some(ref msg) = node.spec.on_click {
-            ma = ma.on_press(msg.clone());
+            card = card.on_press(msg.clone());
         }
         if let Some(ref msg) = node.spec.on_middle_click {
-            ma = ma.on_middle_press(msg.clone());
+            card = card.on_middle_press(msg.clone());
         }
-        el = ma.boxed();
     }
+    let el = card.into_element();
 
     if overflow_children.is_empty() {
         el

@@ -239,29 +239,6 @@ struct ClickSlopRichText<'a, Message> {
 impl<'a, Message> iced::advanced::widget::Meta for ClickSlopRichText<'a, Message> {}
 
 impl<'a, Message> ClickSlopRichText<'a, Message> {
-    fn child_selected_text(
-        &mut self,
-        child_tree: &mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout,
-        viewport: &iced::Rectangle,
-        renderer: &iced::Renderer,
-    ) -> String {
-        use iced::advanced::Widget as _;
-        use iced::advanced::widget::Operation;
-        let mut copy = iced::advanced::widget::operation::text::copy();
-        self.child.operate(
-            child_tree,
-            layout,
-            viewport,
-            renderer,
-            &mut iced::advanced::widget::operation::black_box(&mut copy),
-        );
-        match copy.finish() {
-            iced::advanced::widget::operation::Outcome::Some(s) => s,
-            _ => String::new(),
-        }
-    }
-
     fn deselect_child(
         &mut self,
         child_tree: &mut iced::advanced::widget::Tree,
@@ -602,10 +579,13 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             );
                             rev.operate(rt, layout, viewport, renderer, &mut sel_rev);
                         }
-                        if !self
-                            .child_selected_text(child_tree, layout, viewport, renderer)
-                            .is_empty()
-                        {
+                        if element_has_text_selection(
+                            &mut self.child,
+                            child_tree,
+                            layout,
+                            viewport,
+                            renderer,
+                        ) {
                             st.drag_selected_chars = true;
                             st.custom_link_drag_selection = true;
                             self.child.update(
@@ -792,7 +772,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
 /// Clickable card/quote container wrapper that lets child widgets (such as `rich_text` inline
 /// links) handle pointer clicks first and only publishes `on_click` on a clean primary click
-/// (`ButtonPressed` + `ButtonReleased` within [`RICH_CLICK_SLOP_PX`] or with zero selected text)
+/// (`ButtonPressed` + `ButtonReleased` within [`RICH_CLICK_SLOP_PX`] and with zero selected text)
 /// when no child widget captured the release.
 pub fn link_yielding_click_area<'a, Message: Clone + 'a>(
     child: Element<'a, Message>,
@@ -808,10 +788,164 @@ pub fn link_yielding_click_area<'a, Message: Clone + 'a>(
     .boxed()
 }
 
+/// Returns `true` when any descendant widget inside `child` currently holds a
+/// non-empty native text selection (queried via `operation::text::copy()`).
+pub(crate) fn element_has_text_selection<Message>(
+    child: &mut Element<'_, Message>,
+    child_tree: &mut iced::advanced::widget::Tree,
+    layout: iced::advanced::Layout,
+    viewport: &iced::Rectangle,
+    renderer: &iced::Renderer,
+) -> bool {
+    use iced::advanced::Widget as _;
+    use iced::advanced::widget::Operation;
+    let mut copy = iced::advanced::widget::operation::text::copy();
+    child.operate(
+        child_tree,
+        layout,
+        viewport,
+        renderer,
+        &mut iced::advanced::widget::operation::black_box(&mut copy),
+    );
+    matches!(
+        copy.finish(),
+        iced::advanced::widget::operation::Outcome::Some(s) if !s.is_empty()
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeferredClickSource {
+    Mouse,
+    Touch(iced::touch::Finger),
+}
+
+/// Shared press-and-release click state machine for container wrappers
+/// ([`LinkYieldingClickArea`] and `UniversalCardMouseArea`) that leave
+/// `ButtonPressed(Left)` uncaptured so `iced_winit`'s native text selection
+/// can start across selectable `rich_text` children, then fire a click on
+/// release within [`RICH_CLICK_SLOP_PX`] when no text is selected.
+///
+/// Tracks keyboard modifiers so `Alt+Click` (used by outer selectable
+/// `UniversalCard`s for multi-select) suppresses deferred click-on-release
+/// in nested wrappers and never double-fires on release.
 #[derive(Debug, Default, Clone, Copy)]
-struct ClickAreaState {
-    press_pos: Option<iced::Point>,
-    child_captured_press: bool,
+pub(crate) struct DeferredClickState {
+    press: Option<(DeferredClickSource, iced::Point)>,
+    modifiers: iced::keyboard::Modifiers,
+}
+
+impl DeferredClickState {
+    pub(crate) fn clear(&mut self) {
+        self.press = None;
+    }
+
+    pub(crate) fn observe_modifiers(&mut self, event: &iced::Event) {
+        match event {
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) => {
+                self.modifiers = *mods;
+            }
+            iced::Event::Window(iced::window::Event::Unfocused) => {
+                self.modifiers = iced::keyboard::Modifiers::empty();
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn alt_held(&self) -> bool {
+        self.modifiers.alt()
+    }
+
+    pub(crate) fn record_press(
+        &mut self,
+        event: &iced::Event,
+        cursor: iced::advanced::mouse::Cursor,
+        bounds: iced::Rectangle,
+        already_captured: bool,
+    ) {
+        let Some((src, pos)) = (match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                cursor.position().map(|p| (DeferredClickSource::Mouse, p))
+            }
+            iced::Event::Touch(iced::touch::Event::FingerPressed { id, position }) => {
+                Some((DeferredClickSource::Touch(*id), *position))
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        if !already_captured && !self.modifiers.alt() && bounds.contains(pos) {
+            if self.press.is_none() || matches!(self.press, Some((prev_src, _)) if prev_src == src)
+            {
+                self.press = Some((src, pos));
+            }
+        } else if matches!(self.press, Some((prev_src, _)) if prev_src == src) {
+            self.press = None;
+        }
+    }
+
+    /// Processes a release or cancellation event. Returns `true` iff a clean
+    /// click completed within [`RICH_CLICK_SLOP_PX`] and with zero selected text.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_release_or_cancel<Message>(
+        &mut self,
+        event: &iced::Event,
+        cursor: iced::advanced::mouse::Cursor,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        child: &mut Element<'_, Message>,
+        child_tree: &mut iced::advanced::widget::Tree,
+        already_captured: bool,
+        has_handler: bool,
+    ) -> bool {
+        let (prev, release_pos) = match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                let prev = match self.press {
+                    Some((DeferredClickSource::Mouse, orig)) => {
+                        self.press = None;
+                        Some(orig)
+                    }
+                    _ => None,
+                };
+                (prev, cursor.position())
+            }
+            iced::Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
+                let prev = match self.press {
+                    Some((DeferredClickSource::Touch(prev_id), orig)) if prev_id == *id => {
+                        self.press = None;
+                        Some(orig)
+                    }
+                    _ => None,
+                };
+                (prev, Some(*position))
+            }
+            iced::Event::Touch(iced::touch::Event::FingerLost { id, .. }) => {
+                if matches!(
+                    self.press,
+                    Some((DeferredClickSource::Touch(prev_id), _)) if prev_id == *id
+                ) {
+                    self.press = None;
+                }
+                return false;
+            }
+            iced::Event::Window(iced::window::Event::Unfocused) => {
+                self.press = None;
+                return false;
+            }
+            _ => return false,
+        };
+
+        if !already_captured
+            && has_handler
+            && let (Some(orig), Some(cur)) = (prev, release_pos)
+            && layout.bounds().contains(cur)
+            && orig.distance(cur) <= RICH_CLICK_SLOP_PX
+        {
+            !element_has_text_selection(child, child_tree, layout, viewport, renderer)
+        } else {
+            false
+        }
+    }
 }
 
 struct LinkYieldingClickArea<'a, Message> {
@@ -825,11 +959,11 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
     for LinkYieldingClickArea<'a, Message>
 {
     fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        iced::advanced::widget::tree::Tag::of::<ClickAreaState>()
+        iced::advanced::widget::tree::Tag::of::<DeferredClickState>()
     }
 
     fn state(&self) -> iced::advanced::widget::tree::State {
-        iced::advanced::widget::tree::State::new(ClickAreaState::default())
+        iced::advanced::widget::tree::State::new(DeferredClickState::default())
     }
 
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
@@ -872,7 +1006,9 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
-        let was_captured_before = shell.is_event_captured();
+        tree.state
+            .downcast_mut::<DeferredClickState>()
+            .observe_modifiers(event);
         self.child.update(
             &mut tree.children[0],
             event,
@@ -882,51 +1018,29 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
             shell,
             viewport,
         );
-        let child_captured = !was_captured_before && shell.is_event_captured();
 
-        let st = tree.state.downcast_mut::<ClickAreaState>();
+        let st = tree.state.downcast_mut::<DeferredClickState>();
         match event {
-            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
-                if let Some(pos) = cursor.position()
-                    && layout.bounds().contains(pos)
-                {
-                    st.press_pos = Some(pos);
-                    st.child_captured_press = child_captured;
-                } else {
-                    st.press_pos = None;
-                    st.child_captured_press = false;
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                st.record_press(event, cursor, layout.bounds(), shell.is_event_captured());
+            }
+            _ => {
+                if st.handle_release_or_cancel(
+                    event,
+                    cursor,
+                    layout,
+                    viewport,
+                    renderer,
+                    &mut self.child,
+                    &mut tree.children[0],
+                    shell.is_event_captured(),
+                    true,
+                ) {
+                    shell.publish(self.on_click.clone());
+                    shell.capture_event();
                 }
             }
-            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                let prev = st.press_pos.take();
-                let pressed_on_child_link = std::mem::replace(&mut st.child_captured_press, false);
-                if !child_captured
-                    && !pressed_on_child_link
-                    && let (Some(orig), Some(cur)) = (prev, cursor.position())
-                    && layout.bounds().contains(cur)
-                {
-                    let child_has_selection = {
-                        use iced::advanced::widget::Operation;
-                        let mut copy = iced::advanced::widget::operation::text::copy();
-                        self.child.operate(
-                            &mut tree.children[0],
-                            layout,
-                            viewport,
-                            renderer,
-                            &mut iced::advanced::widget::operation::black_box(&mut copy),
-                        );
-                        matches!(
-                            copy.finish(),
-                            iced::advanced::widget::operation::Outcome::Some(s) if !s.is_empty()
-                        )
-                    };
-                    if !child_has_selection && orig.distance(cur) <= RICH_CLICK_SLOP_PX {
-                        shell.publish(self.on_click.clone());
-                        shell.capture_event();
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -945,9 +1059,7 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
             viewport,
             renderer,
         );
-        if inner != iced::advanced::mouse::Interaction::None
-            && inner != iced::advanced::mouse::Interaction::Text
-        {
+        if inner != iced::advanced::mouse::Interaction::None {
             return inner;
         }
         if cursor.is_over(layout.bounds()) {
@@ -976,6 +1088,25 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
             cursor,
             viewport,
         );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
     }
 }
 
