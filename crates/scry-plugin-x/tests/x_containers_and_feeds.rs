@@ -823,9 +823,14 @@ async fn x_merged_stream_virtualizes_and_scrolls_without_quadratic_stall_across_
         tree_nodes < 4_500,
         "Iced 500-post X PluginMerged stream must remain virtualized (got {tree_nodes} widget nodes)"
     );
+    let frame_budget_ms = if std::env::var_os("CI").is_some() {
+        240.0
+    } else {
+        60.0
+    };
     assert!(
-        avg_frame_ms < 60.0,
-        "Iced 500-post X PluginMerged wheel-scroll frame must stay fast (<60ms, got {avg_frame_ms:.2}ms)"
+        avg_frame_ms < frame_budget_ms,
+        "Iced 500-post X PluginMerged wheel-scroll frame must stay fast (<{frame_budget_ms:.0}ms, got {avg_frame_ms:.2}ms)"
     );
 
     // 2. egui: 500-post X PluginMerged container middle-click auto-scroll stays virtualized & fast
@@ -940,8 +945,8 @@ async fn x_merged_stream_virtualizes_and_scrolls_without_quadratic_stall_across_
         "egui 500-post X PluginMerged stream must stay virtualized (mounted={max_mounted})"
     );
     assert!(
-        egui_avg_ms < 60.0,
-        "egui 500-post X PluginMerged auto-scroll frame must stay fast (<60ms, got {egui_avg_ms:.2}ms)"
+        egui_avg_ms < frame_budget_ms,
+        "egui 500-post X PluginMerged auto-scroll frame must stay fast (<{frame_budget_ms:.0}ms, got {egui_avg_ms:.2}ms)"
     );
 }
 

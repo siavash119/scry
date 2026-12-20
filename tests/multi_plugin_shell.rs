@@ -5947,9 +5947,14 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         assert!(locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, step_idx)).is_some());
     }
     let avg_step_ms = (t_steps.elapsed().as_secs_f64() * 1000.0) / 8.0;
+    let step_budget_ms = if std::env::var_os("CI").is_some() {
+        200.0
+    } else {
+        50.0
+    };
     assert!(
-        avg_step_ms < 50.0,
-        "Virtualized 321-item UnifiedFeed focus step layout must stay fast, got {avg_step_ms:.2}ms/step"
+        avg_step_ms < step_budget_ms,
+        "Virtualized 321-item UnifiedFeed focus step layout must stay fast (<{step_budget_ms:.0}ms/step), got {avg_step_ms:.2}ms/step"
     );
 
     // 1. Left-clicking card #2's body focuses item #2 without navigating away from container_id

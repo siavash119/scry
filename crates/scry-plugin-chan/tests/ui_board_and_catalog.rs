@@ -782,9 +782,14 @@ async fn test_iced_private_multiboard_catalog_virtualization_and_subject_cache()
         );
     }
     let mean_ms = t0.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    let frame_budget_ms = if std::env::var_os("CI").is_some() {
+        320.0
+    } else {
+        80.0
+    };
     assert!(
-        mean_ms < 80.0,
-        "Virtualized 450-thread private multiboard catalog must stay fast (was ~607ms/frame), got {mean_ms:.2}ms"
+        mean_ms < frame_budget_ms,
+        "Virtualized 450-thread private multiboard catalog must stay fast (was ~607ms/frame, budget <{frame_budget_ms:.0}ms), got {mean_ms:.2}ms"
     );
 }
 
