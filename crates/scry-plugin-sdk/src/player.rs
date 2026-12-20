@@ -117,8 +117,7 @@ impl ExternalMediaPlayer {
                     apply_proxy_env_to_command(&mut cmd, &self.proxy_policy);
                 }
                 if is_sandboxed {
-                    let status = cmd
-                        .status()
+                    let status = retry_on_executable_busy(|| cmd.status())
                         .map_err(|e| format!("Failed to launch media player '{program}': {e}"))?;
                     return if status.success() {
                         Ok(())
@@ -128,8 +127,7 @@ impl ExternalMediaPlayer {
                         ))
                     };
                 }
-                return cmd
-                    .spawn()
+                return retry_on_executable_busy(|| cmd.spawn())
                     .map(|_| ())
                     .map_err(|e| format!("Failed to launch media player '{program}': {e}"));
             }
@@ -810,7 +808,7 @@ pub fn download_with_yt_dlp_blocking_with_proxy(
         .arg("--")
         .arg(trimmed_url);
 
-    let output_res = cmd.output();
+    let output_res = retry_on_executable_busy(|| cmd.output());
     if let Some(ref cpath) = staged_cookies_path {
         let _ = std::fs::remove_file(cpath);
     }
@@ -926,6 +924,25 @@ pub fn purge_ephemeral_player_files() {
 
 fn redact_yt_dlp_stderr(stderr: &str, proxy_policy: &scry_core::ProxyPolicy) -> String {
     scry_core::redact_proxy_error(stderr.trim(), &proxy_policy.url)
+}
+
+/// Retries `op` briefly on transient `ETXTBSY` (`ExecutableFileBusy`), which Linux can return
+/// when another thread in the same process calls `fork()` while a freshly written executable
+/// script/binary is still closing its writable file descriptor.
+fn retry_on_executable_busy<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const MAX_ATTEMPTS: usize = 6;
+    for attempt in 0..MAX_ATTEMPTS {
+        match op() {
+            Err(err)
+                if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempt + 1 < MAX_ATTEMPTS =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5 * (attempt as u64 + 1)));
+            }
+            res => return res,
+        }
+    }
+    op()
 }
 
 #[cfg(test)]
