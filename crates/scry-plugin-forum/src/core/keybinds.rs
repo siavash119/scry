@@ -39,6 +39,25 @@ pub fn default_forum_keybind_specs() -> Vec<PluginKeybindSpec> {
     ]
 }
 
+fn resolve_forum_attachment_idx(
+    sess: &mut ForumTabSession,
+    card_key: u64,
+    media_len: usize,
+    count: Option<u32>,
+) -> usize {
+    if let Some(n) = count {
+        let target = (n as usize)
+            .saturating_sub(1)
+            .min(media_len.saturating_sub(1));
+        let _ = sess
+            .stream
+            .set_active_attachment_at_path(vec![card_key], target);
+        target
+    } else {
+        sess.stream.active_root_attachment(card_key, media_len)
+    }
+}
+
 impl ForumCore {
     pub fn handle_keybind_action(
         &mut self,
@@ -546,6 +565,21 @@ impl ForumCore {
             SharedStreamAction::ToggleSelectedOnly => {
                 if !sess.stream.selection.is_empty() {
                     sess.selected_only_filter = !sess.selected_only_filter;
+                    let new_cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::Relative,
+                    );
+                    sess.stream.focused_idx = if new_cards.is_empty() {
+                        0
+                    } else {
+                        sess.stream.focused_idx.min(new_cards.len() - 1)
+                    };
+                    outcome.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::SnapTop,
+                    });
                 }
             }
             SharedStreamAction::ScreenshotSelected => {
@@ -614,13 +648,58 @@ impl ForumCore {
                     }
                 }
             }
+            SharedStreamAction::PrevAttachment | SharedStreamAction::NextAttachment => {
+                let forward = action == SharedStreamAction::NextAttachment;
+                let steps = count.unwrap_or(1).max(1) as usize;
+                let focused_idx = sess.stream.focused_idx;
+                if let Some((card_key, spec)) = cards.get(focused_idx)
+                    && spec.media.len() > 1
+                {
+                    let att_count = spec.media.len();
+                    for _ in 0..(steps % att_count) {
+                        let _ = sess.stream.cycle_attachment_at_path(
+                            vec![*card_key],
+                            att_count,
+                            forward,
+                        );
+                    }
+                }
+            }
+            SharedStreamAction::CopyMedia => {
+                let focused_idx = sess.stream.focused_idx;
+                if let Some((card_key, spec)) = cards.get(focused_idx)
+                    && !spec.media.is_empty()
+                {
+                    let att_idx =
+                        resolve_forum_attachment_idx(sess, *card_key, spec.media.len(), count);
+                    if let Some(m) = spec.media.get(att_idx).or_else(|| spec.media.first()) {
+                        outcome.clipboard_write =
+                            Some(scry_plugin_sdk::ClipboardPayload::Text(m.url.clone()));
+                        outcome.push_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::success("Copied media URL"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
+                    }
+                }
+            }
             SharedStreamAction::OpenExternalMedia => {
-                if let Some((_, spec)) = cards.get(sess.stream.focused_idx) {
-                    let ext_url = spec
-                        .media
-                        .first()
-                        .map(|m| m.url.clone())
-                        .or_else(|| spec.embeds.first().map(|e| e.url.clone()));
+                let focused_idx = sess.stream.focused_idx;
+                if let Some((card_key, spec)) = cards.get(focused_idx) {
+                    let ext_url = if !spec.media.is_empty() {
+                        let att_idx = resolve_forum_attachment_idx(
+                            sess,
+                            *card_key,
+                            spec.media.len(),
+                            count,
+                        );
+                        spec.media
+                            .get(att_idx)
+                            .or_else(|| spec.media.first())
+                            .map(|m| m.url.clone())
+                    } else {
+                        spec.embeds.first().map(|e| e.url.clone())
+                    };
                     if let Some(url) = ext_url {
                         outcome.cross_url_actions.push(CrossUrlRequest {
                             source_tab: Some(tab_id),
@@ -634,12 +713,38 @@ impl ForumCore {
                 return self.update(ctx, state, ForumMessage::ToggleArchiveThread(tab_id));
             }
             SharedStreamAction::ToggleInlineExpand => {
-                if let Some((_, spec)) = cards.get(sess.stream.focused_idx)
-                    && let Some(first_media) = spec.media.first()
+                let focused_idx = sess.stream.focused_idx;
+                if let Some((card_key, spec)) = cards.get(focused_idx)
+                    && !spec.media.is_empty()
                 {
-                    let u = first_media.url.clone();
-                    if !sess.expanded_media_urls.remove(&u) {
-                        sess.expanded_media_urls.insert(u);
+                    let att_idx =
+                        resolve_forum_attachment_idx(sess, *card_key, spec.media.len(), count);
+                    if let Some(media) = spec.media.get(att_idx).or_else(|| spec.media.first()) {
+                        let u = media.url.clone();
+                        if !sess.expanded_media_urls.remove(&u) {
+                            sess.expanded_media_urls.insert(u);
+                        }
+                    }
+                }
+            }
+            SharedStreamAction::TogglePostMediaExpand => {
+                let focused_idx = sess.stream.focused_idx;
+                if let Some((_, spec)) = cards.get(focused_idx)
+                    && !spec.media.is_empty()
+                {
+                    let post_urls: Vec<String> =
+                        spec.media.iter().map(|m| m.url.clone()).collect();
+                    let all_expanded = post_urls
+                        .iter()
+                        .all(|u| sess.expanded_media_urls.contains(u));
+                    if all_expanded {
+                        for u in &post_urls {
+                            sess.expanded_media_urls.remove(u);
+                        }
+                    } else {
+                        for u in post_urls {
+                            sess.expanded_media_urls.insert(u);
+                        }
                     }
                 }
             }
@@ -649,10 +754,10 @@ impl ForumCore {
                     .flat_map(|(_, s)| s.media.iter().map(|m| m.url.clone()))
                     .collect();
                 if !all_urls.is_empty() {
-                    let any_open = all_urls
+                    let all_expanded = all_urls
                         .iter()
-                        .any(|u| sess.expanded_media_urls.contains(u));
-                    if any_open {
+                        .all(|u| sess.expanded_media_urls.contains(u));
+                    if all_expanded {
                         sess.expanded_media_urls.clear();
                     } else {
                         for u in all_urls {
@@ -662,9 +767,12 @@ impl ForumCore {
                 }
             }
             SharedStreamAction::OpenLightbox => {
-                if let Some((_, spec)) = cards.get(sess.stream.focused_idx)
+                let focused_idx = sess.stream.focused_idx;
+                if let Some((card_key, spec)) = cards.get(focused_idx)
                     && !spec.media.is_empty()
                 {
+                    let initial_index =
+                        resolve_forum_attachment_idx(sess, *card_key, spec.media.len(), count);
                     let items: Vec<MediaLightboxItem> = spec
                         .media
                         .iter()
@@ -674,7 +782,7 @@ impl ForumCore {
                         .collect();
                     outcome.open_lightbox = Some(MediaLightboxRequest {
                         items,
-                        initial_index: 0,
+                        initial_index,
                         is_private,
                     });
                 }

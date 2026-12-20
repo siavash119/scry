@@ -278,6 +278,27 @@ pub fn project_unified_feed_card_spec<'a>(
     )
 }
 
+/// Resolves the per-card active attachment index (`0..total_tiles`) for `item_key` in a
+/// `UnifiedFeed` stream so unfocused cards keep their own page/attachment state independently.
+pub fn unified_feed_active_tile(
+    stream: &VirtualStream<u8>,
+    item_key: u64,
+    total_tiles: usize,
+) -> usize {
+    stream.active_root_attachment(item_key, total_tiles)
+}
+
+/// Computes the 4-tile sliding page start offset for `PostBodyGrid` cards with more than
+/// [`MAX_CARD_MEDIA_GRID_TILES`] attachments so `{`/`}` can browse every attachment inline.
+pub fn unified_feed_grid_page_start(total_tiles: usize, active_tile: usize) -> usize {
+    if total_tiles > MAX_CARD_MEDIA_GRID_TILES {
+        (active_tile.min(total_tiles.saturating_sub(1)) / MAX_CARD_MEDIA_GRID_TILES)
+            * MAX_CARD_MEDIA_GRID_TILES
+    } else {
+        0
+    }
+}
+
 /// Projects a canonical [`UniversalCardSpec`] for a `UnifiedFeed` item, omitting interactive
 /// selection checkboxes and `"Open →"` controls when `for_screenshot` is `true`.
 pub fn project_unified_feed_card_spec_with_mode<'a>(
@@ -370,12 +391,15 @@ pub fn project_unified_feed_card_spec_with_mode<'a>(
     let media_items: Vec<CardMediaSpec> = if eff_media.is_empty() {
         Vec::new()
     } else if item.media_layout == FeedMediaLayout::PostBodyGrid {
+        let active_tile = unified_feed_active_tile(uf_stream, item_key, eff_media.len());
+        let page_start = unified_feed_grid_page_start(eff_media.len(), active_tile);
         let tile_specs: Vec<CardMediaTileSpec> = eff_media
             .iter()
-            .take(MAX_CARD_MEDIA_GRID_TILES)
             .enumerate()
+            .skip(page_start)
+            .take(MAX_CARD_MEDIA_GRID_TILES)
             .map(|(t_idx, att)| {
-                let ti = t_idx as u8;
+                let ti = t_idx.min(u8::MAX as usize) as u8;
                 let exp =
                     uf_stream.media_expansion_mode(item_key, unified_feed_tile_sub_key(ti).as_ref());
                 let blurred =
@@ -552,13 +576,27 @@ pub fn project_unified_feed_stream_card(
         }]
     };
 
-    let media_grid = (!is_collapsed_stub && !item.media.is_empty()).then(|| {
-        let tiles = item
-            .media
+    let eff_media = item.effective_media();
+    let media_grid = (!is_collapsed_stub && !eff_media.is_empty()).then(|| {
+        let total_tiles = eff_media.len();
+        let active_tile = unified_feed_active_tile(stream, item_key, total_tiles);
+        let page_start = unified_feed_grid_page_start(total_tiles, active_tile);
+        let mut any_blurred = false;
+        let mut grid_exp = MediaExpansionMode::Thumbnail;
+        let tiles = eff_media
             .iter()
-            .take(MAX_CARD_MEDIA_GRID_TILES)
             .enumerate()
+            .skip(page_start)
+            .take(MAX_CARD_MEDIA_GRID_TILES)
             .map(|(idx, att)| {
+                let ti = idx.min(u8::MAX as usize) as u8;
+                let exp = stream.media_expansion_mode(item_key, unified_feed_tile_sub_key(ti).as_ref());
+                if exp != MediaExpansionMode::Thumbnail && grid_exp == MediaExpansionMode::Thumbnail {
+                    grid_exp = exp;
+                }
+                if att.sensitive_blurred && !stream.is_sensitive_revealed(item_key, Some(&ti)) {
+                    any_blurred = true;
+                }
                 let badge = match unified_feed_attachment_media_kind(att) {
                     UnifiedFeedMediaKind::StaticImage => None,
                     UnifiedFeedMediaKind::AnimatedGif => Some("GIF".to_string()),
@@ -571,7 +609,7 @@ pub fn project_unified_feed_stream_card(
                     natural_dims: att.natural_dims,
                     kind: att.kind,
                     badge_label: badge,
-                    expansion_mode: None,
+                    expansion_mode: Some(exp),
                     is_sub_focused: false,
                     on_press: None,
                     on_toggle_zoom: None,
@@ -581,8 +619,8 @@ pub fn project_unified_feed_stream_card(
             .collect();
         StreamMediaGridSpec {
             tiles,
-            expansion_mode: MediaExpansionMode::Thumbnail,
-            sensitive_blurred: false,
+            expansion_mode: grid_exp,
+            sensitive_blurred: any_blurred,
             max_expanded_height: DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
         }
     });
@@ -793,17 +831,41 @@ mod tests {
         assert_eq!(resolve_feed_quoted_card_url(qc, &item), "https://x.com/clippy/status/2");
 
         // 7. StreamCardSpec projection for StandardPluginView & StandardScreenshotJob
+        //    preserves per-tile expansion, blur, and >4-tile sliding page window.
+        let mut item6 = item.clone();
+        item6.media = (0..6)
+            .map(|i| {
+                let mut m = item.media[0].clone();
+                m.thumbnail = Some(MediaKey::ephemeral(format!("uf_t{i}")));
+                m.full_media = Some(MediaKey::ephemeral(format!("uf_f{i}")));
+                m.sensitive_blurred = i == 4;
+                m
+            })
+            .collect();
+        let mut paged_stream: VirtualStream<u8> = VirtualStream::new();
+        paged_stream.sub_focus = Some(4);
+        let _ = paged_stream.set_active_attachment_at_path(vec![item6.stable_u64_key()], 4);
+        paged_stream.set_media_expanded(item6.stable_u64_key(), unified_feed_tile_sub_key(4), true);
+        assert_eq!(unified_feed_grid_page_start(6, 0), 0);
+        assert_eq!(unified_feed_grid_page_start(6, 3), 0);
+        assert_eq!(unified_feed_grid_page_start(6, 4), 4);
         let scard = project_unified_feed_stream_card(
-            &item,
+            &item6,
             None,
-            &stream,
+            &paged_stream,
             CardWidthMode::Tight,
             800.0,
             TimestampDisplayMode::SystemTime,
             true,
         );
-        assert_eq!(scard.item_key, item.stable_u64_key());
-        assert!(scard.media_grid.is_some());
+        assert_eq!(scard.item_key, item6.stable_u64_key());
+        let sgrid = scard.media_grid.as_ref().expect("media_grid");
+        assert_eq!(sgrid.tiles.len(), 2, "page 2 of 6-image grid must contain 2 tiles");
+        assert_eq!(sgrid.tiles[0].attachment_idx, 4);
+        assert_eq!(sgrid.tile_expansion_mode(&sgrid.tiles[0]), MediaExpansionMode::Fit);
+        assert_eq!(sgrid.tile_expansion_mode(&sgrid.tiles[1]), MediaExpansionMode::Thumbnail);
+        assert!(sgrid.sensitive_blurred);
+        assert!(!sgrid.tiles[0].is_sub_focused);
         assert!(scard.quoted_card.is_some());
     }
 }

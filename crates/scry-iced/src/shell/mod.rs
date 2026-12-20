@@ -3564,6 +3564,13 @@ impl BrowserShell {
                             })
                         },
                     );
+                    if let Some(tile_u8) = ctrl.stream.sub_focus
+                        && let Some(it) = feed_items.get(ctrl.focused_idx())
+                    {
+                        let _ = ctrl
+                            .stream
+                            .set_active_attachment_at_path(vec![it.stable_u64_key()], usize::from(tile_u8));
+                    }
                     let src_tab = feed_items.get(ctrl.focused_idx()).map(|it| it.source_tab_id);
                     (out, t, src_tab, ctrl.stream.clone())
                 };

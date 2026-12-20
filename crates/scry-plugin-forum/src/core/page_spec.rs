@@ -221,7 +221,15 @@ fn compute_state_hash(
     sess.flat_expanded_replies_hash().hash(&mut h);
     sess.revealed_stubs.len().hash(&mut h);
     sess.revealed_spoilers.len().hash(&mut h);
+    let mut expanded_xor = 0u64;
+    for url in &sess.expanded_media_urls {
+        let mut uh = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut uh);
+        expanded_xor ^= uh.finish();
+    }
     sess.expanded_media_urls.len().hash(&mut h);
+    expanded_xor.hash(&mut h);
+    sess.stream.layout_geometry_hash().hash(&mut h);
     sess.selected_only_filter.hash(&mut h);
     sess.stream.selection.len().hash(&mut h);
     sess.search_query.hash(&mut h);

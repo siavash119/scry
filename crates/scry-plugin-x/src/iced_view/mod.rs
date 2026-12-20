@@ -1497,6 +1497,7 @@ fn render_iced_post_card<'a>(
         let mut grid = CardMediaGrid::for_item(post.status_id)
             .layout_bounds(inner_w, max_exp_h)
             .after_body(true)
+            .for_screenshot(rcx.for_screenshot)
             .view_context(rcx.view_ctx);
         for (t_idx, att) in post.media.iter().take(4).enumerate() {
             let tile_u8 = t_idx as u8;
@@ -1904,6 +1905,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
             let mut grid = CardMediaGrid::for_item(post.status_id)
                 .layout_bounds(child_inner_w.max(MIN_NESTED_CARD_WIDTH_PX), max_exp_h)
                 .after_body(true)
+                .for_screenshot(rcx.for_screenshot)
                 .view_context(rcx.view_ctx);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                 let tile_u8 = t_idx as u8;

@@ -383,7 +383,7 @@ struct UnifiedFeedCardRenderContext<'a> {
 
 struct UnifiedFeedCardOutcome {
     slot_rects: CardSlotRects,
-    media_rects: Vec<egui::Rect>,
+    media_rects: Vec<(usize, egui::Rect)>,
     focus_child_tab: Option<TabId>,
     open_url: Option<(TabId, String, CrossUrlMode)>,
     clicked_focus_idx: Option<(usize, Option<u8>)>,
@@ -502,7 +502,7 @@ fn render_unified_feed_card(
     let play_ext_cell: std::cell::Cell<Option<(String, bool)>> = std::cell::Cell::new(None);
     let quoted_open_cell: std::cell::Cell<Option<(TabId, String, CrossUrlMode)>> =
         std::cell::Cell::new(None);
-    let grid_tile_rects_cell: std::cell::RefCell<Vec<egui::Rect>> =
+    let grid_tile_rects_cell: std::cell::RefCell<Vec<(usize, egui::Rect)>> =
         std::cell::RefCell::new(Vec::new());
 
     let focus_child_ref = &focus_child_cell;
@@ -706,20 +706,35 @@ fn render_unified_feed_card(
             let tab_id_opt = (!for_screenshot && ctx.is_private).then_some(ctx.container_id);
             card = card.media_after_body(move |ui| {
                 let avail_w = ui.available_width().max(160.0);
+                let total_tiles = eff_owned.len();
+                let active_tile = scry_runtime::unified_feed_active_tile(
+                    stream_for_grid,
+                    item_key,
+                    total_tiles,
+                );
+                let page_start =
+                    scry_runtime::unified_feed_grid_page_start(total_tiles, active_tile);
                 let mut grid = CardMediaGrid::for_item(item_key)
                     .tab_id(tab_id_opt)
                     .layout_bounds(avail_w, max_exp_h)
-                    .after_body(true);
-                for (t_idx, att) in eff_owned.iter().take(MAX_CARD_MEDIA_GRID_TILES).enumerate() {
-                    let tile_u8 = t_idx as u8;
+                    .after_body(true)
+                    .for_screenshot(for_screenshot);
+                for (t_idx, att) in eff_owned
+                    .iter()
+                    .enumerate()
+                    .skip(page_start)
+                    .take(MAX_CARD_MEDIA_GRID_TILES)
+                {
+                    let tile_u8 = t_idx.min(u8::MAX as usize) as u8;
                     let exp = stream_for_grid
                         .media_expansion_mode(item_key, uf_tile_sub_key(tile_u8).as_ref());
                     let blurred = att.sensitive_blurred
                         && !stream_for_grid.is_sensitive_revealed(item_key, Some(&tile_u8));
                     let is_sub =
-                        !for_screenshot && is_focused && stream_for_grid.sub_focus == Some(tile_u8);
+                        !for_screenshot && is_focused && total_tiles > 1 && t_idx == active_tile;
                     grid = grid.push_tile(
                         CardMediaGridTile::new()
+                            .attachment_idx(t_idx)
                             .thumbnail_maybe(att.thumbnail.clone())
                             .full_media_maybe(att.full_media.clone())
                             .thumbnail_dims(att.thumb_dims)
@@ -733,10 +748,16 @@ fn render_unified_feed_card(
                 let g_resp = grid.show(ui, media_store, &p);
                 if !for_screenshot {
                     if let Ok(mut tr) = tile_rects_ref.try_borrow_mut() {
-                        tr.extend(g_resp.tiles.iter().map(|t| t.rect));
+                        tr.extend(
+                            g_resp
+                                .tiles
+                                .iter()
+                                .map(|t| (page_start.saturating_add(t.tile_index), t.rect)),
+                        );
                     }
                     for t_resp in g_resp.tiles {
-                        let ti = t_resp.tile_index as u8;
+                        let logical_idx = page_start.saturating_add(t_resp.tile_index);
+                        let ti = logical_idx.min(u8::MAX as usize) as u8;
                         if t_resp.reveal_sensitive_clicked {
                             inner_acted_ref.set(true);
                             reveal_ref.set(Some((item_key, ti)));
@@ -745,7 +766,7 @@ fn render_unified_feed_card(
                             zoom_ref.set(Some((idx, item_key, ti)));
                         } else if t_resp.clicked {
                             inner_acted_ref.set(true);
-                            if let Some(att) = eff_owned.get(t_resp.tile_index) {
+                            if let Some(att) = eff_owned.get(logical_idx) {
                                 match scry_runtime::resolve_feed_media_click_action(att, item) {
                                     scry_runtime::UnifiedFeedMediaClickAction::PlayExternal {
                                         target,
@@ -789,8 +810,10 @@ fn render_unified_feed_card(
                     cm = cm.image_scaling_mode(ctx.image_scaling_mode);
                 }
                 let push_down = cm.should_push_down(media_store);
+                let active_slot =
+                    scry_runtime::unified_feed_active_tile(ctx.stream, item_key, multi_count);
                 let is_active_slot =
-                    !for_screenshot && multi_count > 1 && is_focused && ctx.stream.sub_focus == Some(tile_u8);
+                    !for_screenshot && multi_count > 1 && is_focused && att_idx == active_slot;
                 let inner_acted_ref = &inner_media_acted_cell;
                 let toggle_ref = &grid_toggle_cell;
                 let zoom_ref = &grid_zoom_cell;
@@ -828,7 +851,7 @@ fn render_unified_feed_card(
         let q_open_ref = &quoted_open_cell;
         card = card.extra_children(move |ui| {
             let mut prepared = Frame::NONE
-                .fill(p.bg_input)
+                .fill(crate::universal_card::nested_card_surface(&p, false))
                 .stroke(Stroke::new(1.0, p.border_color))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(10, 8))
@@ -925,7 +948,7 @@ fn render_unified_feed_card(
         if !grid_rects.is_empty() {
             out.media_rects = grid_rects;
         } else if !c_resp.media_slot_rects.is_empty() {
-            out.media_rects = c_resp.media_slot_rects;
+            out.media_rects = c_resp.media_slot_rects.into_iter().enumerate().collect();
         }
     }
 
@@ -1224,7 +1247,7 @@ fn render_unified_feed(
     let mut media_reveal_item: Option<(u64, u8)> = None;
     let mut play_external_media: Option<(String, bool)> = None;
 
-    let mut mounted_media_rects: Vec<(u64, Vec<egui::Rect>)> = Vec::new();
+    let mut mounted_media_rects: Vec<(u64, Vec<(usize, egui::Rect)>)> = Vec::new();
     uf_state.set_scroll_prefs(view_ctx.scroll);
 
     let card_render_ctx = UnifiedFeedCardRenderContext {
@@ -1342,11 +1365,18 @@ fn render_unified_feed(
     );
 
     for (ikey, rects) in mounted_media_rects {
-        uf_state.record_media_attachment_rects(ikey, None, &rects);
+        uf_state.record_indexed_media_attachment_rects(ikey, None, &rects);
     }
 
     if let Some((idx, sub_opt)) = clicked_focus_idx {
         let _ = uf_state.stream.set_focus(idx, sub_opt);
+        if let Some(tile_u8) = sub_opt
+            && let Some(item) = feed_items.get(idx)
+        {
+            let _ = uf_state
+                .stream
+                .set_active_attachment_at_path(vec![item.stable_u64_key()], usize::from(tile_u8));
+        }
     }
     if let Some((idx, item_key)) = toggled_stub_key {
         let _ = uf_state.stream.set_focus(idx, None);

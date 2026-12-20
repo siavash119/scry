@@ -835,11 +835,21 @@ fn build_unified_feed_card<'a>(
     if !eff_media.is_empty() {
         let inner_w = (outer_w - 28.0).max(160.0);
         if item.media_layout == FeedMediaLayout::PostBodyGrid {
+            let total_tiles = eff_media.len();
+            let active_tile =
+                scry_runtime::unified_feed_active_tile(ctx.stream, item_key, total_tiles);
+            let page_start = scry_runtime::unified_feed_grid_page_start(total_tiles, active_tile);
             let mut grid = CardMediaGrid::for_item(item_key)
                 .layout_bounds(inner_w, ctx.max_exp_h)
-                .after_body(true);
-            for (t_idx, att) in eff_media.iter().take(MAX_CARD_MEDIA_GRID_TILES).enumerate() {
-                let tile_u8 = t_idx as u8;
+                .after_body(true)
+                .for_screenshot(for_screenshot);
+            for (t_idx, att) in eff_media
+                .iter()
+                .enumerate()
+                .skip(page_start)
+                .take(MAX_CARD_MEDIA_GRID_TILES)
+            {
+                let tile_u8 = t_idx.min(u8::MAX as usize) as u8;
                 let sub_opt = uf_tile_sub_key(tile_u8);
                 let exp = ctx
                     .stream
@@ -858,7 +868,7 @@ fn build_unified_feed_card<'a>(
                     .sensitive_blurred(blurred);
 
                 if !for_screenshot {
-                    let is_sub = is_focused && ctx.stream.sub_focus == Some(tile_u8);
+                    let is_sub = is_focused && total_tiles > 1 && t_idx == active_tile;
                     let press_msg = if blurred {
                         DefaultViewMessage::RevealFeedSensitive {
                             container_id,
@@ -922,7 +932,8 @@ fn build_unified_feed_card<'a>(
                     .expansion_mode(exp)
                     .image_scaling_mode(ctx.image_scaling_mode)
                     .scale_factor(ctx.scale_factor)
-                    .layout_bounds(inner_w, ctx.max_exp_h);
+                    .layout_bounds(inner_w, ctx.max_exp_h)
+                    .for_screenshot(for_screenshot);
 
                 if !for_screenshot {
                     let toggle_msg = match scry_runtime::resolve_feed_media_click_action(att, item) {
@@ -956,8 +967,10 @@ fn build_unified_feed_card<'a>(
                 }
 
                 let built_media = media_builder.build(ctx.media_cache, &p);
+                let active_slot =
+                    scry_runtime::unified_feed_active_tile(ctx.stream, item_key, multi_count);
                 let is_active_slot =
-                    !for_screenshot && multi_count > 1 && is_focused && ctx.stream.sub_focus == Some(tile_u8);
+                    !for_screenshot && multi_count > 1 && is_focused && att_idx == active_slot;
                 let on_select = (!for_screenshot && multi_count > 1).then_some(
                     DefaultViewMessage::UnifiedFeedStream {
                         container_id,
@@ -993,7 +1006,9 @@ fn build_unified_feed_card<'a>(
                 .padding(Padding::from([8.0, 10.0]))
                 .width(Length::Fill)
                 .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p_copy.bg_input.into()),
+                    background: Some(
+                        crate::universal_card::nested_card_surface(&p_copy, false).into(),
+                    ),
                     border: iced::Border {
                         color: p_copy.border_color,
                         width: 1.0,
@@ -1022,7 +1037,7 @@ fn build_unified_feed_card<'a>(
                             if hov {
                                 p_copy.bg_card_hover
                             } else {
-                                p_copy.bg_input
+                                crate::universal_card::nested_card_surface(&p_copy, false)
                             }
                             .into(),
                         ),

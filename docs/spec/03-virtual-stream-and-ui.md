@@ -67,7 +67,7 @@ All stream plugins project their items into a unified declarative `UniversalCard
 2. **Optional Subject / Title Line:** Bold heading (thread subject, Reddit title, RSS headline, Note title).
 3. **Media Region (`CardMediaGrid`):**
    - Zero, one, or multiple attachments (`Image`, `AnimatedGif`, `Video`, `Audio`, `ExternalLinkPreview`).
-   - Supports per-attachment focus cycling (`}` / `{` → `navigate_next_attachment` / `navigate_prev_attachment`), single-attachment inline expand (`e`), all-card attachments expand (`Alt+e`), all-stream attachments expand (`E`), 1:1 native pixel zoom toggle (`z`), full-screen `MediaLightbox` (`Z`), and external player launch (`O`).
+   - Supports per-attachment focus cycling (`}` / `{` → `navigate_next_attachment` / `navigate_prev_attachment`), single-attachment inline expand (`e`), all-card attachments expand (`Alt+e`), all-stream attachments expand (`E`), 1:1 native pixel zoom toggle (`z`), full-screen `MediaLightbox` (`Z`), and external player launch (`O`). Multi-image grid cards with more than 4 attachments page in 4-tile windows (`(active_idx / 4) * 4`) so `{`/`}` browses every attachment inline without overflowing the 4-tile grid.
    - **Image Scaling Modes (`image_scaling_mode`):**
      - `"tiled_cpu"`: High-quality CPU Lanczos/box downscaling into GPU tiles (`MAX_ATLAS_TILE_WIDTH = 2048 px`) to prevent shimmering and texture-size overflow on tall infographics.
      - `"direct_gpu"`: Direct GPU texture sampling with trilinear mipmaps.

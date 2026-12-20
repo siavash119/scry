@@ -105,6 +105,54 @@ impl InlineNestedAdapter<XSubKey> for XInlineNestedAdapter<'_> {
     }
 }
 
+fn resolve_x_nested_tile(
+    tab: &mut XTabSession,
+    path: XNestedPath,
+    media_tile: Option<u8>,
+    raw_media_len: usize,
+    count: Option<u32>,
+) -> u8 {
+    let media_len = raw_media_len.min(scry_core::MAX_CARD_MEDIA_GRID_TILES);
+    if let Some(n) = count {
+        let target = (n as usize)
+            .saturating_sub(1)
+            .min(media_len.saturating_sub(1))
+            .min(u8::MAX as usize) as u8;
+        tab.stream.sub_focus = Some(XSubKey::NestedPost {
+            path,
+            media_tile: Some(target),
+        });
+        let _ = tab
+            .stream
+            .set_active_attachment_at_path(path.as_slice().to_vec(), usize::from(target));
+        target
+    } else {
+        tab.active_tile_for_nested_path(path, media_tile, media_len)
+    }
+}
+
+fn resolve_x_root_tile(
+    tab: &mut XTabSession,
+    status_id: u64,
+    raw_media_len: usize,
+    count: Option<u32>,
+) -> u8 {
+    let media_len = raw_media_len.min(scry_core::MAX_CARD_MEDIA_GRID_TILES);
+    if let Some(n) = count {
+        let target = (n as usize)
+            .saturating_sub(1)
+            .min(media_len.saturating_sub(1))
+            .min(u8::MAX as usize) as u8;
+        tab.stream.sub_focus = Some(XSubKey::MediaTile(target));
+        let _ = tab
+            .stream
+            .set_active_attachment_at_path(vec![status_id], usize::from(target));
+        target
+    } else {
+        tab.active_tile_for_root_post(status_id, media_len)
+    }
+}
+
 impl XCore {
     pub(super) fn handle_keybind_action(
         &mut self,
@@ -604,20 +652,8 @@ impl XCore {
                     let Some(XSubKey::NestedPost { path, media_tile }) = t.stream.sub_focus else {
                         return None;
                     };
-                    let media_len = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
-                    let ti = if let Some(n) = count {
-                        let target = (n as usize)
-                            .saturating_sub(1)
-                            .min(media_len.saturating_sub(1))
-                            .min(u8::MAX as usize) as u8;
-                        t.stream.sub_focus = Some(XSubKey::NestedPost {
-                            path,
-                            media_tile: Some(target),
-                        });
-                        target
-                    } else {
-                        t.active_tile_for_nested_path(path, media_tile, media_len)
-                    };
+                    let raw_len = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
+                    let ti = resolve_x_nested_tile(t, path, media_tile, raw_len, count);
                     Some((path, ti))
                 }) {
                     return self.handle_nested_media_zoom_toggle(
@@ -632,16 +668,7 @@ impl XCore {
                     let XStreamItem::Post { post, .. } = items.get(t.stream.focused_idx)? else {
                         return None;
                     };
-                    let tile_idx = if let Some(n) = count {
-                        let target = (n as usize)
-                            .saturating_sub(1)
-                            .min(post.media.len().saturating_sub(1))
-                            .min(u8::MAX as usize) as u8;
-                        t.stream.sub_focus = Some(XSubKey::MediaTile(target));
-                        target
-                    } else {
-                        t.active_tile_for_root_post(post.status_id, post.media.len())
-                    };
+                    let tile_idx = resolve_x_root_tile(t, post.status_id, post.media.len(), count);
                     Some((post.status_id, tile_idx))
                 });
                 if let Some((status_id, tile_idx)) = target_opt {
@@ -654,31 +681,23 @@ impl XCore {
                 if let Some(n) = count
                     && let Some(t) = state.tab_mut(tab_id)
                 {
-                    if let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus {
-                        let media_len = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
-                        let target = (n as usize)
-                            .saturating_sub(1)
-                            .min(media_len.saturating_sub(1))
-                            .min(u8::MAX as usize) as u8;
-                        t.stream.sub_focus = Some(XSubKey::NestedPost {
-                            path,
-                            media_tile: Some(target),
-                        });
+                    if let Some(XSubKey::NestedPost { path, media_tile }) = t.stream.sub_focus {
+                        let raw_len = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
+                        let _ = resolve_x_nested_tile(t, path, media_tile, raw_len, Some(n));
                     } else {
-                        let media_len = self
+                        let root_info = self
                             .projected_items_for_tab(t)
                             .get(t.stream.focused_idx)
                             .and_then(|it| match it {
-                                XStreamItem::Post { post, .. } => Some(post.media.len()),
+                                XStreamItem::Post { post, .. } => {
+                                    Some((post.status_id, post.media.len()))
+                                }
                                 _ => None,
-                            })
-                            .unwrap_or(0);
-                        if media_len > 0 {
-                            let target = (n as usize)
-                                .saturating_sub(1)
-                                .min(media_len.saturating_sub(1))
-                                .min(u8::MAX as usize) as u8;
-                            t.stream.sub_focus = Some(XSubKey::MediaTile(target));
+                            });
+                        if let Some((status_id, raw_len)) = root_info
+                            && raw_len > 0
+                        {
+                            let _ = resolve_x_root_tile(t, status_id, raw_len, Some(n));
                         }
                     }
                 }
@@ -695,7 +714,7 @@ impl XCore {
                 let forward = action == SharedStreamAction::NextAttachment;
                 let media_len = self
                     .focused_post_in_tab(&state, tab_id)
-                    .map_or(0, |p| p.media.len());
+                    .map_or(0, |p| p.media.len().min(scry_core::MAX_CARD_MEDIA_GRID_TILES));
                 if media_len <= 1 {
                     return PluginOutcome::none();
                 }
@@ -773,10 +792,27 @@ impl XCore {
                 PluginOutcome::none()
             }
             SharedStreamAction::CopyMedia => {
+                let is_priv = state.is_tab_private(tab_id);
                 if let Some((status_id, att_idx)) = self.focused_post_media_target(&state, tab_id)
-                    && let Some(post) = state.tab(tab_id).and_then(|t| t.find_post(status_id))
+                    && let Some(tab) = state.tab(tab_id)
+                    && let Some(post) = tab.find_post(status_id)
                     && let Some(att) = post.media.get(att_idx).or_else(|| post.media.first())
                 {
+                    if !is_priv
+                        && let Some(path) = tab
+                            .media_origs
+                            .get(&att.media_id)
+                            .and_then(scry_core::MediaKey::as_disk_path)
+                            .filter(|p| p.is_file())
+                    {
+                        return PluginOutcome::none()
+                            .with_clipboard(ClipboardPayload::Files(vec![path.to_path_buf()]))
+                            .with_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::success("Copied media"),
+                                Some(std::time::Duration::from_secs(2)),
+                            );
+                    }
                     let media_url = att
                         .full_urls
                         .first()
@@ -808,19 +844,7 @@ impl XCore {
                     if post.media.is_empty() {
                         return None;
                     }
-                    let ti = if let Some(n) = count {
-                        let target = (n as usize)
-                            .saturating_sub(1)
-                            .min(post.media.len().saturating_sub(1))
-                            .min(u8::MAX as usize) as u8;
-                        t.stream.sub_focus = Some(XSubKey::NestedPost {
-                            path,
-                            media_tile: Some(target),
-                        });
-                        target
-                    } else {
-                        t.active_tile_for_nested_path(path, media_tile, post.media.len())
-                    };
+                    let ti = resolve_x_nested_tile(t, path, media_tile, post.media.len(), count);
                     Some((path, ti))
                 }) {
                     return self.handle_nested_media_tile_activation(
@@ -834,19 +858,8 @@ impl XCore {
                     let items = self.projected_items_for_tab(t);
                     let it = items.get(t.stream.focused_idx)?.clone();
                     let tile_idx = match &it {
-                        XStreamItem::Post { post, .. } => {
-                            if let Some(n) = count
-                                && !post.media.is_empty()
-                            {
-                                let target = (n as usize)
-                                    .saturating_sub(1)
-                                    .min(post.media.len().saturating_sub(1))
-                                    .min(u8::MAX as usize) as u8;
-                                t.stream.sub_focus = Some(XSubKey::MediaTile(target));
-                                target
-                            } else {
-                                t.active_tile_for_root_post(post.status_id, post.media.len())
-                            }
+                        XStreamItem::Post { post, .. } if !post.media.is_empty() => {
+                            resolve_x_root_tile(t, post.status_id, post.media.len(), count)
                         }
                         _ => 0,
                     };
@@ -937,23 +950,17 @@ impl XCore {
                         && !post.media.is_empty()
                         && let Some(tab) = state.tab_mut(tab_id)
                     {
-                        let target_tile = (n as usize)
-                            .saturating_sub(1)
-                            .min(post.media.len().saturating_sub(1));
-                        let target_u8 = target_tile as u8;
-                        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus {
-                            let _ = tab
-                                .stream
-                                .set_active_attachment_at_path(path.as_slice().to_vec(), target_tile);
-                            tab.stream.sub_focus = Some(XSubKey::NestedPost {
+                        if let Some(XSubKey::NestedPost { path, media_tile }) = tab.stream.sub_focus
+                        {
+                            let _ = resolve_x_nested_tile(
+                                tab,
                                 path,
-                                media_tile: Some(target_u8),
-                            });
+                                media_tile,
+                                post.media.len(),
+                                Some(n),
+                            );
                         } else {
-                            let _ = tab
-                                .stream
-                                .set_active_attachment_at_path(vec![post.status_id], target_tile);
-                            tab.stream.sub_focus = Some(XSubKey::MediaTile(target_u8));
+                            let _ = resolve_x_root_tile(tab, post.status_id, post.media.len(), Some(n));
                         }
                     }
                     return self.update(

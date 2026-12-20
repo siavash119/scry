@@ -768,7 +768,8 @@ impl XCore {
                 if post.media.is_empty() {
                     return None;
                 }
-                let ti = tab.active_tile_for_nested_path(path, media_tile, post.media.len());
+                let media_len = post.media.len().min(scry_core::MAX_CARD_MEDIA_GRID_TILES);
+                let ti = tab.active_tile_for_nested_path(path, media_tile, media_len);
                 Some((post.status_id, usize::from(ti)))
             }
             Some(XSubKey::QuotedPost(quoted_sid)) => {
@@ -791,7 +792,8 @@ impl XCore {
                 if post.media.is_empty() {
                     return None;
                 }
-                let ti = tab.active_tile_for_root_post(post.status_id, post.media.len());
+                let media_len = post.media.len().min(scry_core::MAX_CARD_MEDIA_GRID_TILES);
+                let ti = tab.active_tile_for_root_post(post.status_id, media_len);
                 Some((post.status_id, usize::from(ti)))
             }
         }
@@ -2131,24 +2133,16 @@ impl XCore {
         forward: bool,
         state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
-        let is_priv = state.is_tab_private(tab_id);
         let settings_snap = self.settings.clone();
-        let media_ref = state.media.shallow_static_clone();
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
-        let pinned = tab.is_archived();
-        let persist = pinned
-            || self
-                .effective_archive_settings()
-                .retention_policy
-                .persists_unpinned();
 
         if let Some(XSubKey::NestedPost { path, media_tile }) = tab.stream.sub_focus {
             let Some(post) = tab.find_post(path.leaf_id()).cloned() else {
                 return PluginOutcome::none();
             };
-            let count = post.media.len().min(4);
+            let count = post.media.len().min(scry_core::MAX_CARD_MEDIA_GRID_TILES);
             if count == 0 {
                 return PluginOutcome::none();
             }
@@ -2162,53 +2156,22 @@ impl XCore {
                 .unwrap_or(0);
             let next_u8 = next_tile as u8;
             let root_id = path.root_id();
-            let leaf_sid = path.leaf_id();
-            let any_was_expanded = (0..count).any(|i| {
-                tab.stream
-                    .media_expansion_mode(
-                        root_id,
-                        Some(&XSubKey::NestedPost {
-                            path,
-                            media_tile: Some(i as u8),
-                        }),
-                    )
-                    .is_expanded()
-            });
+            let next_is_expanded = tab
+                .stream
+                .media_expansion_mode(
+                    root_id,
+                    Some(&XSubKey::NestedPost {
+                        path,
+                        media_tile: Some(next_u8),
+                    }),
+                )
+                .is_expanded();
             tab.stream.sub_focus = Some(XSubKey::NestedPost {
                 path,
                 media_tile: Some(next_u8),
             });
-            let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
-            let mut now_expanded = false;
-            if any_was_expanded {
-                for (i, att) in post.media.iter().enumerate().take(count) {
-                    let m = if i == next_tile && card_spec::attachment_is_inline_expandable(att) {
-                        now_expanded = true;
-                        scry_core::MediaExpansionMode::Fit
-                    } else {
-                        scry_core::MediaExpansionMode::Thumbnail
-                    };
-                    tab.stream.set_media_expansion_mode(
-                        clamp_stream_item_key(root_id),
-                        Some(XSubKey::NestedPost {
-                            path,
-                            media_tile: Some(i as u8),
-                        }),
-                        m,
-                    );
-                }
-                if card_spec::attachment_is_inline_expandable(&post.media[next_tile])
-                    && !tab
-                        .media_origs
-                        .get(&post.media[next_tile].media_id)
-                        .filter(|k| card_spec::is_renderable_inline_orig_key(k))
-                        .is_some_and(|k| media_ref.is_key_resident(k))
-                {
-                    need_orig_att = Some((leaf_sid, post.media[next_tile].clone()));
-                }
-            }
             let mut out = PluginOutcome::none();
-            if now_expanded {
+            if next_is_expanded {
                 out = out.with_scroll_intent(ScrollIntent {
                     tab_id,
                     scroller: StreamScrollerKind::Primary,
@@ -2223,11 +2186,6 @@ impl XCore {
                     },
                 });
             }
-            if let Some((owner_sid, att)) = need_orig_att {
-                out = out.with_task(self.spawn_orig_download(
-                    tab_id, owner_sid, &att, persist, pinned, is_priv,
-                ));
-            }
             return out;
         }
 
@@ -2235,7 +2193,7 @@ impl XCore {
         let Some(XStreamItem::Post { post, .. }) = items.get(tab.stream.focused_idx).cloned() else {
             return PluginOutcome::none();
         };
-        let count = post.media.len().min(4);
+        let count = post.media.len().min(scry_core::MAX_CARD_MEDIA_GRID_TILES);
         if count == 0 {
             return PluginOutcome::none();
         }
@@ -2250,41 +2208,14 @@ impl XCore {
         let next_u8 = next_tile as u8;
         let next_sub = XSubKey::MediaTile(next_u8);
 
-        let any_was_expanded = (0..count).any(|i| {
-            tab.stream
-                .media_expansion_mode(post.status_id, Some(&XSubKey::MediaTile(i as u8)))
-                .is_expanded()
-        });
+        let next_is_expanded = tab
+            .stream
+            .media_expansion_mode(post.status_id, Some(&next_sub))
+            .is_expanded();
         tab.stream.sub_focus = Some(next_sub);
-        let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
-        let mut now_expanded = false;
-        if any_was_expanded {
-            for (i, att) in post.media.iter().enumerate().take(count) {
-                let m = if i == next_tile && card_spec::attachment_is_inline_expandable(att) {
-                    now_expanded = true;
-                    scry_core::MediaExpansionMode::Fit
-                } else {
-                    scry_core::MediaExpansionMode::Thumbnail
-                };
-                tab.stream.set_media_expansion_mode(
-                    clamp_stream_item_key(post.status_id),
-                    Some(XSubKey::MediaTile(i as u8)),
-                    m,
-                );
-            }
-            if card_spec::attachment_is_inline_expandable(&post.media[next_tile])
-                && !tab
-                    .media_origs
-                    .get(&post.media[next_tile].media_id)
-                    .filter(|k| card_spec::is_renderable_inline_orig_key(k))
-                    .is_some_and(|k| media_ref.is_key_resident(k))
-            {
-                need_orig_att = Some((post.status_id, post.media[next_tile].clone()));
-            }
-        }
 
         let mut out = PluginOutcome::none();
-        if now_expanded {
+        if next_is_expanded {
             out = out.with_scroll_intent(ScrollIntent {
                 tab_id,
                 scroller: StreamScrollerKind::Primary,
@@ -2298,11 +2229,6 @@ impl XCore {
                     },
                 },
             });
-        }
-        if let Some((owner_sid, att)) = need_orig_att {
-            out = out.with_task(self.spawn_orig_download(
-                tab_id, owner_sid, &att, persist, pinned, is_priv,
-            ));
         }
         out
     }
@@ -3177,6 +3103,96 @@ mod tests {
             tabs.get(tab_id)
                 .is_none_or(|t| !t.media_origs.contains_key("m_ok")),
             "TabActivated must prune evicted ephemeral keys from XTabSession::media_origs"
+        );
+    }
+
+    #[test]
+    fn x_cycle_attachment_preserves_multi_expanded_tiles_and_scrolls_on_expanded() {
+        use scry_plugin_sdk::{MediaStore, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let ws = ShellWorkspace::new();
+        let tab_id: TabId = 42;
+        let post = XPost {
+            status_id: 777,
+            author: XAuthor::default(),
+            text: "2 images".to_string(),
+            media: vec![
+                XMediaAttachment {
+                    media_id: "img0".to_string(),
+                    kind: XMediaKind::Image,
+                    thumb_url: "https://media.example.test/img0.jpg".to_string(),
+                    full_urls: vec!["https://media.example.test/img0.jpg".to_string()],
+                    video_mp4_url: None,
+                    thumb_key: None,
+                    full_key: None,
+                    width: Some(800),
+                    height: Some(600),
+                    alt_text: None,
+                },
+                XMediaAttachment {
+                    media_id: "img1".to_string(),
+                    kind: XMediaKind::Image,
+                    thumb_url: "https://media.example.test/img1.jpg".to_string(),
+                    full_urls: vec!["https://media.example.test/img1.jpg".to_string()],
+                    video_mp4_url: None,
+                    thumb_key: None,
+                    full_key: None,
+                    width: Some(800),
+                    height: Some(600),
+                    alt_text: None,
+                },
+            ],
+            ..Default::default()
+        };
+        {
+            let tab = tabs.entry_or_default(tab_id, false);
+            tab.timeline = Some(TimelineData {
+                posts: vec![post],
+                ..Default::default()
+            });
+            tab.stream.set_media_expansion_mode(
+                777,
+                Some(XSubKey::MediaTile(0)),
+                scry_core::MediaExpansionMode::Fit,
+            );
+            tab.stream.set_media_expansion_mode(
+                777,
+                Some(XSubKey::MediaTile(1)),
+                scry_core::MediaExpansionMode::Fit,
+            );
+        }
+        let out = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..Default::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEXT_ATTACHMENT.to_string()),
+        );
+        let tab = tabs.get(tab_id).expect("tab");
+        assert_eq!(tab.stream.sub_focus, Some(XSubKey::MediaTile(1)));
+        assert!(
+            tab.stream
+                .media_expansion_mode(777, Some(&XSubKey::MediaTile(0)))
+                .is_expanded(),
+            "Cycling `}}` must preserve tile 0's expanded state"
+        );
+        assert!(
+            tab.stream
+                .media_expansion_mode(777, Some(&XSubKey::MediaTile(1)))
+                .is_expanded(),
+            "Tile 1 must remain expanded"
+        );
+        assert!(
+            !out.scroll_intents.is_empty(),
+            "Cycling `}}` onto an already-expanded tile must emit a scroll intent"
         );
     }
 }

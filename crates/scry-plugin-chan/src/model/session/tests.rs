@@ -91,9 +91,9 @@ fn test_tab_session_media_toggle_and_all_inline_expand() {
     }
     assert!(!session.is_media_path_expanded(&[103]));
 
-    // Toggle all inline media expands non-video images (100, 102)
+    // Toggle all inline media expands non-video images (100, 102) without queuing video downloads
     let downloads = session.toggle_all_inline_media(&kind);
-    assert_eq!(downloads.len(), 3);
+    assert_eq!(downloads.len(), 2);
     assert_eq!(session.expanded_media_paths(), vec![vec![100], vec![102]]);
 
     // Toggling again collapses all

@@ -937,6 +937,21 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         if rects.is_empty() {
             return;
         }
+        let indexed: Vec<(usize, Rect)> = rects.iter().copied().enumerate().collect();
+        self.record_indexed_media_attachment_rects(item_key, sub_path, &indexed);
+    }
+
+    /// Records `(logical_attachment_idx, rect)` pairs for a mounted card or nested reply (needed
+    /// when a paged `PostBodyGrid` renders a 4-tile slice starting at `page_start > 0`).
+    pub fn record_indexed_media_attachment_rects(
+        &mut self,
+        item_key: u64,
+        sub_path: Option<Vec<u64>>,
+        rects: &[(usize, Rect)],
+    ) {
+        if rects.is_empty() {
+            return;
+        }
         let safe_key = clamp_stream_item_key(item_key);
         let row_shift_y = self.above_row_shifts.get(&safe_key).copied().unwrap_or(0.0);
         let total_shift_y = self.last_clamp_shift_y + row_shift_y;
@@ -945,7 +960,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         } else {
             None
         };
-        for (att_idx, &rect) in rects.iter().enumerate() {
+        for &(att_idx, rect) in rects {
             let r = match shift {
                 Some(s) => rect.translate(s),
                 None => rect,

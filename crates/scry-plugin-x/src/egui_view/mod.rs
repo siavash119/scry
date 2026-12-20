@@ -1563,7 +1563,8 @@ fn render_egui_post_card(
             let mut grid = CardMediaGrid::for_item(post.status_id)
                 .tab_id(Some(tab_id))
                 .layout_bounds(avail_w, max_exp_h)
-                .after_body(true);
+                .after_body(true)
+                .for_screenshot(for_screenshot);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                 let tile_u8 = t_idx as u8;
                 let sub = XSubKey::MediaTile(tile_u8);
@@ -2119,7 +2120,8 @@ fn render_egui_nested_nodes_with_widths(
                             let mut grid = CardMediaGrid::for_item(post.status_id)
                                 .tab_id(Some(tab_id))
                                 .layout_bounds(avail_w, max_exp_h)
-                                .after_body(true);
+                                .after_body(true)
+                                .for_screenshot(for_screenshot);
                             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                                 let tile_u8 = t_idx as u8;
                                 let sub = XSubKey::NestedPost {

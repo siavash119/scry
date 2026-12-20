@@ -1419,8 +1419,27 @@ impl TabSession {
         } else {
             cur.checked_sub(1).unwrap_or(count - 1)
         };
+        let scroll = if self.attachment_expansion_mode_at_path(&path, next)
+            != scry_core::MediaExpansionMode::Thumbnail
+            && let Some(&item_key) = path.first()
+        {
+            Some(scry_plugin_sdk::ScrollOp::AlignItem {
+                item_key,
+                sub_path: (path.len() > 1).then(|| path.clone()),
+                slot: scry_plugin_sdk::ScrollSlot::for_media_attachment(next),
+                mode: scry_plugin_sdk::ScrollAlignMode::ExpandedMedia {
+                    is_expanded: true,
+                    is_selected: true,
+                },
+            })
+        } else {
+            None
+        };
         self.set_active_attachment_at_path(path, next);
-        SessionTransition::default()
+        SessionTransition {
+            scroll,
+            ..SessionTransition::default()
+        }
     }
 
     /// Expands or collapses all non-video image/GIF attachments (`0..N`) on the currently focused
@@ -1511,9 +1530,9 @@ impl TabSession {
                         .is_some_and(|a| !a.is_video())
                     {
                         expandable_slots.push((pk, att_idx));
-                    }
-                    if let Some(ap) = item.post.single_attachment_post(att_idx) {
-                        all_download_slots.push((ap, item.thread_no, item.board_code.to_string()));
+                        if let Some(ap) = item.post.single_attachment_post(att_idx) {
+                            all_download_slots.push((ap, item.thread_no, item.board_code.to_string()));
+                        }
                     }
                 }
             }

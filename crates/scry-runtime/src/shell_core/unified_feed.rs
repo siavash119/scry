@@ -365,6 +365,29 @@ where
             if tile_idx == 0 { None } else { Some(tile_idx) }
         }
 
+        fn resolve_unified_feed_tile(
+            uf: &mut scry_core::VirtualStream<u8>,
+            item_key: u64,
+            media_len: usize,
+            count: Option<u32>,
+        ) -> u8 {
+            if media_len == 0 {
+                return 0;
+            }
+            if let Some(n) = count {
+                let target = (n as usize)
+                    .saturating_sub(1)
+                    .min(media_len.saturating_sub(1))
+                    .min(u8::MAX as usize) as u8;
+                uf.sub_focus = Some(target);
+                let _ = uf.set_active_attachment_at_path(vec![item_key], usize::from(target));
+                target
+            } else {
+                uf.active_root_attachment(item_key, media_len)
+                    .min(u8::MAX as usize) as u8
+            }
+        }
+
         let mut fx = HostEffects::none();
         let Some(wid) = self.workspace.window_containing_tab(container_id) else {
             return fx;
@@ -602,20 +625,12 @@ where
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 let is_sandboxed = self.settings.profile().is_sandboxed;
                 let media_list = item.effective_media();
-                let active_idx = if let Some(n) = count
-                    && !media_list.is_empty()
-                {
-                    let target = (n as usize)
-                        .saturating_sub(1)
-                        .min(media_list.len().saturating_sub(1));
-                    uf.sub_focus = Some(target.min(u8::MAX as usize) as u8);
-                    target
-                } else {
-                    uf.sub_focus
-                        .map(usize::from)
-                        .filter(|&i| i < media_list.len())
-                        .unwrap_or(0)
-                };
+                let active_idx = usize::from(resolve_unified_feed_tile(
+                    uf,
+                    item.stable_u64_key(),
+                    media_list.len(),
+                    count,
+                ));
                 let chosen = media_list.get(active_idx);
                 let key_candidate = chosen
                     .and_then(|m| m.full_media.as_ref().or(m.thumbnail.as_ref()))
@@ -701,11 +716,12 @@ where
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 let media_list = item.effective_media();
-                let tile_idx = uf
-                    .sub_focus
-                    .map(usize::from)
-                    .filter(|&i| i < media_list.len())
-                    .unwrap_or(0);
+                let tile_idx = usize::from(resolve_unified_feed_tile(
+                    uf,
+                    item.stable_u64_key(),
+                    media_list.len(),
+                    count,
+                ));
                 if let Some(att) = media_list.get(tile_idx) {
                     let key_candidate = att.full_media.as_ref().or(att.thumbnail.as_ref());
                     if let Some(path) = key_candidate
@@ -748,14 +764,11 @@ where
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 let att_count = item.media_count().min(u8::MAX as usize);
-                if att_count > 0 {
+                if att_count > 1 {
                     let forward = action == SharedStreamAction::NextAttachment;
                     let steps = (count.unwrap_or(1).max(1) as usize) % att_count;
-                    let cur = uf
-                        .sub_focus
-                        .map(usize::from)
-                        .filter(|&i| i < att_count)
-                        .unwrap_or(0);
+                    let item_key = item.stable_u64_key();
+                    let cur = uf.active_root_attachment(item_key, att_count);
                     let next_tile = if steps == 0 {
                         cur as u8
                     } else if forward {
@@ -764,6 +777,22 @@ where
                         ((cur + att_count - steps) % att_count) as u8
                     };
                     uf.sub_focus = Some(next_tile);
+                    let _ = uf
+                        .set_active_attachment_at_path(vec![item_key], usize::from(next_tile));
+                    if uf.is_media_expanded(item_key, uf_tile_sub(next_tile).as_ref()) {
+                        fx.unified_feed_scroll_ops.push((
+                            container_id,
+                            ScrollOp::AlignItem {
+                                item_key,
+                                sub_path: (next_tile > 0).then(|| vec![u64::from(next_tile)]),
+                                slot: ScrollSlot::for_media_attachment(usize::from(next_tile)),
+                                mode: ScrollAlignMode::ExpandedMedia {
+                                    is_expanded: true,
+                                    is_selected: true,
+                                },
+                            },
+                        ));
+                    }
                 }
             }
             return fx;
@@ -792,18 +821,7 @@ where
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
                 let item_key = item.stable_u64_key();
                 let media_list = item.effective_media();
-                let tile_idx = if let Some(n) = count {
-                    let target = (n as usize)
-                        .saturating_sub(1)
-                        .min(media_list.len().saturating_sub(1))
-                        .min(u8::MAX as usize) as u8;
-                    uf.sub_focus = Some(target);
-                    target
-                } else {
-                    uf.sub_focus
-                        .filter(|&i| usize::from(i) < media_list.len())
-                        .unwrap_or(0)
-                };
+                let tile_idx = resolve_unified_feed_tile(uf, item_key, media_list.len(), count);
                 if let Some(att) = media_list.get(usize::from(tile_idx)) {
                     if att.sensitive_blurred
                         && !uf.is_sensitive_revealed(item_key, Some(&tile_idx))
@@ -873,11 +891,14 @@ where
                         }
                         uf.set_media_expanded(item_key, uf_tile_sub(ti), target);
                     }
-                    let target_tile = uf
-                        .sub_focus
-                        .filter(|ti| expandable.contains(ti))
-                        .or_else(|| expandable.first().copied())
-                        .unwrap_or(0);
+                    let active_ti = uf
+                        .active_root_attachment(item_key, media_list.len())
+                        .min(u8::MAX as usize) as u8;
+                    let target_tile = if expandable.contains(&active_ti) {
+                        active_ti
+                    } else {
+                        expandable.first().copied().unwrap_or(0)
+                    };
                     self.sync_unified_feed_media_residency(container_id, &feed_items);
                     fx.unified_feed_scroll_ops.push((
                         container_id,
@@ -943,20 +964,16 @@ where
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             let focused_idx = uf.focused_idx;
-            let focused_tile = if let Some(n) = count {
-                let media_len = feed_items
-                    .get(focused_idx)
-                    .map_or(0, |it| it.effective_media().len());
-                let target = (n as usize)
-                    .saturating_sub(1)
-                    .min(media_len.saturating_sub(1));
-                uf.sub_focus = Some(target.min(u8::MAX as usize) as u8);
-                target
-            } else {
-                uf.sub_focus.map(usize::from).unwrap_or(0)
-            };
+            let focused_tile = feed_items.get(focused_idx).map_or(0, |it| {
+                usize::from(resolve_unified_feed_tile(
+                    uf,
+                    it.stable_u64_key(),
+                    it.effective_media().len(),
+                    count,
+                ))
+            });
             let mut lb_items = Vec::new();
-            let mut initial_index = 0usize;
+            let mut initial_index: Option<usize> = None;
             for (item_i, item) in feed_items.iter().enumerate() {
                 let media_list = item.effective_media();
                 for (att_i, att) in media_list.iter().enumerate() {
@@ -967,8 +984,10 @@ where
                     else {
                         continue;
                     };
-                    if item_i == focused_idx && att_i == focused_tile.min(media_list.len().saturating_sub(1)) {
-                        initial_index = lb_items.len();
+                    if item_i == focused_idx
+                        && att_i == focused_tile.min(media_list.len().saturating_sub(1))
+                    {
+                        initial_index = Some(lb_items.len());
                     }
                     let suggested = att
                         .file_info
@@ -1012,10 +1031,10 @@ where
                     });
                 }
             }
-            if !lb_items.is_empty() {
+            if let Some(init_idx) = initial_index {
                 let req = crate::shell_core::MediaLightboxRequest {
                     items: lb_items,
-                    initial_index,
+                    initial_index: init_idx,
                     is_private: is_priv,
                 };
                 fx.merge(self.open_media_lightbox_internal(Some(wid), req));
@@ -1035,18 +1054,7 @@ where
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
                 let item_key = item.stable_u64_key();
                 let media_list = item.effective_media();
-                let tile_idx = if let Some(n) = count {
-                    let target = (n as usize)
-                        .saturating_sub(1)
-                        .min(media_list.len().saturating_sub(1))
-                        .min(u8::MAX as usize) as u8;
-                    uf.sub_focus = Some(target);
-                    target
-                } else {
-                    uf.sub_focus
-                        .filter(|&i| usize::from(i) < media_list.len())
-                        .unwrap_or(0)
-                };
+                let tile_idx = resolve_unified_feed_tile(uf, item_key, media_list.len(), count);
                 if media_list.get(usize::from(tile_idx)).is_some_and(|m| {
                     matches!(
                         m.kind,
@@ -1070,6 +1078,82 @@ where
                         },
                     },
                 ));
+            }
+            return fx;
+        }
+
+        if matches!(
+            action,
+            SharedStreamAction::SaveFocusedMedia | SharedStreamAction::SaveFocusedMediaAs
+        ) {
+            let save_as = action == SharedStreamAction::SaveFocusedMediaAs;
+            let export_req = {
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                uf.clamp_focus_index(len);
+                feed_items.get(uf.focused_idx).and_then(|item| {
+                    let media_list = item.effective_media();
+                    if media_list.is_empty() {
+                        return None;
+                    }
+                    let tile_idx = usize::from(resolve_unified_feed_tile(
+                        uf,
+                        item.stable_u64_key(),
+                        media_list.len(),
+                        count,
+                    ));
+                    let att = media_list.get(tile_idx)?;
+                    let cached_key = att.full_media.clone();
+                    let fallback_key = att.thumbnail.clone();
+                    if cached_key.is_none() && fallback_key.is_none() {
+                        return None;
+                    }
+                    let mut disk_candidates = Vec::new();
+                    if !is_priv {
+                        if let Some(p) = cached_key
+                            .as_ref()
+                            .and_then(MediaKey::as_disk_path)
+                            .filter(|p| p.is_file())
+                        {
+                            disk_candidates.push(p.to_path_buf());
+                        }
+                        if let Some(p) = fallback_key
+                            .as_ref()
+                            .and_then(MediaKey::as_disk_path)
+                            .filter(|p| p.is_file())
+                            && !disk_candidates.iter().any(|existing| existing == p)
+                        {
+                            disk_candidates.push(p.to_path_buf());
+                        }
+                    }
+                    let suggested_filename = att
+                        .file_info
+                        .as_deref()
+                        .and_then(|s| s.split(" • ").next())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            let ext = match att.kind {
+                                scry_core::CardMediaTileKind::Video => "mp4",
+                                scry_core::CardMediaTileKind::Gif => "gif",
+                                scry_core::CardMediaTileKind::Image => "png",
+                            };
+                            format!("feed_{}_{}.{}", item.stable_u64_key(), tile_idx + 1, ext)
+                        });
+                    Some(crate::shell_core::SavedMediaExportRequest {
+                        tab_id: Some(container_id),
+                        cached_key,
+                        fallback_key,
+                        disk_candidates,
+                        remote_fetcher: None,
+                        suggested_filename,
+                        save_as,
+                        from_lightbox: false,
+                    })
+                })
+            };
+            if let Some(req) = export_req {
+                fx.merge(self.start_saved_media_export_internal(req));
             }
             return fx;
         }

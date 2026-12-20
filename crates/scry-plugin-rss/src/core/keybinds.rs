@@ -363,7 +363,7 @@ impl RssCore {
                     let visible = sess.visible_entry_indices();
                     let focused_idx = sess.stream.focused_idx;
                     let mut lb_items: Vec<MediaLightboxItem> = Vec::new();
-                    let mut initial_index = 0usize;
+                    let mut initial_index: Option<usize> = None;
                     for (card_i, &entry_idx) in visible.iter().enumerate() {
                         let Some(entry) = sess.entries.get(entry_idx) else {
                             continue;
@@ -372,7 +372,7 @@ impl RssCore {
                             continue;
                         };
                         if card_i == focused_idx {
-                            initial_index = lb_items.len();
+                            initial_index = Some(lb_items.len());
                         }
                         let (media_key, fetcher) = if let Some(k) = sess.media_key_for_url(media_url)
                         {
@@ -414,15 +414,11 @@ impl RssCore {
                             original_fetcher: fetcher,
                         });
                     }
-                    if lb_items.is_empty() {
-                        None
-                    } else {
-                        Some(MediaLightboxRequest {
-                            items: lb_items,
-                            initial_index,
-                            is_private,
-                        })
-                    }
+                    initial_index.map(|init_idx| MediaLightboxRequest {
+                        items: lb_items,
+                        initial_index: init_idx,
+                        is_private,
+                    })
                 });
                 if let Some(req) = req_opt {
                     return PluginOutcome::none().with_open_lightbox(req);
