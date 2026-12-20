@@ -94,11 +94,19 @@ pub struct StreamFooterPillSpec<M> {
 /// Single media tile inside a [`StreamMediaGridSpec`].
 #[derive(Debug, Clone)]
 pub struct StreamMediaTileSpec<M> {
+    /// Logical attachment index within the parent post (used for stable widget/scroll IDs when
+    /// paged galleries render a slice starting at `page_start > 0`).
+    pub attachment_idx: usize,
     pub thumbnail: Option<MediaKey>,
     pub full_media: Option<MediaKey>,
     pub natural_dims: Option<(u32, u32)>,
     pub kind: CardMediaTileKind,
     pub badge_label: Option<String>,
+    /// Optional per-tile expansion override. When `None`, falls back to the parent
+    /// [`StreamMediaGridSpec::expansion_mode`].
+    pub expansion_mode: Option<MediaExpansionMode>,
+    /// Draws a subtle accent sub-focus ring around this tile when `{`/`}` selects it.
+    pub is_sub_focused: bool,
     pub on_press: Option<M>,
     pub on_toggle_zoom: Option<M>,
     pub on_reveal_sensitive: Option<M>,
@@ -111,6 +119,14 @@ pub struct StreamMediaGridSpec<M> {
     pub expansion_mode: MediaExpansionMode,
     pub sensitive_blurred: bool,
     pub max_expanded_height: f32,
+}
+
+impl<M> StreamMediaGridSpec<M> {
+    /// Resolves the effective [`MediaExpansionMode`] for `tile`, preferring per-tile overrides
+    /// over the grid-level fallback.
+    pub fn tile_expansion_mode(&self, tile: &StreamMediaTileSpec<M>) -> MediaExpansionMode {
+        tile.expansion_mode.unwrap_or(self.expansion_mode)
+    }
 }
 
 /// Embedded quoted post or crosspost preview card inside a [`StreamCardSpec`].
@@ -174,7 +190,9 @@ impl<M> StreamCardSpec<M> {
     /// (`Fit` or `FullResolution`).
     pub fn has_expanded_media(&self) -> bool {
         self.media_grid.as_ref().is_some_and(|g| {
-            !g.tiles.is_empty() && g.expansion_mode != MediaExpansionMode::Thumbnail
+            g.tiles
+                .iter()
+                .any(|t| g.tile_expansion_mode(t) != MediaExpansionMode::Thumbnail)
         })
     }
 
@@ -360,7 +378,7 @@ impl<M> StreamCardSpec<M> {
                         kind: tile.kind,
                         thumb_dims: dims,
                         natural_dims: dims,
-                        expansion_mode: grid.expansion_mode,
+                        expansion_mode: grid.tile_expansion_mode(tile),
                         full_ready: tile.full_media.is_some(),
                         sensitive_blurred: grid.sensitive_blurred,
                     }
@@ -423,11 +441,14 @@ impl<M> StreamCardSpec<M> {
                     .tiles
                     .into_iter()
                     .map(|t| StreamMediaTileSpec {
+                        attachment_idx: t.attachment_idx,
                         thumbnail: t.thumbnail,
                         full_media: t.full_media,
                         natural_dims: t.natural_dims,
                         kind: t.kind,
                         badge_label: t.badge_label,
+                        expansion_mode: t.expansion_mode,
+                        is_sub_focused: false,
                         on_press: None,
                         on_toggle_zoom: None,
                         on_reveal_sensitive: None,

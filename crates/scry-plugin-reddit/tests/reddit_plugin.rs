@@ -1886,6 +1886,7 @@ fn test_reddit_giphy_posts_inline_comment_gifs_and_media_store_display() {
         RedditMessage::ActivateMediaTile {
             tab_id,
             item_key: 0,
+            attachment_idx: 0,
             full_url: gif_url.clone(),
             is_video: false,
         },
@@ -1906,6 +1907,7 @@ fn test_reddit_giphy_posts_inline_comment_gifs_and_media_store_display() {
         RedditMessage::ToggleMediaZoom {
             tab_id,
             item_key: 0,
+            attachment_idx: 0,
             full_url: gif_url,
         },
     );
@@ -5200,6 +5202,7 @@ fn test_reddit_tab_activated_rehydrates_evicted_media_and_prunes_stale_keys() {
             RedditMessage::ActivateMediaTile {
                 tab_id: tab_a,
                 item_key: 0,
+                attachment_idx: 0,
                 full_url: full_url.clone(),
                 is_video: false,
             },
@@ -5216,6 +5219,7 @@ fn test_reddit_tab_activated_rehydrates_evicted_media_and_prunes_stale_keys() {
             RedditMessage::ActivateMediaTile {
                 tab_id: tab_a,
                 item_key: 0,
+                attachment_idx: 0,
                 full_url: full_url.clone(),
                 is_video: false,
             },
@@ -5677,11 +5681,14 @@ fn test_stream_card_expanded_media_and_nested_child_width_resolution() {
     let mut child = make_card(2, 1);
     child.media_grid = Some(StreamMediaGridSpec {
         tiles: vec![StreamMediaTileSpec {
+            attachment_idx: 0,
             thumbnail: None,
             full_media: None,
             natural_dims: Some((1200, 900)),
             kind: CardMediaTileKind::Image,
             badge_label: None,
+            expansion_mode: None,
+            is_sub_focused: false,
             on_press: None,
             on_toggle_zoom: None,
             on_reveal_sensitive: None,
@@ -6393,5 +6400,416 @@ fn reddit_expanding_image_with_e_scrolls_expanded_media_into_view() {
         )),
         "Async MediaFetched for focused expanded card must re-emit ExpandedMedia scroll intent, got {:?}",
         fetched_out.scroll_intents
+    );
+}
+
+#[test]
+fn test_reddit_gallery_multi_image_selection_expand_zoom_and_paging() {
+    use scry_core::{
+        EphemeralMediaRole, MediaExpansionMode, PluginTabStore, STREAM_ACTION_ACTIVATE,
+        STREAM_ACTION_COPY_MEDIA, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_OPEN_LIGHTBOX,
+        STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+        STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+        STREAM_ACTION_ZOOM_MEDIA, StreamPageBody, TabId,
+    };
+    use scry_plugin_reddit::core::page_spec::{
+        compute_reddit_state_hash, project_reddit_page_spec,
+    };
+    use scry_plugin_reddit::core::reddit_media_key;
+    use scry_plugin_reddit::{RedditCommentSort, RedditGalleryItem, RedditListingPage};
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{ClipboardPayload, MediaStore, ShellProfile, ShellWorkspace};
+
+    let sandbox = scry_core::TestSandbox::new("reddit_gallery_multi_image_selection");
+    let profile = ShellProfile::sandboxed("scry-test", "scry-test", false, sandbox.path());
+    let pctx = profile.plugin_context("reddit");
+    let mut core = RedditCore::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let _ = core.init(&pctx, RedditSettings::default(), &mut tabs);
+    let mut media = MediaStore::new();
+    let ws = ShellWorkspace::new();
+
+    let make_gallery = |id: &str, count: usize| {
+        let items = (0..count)
+            .map(|i| RedditGalleryItem {
+                media_id: format!("m{i}"),
+                url: format!("https://i.redd.it/{id}_{i}.png"),
+                thumb_url: None,
+                width: Some(800),
+                height: Some(600),
+                caption: Some(format!("Slide {}", i + 1)),
+            })
+            .collect();
+        RedditSubmission {
+            id: id.to_string(),
+            fullname: format!("t3_{id}"),
+            subreddit: "pics".to_string(),
+            author: "op".to_string(),
+            title: format!("{count}-image gallery"),
+            selftext: String::new(),
+            permalink: format!("/r/pics/comments/{id}/gallery/"),
+            url: format!("https://www.reddit.com/gallery/{id}"),
+            domain: "reddit.com".to_string(),
+            score: 100,
+            num_comments: 5,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::Gallery { items },
+            crosspost: None,
+        }
+    };
+
+    let sub3 = make_gallery("gal3", 3);
+    let tab_id: TabId = 101;
+    let png = include_bytes!("../../../assets/icons/dark/scry-256.png").to_vec();
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = RedditRoute::Subreddit {
+            subreddit: "pics".to_string(),
+            sort: RedditListingSort::Hot,
+            time: None,
+        };
+        sess.listing = Some(RedditListingPage {
+            submissions: vec![sub3.clone()],
+            after: None,
+            before: None,
+        });
+        for i in 0..3 {
+            let u = format!("https://i.redd.it/gal3_{i}.png");
+            let k = reddit_media_key(tab_id, true, &u);
+            media.store_ephemeral_bytes(
+                tab_id,
+                EphemeralMediaRole::FullOriginal,
+                false,
+                &k,
+                png.clone(),
+            );
+            sess.downloaded_media.insert(u, k);
+        }
+    }
+
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+    macro_rules! dispatch {
+        ($action:expr) => {
+            core.on_event(
+                ctx.clone(),
+                PluginStateRef {
+                    tabs: &mut tabs,
+                    topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+                    media: &mut media,
+                },
+                PluginEvent::KeybindAction($action.to_string()),
+            )
+        };
+    }
+
+    let inspect_tiles = |core: &RedditCore, tabs: &PluginTabStore<RedditTabSession>| {
+        let sess = tabs.get(tab_id).expect("session");
+        let page = project_reddit_page_spec(
+            core,
+            tab_id,
+            &sess.route,
+            sess,
+            false,
+            false,
+            false,
+            TimestampDisplayMode::SystemTime,
+        );
+        match page.body {
+            StreamPageBody::Stream { roots, .. } => {
+                let card = &roots[0].spec;
+                let grid = card.media_grid.as_ref().expect("media_grid");
+                let has_exp = card.has_expanded_media();
+                let tiles: Vec<_> = grid
+                    .tiles
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.badge_label.clone(),
+                            grid.tile_expansion_mode(t),
+                            t.is_sub_focused,
+                        )
+                    })
+                    .collect();
+                (has_exp, tiles)
+            }
+            _ => panic!("expected Stream body"),
+        }
+    };
+
+    // 1. `{`/`}` cycles active attachment, updates state hash, and moves the inline sub-focus ring
+    let hash0 = {
+        let sess = tabs.get(tab_id).expect("sess");
+        compute_reddit_state_hash(&core, &sess.route, sess, TimestampDisplayMode::SystemTime)
+    };
+    let (_, tiles0) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        tiles0,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, true),
+            (Some("2/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    let hash1 = {
+        let sess = tabs.get(tab_id).expect("sess");
+        compute_reddit_state_hash(&core, &sess.route, sess, TimestampDisplayMode::SystemTime)
+    };
+    assert_ne!(
+        hash0, hash1,
+        "Cycling `}}` must invalidate compute_reddit_state_hash"
+    );
+    let (_, tiles1) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        tiles1,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("2/3".into()), MediaExpansionMode::Thumbnail, true),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("sess")
+            .stream
+            .active_attachment_at_path(&[0], 3),
+        2
+    );
+    let _ = dispatch!(STREAM_ACTION_PREV_ATTACHMENT);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("sess")
+            .stream
+            .active_attachment_at_path(&[0], 3),
+        1
+    );
+
+    // 2. `e` expands ONLY tile 1 (`2/3`), leaving tiles 0 & 2 as Thumbnails
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_INLINE_EXPAND);
+    let (has_exp, tiles_after_e) = inspect_tiles(&core, &tabs);
+    assert!(has_exp);
+    assert_eq!(
+        tiles_after_e,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("2/3".into()), MediaExpansionMode::Fit, true),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    // 3. `z` zooms ONLY tile 1 (`2/3`) to FullResolution
+    let _ = dispatch!(STREAM_ACTION_ZOOM_MEDIA);
+    let (_, tiles_after_z) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        tiles_after_z,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("2/3".into()), MediaExpansionMode::FullResolution, true),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    // 4. `Alt+e` (`TogglePostMediaExpand`) expands ALL 3 gallery tiles, and a second press collapses all 3
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND);
+    let (_, tiles_after_post_expand) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        tiles_after_post_expand,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Fit, false),
+            (Some("2/3".into()), MediaExpansionMode::Fit, true),
+            (Some("3/3".into()), MediaExpansionMode::Fit, false),
+        ]
+    );
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND);
+    let (has_exp_after_collapse, tiles_after_post_collapse) = inspect_tiles(&core, &tabs);
+    assert!(!has_exp_after_collapse);
+    assert_eq!(
+        tiles_after_post_collapse,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("2/3".into()), MediaExpansionMode::Thumbnail, true),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    // 5. `E` (`ToggleAllMediaExpand`) expands all 3 gallery tiles across the stream and collapses them back
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND);
+    let (_, tiles_all_exp) = inspect_tiles(&core, &tabs);
+    assert!(
+        tiles_all_exp
+            .iter()
+            .all(|(_, m, _)| *m == MediaExpansionMode::Fit)
+    );
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND);
+    let (_, tiles_all_col) = inspect_tiles(&core, &tabs);
+    assert!(
+        tiles_all_col
+            .iter()
+            .all(|(_, m, _)| *m == MediaExpansionMode::Thumbnail)
+    );
+
+    // 6. Lightbox (`L`) opens at index 1 with all 3 items; CopyMedia (`c`) copies tile 1
+    let lb = dispatch!(STREAM_ACTION_OPEN_LIGHTBOX)
+        .open_lightbox
+        .expect("lightbox");
+    assert_eq!(lb.items.len(), 3);
+    assert_eq!(lb.initial_index, 1);
+    let copy_out = dispatch!(STREAM_ACTION_COPY_MEDIA);
+    assert!(matches!(
+        copy_out.clipboard_write,
+        Some(ClipboardPayload::Text(ref s)) if s == "https://i.redd.it/gal3_1.png"
+    ));
+
+    // 7. Thread view OP gallery: `}` then `o` expands ONLY tile 1
+    {
+        let sess = tabs.get_mut(tab_id).expect("sess");
+        sess.route = RedditRoute::Thread {
+            subreddit: "pics".to_string(),
+            submission_id: "gal3".to_string(),
+            slug: None,
+            comment_id: None,
+            sort: Some(RedditCommentSort::Best),
+        };
+        sess.thread = Some(RedditCommentTree {
+            submission: sub3,
+            roots: Vec::new(),
+        });
+        sess.stream.expanded_media.clear();
+        sess.stream.zoomed_media.clear();
+        sess.stream.active_attachments.clear();
+    }
+    let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    let _ = dispatch!(STREAM_ACTION_ACTIVATE);
+    let (_, thread_tiles) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        thread_tiles,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("2/3".into()), MediaExpansionMode::Fit, true),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    // 8. >4-image gallery (6 images): `{`/`}` slides the 4-tile inline window to page 2 (`5/6`, `6/6`)
+    let sub6 = make_gallery("gal6", 6);
+    {
+        let sess = tabs.get_mut(tab_id).expect("sess");
+        sess.route = RedditRoute::Subreddit {
+            subreddit: "pics".to_string(),
+            sort: RedditListingSort::Hot,
+            time: None,
+        };
+        sess.thread = None;
+        sess.listing = Some(RedditListingPage {
+            submissions: vec![sub6],
+            after: None,
+            before: None,
+        });
+        sess.stream.expanded_media.clear();
+        sess.stream.zoomed_media.clear();
+        sess.stream.active_attachments.clear();
+    }
+    let (_, page1_tiles) = inspect_tiles(&core, &tabs);
+    assert_eq!(page1_tiles.len(), 4);
+    assert_eq!(
+        page1_tiles[0],
+        (Some("1/6".into()), MediaExpansionMode::Thumbnail, true)
+    );
+    assert_eq!(page1_tiles[3].0.as_deref(), Some("4/6"));
+
+    for _ in 0..4 {
+        let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    }
+    let (_, page2_tiles) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        page2_tiles,
+        vec![
+            (Some("5/6".into()), MediaExpansionMode::Thumbnail, true),
+            (Some("6/6".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+
+    // Expanding tile 4 (`5/6`) on page 2 expands ONLY `5/6`, preserves logical attachment_idx=4,
+    // and survives `project_reddit_screenshot_cards` (hashed item_key) without reverting to Thumbnail!
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_INLINE_EXPAND);
+    let (_, page2_exp) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        page2_exp,
+        vec![
+            (Some("5/6".into()), MediaExpansionMode::Fit, true),
+            (Some("6/6".into()), MediaExpansionMode::Thumbnail, false),
+        ]
+    );
+    {
+        let sess = tabs.get(tab_id).expect("sess");
+        let cards = sess.project_cards(&core.settings, TimestampDisplayMode::SystemTime);
+        let shot_cards = scry_plugin_reddit::core::page_spec::project_reddit_screenshot_cards(
+            tab_id, &cards, sess,
+        );
+        let shot_grid = shot_cards[0].media_grid.as_ref().expect("shot media_grid");
+        assert_eq!(shot_grid.tiles.len(), 2, "screenshot must keep active page 2");
+        assert_eq!(shot_grid.tiles[0].attachment_idx, 4);
+        assert_eq!(
+            shot_grid.tile_expansion_mode(&shot_grid.tiles[0]),
+            MediaExpansionMode::Fit
+        );
+        assert_eq!(
+            shot_grid.tile_expansion_mode(&shot_grid.tiles[1]),
+            MediaExpansionMode::Thumbnail
+        );
+        assert!(!shot_grid.tiles[0].is_sub_focused, "screenshots must suppress sub-focus ring");
+    }
+
+    // Stepping `}` twice more wraps back to page 1 (`1/6`..`4/6`) with `1/6` sub-focused
+    let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    let (_, wrapped_tiles) = inspect_tiles(&core, &tabs);
+    assert_eq!(wrapped_tiles.len(), 4);
+    assert_eq!(
+        wrapped_tiles[0],
+        (Some("1/6".into()), MediaExpansionMode::Thumbnail, true)
+    );
+
+    // 9. `selected_only` mode: selecting the 2nd post (unfiltered idx 1 -> filtered idx 0) still
+    //    syncs `{`/`}` and `e` against the filtered index 0.
+    let sub_a = make_gallery("gala", 2);
+    let sub_b = make_gallery("galb", 3);
+    {
+        let sess = tabs.get_mut(tab_id).expect("sess");
+        sess.listing = Some(RedditListingPage {
+            submissions: vec![sub_a, sub_b],
+            after: None,
+            before: None,
+        });
+        sess.stream.expanded_media.clear();
+        sess.stream.zoomed_media.clear();
+        sess.stream.active_attachments.clear();
+        sess.stream.focused_idx = 0;
+        let key_b = scry_plugin_reddit::core::reddit_card_stream_key("sub:galb");
+        sess.stream.selection.selected_keys.insert(key_b);
+        sess.stream.selection.selected_only = true;
+    }
+    let _ = dispatch!(STREAM_ACTION_NEXT_ATTACHMENT);
+    let _ = dispatch!(STREAM_ACTION_TOGGLE_INLINE_EXPAND);
+    let (_, sel_tiles) = inspect_tiles(&core, &tabs);
+    assert_eq!(
+        sel_tiles,
+        vec![
+            (Some("1/3".into()), MediaExpansionMode::Thumbnail, false),
+            (Some("2/3".into()), MediaExpansionMode::Fit, true),
+            (Some("3/3".into()), MediaExpansionMode::Thumbnail, false),
+        ]
     );
 }

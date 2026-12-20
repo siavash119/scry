@@ -89,11 +89,14 @@ pub fn project_rss_entry_card_spec(
             let kind = rss_media_tile_kind(media_url);
             StreamMediaGridSpec {
                 tiles: vec![StreamMediaTileSpec {
+                    attachment_idx: 0,
                     thumbnail: Some(mk.clone()),
                     full_media: Some(mk),
                     natural_dims: None,
                     kind,
                     badge_label: None,
+                    expansion_mode: None,
+                    is_sub_focused: false,
                     on_press: (!for_screenshot).then_some(RssMessage::ToggleMediaExpand {
                         tab_id,
                         entry_key: entry.key,

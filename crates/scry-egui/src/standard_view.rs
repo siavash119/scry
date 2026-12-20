@@ -434,11 +434,11 @@ impl StandardEguiView {
                             if let Some(ref grid) = n.spec.media_grid
                                 && !grid.tiles.is_empty()
                             {
-                                h += match grid.expansion_mode {
-                                    scry_core::MediaExpansionMode::Thumbnail => 150.0,
-                                    _ => n
-                                        .spec
-                                        .effective_max_expanded_height(ctx.window_size.y, false),
+                                h += if n.spec.has_expanded_media() {
+                                    n.spec
+                                        .effective_max_expanded_height(ctx.window_size.y, false)
+                                } else {
+                                    150.0
                                 };
                             }
                             if n.spec.quoted_card.is_some() {
@@ -1109,12 +1109,14 @@ fn render_egui_standard_nested_node<M: Clone>(
                 .after_body(true);
             for tile in grid.tiles.iter().take(scry_core::MAX_CARD_MEDIA_GRID_TILES) {
                 let mut t = CardMediaGridTile::new()
+                    .attachment_idx(tile.attachment_idx)
                     .thumbnail_maybe(tile.thumbnail.clone())
                     .full_media_maybe(tile.full_media.clone())
                     .thumbnail_dims(tile.natural_dims)
                     .natural_dims(tile.natural_dims)
                     .kind(tile.kind)
-                    .expansion_mode(grid.expansion_mode)
+                    .expansion_mode(grid.tile_expansion_mode(tile))
+                    .sub_focused(tile.is_sub_focused && !for_screenshot)
                     .sensitive_blurred(grid.sensitive_blurred);
                 if let Some(ref badge) = tile.badge_label {
                     t = t.badge_label(badge.clone());

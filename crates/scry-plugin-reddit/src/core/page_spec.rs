@@ -92,11 +92,25 @@ pub fn reddit_card_to_stream_card(
 
     let media_grid = spec.media_grid.as_ref().map(|grid| {
         let sub_id = grid.submission_id.clone();
+        let total_tiles = grid.tiles.len();
+        let active_att = if total_tiles == 0 {
+            0
+        } else {
+            grid.active_attachment.min(total_tiles - 1)
+        };
+        let max_tiles = scry_core::MAX_CARD_MEDIA_GRID_TILES;
+        let page_start = if total_tiles > max_tiles {
+            (active_att / max_tiles) * max_tiles
+        } else {
+            0
+        };
         let tiles = grid
             .tiles
             .iter()
-            .take(4)
-            .map(|tile| {
+            .enumerate()
+            .skip(page_start)
+            .take(max_tiles)
+            .map(|(att_idx, tile)| {
                 let tk = sess.media_key_for_url(&tile.thumb_key);
                 let fk = tile
                     .full_key
@@ -114,6 +128,9 @@ pub fn reddit_card_to_stream_card(
                     .full_key
                     .clone()
                     .unwrap_or_else(|| tile.thumb_key.clone());
+                let tile_expansion = grid.tile_expansion_mode(att_idx);
+                let is_sub_focused =
+                    !for_screenshot && spec.is_focused && total_tiles > 1 && att_idx == active_att;
                 let (on_press, on_toggle_zoom) = if for_screenshot {
                     (None, None)
                 } else if tile.is_external_link {
@@ -129,22 +146,27 @@ pub fn reddit_card_to_stream_card(
                         Some(RedditMessage::ActivateMediaTile {
                             tab_id,
                             item_key,
+                            attachment_idx: att_idx,
                             full_url: full_url.clone(),
                             is_video: tile.is_video,
                         }),
                         Some(RedditMessage::ToggleMediaZoom {
                             tab_id,
                             item_key,
+                            attachment_idx: att_idx,
                             full_url,
                         }),
                     )
                 };
                 StreamMediaTileSpec {
+                    attachment_idx: att_idx,
                     thumbnail: tk,
                     full_media: fk,
                     natural_dims: tile.width.zip(tile.height),
                     kind,
                     badge_label: tile.badge.clone(),
+                    expansion_mode: Some(tile_expansion),
+                    is_sub_focused,
                     on_press,
                     on_toggle_zoom,
                     on_reveal_sensitive: (!for_screenshot).then(|| {

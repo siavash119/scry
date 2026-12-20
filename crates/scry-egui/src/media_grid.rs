@@ -84,6 +84,7 @@ pub struct CardMediaGridTile {
     expansion_mode: MediaExpansionMode,
     sensitive_blurred: bool,
     is_sub_focused: bool,
+    attachment_idx: Option<usize>,
 }
 
 impl Default for CardMediaGridTile {
@@ -104,6 +105,7 @@ impl CardMediaGridTile {
             expansion_mode: MediaExpansionMode::Thumbnail,
             sensitive_blurred: false,
             is_sub_focused: false,
+            attachment_idx: None,
         }
     }
 
@@ -159,6 +161,11 @@ impl CardMediaGridTile {
 
     pub fn sub_focused(mut self, focused: bool) -> Self {
         self.is_sub_focused = focused;
+        self
+    }
+
+    pub fn attachment_idx(mut self, attachment_idx: usize) -> Self {
+        self.attachment_idx = Some(attachment_idx);
         self
     }
 
@@ -348,7 +355,10 @@ impl CardMediaGrid {
                         ui.add_space(gap);
                     }
                     let slot = layout.tiles[idx];
-                    let tile_hash = self.id_hash.wrapping_add((idx as u64 + 1) * 0x9E37_79B9);
+                    let logical_idx = tile.attachment_idx.unwrap_or(idx);
+                    let tile_hash = self
+                        .id_hash
+                        .wrapping_add((logical_idx as u64 + 1) * 0x9E37_79B9);
                     let resp = show_expanded_flow_tile(
                         ui,
                         idx,
@@ -378,7 +388,10 @@ impl CardMediaGrid {
                     grid_rect.min + Vec2::new(slot.x, slot.y),
                     Vec2::new(slot.width, slot.height),
                 );
-                let tile_hash = self.id_hash.wrapping_add((idx as u64 + 1) * 0x9E37_79B9);
+                let logical_idx = tile.attachment_idx.unwrap_or(idx);
+                let tile_hash = self
+                    .id_hash
+                    .wrapping_add((logical_idx as u64 + 1) * 0x9E37_79B9);
                 let resp = paint_and_interact_grid_cell(
                     ui,
                     idx,
@@ -529,6 +542,15 @@ fn show_expanded_flow_tile(
     out.scroll_x = exp.scroll_x;
     out.toggle_zoom_clicked = exp.toggle_zoom_clicked;
     apply_tile_click_outcome(exp.click, false, &mut out);
+
+    if tile.is_sub_focused && !for_screenshot && out.rect.width() > 0.0 {
+        ui.painter().rect_stroke(
+            out.rect,
+            CornerRadius::same(4),
+            Stroke::new(2.0, p.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     if out.rect.width() > 0.0 && ui.rect_contains_pointer(out.rect) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

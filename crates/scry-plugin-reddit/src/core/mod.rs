@@ -302,19 +302,21 @@ impl RedditTabSession {
         if self.stream.expanded_media.is_empty() {
             return false;
         }
-        let submission_has_gif = |sub: &RedditSubmission| match &sub.media {
+        let submission_attachment_is_gif = |sub: &RedditSubmission, att_idx: usize| match &sub.media
+        {
             RedditMediaKind::Image { url, .. } => {
-                crate::model::submission::is_gif_url(url)
+                att_idx == 0 && crate::model::submission::is_gif_url(url)
             }
             RedditMediaKind::Gallery { items } => items
-                .iter()
-                .any(|it| crate::model::submission::is_gif_url(&it.url)),
+                .get(att_idx)
+                .is_some_and(|it| crate::model::submission::is_gif_url(&it.url)),
             _ => false,
         };
         if let Some(ref tree) = self.thread {
-            if self.stream.media_expansion_mode(0, None) != MediaExpansionMode::Thumbnail
-                && submission_has_gif(&tree.submission)
-            {
+            let op_has_expanded_gif = self.stream.expanded_media.iter().any(|k| {
+                k.item_key == 0 && submission_attachment_is_gif(&tree.submission, k.attachment_idx)
+            });
+            if op_has_expanded_gif {
                 return true;
             }
             // Any non-OP expanded media item in a thread is an inline comment attachment;
@@ -358,14 +360,14 @@ impl RedditTabSession {
                     selected_visible
                         .get(k.item_key as usize)
                         .and_then(|&raw_idx| page.submissions.get(raw_idx))
-                        .is_some_and(submission_has_gif)
+                        .is_some_and(|sub| submission_attachment_is_gif(sub, k.attachment_idx))
                 });
             }
             return self.stream.expanded_media.iter().any(|k| {
                 visible
                     .get(k.item_key as usize)
                     .and_then(|&raw_idx| page.submissions.get(raw_idx))
-                    .is_some_and(submission_has_gif)
+                    .is_some_and(|sub| submission_attachment_is_gif(sub, k.attachment_idx))
             });
         }
         false
@@ -436,9 +438,28 @@ impl RedditTabSession {
             };
             for (idx, (_, spec)) in cards.iter_mut().enumerate() {
                 spec.is_focused = idx == clamped_focus;
+                if let Some(grid) = spec.media_grid.as_mut() {
+                    self.sync_grid_stream_state(idx as u64, grid);
+                }
             }
         }
         cards
+    }
+
+    /// Populates `grid.active_attachment`, `grid.tile_expansion_modes`, and the summary
+    /// `grid.expansion_mode` from `self.stream` for the projected card at `item_key`.
+    fn sync_grid_stream_state(&self, item_key: u64, grid: &mut card_spec::RedditMediaGrid) {
+        let count = grid.tiles.len();
+        grid.active_attachment = self.stream.active_root_attachment(item_key, count);
+        grid.tile_expansion_modes = (0..count)
+            .map(|ti| self.stream.root_attachment_expansion_mode(item_key, ti))
+            .collect();
+        grid.expansion_mode = grid
+            .tile_expansion_modes
+            .iter()
+            .copied()
+            .find(|m| *m != MediaExpansionMode::Thumbnail)
+            .unwrap_or(MediaExpansionMode::Thumbnail);
     }
 
     /// Projects all visible cards in this tab before `StreamSelection` `selected_only` filtering.
@@ -455,19 +476,20 @@ impl RedditTabSession {
             let sub_selected = self
                 .stream
                 .is_card_selected(reddit_card_stream_key(&sub_key));
-            out.push((
-                sub_key,
-                project_submission_card(
-                    &tree.submission,
-                    settings,
-                    timestamp_mode,
-                    &self.revealed_sensitive,
-                    expanded,
-                    self.stream.focused_idx == sub_idx,
-                    sub_selected,
-                    true,
-                ),
-            ));
+            let mut op_spec = project_submission_card(
+                &tree.submission,
+                settings,
+                timestamp_mode,
+                &self.revealed_sensitive,
+                expanded,
+                self.stream.focused_idx == sub_idx,
+                sub_selected,
+                true,
+            );
+            if let Some(grid) = op_spec.media_grid.as_mut() {
+                self.sync_grid_stream_state(sub_idx as u64, grid);
+            }
+            out.push((sub_key, op_spec));
 
             let q = self.filter_query.trim().to_ascii_lowercase();
             if self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat {
@@ -543,8 +565,7 @@ impl RedditTabSession {
                                 );
                                 if let Some(grid) = spec.media_grid.as_mut() {
                                     grid.subreddit = tree.submission.subreddit.clone();
-                                    grid.expansion_mode =
-                                        self.stream.media_expansion_mode(idx as u64, None);
+                                    self.sync_grid_stream_state(idx as u64, grid);
                                 }
                                 out.push((key, spec));
                             }
@@ -591,19 +612,20 @@ impl RedditTabSession {
                         let expanded = self.stream.media_expansion_mode(idx as u64, None);
                         let is_selected =
                             self.stream.is_card_selected(reddit_card_stream_key(&key));
-                        out.push((
-                            key,
-                            project_submission_card(
-                                sub,
-                                settings,
-                                timestamp_mode,
-                                &self.revealed_sensitive,
-                                expanded,
-                                self.stream.focused_idx == idx,
-                                is_selected,
-                                false,
-                            ),
-                        ));
+                        let mut spec = project_submission_card(
+                            sub,
+                            settings,
+                            timestamp_mode,
+                            &self.revealed_sensitive,
+                            expanded,
+                            self.stream.focused_idx == idx,
+                            is_selected,
+                            false,
+                        );
+                        if let Some(grid) = spec.media_grid.as_mut() {
+                            self.sync_grid_stream_state(idx as u64, grid);
+                        }
+                        out.push((key, spec));
                     }
                 }
             }
@@ -634,7 +656,7 @@ impl RedditTabSession {
         let tree = self.thread.as_ref()?;
         let expanded = self.stream.media_expansion_mode(0, None);
         let sub_key = format!("sub:{}", tree.submission.id);
-        let op_card = project_submission_card(
+        let mut op_card = project_submission_card(
             &tree.submission,
             settings,
             timestamp_mode,
@@ -645,6 +667,9 @@ impl RedditTabSession {
                 .is_card_selected(reddit_card_stream_key(&sub_key)),
             true,
         );
+        if let Some(grid) = op_card.media_grid.as_mut() {
+            self.sync_grid_stream_state(0, grid);
+        }
         let q = self.filter_query.trim().to_ascii_lowercase();
         let mut next_idx = 1usize;
         let roots = if is_flat {
@@ -1047,7 +1072,7 @@ impl RedditTabSession {
         }
         if let Some(grid) = spec.media_grid.as_mut() {
             grid.subreddit = fctx.subreddit.to_string();
-            grid.expansion_mode = self.stream.media_expansion_mode(idx as u64, None);
+            self.sync_grid_stream_state(idx as u64, grid);
         }
 
         let mut children = Vec::new();
@@ -1137,8 +1162,7 @@ impl RedditTabSession {
                         );
                         if let Some(grid) = s.media_grid.as_mut() {
                             grid.subreddit = subreddit.to_string();
-                            grid.expansion_mode =
-                                self.stream.media_expansion_mode(idx as u64, None);
+                            self.sync_grid_stream_state(idx as u64, grid);
                         }
                         s
                     };
@@ -1592,12 +1616,14 @@ pub enum RedditMessage {
     ActivateMediaTile {
         tab_id: TabId,
         item_key: u64,
+        attachment_idx: usize,
         full_url: String,
         is_video: bool,
     },
     ToggleMediaZoom {
         tab_id: TabId,
         item_key: u64,
+        attachment_idx: usize,
         full_url: String,
     },
     ToggleThreadViewMode(TabId),
@@ -1959,21 +1985,29 @@ impl RedditCore {
         let cards = sess.project_cards(&self.settings, TimestampDisplayMode::Relative);
         let mut urls = Vec::new();
         for (idx, (_, spec)) in cards.iter().enumerate() {
-            if sess.stream.media_expansion_mode(idx as u64, None) == MediaExpansionMode::Thumbnail {
+            let Some(ref grid) = spec.media_grid else {
+                continue;
+            };
+            if !sess
+                .stream
+                .is_any_item_attachment_expanded(idx as u64, None, grid.tiles.len())
+            {
                 continue;
             }
-            if let Some(ref grid) = spec.media_grid {
-                let active_idx = sess
+            for (tile_idx, tile) in grid.tiles.iter().enumerate() {
+                if sess
                     .stream
-                    .active_root_attachment(idx as u64, grid.tiles.len());
-                if let Some(tile) = grid.tiles.get(active_idx).or_else(|| grid.tiles.first()) {
-                    let url = tile
-                        .full_key
-                        .clone()
-                        .unwrap_or_else(|| tile.thumb_key.clone());
-                    if !url.is_empty() {
-                        urls.push(url);
-                    }
+                    .root_attachment_expansion_mode(idx as u64, tile_idx)
+                    == MediaExpansionMode::Thumbnail
+                {
+                    continue;
+                }
+                let url = tile
+                    .full_key
+                    .clone()
+                    .unwrap_or_else(|| tile.thumb_key.clone());
+                if !url.is_empty() {
+                    urls.push(url);
                 }
             }
         }
@@ -3185,8 +3219,11 @@ impl PluginCore for RedditCore {
                         if is_orig {
                             let focused_idx = sess.stream.focused_idx;
                             let focused_key = focused_idx as u64;
-                            if sess.stream.media_expansion_mode(focused_key, None)
-                                != MediaExpansionMode::Thumbnail
+                            if sess
+                                .stream
+                                .expanded_media
+                                .iter()
+                                .any(|k| k.item_key == focused_key)
                             {
                                 let cards = sess.project_cards(
                                     &self.settings,
@@ -3216,20 +3253,20 @@ impl PluginCore for RedditCore {
             RedditMessage::ActivateMediaTile {
                 tab_id,
                 item_key,
+                attachment_idx,
                 full_url,
                 is_video,
             } => {
                 if is_video {
                     let _ = self.build_media_player().play_url(&full_url, self.is_sandboxed);
                 } else if let Some(sess) = state.tabs.get_mut(tab_id) {
-                    let cur = sess.stream.media_expansion_mode(item_key, None);
-                    let next = if cur == MediaExpansionMode::Thumbnail {
-                        MediaExpansionMode::Fit
-                    } else {
-                        MediaExpansionMode::Thumbnail
-                    };
-                    sess.stream.set_media_expansion_mode(item_key, None, next);
-                    if next != MediaExpansionMode::Thumbnail {
+                    let _ = sess
+                        .stream
+                        .set_active_attachment_at_path(vec![item_key], attachment_idx);
+                    let is_expanded = sess
+                        .stream
+                        .toggle_attachment_expanded(item_key, None, attachment_idx);
+                    if is_expanded {
                         out.tasks =
                             self.ensure_expanded_media_resident(tab_id, sess, state.media, full_url);
                     } else if let Some(k) = sess.downloaded_media.get(&full_url) {
@@ -3238,23 +3275,23 @@ impl PluginCore for RedditCore {
                     out.scroll_intents.push(expanded_media_scroll_intent(
                         tab_id,
                         item_key,
-                        next != MediaExpansionMode::Thumbnail,
+                        is_expanded,
                     ));
                 }
             }
             RedditMessage::ToggleMediaZoom {
                 tab_id,
                 item_key,
+                attachment_idx,
                 full_url,
             } => {
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
-                    let cur = sess.stream.media_expansion_mode(item_key, None);
-                    let next = if cur == MediaExpansionMode::FullResolution {
-                        MediaExpansionMode::Fit
-                    } else {
-                        MediaExpansionMode::FullResolution
-                    };
-                    sess.stream.set_media_expansion_mode(item_key, None, next);
+                    let _ = sess
+                        .stream
+                        .set_active_attachment_at_path(vec![item_key], attachment_idx);
+                    let _ = sess
+                        .stream
+                        .toggle_attachment_zoom(item_key, None, attachment_idx);
                     out.tasks =
                         self.ensure_expanded_media_resident(tab_id, sess, state.media, full_url);
                     out.scroll_intents.push(expanded_media_scroll_intent(tab_id, item_key, true));

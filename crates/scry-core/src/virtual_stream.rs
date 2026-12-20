@@ -1757,7 +1757,6 @@ impl<SubKey> VirtualStream<SubKey> {
         self.active_attachments.retain(|p, _| keep(p.as_slice()));
     }
 
-
     pub fn set_post_layout_check(&mut self, check: StreamPostLayoutCheck<SubKey>) {
         self.pending_layout_check_seq = self.pending_layout_check_seq.wrapping_add(1);
         self.pending_post_layout_check = Some(check);

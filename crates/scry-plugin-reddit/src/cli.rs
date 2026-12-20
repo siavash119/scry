@@ -455,7 +455,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
             let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
             let single_card = captured.len() == 1;
 
-            for (idx, (_, spec)) in captured.iter_mut().enumerate() {
+            for (_, spec) in captured.iter_mut() {
                 spec.is_focused = false;
                 spec.is_selected = false;
                 if single_card {
@@ -464,8 +464,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
                 if let Some(grid) = spec.media_grid.as_mut() {
                     if expand_images {
                         grid.expansion_mode = MediaExpansionMode::Fit;
-                        sess.stream
-                            .set_media_expansion_mode(idx as u64, None, MediaExpansionMode::Fit);
+                        grid.tile_expansion_modes = vec![MediaExpansionMode::Fit; grid.tiles.len()];
                     }
                     for tile in &grid.tiles {
                         let target_url = if expand_images {

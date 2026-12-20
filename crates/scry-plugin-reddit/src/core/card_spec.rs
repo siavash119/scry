@@ -177,8 +177,35 @@ pub struct RedditMediaGrid {
     pub submission_id: String,
     pub tiles: Vec<RedditMediaTile>,
     pub expansion_mode: MediaExpansionMode,
+    /// Per-tile expansion modes populated from `VirtualStream` at projection time so screenshot
+    /// captures (including re-indexed subsets and CLI `--expand-images`) preserve exact per-tile
+    /// expansion without re-querying stream state by a mismatched key.
+    pub tile_expansion_modes: Vec<MediaExpansionMode>,
+    /// Active gallery attachment index (`0..tiles.len()`) populated from `VirtualStream`.
+    pub active_attachment: usize,
     pub sensitive_blurred: bool,
     pub sensitive_label: Option<String>,
+}
+
+impl RedditMediaGrid {
+    /// Resolves the expansion mode for `tile_idx`, falling back to `self.expansion_mode`.
+    pub fn tile_expansion_mode(&self, tile_idx: usize) -> MediaExpansionMode {
+        self.tile_expansion_modes
+            .get(tile_idx)
+            .copied()
+            .unwrap_or(self.expansion_mode)
+    }
+
+    /// Returns `true` when any tile in this grid is expanded beyond `Thumbnail`.
+    pub fn has_expanded_tile(&self) -> bool {
+        if self.tile_expansion_modes.is_empty() {
+            self.expansion_mode != MediaExpansionMode::Thumbnail
+        } else {
+            self.tile_expansion_modes
+                .iter()
+                .any(|m| *m != MediaExpansionMode::Thumbnail)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -389,9 +416,10 @@ impl RedditCardSpec {
             h += (total_lines as f32) * (18.0 * scale) + 6.0;
         }
         if let Some(grid) = &self.media_grid {
-            let media_h = match grid.expansion_mode {
-                MediaExpansionMode::Thumbnail => 220.0,
-                _ => 360.0,
+            let media_h = if grid.has_expanded_tile() {
+                360.0
+            } else {
+                220.0
             };
             h += media_h + 6.0;
         }
@@ -722,6 +750,8 @@ fn build_submission_media_grid(
                     alt_text: None,
                 }],
                 expansion_mode: expanded_mode,
+                tile_expansion_modes: Vec::new(),
+                active_attachment: 0,
                 sensitive_blurred,
                 sensitive_label,
             })
@@ -753,6 +783,8 @@ fn build_submission_media_grid(
                     submission_id: sub.id.clone(),
                     tiles,
                     expansion_mode: expanded_mode,
+                    tile_expansion_modes: Vec::new(),
+                    active_attachment: 0,
                     sensitive_blurred,
                     sensitive_label,
                 })
@@ -784,6 +816,8 @@ fn build_submission_media_grid(
                     alt_text: Some("Play in external player".to_string()),
                 }],
                 expansion_mode: expanded_mode,
+                tile_expansion_modes: Vec::new(),
+                active_attachment: 0,
                 sensitive_blurred,
                 sensitive_label,
             })
@@ -809,6 +843,8 @@ fn build_submission_media_grid(
                     alt_text: Some(url.clone()),
                 }],
                 expansion_mode: MediaExpansionMode::Thumbnail,
+                tile_expansion_modes: Vec::new(),
+                active_attachment: 0,
                 sensitive_blurred,
                 sensitive_label,
             })
@@ -1072,6 +1108,8 @@ pub fn project_comment_card(
                 })
                 .collect(),
             expansion_mode: MediaExpansionMode::Thumbnail,
+            tile_expansion_modes: Vec::new(),
+            active_attachment: 0,
             sensitive_blurred: false,
             sensitive_label: None,
         })

@@ -578,7 +578,22 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
             cache,
             &pal,
         );
-        return wrap_id(built.element, tile.tile_id);
+        let el = if tile.is_sub_focused && !for_screenshot {
+            let accent = pal.accent;
+            container(built.element)
+                .style(move |_theme| iced::widget::container::Style {
+                    border: iced::Border {
+                        color: accent,
+                        width: 2.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed()
+        } else {
+            built.element
+        };
+        return wrap_id(el, tile.tile_id);
     }
 
     // Unexpanded tile (`1`, `1x2`, `1+2`, `2x2` thumbnail cell or unexpanded sibling)

@@ -24,6 +24,30 @@ use super::{
     suggested_media_filename,
 };
 
+struct InlineMediaTarget {
+    item_key: u64,
+    tile_idx: usize,
+    url: String,
+}
+
+fn collect_inline_media_targets(
+    item_key: u64,
+    grid: &super::card_spec::RedditMediaGrid,
+) -> impl Iterator<Item = InlineMediaTarget> + '_ {
+    grid.tiles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.is_video && !t.is_external_link)
+        .map(move |(tile_idx, t)| InlineMediaTarget {
+            item_key,
+            tile_idx,
+            url: t
+                .full_key
+                .clone()
+                .unwrap_or_else(|| t.thumb_key.clone()),
+        })
+}
+
 impl RedditCore {
     /// Resolves an inline media toggle on the currently focused card.
     /// Returns `Some(None)` if it revealed a sensitive/NSFW blur in-place,
@@ -66,6 +90,7 @@ impl RedditCore {
                 .unwrap_or_else(|| tile.thumb_key.clone());
             Some((
                 focused_idx as u64,
+                tile_idx,
                 full_url,
                 tile.is_video,
                 tile.is_external_link,
@@ -77,7 +102,7 @@ impl RedditCore {
             }
             return Some(None);
         }
-        let (item_key, full_url, is_video, is_external_link) = media_target?;
+        let (item_key, attachment_idx, full_url, is_video, is_external_link) = media_target?;
         if is_external_link {
             return Some(Some(RedditMessage::OpenLink {
                 tab_id,
@@ -87,9 +112,57 @@ impl RedditCore {
         Some(Some(RedditMessage::ActivateMediaTile {
             tab_id,
             item_key,
+            attachment_idx,
             full_url,
             is_video,
         }))
+    }
+
+    /// Toggles all inline-expandable media attachments in `targets` to `Fit` if any are collapsed
+    /// (`Thumbnail`), or collapses all of them back to `Thumbnail`, pinning cached originals /
+    /// queueing missing downloads / notifying `MediaStore` on collapse.
+    /// Returns the applied [`scry_core::MediaExpansionMode`] when `targets` is non-empty.
+    fn toggle_inline_media_targets(
+        &self,
+        tab_id: scry_core::TabId,
+        sess: &mut RedditTabSession,
+        media_ref: &scry_plugin_sdk::MediaStore,
+        targets: &[InlineMediaTarget],
+        out: &mut PluginOutcome<RedditRoute, RedditMessage>,
+    ) -> Option<scry_core::MediaExpansionMode> {
+        if targets.is_empty() {
+            return None;
+        }
+        let any_collapsed = targets.iter().any(|t| {
+            sess.stream
+                .root_attachment_expansion_mode(t.item_key, t.tile_idx)
+                == scry_core::MediaExpansionMode::Thumbnail
+        });
+        let target_mode = if any_collapsed {
+            scry_core::MediaExpansionMode::Fit
+        } else {
+            scry_core::MediaExpansionMode::Thumbnail
+        };
+        let mut to_download = Vec::new();
+        for t in targets {
+            sess.stream
+                .set_attachment_expansion_mode(t.item_key, None, t.tile_idx, target_mode);
+            if !t.url.is_empty() {
+                if target_mode != scry_core::MediaExpansionMode::Thumbnail {
+                    if let Some(k) = sess.downloaded_media.get(&t.url) {
+                        media_ref.pin_tab_expanded(tab_id, k);
+                    } else {
+                        to_download.push(t.url.clone());
+                    }
+                } else if let Some(k) = sess.downloaded_media.get(&t.url) {
+                    media_ref.notify_media_collapsed(Some(tab_id), k);
+                }
+            }
+        }
+        if !to_download.is_empty() {
+            out.tasks = self.spawn_media_downloads(tab_id, sess, to_download, true);
+        }
+        Some(target_mode)
     }
 
     pub(super) fn handle_keybind_action(
@@ -300,27 +373,70 @@ impl RedditCore {
                         .and_then(|(_, spec)| spec.media_grid.as_ref().map(|g| g.tiles.len()))
                         && att_count > 1
                     {
+                        let mut next_att = None;
                         for _ in 0..(steps as usize % att_count) {
-                            let _ = sess.stream.cycle_attachment_at_path(
+                            next_att = sess.stream.cycle_attachment_at_path(
                                 vec![focused_idx as u64],
                                 att_count,
                                 forward,
                             );
                         }
+                        if let Some(att_idx) = next_att
+                            && sess
+                                .stream
+                                .root_attachment_expansion_mode(focused_idx as u64, att_idx)
+                                != scry_core::MediaExpansionMode::Thumbnail
+                        {
+                            out.scroll_intents.push(super::expanded_media_scroll_intent(
+                                tab_id,
+                                focused_idx as u64,
+                                true,
+                            ));
+                        }
                     }
                 }
             }
-            SharedStreamAction::ToggleInlineExpand | SharedStreamAction::TogglePostMediaExpand => {
-                let tile_count = (action == SharedStreamAction::ToggleInlineExpand)
-                    .then_some(count)
-                    .flatten();
+            SharedStreamAction::ToggleInlineExpand => {
                 if let Some(msg_opt) =
-                    self.resolve_focused_media_inline_action(&mut state, tab_id, tile_count)
+                    self.resolve_focused_media_inline_action(&mut state, tab_id, count)
                 {
                     return match msg_opt {
                         Some(msg) => self.update(ctx, state, msg),
                         None => out,
                     };
+                }
+            }
+            SharedStreamAction::TogglePostMediaExpand => {
+                let media_ref = state.media.shallow_static_clone();
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    Self::prune_evicted_downloaded_media(sess, &media_ref);
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    if let Some(grid) = cards.get(focused_idx).and_then(|(_, s)| s.media_grid.as_ref())
+                        && !grid.tiles.is_empty()
+                    {
+                        if grid.sensitive_blurred && !grid.submission_id.is_empty() {
+                            sess.revealed_sensitive.insert(grid.submission_id.clone());
+                            return out;
+                        }
+                        let item_key = focused_idx as u64;
+                        let targets: Vec<InlineMediaTarget> =
+                            collect_inline_media_targets(item_key, grid).collect();
+                        if let Some(target_mode) = self.toggle_inline_media_targets(
+                            tab_id,
+                            sess,
+                            &media_ref,
+                            &targets,
+                            &mut out,
+                        ) {
+                            out.scroll_intents.push(super::expanded_media_scroll_intent(
+                                tab_id,
+                                item_key,
+                                target_mode != scry_core::MediaExpansionMode::Thumbnail,
+                            ));
+                        }
+                    }
                 }
             }
             SharedStreamAction::ToggleAllMediaExpand => {
@@ -329,53 +445,21 @@ impl RedditCore {
                     Self::prune_evicted_downloaded_media(sess, &media_ref);
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-                    let has_inline_expandable = |spec: &super::card_spec::RedditCardSpec| {
-                        spec.media_grid.as_ref().is_some_and(|grid| {
-                            grid.tiles
-                                .iter()
-                                .any(|tile| !tile.is_video && !tile.is_external_link)
+                    let targets: Vec<InlineMediaTarget> = cards
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, (_, spec))| {
+                            spec.media_grid.as_ref().map(|grid| (idx as u64, grid))
                         })
-                    };
-                    let any_collapsed = cards.iter().enumerate().any(|(idx, (_, spec))| {
-                        has_inline_expandable(spec)
-                            && sess.stream.media_expansion_mode(idx as u64, None)
-                                == scry_core::MediaExpansionMode::Thumbnail
-                    });
-                    let target_mode = if any_collapsed {
-                        scry_core::MediaExpansionMode::Fit
-                    } else {
-                        scry_core::MediaExpansionMode::Thumbnail
-                    };
-                    let mut to_download = Vec::new();
-                    for (idx, (_, spec)) in cards.iter().enumerate() {
-                        if let Some(ref grid) = spec.media_grid
-                            && has_inline_expandable(spec)
-                        {
-                            sess.stream
-                                .set_media_expansion_mode(idx as u64, None, target_mode);
-                            if target_mode != scry_core::MediaExpansionMode::Thumbnail {
-                                for tile in &grid.tiles {
-                                    if tile.is_video || tile.is_external_link {
-                                        continue;
-                                    }
-                                    let url = tile
-                                        .full_key
-                                        .clone()
-                                        .unwrap_or_else(|| tile.thumb_key.clone());
-                                    if !url.is_empty() {
-                                        if let Some(k) = sess.downloaded_media.get(&url) {
-                                            media_ref.pin_tab_expanded(tab_id, k);
-                                        } else {
-                                            to_download.push(url);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !to_download.is_empty() {
-                        out.tasks = self.spawn_media_downloads(tab_id, sess, to_download, true);
-                    }
+                        .flat_map(|(item_key, grid)| collect_inline_media_targets(item_key, grid))
+                        .collect();
+                    let _ = self.toggle_inline_media_targets(
+                        tab_id,
+                        sess,
+                        &media_ref,
+                        &targets,
+                        &mut out,
+                    );
                 }
             }
             SharedStreamAction::FocusFilter => {
@@ -532,15 +616,16 @@ impl RedditCore {
                         .full_key
                         .clone()
                         .unwrap_or_else(|| tile.thumb_key.clone());
-                    Some((focused_idx as u64, full_url))
+                    Some((focused_idx as u64, tile_idx, full_url))
                 });
-                if let Some((item_key, full_url)) = zoom_target {
+                if let Some((item_key, attachment_idx, full_url)) = zoom_target {
                     return self.update(
                         ctx,
                         state,
                         RedditMessage::ToggleMediaZoom {
                             tab_id,
                             item_key,
+                            attachment_idx,
                             full_url,
                         },
                     );

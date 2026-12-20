@@ -997,18 +997,18 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             .layout_bounds(inner_w, max_exp_h)
             .after_body(true)
             .view_context(view_ctx);
-        for (tile_idx, tile) in grid
+        for tile in grid
             .tiles
             .iter()
             .take(scry_core::MAX_CARD_MEDIA_GRID_TILES)
-            .enumerate()
         {
-            let mut t = CardMediaGridTile::for_item_tile(spec.item_key, tile_idx)
+            let mut t = CardMediaGridTile::for_item_tile(spec.item_key, tile.attachment_idx)
                 .thumbnail_maybe(tile.thumbnail.clone())
                 .full_media_maybe(tile.full_media.clone())
                 .natural_dims(tile.natural_dims)
                 .kind(tile.kind)
-                .expansion_mode(grid.expansion_mode)
+                .expansion_mode(grid.tile_expansion_mode(tile))
+                .sub_focused(tile.is_sub_focused && !for_screenshot)
                 .sensitive_blurred(grid.sensitive_blurred);
             if !for_screenshot {
                 if let Some(ref msg) = tile.on_press {

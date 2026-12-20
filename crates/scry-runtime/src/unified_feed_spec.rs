@@ -557,18 +557,22 @@ pub fn project_unified_feed_stream_card(
             .media
             .iter()
             .take(MAX_CARD_MEDIA_GRID_TILES)
-            .map(|att| {
+            .enumerate()
+            .map(|(idx, att)| {
                 let badge = match unified_feed_attachment_media_kind(att) {
                     UnifiedFeedMediaKind::StaticImage => None,
                     UnifiedFeedMediaKind::AnimatedGif => Some("GIF".to_string()),
                     UnifiedFeedMediaKind::Video { badge_label } => Some(badge_label),
                 };
                 StreamMediaTileSpec {
+                    attachment_idx: idx,
                     thumbnail: att.thumbnail.clone(),
                     full_media: att.full_media.clone().or_else(|| att.thumbnail.clone()),
                     natural_dims: att.natural_dims,
                     kind: att.kind,
                     badge_label: badge,
+                    expansion_mode: None,
+                    is_sub_focused: false,
                     on_press: None,
                     on_toggle_zoom: None,
                     on_reveal_sensitive: None,
