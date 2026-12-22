@@ -10,6 +10,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 - **`text_input` Value Ownership:** Pass an owned `String` (`val.clone()`) when constructing `text_input` inside borrowed iterator/loop scopes.
 - **`text_editor` Action Routing:** Route all `iced::widget::text_editor::Action` dispatches through `scry_iced::perform_text_editor_action(content, action)` rather than calling `content.perform(action)` directly so `cosmic_text` cursor affinity is normalized at EOL and word-wrap space boundaries before vertical motions (`Up`/`Down`/`PageUp`/`PageDown`).
 - **Pure `view()`:** Never spawn network tasks or mutate persistent state inside `PluginView::view()`.
+- **`Overlay::draw` Layering:** Every `impl ... iced::advanced::Overlay` MUST wrap its `draw` body in `renderer.with_layer(Rectangle::with_size(self.window), |renderer| ...)` (enforced by `iced_overlays_wrap_draw_in_with_layer` in `tests/workspace_hygiene_and_arch_guards.rs`); without `with_layer`, primitives paint on layer 0 behind `Scrollable`/clipped post containers and clip drop shadows.
 - **Palette Resolution:** Resolve all colors exclusively from `AppPalette` via `SettingsController::{global_palette, content_palette, sidebar_palette}`.
 
 ---

@@ -51,6 +51,8 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libfontconfig1-dev \
+            desktop-file-utils \
+            appstream \
             mesa-vulkan-drivers
 
       - name: Configure loopback aliases on macOS runner
@@ -69,6 +71,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+
+      - name: Validate Linux packaging scripts & AppStream metadata
+        if: runner.os == 'Linux'
+        run: |
+          bash -n scripts/build-appimage.sh scripts/install-icons.sh
+          desktop-file-validate packaging/linux/scry.desktop
+          appstreamcli validate --no-net packaging/linux/scry.appdata.xml
 
       - name: Clippy (all targets, all features)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

@@ -27,9 +27,9 @@ cargo test --locked --workspace --all-features
 cargo test --locked --no-default-features
 
 # Primary release builds & frontend/plugin checks (`--help` lists all CLI/MCP subcommands)
-cargo build --release                                                    # Default: iced + chan + x + reddit + rss
-cargo check --no-default-features --features "egui,chan,x,reddit,rss"
-cargo check --no-default-features --features "egui-glow,chan,x,reddit,rss"
+cargo build --release                                                             # Default: iced + chan + x + reddit + rss + hn + forum
+cargo check --no-default-features --features "egui,chan,x,reddit,rss,hn,forum"
+cargo check --no-default-features --features "egui-glow,chan,x,reddit,rss,hn,forum"
 cargo run -- --help
 ```
 

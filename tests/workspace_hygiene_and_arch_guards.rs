@@ -1072,3 +1072,69 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
     }
 }
 
+#[test]
+fn iced_overlays_wrap_draw_in_with_layer() {
+    let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut rs_files = Vec::new();
+    collect_rs_files(&ws_root.join("crates/scry-iced/src"), &mut rs_files);
+    for entry in std::fs::read_dir(ws_root.join("crates")).expect("read crates dir") {
+        let path = entry.expect("dir entry").path();
+        for sub in ["src/iced_view", "src/gui"] {
+            let sub_dir = path.join(sub);
+            if sub_dir.is_dir() {
+                collect_rs_files(&sub_dir, &mut rs_files);
+            }
+        }
+    }
+
+    let mut checked_overlays = 0usize;
+    for path in rs_files {
+        let src = strip_cfg_test_module(&std::fs::read_to_string(&path).expect("read rs file"));
+        let mut cursor = 0usize;
+        while let Some(rel) = src[cursor..].find("iced::advanced::Overlay<") {
+            let pos = cursor + rel;
+            cursor = pos + "iced::advanced::Overlay<".len();
+            // Only match `impl ... iced::advanced::Overlay<` blocks (not type annotations).
+            let line_start = src[..pos].rfind('\n').map_or(0, |i| i + 1);
+            let prefix = &src[line_start..pos];
+            if !prefix.contains("impl") {
+                continue;
+            }
+            // Locate the impl block's opening `{` and balanced closing `}`.
+            let Some(open_rel) = src[pos..].find('{') else {
+                continue;
+            };
+            let body_start = pos + open_rel;
+            let mut depth = 0i32;
+            let mut body_end = src.len();
+            for (idx, ch) in src[body_start..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            body_end = body_start + idx + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let impl_block = &src[body_start..body_end];
+            if impl_block.contains("fn draw(") {
+                checked_overlays += 1;
+                assert!(
+                    impl_block.contains("with_layer("),
+                    "{} implements `iced::advanced::Overlay::draw` without `renderer.with_layer(...)`; \
+                     without `with_layer`, overlays paint on layer 0 behind Scrollable/clipped post containers",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(
+        checked_overlays >= 2,
+        "expected to guard at least 2 `iced::advanced::Overlay::draw` impls, found {checked_overlays}"
+    );
+}
+
