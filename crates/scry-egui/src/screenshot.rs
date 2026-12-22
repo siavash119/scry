@@ -192,8 +192,10 @@ pub fn render_egui_offscreen_with_options(
     let mut final_shapes: Vec<egui::epaint::ClippedShape> = Vec::new();
     let mut final_free: Vec<egui::TextureId> = Vec::new();
 
-    const MAX_WARMUP_PASSES: usize = 240;
+    const MAX_WARMUP_PASSES: usize = 400;
+    let mut clean_streak: usize = 0;
     for pass in 0..MAX_WARMUP_PASSES {
+        let pending_before = ctx.has_pending_images();
         let mut raw_input = egui::RawInput {
             screen_rect: Some(screen_rect),
             predicted_dt: 0.016,
@@ -224,8 +226,17 @@ pub fn render_egui_offscreen_with_options(
             }
         }
 
-        let pending_images = ctx.has_pending_images();
-        let converged = pass >= 2 && !pending_images && !had_new_textures;
+        let pending_after = ctx.has_pending_images();
+        // Guard against the TOCTOU race where a background image decoder finishes *after*
+        // `ctx.run_ui` painted a placeholder frame but *before* `ctx.has_pending_images()` runs:
+        // require `pending_before == false`, `pending_after == false`, and `!had_new_textures`
+        // for two consecutive passes before capturing `final_shapes`.
+        if !pending_before && !pending_after && !had_new_textures {
+            clean_streak += 1;
+        } else {
+            clean_streak = 0;
+        }
+        let converged = pass >= 2 && clean_streak >= 2;
         if converged || pass + 1 == MAX_WARMUP_PASSES {
             final_shapes = std::mem::take(&mut full_output.shapes);
             final_free = full_output.textures_delta.free.drain().collect();
@@ -238,7 +249,7 @@ pub fn render_egui_offscreen_with_options(
         }
         full_output.textures_delta.clear();
 
-        if pending_images {
+        if pending_after {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
