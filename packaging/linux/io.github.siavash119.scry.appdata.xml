@@ -16,7 +16,7 @@
       mouseless Vim-style navigation, and native iced and egui frontends.
     </p>
   </description>
-  <launchable type="desktop-id">scry.desktop</launchable>
+  <launchable type="desktop-id">io.github.siavash119.scry.desktop</launchable>
   <url type="homepage">https://github.com/siavash119/scry</url>
   <url type="bugtracker">https://github.com/siavash119/scry/issues</url>
   <provides>

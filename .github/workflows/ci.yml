@@ -77,7 +77,7 @@ jobs:
         run: |
           bash -n scripts/build-appimage.sh scripts/install-icons.sh
           desktop-file-validate packaging/linux/scry.desktop
-          appstreamcli validate --no-net packaging/linux/scry.appdata.xml
+          appstreamcli validate --no-net packaging/linux/io.github.siavash119.scry.appdata.xml
 
       - name: Clippy (all targets, all features)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

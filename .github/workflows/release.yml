@@ -208,7 +208,7 @@ jobs:
           cp LICENSE README.md "${STAGE_DIR}/"
           if [[ "${{ matrix.os_target }}" == linux-* ]]; then
             mkdir -p "${STAGE_DIR}/packaging/linux" "${STAGE_DIR}/scripts" "${STAGE_DIR}/assets"
-            cp packaging/linux/scry.desktop packaging/linux/scry.appdata.xml "${STAGE_DIR}/packaging/linux/"
+            cp packaging/linux/scry.desktop packaging/linux/io.github.siavash119.scry.appdata.xml "${STAGE_DIR}/packaging/linux/"
             cp scripts/install-icons.sh "${STAGE_DIR}/scripts/"
             cp -R assets/icons "${STAGE_DIR}/assets/"
           elif [[ "${{ matrix.os_target }}" == macos-* ]]; then

@@ -36,9 +36,9 @@ install -m 0644 "${REPO_ROOT}/assets/icons/scry-symbolic.svg" \
     "${ICON_BASE}/symbolic/apps/scry-symbolic.svg"
 install -m 0644 "${REPO_ROOT}/packaging/linux/scry.desktop" \
     "${APP_DIR}/scry.desktop"
-if [[ -f "${REPO_ROOT}/packaging/linux/scry.appdata.xml" ]]; then
-    install -m 0644 "${REPO_ROOT}/packaging/linux/scry.appdata.xml" \
-        "${DATA_HOME}/metainfo/scry.appdata.xml"
+if [[ -f "${REPO_ROOT}/packaging/linux/io.github.siavash119.scry.appdata.xml" ]]; then
+    install -m 0644 "${REPO_ROOT}/packaging/linux/io.github.siavash119.scry.appdata.xml" \
+        "${DATA_HOME}/metainfo/io.github.siavash119.scry.appdata.xml"
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
