@@ -43,12 +43,14 @@ APPDIR="${WORK_DIR}/scry.AppDir"
 mkdir -p \
     "${APPDIR}/usr/bin" \
     "${APPDIR}/usr/share/applications" \
+    "${APPDIR}/usr/share/metainfo" \
     "${APPDIR}/usr/share/icons/hicolor/scalable/apps" \
     "${APPDIR}/usr/share/icons/hicolor/symbolic/apps"
 
 install -m 0755 "${BIN_PATH}" "${APPDIR}/usr/bin/scry"
 install -m 0644 "${REPO_ROOT}/packaging/linux/scry.desktop" "${APPDIR}/usr/share/applications/scry.desktop"
 install -m 0644 "${REPO_ROOT}/packaging/linux/scry.desktop" "${APPDIR}/scry.desktop"
+install -m 0644 "${REPO_ROOT}/packaging/linux/scry.appdata.xml" "${APPDIR}/usr/share/metainfo/scry.appdata.xml"
 
 for size in 16 24 32 48 64 128 256 512; do
     mkdir -p "${APPDIR}/usr/share/icons/hicolor/${size}x${size}/apps"

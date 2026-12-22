@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.siavash119.scry</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>scry</name>
+  <summary>Offline-first Tree Style Tab desktop browser and archiver</summary>
+  <developer id="io.github.siavash119">
+    <name>scry contributors</name>
+  </developer>
+  <description>
+    <p>
+      scry is an offline-first, keyboard-driven multi-window Tree Style Tab desktop
+      browser and archiver with pluggable content plugins (imageboards, X, Reddit,
+      RSS/Atom/JSON Feed, Hacker News, and XenForo forums), unified SQLite archiving,
+      mouseless Vim-style navigation, and native iced and egui frontends.
+    </p>
+  </description>
+  <launchable type="desktop-id">scry.desktop</launchable>
+  <url type="homepage">https://github.com/siavash119/scry</url>
+  <url type="bugtracker">https://github.com/siavash119/scry/issues</url>
+  <provides>
+    <binary>scry</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+</component>

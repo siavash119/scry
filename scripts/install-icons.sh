@@ -29,13 +29,17 @@ for size in 16 24 32 48 64 128 256 512; do
         "${ICON_BASE}/${size}x${size}/apps/scry.png"
 done
 
-mkdir -p "${ICON_BASE}/scalable/apps" "${ICON_BASE}/symbolic/apps" "${APP_DIR}"
+mkdir -p "${ICON_BASE}/scalable/apps" "${ICON_BASE}/symbolic/apps" "${APP_DIR}" "${DATA_HOME}/metainfo"
 install -m 0644 "${REPO_ROOT}/assets/icons/scry-${VARIANT}.svg" \
     "${ICON_BASE}/scalable/apps/scry.svg"
 install -m 0644 "${REPO_ROOT}/assets/icons/scry-symbolic.svg" \
     "${ICON_BASE}/symbolic/apps/scry-symbolic.svg"
 install -m 0644 "${REPO_ROOT}/packaging/linux/scry.desktop" \
     "${APP_DIR}/scry.desktop"
+if [[ -f "${REPO_ROOT}/packaging/linux/scry.appdata.xml" ]]; then
+    install -m 0644 "${REPO_ROOT}/packaging/linux/scry.appdata.xml" \
+        "${DATA_HOME}/metainfo/scry.appdata.xml"
+fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${ICON_BASE}" >/dev/null 2>&1 || true
