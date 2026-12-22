@@ -278,6 +278,10 @@ _Avoid_: JumpList, ScrollHistory, BackStack
 The bounded recursive expansion tree of inline child replies opened beneath cards in a **VirtualStream**, supporting depth-first intra-card focus stepping, level-wise parent/child and same-level sibling traversal, single-branch collapse, and nested **UniversalCard** rail presentation.
 _Avoid_: NestedQuoteStack, ReplyMap, ThreadSubtree
 
+**QuoteHoverPreview**:
+A transient, read-only floating card overlay anchored near the pointer when hovering an outgoing quote/parent link or incoming reply backlink pill inside a **VirtualStream**, previewing the referenced post or reply without mutating stream layout or expanding an **InlineReplyTree** node.
+_Avoid_: HoverPopup, QuoteTooltip, FloatingReplyCard
+
 **StreamSelection**:
 A per-tab set of user-marked root cards within a `VirtualStream` targeted for selective stream filtering or multi-card `StreamScreenshot` capture, distinct from single-card keyboard focus.
 _Avoid_: CheckedCards, MarkedItems, HighlightSet

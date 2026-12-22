@@ -790,6 +790,7 @@ fn test_egui_reddit_view_headless_listing_and_thread_render() {
                 scroll: ScrollPrefs::default(),
                 smooth_wheel_scrolling: false,
                 smooth_keyboard_scrolling: false,
+                quote_hover_preview: true,
                 modifiers: KeyModifiers::EMPTY,
             };
             view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |m| {
@@ -2459,6 +2460,7 @@ fn test_iced_reddit_virtualized_200_listing_and_200_root_thread() {
         scroll: ScrollPrefs::default(),
         smooth_wheel_scrolling: false,
         smooth_keyboard_scrolling: false,
+        quote_hover_preview: true,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
     let listing_el = view.view(&core, listing_tab, &listing_route, snap, vctx);
@@ -2517,6 +2519,7 @@ fn test_iced_reddit_virtualized_200_listing_and_200_root_thread() {
         scroll: ScrollPrefs::default(),
         smooth_wheel_scrolling: false,
         smooth_keyboard_scrolling: false,
+        quote_hover_preview: true,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
     let thread_el = view.view(&core, thread_tab, &thread_route, thread_snap, thread_vctx);
@@ -2610,6 +2613,7 @@ fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, &core, listing_tab, &listing_route, snap, &vctx, &mut |m| {
@@ -2677,6 +2681,7 @@ fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, &core, thread_tab, &thread_route, snap, &vctx, &mut |m| {
@@ -4580,6 +4585,7 @@ async fn reddit_iced_view_renders_shared_four_action_auth_recovery_banner() {
         scroll: ScrollPrefs::default(),
         smooth_wheel_scrolling: false,
         smooth_keyboard_scrolling: false,
+        quote_hover_preview: true,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
 
@@ -5381,6 +5387,7 @@ fn test_reddit_flat_expanded_reply_renders_indented_under_parent() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |_| {});
@@ -5583,6 +5590,7 @@ fn test_reddit_thread_expanded_image_stretches_to_fit_viewport() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |_| {});
@@ -5851,6 +5859,7 @@ fn test_reddit_egui_catalog_tile_border_fully_encloses_card() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |_| {});
@@ -6308,6 +6317,7 @@ fn reddit_expanding_image_with_e_scrolls_expanded_media_into_view() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, core, tab_id, &route, snap, &vctx, &mut |_| {});

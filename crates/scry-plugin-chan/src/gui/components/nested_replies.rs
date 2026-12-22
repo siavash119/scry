@@ -281,6 +281,7 @@ fn render_projected_nested_nodes<'a>(
                         palette,
                         child_you_map,
                         (!for_screenshot).then_some(ctx.hint_mode).flatten(),
+                        (!for_screenshot).then_some(ctx.hover_channel).flatten(),
                         |action| match action {
                             QuoteAction::LeftClicked { path, target } => {
                                 post_stream_event(PostStreamMessage::QuoteLeftClicked {

@@ -19,6 +19,7 @@ pub mod plugin;
 pub mod profile;
 pub mod open_tabs_search;
 pub mod quick_switcher;
+pub mod quote_hover_preview;
 pub mod rich_text;
 pub mod router;
 pub mod screenshot;
@@ -138,9 +139,14 @@ pub use keybind_help::{
     keybind_help_input_id, render_keybind_cheat_sheet_png, view_keybind_help,
 };
 pub use quick_switcher::{quick_switcher_input_id, view_quick_switcher};
+pub use quote_hover_preview::{
+    QuoteHoverChannel, QuoteHoverPreviewOverlay, build_quote_hover_preview_card,
+    quote_hover_trigger,
+};
 pub use rich_text::{
     build_iced_rich_text_spans, link_yielding_click_area, render_rich_text_spans,
-    rich_code_text_color, rich_pinktext_color, rich_quote_link_color,
+    render_rich_text_spans_with_hover, rich_code_text_color, rich_pinktext_color,
+    rich_quote_link_color,
 };
 pub use router::{
     DynPluginMessage, IcedViewTable, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,
@@ -173,8 +179,8 @@ pub use selectable_text::{
     BodyClickedToken, BodyHighlight, BodyHighlighterSettings, BodyInteractionOutcome,
     BodyLineHighlighter, BodyTextParser, BodyTokenSpan, ContentGeneration, HydratedBodyEntry,
     HydratedBodyPool, ReadOnlyEditorGuard, SelectableBodyEvent, SelectableBodyStyle,
-    UrlLineHighlighter, build_selectable_body, build_unhydrated_body_fallback,
-    build_unhydrated_body_fallback_highlighted, compute_body_highlighter_fingerprint,
+    UrlLineHighlighter, build_selectable_body, build_selectable_body_with_hover,
+    build_unhydrated_body_fallback, build_unhydrated_body_fallback_highlighted, compute_body_highlighter_fingerprint,
     default_typed_url_highlighter, default_url_highlighter, format_body_highlight,
     read_only_body_key_binding, scan_url_spans, url_at_char_col,
 };

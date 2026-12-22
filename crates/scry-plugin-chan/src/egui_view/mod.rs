@@ -71,6 +71,13 @@ pub fn egui_filter_input_id(tab_id: TabId) -> Id {
     Id::unique(("chan_egui_filter_input", tab_id))
 }
 
+/// Canonical per-tab temporary `egui::Id` slot for `QuoteHoverPreview` hits in `ChanEguiView`.
+/// Shared by `thread_view`, `rich_comment`, and `post_card` so all writers/readers hash `TabId`
+/// identically.
+pub(crate) fn egui_chan_hover_preview_slot_id(tab_id: TabId) -> Id {
+    Id::unique(("scry_chan_hover_preview", tab_id))
+}
+
 pub fn egui_plugin_input_id(role: &PluginInputRole) -> Id {
     match role {
         PluginInputRole::ComposerBody => Id::unique("chan_egui_qr_comment_input"),

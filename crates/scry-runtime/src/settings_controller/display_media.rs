@@ -790,6 +790,11 @@ impl SettingsController {
                 self.set_smooth_keyboard_scrolling(enabled);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::ToggleQuoteHoverPreview(enabled) => {
+                self.settings.quote_hover_preview = enabled;
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetFocusScrollAlignment(alignment) => {
                 self.set_focus_scroll_alignment(alignment);
                 SettingsOutcome::none()
@@ -810,6 +815,7 @@ impl SettingsController {
                 self.settings.smooth_wheel_scrolling = false;
                 self.settings.smooth_keyboard_scrolling = false;
                 self.settings.focus_scroll_alignment = scry_core::FocusScrollAlignment::default();
+                self.settings.quote_hover_preview = true;
                 self.persist_shell_settings();
                 SettingsOutcome::none()
             }
@@ -1731,6 +1737,16 @@ impl SettingsController {
                     self.settings.smooth_keyboard_scrolling,
                     ShellSettingsMessage::ToggleSmoothKeyboardScrolling,
                 ),
+                SettingsControlSpec::toggle_with_id(
+                    "scry_settings_quote_hover_preview",
+                    "Quote hover previews",
+                    Some(
+                        "Show a floating preview card when hovering quote/parent links and reply backlink pills."
+                            .to_string(),
+                    ),
+                    self.settings.quote_hover_preview,
+                    ShellSettingsMessage::ToggleQuoteHoverPreview,
+                ),
                 SettingsControlSpec::TextInput {
                     label: "Hint Mode label alphabet".to_string(),
                     description: Some(
@@ -1758,6 +1774,7 @@ impl SettingsController {
         );
         if self.settings.smooth_wheel_scrolling
             || self.settings.smooth_keyboard_scrolling
+            || !self.settings.quote_hover_preview
             || self.settings.focus_scroll_alignment != scry_core::FocusScrollAlignment::default()
         {
             smooth_card =

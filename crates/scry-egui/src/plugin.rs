@@ -30,6 +30,7 @@ pub struct EguiViewContext<'a> {
     pub scroll: scry_core::ScrollPrefs,
     pub smooth_wheel_scrolling: bool,
     pub smooth_keyboard_scrolling: bool,
+    pub quote_hover_preview: bool,
     pub modifiers: KeyModifiers,
 }
 

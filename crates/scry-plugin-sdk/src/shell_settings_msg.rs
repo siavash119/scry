@@ -85,6 +85,7 @@ pub enum ShellSettingsMessage {
     SetUnifiedFeedFilterRulesText(String),
     ToggleSmoothWheelScrolling(bool),
     ToggleSmoothKeyboardScrolling(bool),
+    ToggleQuoteHoverPreview(bool),
     SetFocusScrollAlignment(scry_core::FocusScrollAlignment),
     SetHintLabelAlphabet(String),
     ResetHintLabelAlphabet,

@@ -57,6 +57,9 @@ pub struct RichTextSpan<Link> {
     pub bold: bool,
     #[serde(default)]
     pub highlight: bool,
+    /// Optional lookup key into `StreamPageSpec::hover_previews` for `QuoteHoverPreview`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hover_preview_key: Option<String>,
 }
 
 impl<Link> RichTextSpan<Link> {
@@ -69,6 +72,7 @@ impl<Link> RichTextSpan<Link> {
             underline: false,
             bold: false,
             highlight: false,
+            hover_preview_key: None,
         }
     }
 
@@ -81,6 +85,7 @@ impl<Link> RichTextSpan<Link> {
             underline: false,
             bold: false,
             highlight: false,
+            hover_preview_key: None,
         }
     }
 
@@ -93,6 +98,7 @@ impl<Link> RichTextSpan<Link> {
             underline: true,
             bold: false,
             highlight: false,
+            hover_preview_key: None,
         }
     }
 
@@ -145,6 +151,25 @@ impl<Link> RichTextSpan<Link> {
         self
     }
 
+    pub fn with_hover_preview_key(mut self, key: impl Into<String>) -> Self {
+        self.hover_preview_key = Some(key.into());
+        self
+    }
+
+    /// Returns a read-only copy of this span with its interactive link and hover preview key
+    /// stripped (for rendering inside `QuoteHoverPreview` cards).
+    pub fn without_link(&self) -> RichTextSpan<()> {
+        RichTextSpan {
+            text: self.text.clone(),
+            style: self.style,
+            link: None,
+            underline: self.underline,
+            bold: self.bold,
+            highlight: self.highlight,
+            hover_preview_key: None,
+        }
+    }
+
     pub fn is_code(&self) -> bool {
         matches!(
             self.style,
@@ -163,6 +188,7 @@ impl<Link> RichTextSpan<Link> {
             underline: self.underline,
             bold: self.bold,
             highlight: self.highlight || highlight,
+            hover_preview_key: self.hover_preview_key.clone(),
         }
     }
 }

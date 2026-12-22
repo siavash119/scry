@@ -9,7 +9,6 @@ use egui::text::LayoutJob;
 use egui::{Color32, Id, Pos2, Rect, Ui};
 use scry_egui::{
     AppPalette, RenderedRichTextInspection, RichTextInteraction, build_rich_text_layout_job,
-    show_selectable_rich_text,
 };
 use scry_plugin_sdk::CompiledTextMatcher;
 
@@ -145,6 +144,7 @@ pub fn render_selectable_rich_comment(
 ) -> Option<CommentSpanInteraction> {
     render_selectable_rich_comment_hinted(
         ui,
+        None,
         comment_id,
         cache,
         raw_or_clean,
@@ -165,6 +165,7 @@ pub fn render_selectable_rich_comment(
 #[allow(clippy::too_many_arguments)]
 pub fn render_selectable_rich_comment_hinted(
     ui: &mut Ui,
+    tab_id: Option<scry_core::TabId>,
     comment_id: Option<Id>,
     cache: Option<&RichCommentCache>,
     raw_or_clean: &str,
@@ -211,7 +212,7 @@ pub fn render_selectable_rich_comment_hinted(
     let stable_id =
         comment_id.unwrap_or_else(|| Id::unique(("chan_egui_rich_comment", current_path)));
 
-    let interaction = show_selectable_rich_text(
+    let (interaction, hovered_link) = scry_egui::rich_text::show_selectable_rich_text_with_hover(
         ui,
         stable_id,
         comment_id,
@@ -265,7 +266,22 @@ pub fn render_selectable_rich_comment_hinted(
                 )
             }
         },
-    )?;
+    );
+
+    if interactive_quotes
+        && let Some((target, pos)) = hovered_link
+        && let Some(key) = crate::core::quote_hover::chan_quote_hover_key(&target)
+        && let Some(tid) = tab_id
+    {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                crate::egui_view::egui_chan_hover_preview_slot_id(tid),
+                (key, pos),
+            );
+        });
+    }
+
+    let interaction = interaction?;
 
     match interaction {
         RichTextInteraction::PrimaryClick(target) | RichTextInteraction::MiddleClick(target) => {

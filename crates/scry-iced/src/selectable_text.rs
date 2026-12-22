@@ -114,6 +114,12 @@ pub trait BodyLineHighlighter<T = String>: Send + Sync + 'static {
             .collect()
     }
 
+    /// Optional byte-indexed `(Range<usize>, hover_preview_key)` spans in `line` for
+    /// `QuoteHoverPreview` on hydrated `SelectableBody` editors. Defaults to empty.
+    fn hover_preview_ranges(&self, _line: &str) -> Vec<(Range<usize>, String)> {
+        Vec::new()
+    }
+
     /// Returns byte-indexed clickable token ranges in `line` for hover pointer feedback.
     /// Defaults to scanning [`Self::token_at_col`] across the line; override for single-pass O(N)
     /// tokenization.
@@ -340,6 +346,7 @@ pub struct BodyTokenSpan {
     pub text: String,
     pub clickable: bool,
     pub underline_color: Option<Color>,
+    pub hover_preview_key: Option<String>,
 }
 
 struct TokenParagraphCache {
@@ -350,6 +357,7 @@ struct TokenParagraphCache {
     paragraph: Option<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>,
     clickable_spans: Vec<bool>,
     underline_spans: Vec<(usize, Color)>,
+    hover_keys: Vec<Option<String>>,
 }
 
 #[derive(Default)]
@@ -372,6 +380,7 @@ pub struct ReadOnlyEditorGuard<'a, Message> {
     children: [Element<'a, Message>; 1],
     fingerprint: Option<u64>,
     token_spans_builder: Option<(f32, TokenSpansBuilder<'a>)>,
+    hover_channel: Option<crate::quote_hover_preview::QuoteHoverChannel>,
     on_primary_release: Option<Box<dyn Fn() -> Message + 'a>>,
     on_secondary_press: Option<Box<dyn Fn(Point) -> Message + 'a>>,
 }
@@ -382,9 +391,18 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
             children: [editor],
             fingerprint: None,
             token_spans_builder: None,
+            hover_channel: None,
             on_primary_release: None,
             on_secondary_press: None,
         }
+    }
+
+    pub fn with_hover_channel(
+        mut self,
+        channel: Option<crate::quote_hover_preview::QuoteHoverChannel>,
+    ) -> Self {
+        self.hover_channel = channel;
+        self
     }
 
     pub fn with_fingerprint(mut self, fingerprint: u64) -> Self {
@@ -425,7 +443,7 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
         let built = build_spans();
         let has_interactive_or_underline = built
             .iter()
-            .any(|sp| sp.clickable || sp.underline_color.is_some());
+            .any(|sp| sp.clickable || sp.underline_color.is_some() || sp.hover_preview_key.is_some());
         if !has_interactive_or_underline {
             state.token_paragraph_cache = Some(TokenParagraphCache {
                 fingerprint: self.fingerprint,
@@ -435,11 +453,14 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
                 paragraph: None,
                 clickable_spans: Vec::new(),
                 underline_spans: Vec::new(),
+                hover_keys: Vec::new(),
             });
             return;
         }
         use iced::advanced::text::{Paragraph as _, Renderer as _};
         let clickable_spans: Vec<bool> = built.iter().map(|sp| sp.clickable).collect();
+        let hover_keys: Vec<Option<String>> =
+            built.iter().map(|sp| sp.hover_preview_key.clone()).collect();
         let underline_spans: Vec<(usize, Color)> = built
             .iter()
             .enumerate()
@@ -449,7 +470,7 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
             .iter()
             .map(|sp| {
                 let mut out_sp = iced::advanced::text::Span::new(sp.text.as_str());
-                if sp.clickable {
+                if sp.clickable || sp.hover_preview_key.is_some() {
                     out_sp = out_sp.link(true);
                 }
                 out_sp
@@ -479,6 +500,7 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
             paragraph: Some(paragraph),
             clickable_spans,
             underline_spans,
+            hover_keys,
         });
     }
 
@@ -599,14 +621,29 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 if self.token_spans_builder.is_some() {
                     if let Some(local_pt) = cursor.position_in(layout.bounds()) {
                         self.ensure_token_paragraph_cache(state, layout.bounds().size(), renderer);
-                        let over_tok = state.token_paragraph_cache.as_ref().is_some_and(|c| {
-                            use iced::advanced::text::Paragraph as _;
-                            c.paragraph
-                                .as_ref()
-                                .and_then(|p| p.hit_span(local_pt))
-                                .and_then(|idx| c.clickable_spans.get(idx).copied())
-                                .unwrap_or(false)
-                        });
+                        let (over_tok, hover_key) = state
+                            .token_paragraph_cache
+                            .as_ref()
+                            .map(|c| {
+                                use iced::advanced::text::Paragraph as _;
+                                let hit = c.paragraph.as_ref().and_then(|p| p.hit_span(local_pt));
+                                let clickable = hit
+                                    .and_then(|idx| c.clickable_spans.get(idx).copied())
+                                    .unwrap_or(false);
+                                let hkey = hit
+                                    .and_then(|idx| c.hover_keys.get(idx))
+                                    .and_then(|k| k.as_ref())
+                                    .cloned();
+                                (clickable, hkey)
+                            })
+                            .unwrap_or((false, None));
+                        if let Some(ref ch) = self.hover_channel
+                            && let Some(key) = hover_key
+                            && let Some(pos) = cursor.position()
+                            && viewport.contains(pos)
+                        {
+                            ch.report_hit(key);
+                        }
                         if state.hovering_clickable_token != over_tok {
                             state.hovering_clickable_token = over_tok;
                             shell.request_redraw();
@@ -813,6 +850,19 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
     style: SelectableBodyStyle<'_>,
     on_event: impl Fn(SelectableBodyEvent) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
+    build_selectable_body_with_hover(content, generation, highlighter, style, None, on_event)
+}
+
+/// Same as [`build_selectable_body`], plus optional `QuoteHoverChannel` reporting for tokens
+/// returned by [`BodyLineHighlighter::hover_preview_ranges`].
+pub fn build_selectable_body_with_hover<'a, Message: Clone + 'a, T: 'static>(
+    content: &'a text_editor::Content,
+    generation: Option<u64>,
+    highlighter: Arc<dyn BodyLineHighlighter<T>>,
+    style: SelectableBodyStyle<'_>,
+    hover_channel: Option<crate::quote_hover_preview::QuoteHoverChannel>,
+    on_event: impl Fn(SelectableBodyEvent) -> Message + Clone + 'a,
+) -> Element<'a, Message> {
     let p = *style.palette;
     let scale = style.font_scale.clamp(0.5, 3.0);
     let s_body = (style.base_font_size * scale).round().max(8.0);
@@ -850,6 +900,7 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
 
     ReadOnlyEditorGuard::new(editor)
         .with_fingerprint(fingerprint)
+        .with_hover_channel(hover_channel)
         .with_token_spans(s_body, move || {
             let is_valid_span_range = |s: &str, r: &Range<usize>| -> bool {
                 r.start < r.end
@@ -860,13 +911,15 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
             let push_token_span = |out: &mut Vec<BodyTokenSpan>,
                                    seg: &str,
                                    clickable: bool,
-                                   underline_color: Option<Color>| {
+                                   underline_color: Option<Color>,
+                                   hover_preview_key: Option<String>| {
                 if seg.is_empty() {
                     return;
                 }
                 if let Some(last) = out.last_mut()
                     && last.clickable == clickable
                     && last.underline_color == underline_color
+                    && last.hover_preview_key == hover_preview_key
                 {
                     last.text.push_str(seg);
                 } else {
@@ -874,6 +927,7 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
                         text: seg.to_string(),
                         clickable,
                         underline_color,
+                        hover_preview_key,
                     });
                 }
             };
@@ -900,9 +954,14 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
                     .into_iter()
                     .filter(|r| is_valid_span_range(text_str, r))
                     .collect();
+                let hover_ranges: Vec<(Range<usize>, String)> = hover_hl
+                    .hover_preview_ranges(text_str)
+                    .into_iter()
+                    .filter(|(r, _)| is_valid_span_range(text_str, r))
+                    .collect();
 
-                if underlines.is_empty() && clickables.is_empty() {
-                    push_token_span(&mut out, text_str, false, None);
+                if underlines.is_empty() && clickables.is_empty() && hover_ranges.is_empty() {
+                    push_token_span(&mut out, text_str, false, None, None);
                 } else {
                     any_special = true;
                     boundaries.clear();
@@ -913,6 +972,10 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
                         boundaries.push(r.end);
                     }
                     for r in &clickables {
+                        boundaries.push(r.start);
+                        boundaries.push(r.end);
+                    }
+                    for (r, _) in &hover_ranges {
                         boundaries.push(r.start);
                         boundaries.push(r.end);
                     }
@@ -933,12 +996,16 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
                         let clickable = clickables
                             .iter()
                             .any(|r| r.start <= start && end <= r.end);
-                        push_token_span(&mut out, seg, clickable, underline_color);
+                        let hover_key = hover_ranges
+                            .iter()
+                            .find(|(r, _)| r.start <= start && end <= r.end)
+                            .map(|(_, k)| k.clone());
+                        push_token_span(&mut out, seg, clickable, underline_color, hover_key);
                     }
                 }
 
                 if lines_iter.peek().is_some() {
-                    push_token_span(&mut out, "\n", false, None);
+                    push_token_span(&mut out, "\n", false, None, None);
                 }
             }
             if !any_special {

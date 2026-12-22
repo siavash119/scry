@@ -167,6 +167,17 @@ pub enum PostStreamMessage {
         path: Vec<u64>,
         target: QuoteTarget,
     },
+    QuoteHoverChanged {
+        tab_id: TabId,
+        key: Option<String>,
+    },
+    QuoteHoverDebounceFired {
+        tab_id: TabId,
+        generation: u64,
+        board: String,
+        known_thread_no: Option<u64>,
+        post_no: u64,
+    },
     OpenMediaExternal(u64),
     OpenAttachmentExternal {
         post_no: u64,

@@ -522,6 +522,10 @@ pub fn ui_post_stream(
 
     // Floating active-PosterId overlay chip (zero toolbar height/width shift).
     ui_poster_id_overlay_chip(ui.ctx(), tab_id, vp_rect_avail, session, &p, out_messages);
+    let hover_slot_id = crate::egui_view::egui_chan_hover_preview_slot_id(tab_id);
+    ui.ctx().data_mut(|d| {
+        d.remove_temp::<(String, egui::Pos2)>(hover_slot_id);
+    });
 
     // 2. Gallery View Mode
     if view_mode == ThreadViewMode::Gallery {
@@ -867,6 +871,57 @@ pub fn ui_post_stream(
                 clamped_focused_idx,
             },
         )));
+    }
+
+    // Floating `QuoteHoverPreview` popup + 150ms debounced cross-thread fetch trigger.
+    let last_key_id = egui::Id::unique(("scry_chan_last_hover_key", tab_id));
+    let active_hover = if ctx.quote_hover_preview
+        && ctx.hint_mode.is_none()
+        && !scry_egui::should_dismiss_quote_hover_this_frame(ui.ctx())
+    {
+        ui.ctx()
+            .data(|d| d.get_temp::<(String, egui::Pos2)>(hover_slot_id))
+    } else {
+        None
+    };
+    let next_key = active_hover.as_ref().map(|(k, _)| k.clone());
+    let prev_key: Option<String> = ui.ctx().data(|d| d.get_temp::<String>(last_key_id));
+    if prev_key != next_key {
+        ui.ctx().data_mut(|d| match &next_key {
+            Some(k) => {
+                d.insert_temp(last_key_id, k.clone());
+            }
+            None => {
+                d.remove_temp::<String>(last_key_id);
+            }
+        });
+        out_messages.push(Message::PostStream(PostStreamMessage::QuoteHoverChanged {
+            tab_id,
+            key: next_key,
+        }));
+    }
+    if let Some((ref key, pos)) = active_hover
+        && stream_opt.is_some()
+    {
+        let default_board = variant.default_board();
+        let scoped_repo = core.repo.for_site(session.active_site_id());
+        if let Some(card) = crate::core::quote_hover::resolve_chan_quote_hover_preview_card(
+            key,
+            default_board,
+            session,
+            Some(&scoped_repo),
+            is_private,
+            ctx.timestamp_display_mode,
+        ) {
+            scry_egui::show_quote_hover_preview(
+                ui.ctx(),
+                pos,
+                &card,
+                &p,
+                font_scale,
+                Some(snap.media),
+            );
+        }
     }
 }
 

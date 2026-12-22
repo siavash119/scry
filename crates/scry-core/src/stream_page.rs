@@ -434,6 +434,7 @@ impl<M> StreamCardSpec<M> {
                     underline: s.underline,
                     highlight: s.highlight,
                     link: None,
+                    hover_preview_key: s.hover_preview_key,
                 })
                 .collect(),
             media_grid: self.media_grid.map(|g| StreamMediaGridSpec {
@@ -472,6 +473,7 @@ impl<M> StreamCardSpec<M> {
                             underline: s.underline,
                             highlight: s.highlight,
                             link: None,
+                            hover_preview_key: s.hover_preview_key,
                         })
                         .collect(),
                     meta_label: q.meta_label,
@@ -564,6 +566,40 @@ pub enum StreamPageBody<M> {
     },
 }
 
+impl<M> StreamPageBody<M> {
+    /// Collects all unique `RichTextSpan::hover_preview_key` values referenced by cards (including
+    /// quoted cards and nested `InlineReplyTree` children) in this page body.
+    pub fn referenced_hover_preview_keys(&self) -> std::collections::HashSet<String> {
+        fn walk<M>(
+            node: &NestedCardNode<StreamCardSpec<M>>,
+            out: &mut std::collections::HashSet<String>,
+        ) {
+            for sp in &node.spec.body_spans {
+                if let Some(ref k) = sp.hover_preview_key {
+                    out.insert(k.clone());
+                }
+            }
+            if let Some(ref q) = node.spec.quoted_card {
+                for sp in &q.body_spans {
+                    if let Some(ref k) = sp.hover_preview_key {
+                        out.insert(k.clone());
+                    }
+                }
+            }
+            for c in &node.children {
+                walk(c, out);
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        if let Self::Stream { roots, .. } = self {
+            for n in roots {
+                walk(n, &mut out);
+            }
+        }
+        out
+    }
+}
+
 /// Complete declarative page projection for any standard site plugin tab.
 pub struct StreamPageSpec<M> {
     pub plugin_prefix: &'static str,
@@ -575,6 +611,9 @@ pub struct StreamPageSpec<M> {
     pub state_hash: u64,
     pub focus_item_key: Option<u64>,
     pub body: StreamPageBody<M>,
+    /// Lookup table mapping `RichTextSpan::hover_preview_key` to a [`crate::QuoteHoverPreviewCard`]
+    /// for `StandardIcedView` / `StandardEguiView` floating quote hover previews.
+    pub hover_previews: std::collections::HashMap<String, crate::QuoteHoverPreviewCard>,
 }
 
 impl<M> StreamPageSpec<M> {
@@ -713,6 +752,7 @@ mod tests {
                 underline: false,
                 highlight: false,
                 link: None,
+                hover_preview_key: None,
             }],
             media_grid: None,
             quoted_card: None,
@@ -763,6 +803,7 @@ mod tests {
                 underline: true,
                 highlight: false,
                 link: Some("https://example.com/nested".to_string()),
+                hover_preview_key: None,
             }],
             media_grid: None,
             quoted_card: None,
@@ -797,6 +838,7 @@ mod tests {
                 underline: true,
                 highlight: false,
                 link: Some("https://example.com/root".to_string()),
+                hover_preview_key: None,
             }],
             media_grid: None,
             quoted_card: None,
@@ -833,6 +875,7 @@ mod tests {
             loading_message: String::new(),
             state_hash: 0,
             focus_item_key: Some(1),
+            hover_previews: std::collections::HashMap::new(),
             body: StreamPageBody::Stream {
                 roots: vec![NestedCardNode {
                     card_idx: 0,

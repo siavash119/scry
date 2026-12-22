@@ -18,6 +18,7 @@ pub mod media_lightbox;
 pub mod plugin;
 pub mod open_tabs_search;
 pub mod quick_switcher;
+pub mod quote_hover_preview;
 pub mod rich_text;
 pub mod router;
 pub mod screenshot;
@@ -103,11 +104,12 @@ pub use plugin::{
 };
 pub use keybind_help::{render_keybind_cheat_sheet_png, show_keybind_help};
 pub use quick_switcher::show_quick_switcher;
+pub use quote_hover_preview::{show_quote_hover_preview, should_dismiss_quote_hover_this_frame};
 pub use rich_text::{
     CachedRichText, RenderedRichTextInspection, RichTextCache, RichTextCacheKey,
     RichTextInteraction, build_rich_text_layout_job, find_span_screen_rect, hit_test_galley_span,
     palette_rich_text_signature, rich_code_text_color, rich_pinktext_color, rich_quote_link_color,
-    show_selectable_rich_text,
+    show_selectable_rich_text, show_selectable_rich_text_with_hover,
 };
 pub use x11_wm_class::format_wm_class_bytes;
 pub use router::{

@@ -155,6 +155,7 @@ pub struct XIcedView {
     layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
     composer_buffers: XIcedComposerBuffers,
     scroll_prefs: scry_core::ScrollPrefs,
+    hover_channel: scry_iced::QuoteHoverChannel,
 }
 
 impl XIcedView {
@@ -653,6 +654,7 @@ impl XIcedView {
                             scale,
                             palette: &p,
                             for_screenshot: false,
+                            hover_channel: None,
                         };
                         render_iced_trend_card(
                             &rcx,
@@ -701,6 +703,8 @@ impl XIcedView {
                         is_focal,
                         is_ancestor,
                     } => {
+                        let hover_ch = (ctx.quote_hover_preview && ctx.hint_mode.is_none())
+                            .then_some(&self.hover_channel);
                         let rcx = IcedXCardRenderCtx {
                             tab_id,
                             settings: &core.settings,
@@ -714,6 +718,7 @@ impl XIcedView {
                             scale,
                             palette: &p,
                             for_screenshot: false,
+                            hover_channel: hover_ch,
                         };
                         render_iced_post_card(
                             &rcx,
@@ -761,14 +766,48 @@ impl XIcedView {
             outer_col.push(Space::new().height(Length::Fixed(2.0)).boxed());
         }
         let banner_slot = column(outer_col).width(Length::Fill).boxed();
-        PageLayout::view(
+        let page_el = PageLayout::view(
             toolbar_el,
             column![banner_slot, stream_el]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .boxed(),
             &p,
+        );
+        let overlay_enabled = ctx.quote_hover_preview && ctx.hint_mode.is_none();
+        let by_id_hover = Arc::clone(&by_id_rc);
+        let own_ids_hover = Arc::clone(&own_ids_rc);
+        let ts_mode = ctx.timestamp_display_mode;
+        // Always keep `QuoteHoverPreviewOverlay` mounted at the root so toggling modals,
+        // `HintMode`, or `quote_hover_preview` never flips the root widget tag in `Tree::diff`.
+        scry_iced::QuoteHoverPreviewOverlay::new(
+            page_el,
+            self.hover_channel.clone(),
+            tab_id,
+            overlay_enabled,
+            p,
+            scale,
+            Some(media_cache),
+            move |key| {
+                let sid = crate::core::nested_replies::parse_x_quote_hover_key(key)?;
+                if let Some(post) = by_id_hover.get(&sid) {
+                    let rest_id = post.author.rest_id.trim();
+                    let is_you = !rest_id.is_empty() && own_ids_hover.contains(rest_id);
+                    let thumb_key = post
+                        .media
+                        .first()
+                        .and_then(|m| tab.media_thumbs.get(&m.media_id));
+                    Some(crate::core::nested_replies::build_x_quote_hover_preview_card(
+                        post, is_you, thumb_key, ts_mode,
+                    ))
+                } else {
+                    Some(scry_core::QuoteHoverPreviewCard::unavailable(format!(
+                        "Post #{sid} — not loaded"
+                    )))
+                }
+            },
         )
+        .boxed()
     }
 
     fn compute_state_hash_with_search(
@@ -1022,6 +1061,7 @@ fn render_iced_reply_pills_row<'a>(
     is_alt_card: bool,
     scale: f32,
     p: &AppPalette,
+    hover_channel: Option<&scry_iced::QuoteHoverChannel>,
 ) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
     let p_copy = *p;
     let rest_bg = if is_alt_card {
@@ -1084,41 +1124,49 @@ fn render_iced_reply_pills_row<'a>(
         let icon = if bl.is_quote { "❝" } else { "↪" };
         let lbl = format!("{icon} @{}", bl.author_handle);
         let target_sid = bl.status_id;
-        pills.push(
-            button(
-                text(lbl)
-                    .size((11.0 * scale).round())
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding([2, 6])
-            .style(move |_theme, status| {
-                let hov = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
-                    text_color: if is_open || hov {
+        let pill_btn = button(
+            text(lbl)
+                .size((11.0 * scale).round())
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([2, 6])
+        .style(move |_theme, status| {
+            let hov = matches!(status, iced::widget::button::Status::Hovered);
+            iced::widget::button::Style {
+                background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
+                text_color: if is_open || hov {
+                    p_copy.accent
+                } else {
+                    p_copy.text_secondary
+                },
+                border: iced::Border {
+                    color: if is_open || hov {
                         p_copy.accent
                     } else {
-                        p_copy.text_secondary
+                        p_copy.border_subtle
                     },
-                    border: iced::Border {
-                        color: if is_open || hov {
-                            p_copy.accent
-                        } else {
-                            p_copy.border_subtle
-                        },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ViewEvent::Core(XMessage::ToggleNestedTarget {
-                tab_id,
-                parent_path,
-                target_status_id: target_sid,
-            }))
-            .boxed(),
-        );
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(ViewEvent::Core(XMessage::ToggleNestedTarget {
+            tab_id,
+            parent_path,
+            target_status_id: target_sid,
+        }))
+        .boxed();
+        let pill_el = if let Some(ch) = hover_channel {
+            scry_iced::quote_hover_trigger(
+                pill_btn,
+                crate::core::nested_replies::x_quote_hover_key(target_sid),
+                ch.clone(),
+            )
+        } else {
+            pill_btn
+        };
+        pills.push(pill_el);
     }
     if unloaded_replies > 0 {
         let leaf_sid = parent_path.leaf_id();
@@ -1186,6 +1234,7 @@ struct IcedXCardRenderCtx<'a> {
     scale: f32,
     palette: &'a AppPalette,
     for_screenshot: bool,
+    hover_channel: Option<&'a scry_iced::QuoteHoverChannel>,
 }
 
 impl IcedXCardRenderCtx<'_> {
@@ -1469,6 +1518,7 @@ fn render_iced_post_card<'a>(
         !idx.is_multiple_of(2),
         scale,
         p,
+        rcx.hover_channel,
     ) {
         card = card.pills_row(pills_el);
     }
@@ -1872,6 +1922,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 !depth.is_multiple_of(2),
                 scale,
                 p,
+                rcx.hover_channel,
             ) {
                 card = card.pills_row(pills_el);
             }
@@ -2769,6 +2820,7 @@ pub fn render_x_screenshot_job(
         scroll: scry_core::ScrollPrefs::default(),
         smooth_wheel_scrolling: false,
         smooth_keyboard_scrolling: false,
+        quote_hover_preview: false,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
 
@@ -2785,6 +2837,7 @@ pub fn render_x_screenshot_job(
         scale,
         palette: &palette,
         for_screenshot: true,
+        hover_channel: None,
     };
 
     let mut cards: Vec<Element<'_, ()>> = Vec::with_capacity(job.captured_items.len());

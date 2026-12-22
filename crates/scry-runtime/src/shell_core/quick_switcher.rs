@@ -97,6 +97,20 @@ where
         &self.quick_switcher
     }
 
+    /// Returns `true` when `QuoteHoverPreview` is enabled in `ShellSettings` and no window-scoped
+    /// shell modal (`QuickSwitcher`, `OpenTabsSearch`, `KeybindHelp`, `MediaLightbox`) is open
+    /// on `window_id`.
+    pub fn quote_hover_preview_enabled_for_window(
+        &self,
+        window_id: Option<crate::workspace::RuntimeWindowId>,
+    ) -> bool {
+        self.settings.shell_settings().quote_hover_preview
+            && !(self.quick_switcher.is_open && self.quick_switcher.window_id == window_id)
+            && !(self.open_tabs_search.is_open && self.open_tabs_search.window_id == window_id)
+            && !(self.keybind_help.is_open && self.keybind_help.window_id == window_id)
+            && !(self.media_lightbox.is_open && self.media_lightbox.window_id == window_id)
+    }
+
     pub fn is_url_bookmarked(&self, url: &str) -> bool {
         self.bookmarks.contains_url(url)
     }

@@ -523,6 +523,7 @@ impl PostStreamView {
         let scale_factor = ctx.scale_factor;
         let modifiers = ctx.modifiers;
         let hint_mode_owned = ctx.hint_mode.cloned();
+        let hover_channel_owned = ctx.hover_channel.cloned();
 
         let body_content: Element<'a, ChanIcedEvent> =
             iced::widget::responsive(move |body_size| {
@@ -552,6 +553,7 @@ impl PostStreamView {
                     scale_factor,
                     modifiers,
                     hint_mode: hint_mode_owned.as_ref(),
+                    hover_channel: hover_channel_owned.as_ref(),
                 };
                 let palette = ctx.palette;
                 let stream = ctx
@@ -847,7 +849,41 @@ impl PostStreamView {
             .height(Length::Fill)
             .boxed();
 
-        PageLayout::view(toolbar_container, body_with_overlay, palette)
+        let page_el = PageLayout::view(toolbar_container, body_with_overlay, palette);
+        let overlay_enabled = ctx.hover_channel.is_some() && stream.is_some();
+        let channel = ctx.hover_channel.cloned().unwrap_or_default();
+        let default_board = variant.default_board().to_string();
+        let tab_id = ctx.tab_id;
+        let tab_state = ctx.tab_state;
+        let repo = ctx.repo;
+        let is_private = ctx.is_private;
+        let ts_mode = ctx.timestamp_display_mode;
+        // Always keep `QuoteHoverPreviewOverlay` mounted at the root so toggling modals,
+        // `HintMode`, or `quote_hover_preview` never flips the root widget tag in `Tree::diff`.
+        scry_iced::QuoteHoverPreviewOverlay::new(
+            page_el,
+            channel,
+            tab_id,
+            overlay_enabled,
+            *palette,
+            ctx.font_scale,
+            Some(ctx.media),
+            move |key| {
+                let scoped_repo = repo.for_site(tab_state.active_site_id());
+                crate::core::quote_hover::resolve_chan_quote_hover_preview_card(
+                    key,
+                    &default_board,
+                    tab_state,
+                    Some(&scoped_repo),
+                    is_private,
+                    ts_mode,
+                )
+            },
+        )
+        .on_hover_change(move |key| {
+            post_stream_event(PostStreamMessage::QuoteHoverChanged { tab_id, key })
+        })
+        .boxed()
     }
 
     pub fn render_screenshot_element<'a>(
@@ -1081,6 +1117,7 @@ impl PostStreamView {
             palette,
             ctx.tab_state.you_posts(),
             (!for_screenshot).then_some(ctx.hint_mode).flatten(),
+            (!for_screenshot).then_some(ctx.hover_channel).flatten(),
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => {
                     post_stream_event(PostStreamMessage::QuoteLeftClicked { path, target })

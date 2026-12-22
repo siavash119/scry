@@ -37,6 +37,40 @@ use crate::{
 
 const LOAD_MORE_ITEM_KEY: u64 = VIRTUAL_STREAM_SENTINEL_START - 1;
 
+fn egui_std_hover_preview_slot_id(prefix: &str, tab_id: TabId) -> egui::Id {
+    egui::Id::unique(("scry_std_hover_preview", prefix, tab_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_hoverable_link_label<M: Clone>(
+    ui: &mut egui::Ui,
+    rt: RichText,
+    target: &M,
+    hover_preview_key: Option<&str>,
+    prefix: &str,
+    tab_id: TabId,
+    for_screenshot: bool,
+    emit: &mut dyn FnMut(M),
+) {
+    if for_screenshot {
+        ui.label(rt);
+    } else {
+        let lbl_resp = ui.add(egui::Label::new(rt).sense(egui::Sense::click()));
+        if lbl_resp.hovered()
+            && let Some(hkey) = hover_preview_key
+            && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        {
+            let slot_id = egui_std_hover_preview_slot_id(prefix, tab_id);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(slot_id, (hkey.to_string(), pos));
+            });
+        }
+        if lbl_resp.clicked() {
+            emit(target.clone());
+        }
+    }
+}
+
 fn scaled_pt(base: f32, font_scale: f32) -> f32 {
     (base * font_scale).clamp(8.0, 48.0)
 }
@@ -224,6 +258,10 @@ impl StandardEguiView {
         let p = ctx.palette;
         let font_scale = post_font_scale(ctx.post_font_size);
         let prefix = page.plugin_prefix;
+        let hover_slot_id = egui_std_hover_preview_slot_id(prefix, tab_id);
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<(String, egui::Pos2)>(hover_slot_id));
+        let hover_previews = page.hover_previews;
 
         // 1. Declarative Toolbar
         let tb_msgs = ui_toolbar_spec(ui, (prefix, "toolbar", tab_id), &page.toolbar, &p);
@@ -507,6 +545,25 @@ impl StandardEguiView {
             }
         }
 
+        if ctx.quote_hover_preview
+            && ctx.hint_mode.is_none()
+            && !hover_previews.is_empty()
+            && !crate::quote_hover_preview::should_dismiss_quote_hover_this_frame(ui.ctx())
+            && let Some((key, pos)) = ui
+                .ctx()
+                .data(|d| d.get_temp::<(String, egui::Pos2)>(hover_slot_id))
+            && let Some(card) = hover_previews.get(&key)
+        {
+            crate::quote_hover_preview::show_quote_hover_preview(
+                ui.ctx(),
+                pos,
+                card,
+                &p,
+                font_scale,
+                media,
+            );
+        }
+
         emitted
     }
 }
@@ -614,6 +671,7 @@ fn show_egui_standard_body<M: Clone>(
     ui: &mut egui::Ui,
     spec: &StreamCardSpec<M>,
     prefix: &str,
+    tab_id: TabId,
     pill_bg: egui::Color32,
     font_scale: f32,
     for_screenshot: bool,
@@ -738,14 +796,16 @@ fn show_egui_standard_body<M: Clone>(
                         }
                     }
                     link_idx += 1;
-                    if for_screenshot {
-                        ui.label(rt);
-                    } else if ui
-                        .add(egui::Label::new(rt).sense(egui::Sense::click()))
-                        .clicked()
-                    {
-                        emit(target.clone());
-                    }
+                    show_hoverable_link_label(
+                        ui,
+                        rt,
+                        target,
+                        span.hover_preview_key.as_deref(),
+                        prefix,
+                        tab_id,
+                        for_screenshot,
+                        emit,
+                    );
                 } else {
                     ui.label(rt);
                 }
@@ -821,14 +881,16 @@ fn show_egui_standard_body<M: Clone>(
                                 rt = rt.monospace();
                             }
                             if let Some(ref target) = sp.link {
-                                if for_screenshot {
-                                    ui.label(rt);
-                                } else if ui
-                                    .add(egui::Label::new(rt).sense(egui::Sense::click()))
-                                    .clicked()
-                                {
-                                    emit(target.clone());
-                                }
+                                show_hoverable_link_label(
+                                    ui,
+                                    rt,
+                                    target,
+                                    sp.hover_preview_key.as_deref(),
+                                    prefix,
+                                    tab_id,
+                                    for_screenshot,
+                                    emit,
+                                );
                             } else {
                                 ui.label(rt);
                             }
@@ -1085,6 +1147,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 ui,
                 spec,
                 prefix,
+                tab_id,
                 pill_bg,
                 font_scale,
                 for_screenshot,

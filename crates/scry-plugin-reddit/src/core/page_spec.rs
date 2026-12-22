@@ -41,16 +41,27 @@ fn map_spans(
 ) -> Vec<RichTextSpan<RedditMessage>> {
     spans
         .iter()
-        .map(|sp| RichTextSpan {
-            text: sp.text.clone(),
-            style: sp.style,
-            bold: sp.bold,
-            underline: sp.underline,
-            highlight: sp.highlight,
-            link: sp.link.as_ref().map(|target| RedditMessage::OpenLink {
-                tab_id,
-                target: target.clone(),
-            }),
+        .map(|sp| {
+            let hover_preview_key = match sp.link.as_ref() {
+                Some(RedditLinkTarget::JumpToComment(cid)) => Some(if cid.is_empty() {
+                    "reddit:op".to_string()
+                } else {
+                    format!("reddit:{cid}")
+                }),
+                _ => None,
+            };
+            RichTextSpan {
+                text: sp.text.clone(),
+                style: sp.style,
+                bold: sp.bold,
+                underline: sp.underline,
+                highlight: sp.highlight,
+                link: sp.link.as_ref().map(|target| RedditMessage::OpenLink {
+                    tab_id,
+                    target: target.clone(),
+                }),
+                hover_preview_key,
+            }
         })
         .collect()
 }
@@ -645,6 +656,8 @@ pub fn project_reddit_page_spec(
         }
     };
 
+    let hover_previews = build_reddit_hover_previews(sess, &body, timestamp_mode);
+
     StreamPageSpec {
         plugin_prefix: "reddit",
         toolbar: tb,
@@ -655,7 +668,111 @@ pub fn project_reddit_page_spec(
         state_hash,
         focus_item_key,
         body,
+        hover_previews,
     }
+}
+
+fn build_reddit_hover_previews<M>(
+    sess: &RedditTabSession,
+    body: &StreamPageBody<M>,
+    timestamp_mode: scry_core::TimestampDisplayMode,
+) -> std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard> {
+    let mut map = std::collections::HashMap::new();
+    let Some(ref tree) = sess.thread else {
+        return map;
+    };
+    let referenced = body.referenced_hover_preview_keys();
+    if referenced.is_empty() {
+        return map;
+    }
+
+    let sub = &tree.submission;
+    let op_id_key = format!("reddit:{}", sub.id);
+    if referenced.contains("reddit:op") || (!sub.id.is_empty() && referenced.contains(&op_id_key)) {
+        let mut op_meta = vec![format!("{} pts", sub.score)];
+        if sub.created_utc > 0 {
+            let ts = scry_plugin_sdk::format_post_timestamp(sub.created_utc, timestamp_mode, None);
+            if !ts.is_empty() {
+                op_meta.push(ts);
+            }
+        }
+        let op_body: Vec<RichTextSpan<()>> = if sub.selftext.trim().is_empty() {
+            Vec::new()
+        } else {
+            scry_core::parse_markdown_spans::<(), _>(&sub.selftext, |_| None)
+        };
+        let op_card = scry_core::QuoteHoverPreviewCard {
+            author: format!("u/{}", sub.author),
+            header_meta: op_meta,
+            is_you: false,
+            is_op: true,
+            title: (!sub.title.is_empty()).then(|| sub.title.clone()),
+            thumbnail_path: None,
+            thumbnail_url: None,
+            body_spans: op_body,
+            status: scry_core::QuoteHoverPreviewStatus::Ready,
+        };
+        if referenced.contains("reddit:op") {
+            map.insert("reddit:op".to_string(), op_card.clone());
+        }
+        if !sub.id.is_empty() && referenced.contains(&op_id_key) {
+            map.insert(op_id_key, op_card);
+        }
+    }
+
+    fn walk_nodes(
+        nodes: &[crate::model::RedditCommentNode],
+        referenced: &std::collections::HashSet<String>,
+        timestamp_mode: scry_core::TimestampDisplayMode,
+        out: &mut std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard>,
+    ) {
+        for node in nodes {
+            let crate::model::RedditCommentNode::Comment {
+                comment: c,
+                replies,
+            } = node
+            else {
+                continue;
+            };
+            let key = format!("reddit:{}", c.id);
+            if referenced.contains(&key) {
+                let mut meta = vec![format!("{} pts", c.score)];
+                if c.created_utc > 0 {
+                    let ts =
+                        scry_plugin_sdk::format_post_timestamp(c.created_utc, timestamp_mode, None);
+                    if !ts.is_empty() {
+                        meta.push(ts);
+                    }
+                }
+                let body_spans: Vec<RichTextSpan<()>> =
+                    scry_core::parse_markdown_spans::<(), _>(&c.body, |_| None);
+                out.insert(
+                    key,
+                    scry_core::QuoteHoverPreviewCard {
+                        author: format!("u/{}", c.author),
+                        header_meta: meta,
+                        is_you: false,
+                        is_op: c.is_submitter,
+                        title: None,
+                        thumbnail_path: None,
+                        thumbnail_url: None,
+                        body_spans,
+                        status: scry_core::QuoteHoverPreviewStatus::Ready,
+                    },
+                );
+            }
+            walk_nodes(replies, referenced, timestamp_mode, out);
+        }
+    }
+    walk_nodes(&tree.roots, &referenced, timestamp_mode, &mut map);
+    for key in referenced {
+        if let Some(cid) = key.strip_prefix("reddit:") {
+            map.entry(key.clone()).or_insert_with(|| {
+                scry_core::QuoteHoverPreviewCard::unavailable(format!("Post #{cid} — not loaded"))
+            });
+        }
+    }
+    map
 }
 
 fn find_focused_key<M>(node: &NestedCardNode<StreamCardSpec<M>>) -> Option<u64> {
@@ -695,4 +812,113 @@ pub fn project_reddit_screenshot_cards(
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_reddit_hover_previews_resolves_op_comment_and_unloaded() {
+        let sub = crate::model::RedditSubmission {
+            id: "t3_op".to_string(),
+            fullname: "t3_op".to_string(),
+            subreddit: "rust".to_string(),
+            author: "op_user".to_string(),
+            title: "Thread Title".to_string(),
+            selftext: "OP **bold** body".to_string(),
+            permalink: "/r/rust/comments/t3_op/thread".to_string(),
+            url: String::new(),
+            domain: "self.rust".to_string(),
+            score: 42,
+            num_comments: 1,
+            created_utc: 0,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: crate::model::RedditMediaKind::SelfText,
+            crosspost: None,
+        };
+        let c1 = crate::model::RedditComment {
+            id: "c1".to_string(),
+            fullname: "t1_c1".to_string(),
+            parent_id: "t3_op".to_string(),
+            author: "commenter".to_string(),
+            body: "Parent reply text".to_string(),
+            score: 5,
+            created_utc: 0,
+            depth: 0,
+            is_submitter: false,
+            stickied: false,
+            distinguished: None,
+            author_flair: None,
+            permalink: "/r/rust/comments/t3_op/thread/c1".to_string(),
+            inline_media: Vec::new(),
+        };
+        let sess = RedditTabSession {
+            thread: Some(crate::model::RedditCommentTree {
+                submission: sub,
+                roots: vec![crate::model::RedditCommentNode::Comment {
+                    comment: c1,
+                    replies: Vec::new(),
+                }],
+            }),
+            ..Default::default()
+        };
+        let dummy_card = StreamCardSpec::<()> {
+            key: "reddit:c2".to_string(),
+            item_key: 2,
+            title: None,
+            header_chips: Vec::new(),
+            body_spans: vec![
+                RichTextSpan::plain("↳ >>OP").with_hover_preview_key("reddit:op"),
+                RichTextSpan::plain("↳ >>u/commenter").with_hover_preview_key("reddit:c1"),
+                RichTextSpan::plain("↳ >>u/missing").with_hover_preview_key("reddit:missing99"),
+            ],
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: Vec::new(),
+            raw_depth: 1,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: scry_core::CardWidthMode::Tight,
+            max_width_px: 800,
+        };
+        let body = StreamPageBody::Stream {
+            roots: vec![NestedCardNode {
+                card_idx: 0,
+                item_key: 2,
+                raw_depth: 1,
+                spec: dummy_card,
+                children: Vec::new(),
+            }],
+            max_visual_depth: 4,
+            load_more: None,
+            empty_message: String::new(),
+        };
+        let map =
+            build_reddit_hover_previews(&sess, &body, scry_core::TimestampDisplayMode::SystemTime);
+        assert_eq!(map["reddit:op"].author, "u/op_user");
+        assert!(map["reddit:op"].is_op);
+        assert_eq!(map["reddit:c1"].author, "u/commenter");
+        assert!(matches!(
+            map["reddit:missing99"].status,
+            scry_core::QuoteHoverPreviewStatus::Unavailable(_)
+        ));
+    }
 }

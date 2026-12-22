@@ -1761,6 +1761,7 @@ impl SettingsController {
             | ShellSettingsMessage::SetUnifiedFeedFilterRulesText(_)
             | ShellSettingsMessage::ToggleSmoothWheelScrolling(_)
             | ShellSettingsMessage::ToggleSmoothKeyboardScrolling(_)
+            | ShellSettingsMessage::ToggleQuoteHoverPreview(_)
             | ShellSettingsMessage::SetFocusScrollAlignment(_)
             | ShellSettingsMessage::SetHintLabelAlphabet(_)
             | ShellSettingsMessage::ResetHintLabelAlphabet

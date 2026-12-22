@@ -181,6 +181,7 @@ pub struct ChanIcedView {
     smooth_keyboard_scrolling: bool,
     focus_scroll_alignment: scry_core::FocusScrollAlignment,
     last_post_font_size: std::sync::atomic::AtomicU16,
+    pub(crate) hover_channel: scry_iced::QuoteHoverChannel,
 }
 
 impl Default for ChanIcedView {
@@ -199,6 +200,7 @@ impl ChanIcedView {
             last_post_font_size: std::sync::atomic::AtomicU16::new(
                 scry_core::DEFAULT_POST_FONT_SIZE_PT,
             ),
+            hover_channel: scry_iced::QuoteHoverChannel::new(),
         }
     }
 

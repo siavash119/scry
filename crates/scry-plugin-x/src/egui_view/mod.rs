@@ -930,6 +930,35 @@ impl XEguiView {
         for m in pending_emits {
             emit(m);
         }
+
+        let hover_slot_id = Id::unique(("scry_x_hover_preview", tab_id));
+        if ctx.quote_hover_preview
+            && ctx.hint_mode.is_none()
+            && !scry_egui::should_dismiss_quote_hover_this_frame(ui.ctx())
+            && let Some((sid, pos)) = ui
+                .ctx()
+                .data(|d| d.get_temp::<(u64, egui::Pos2)>(hover_slot_id))
+        {
+            let card = if let Some(post) = by_id.get(&sid) {
+                let rest_id = post.author.rest_id.trim();
+                let is_you = !rest_id.is_empty() && own_author_ids.contains(rest_id);
+                let thumb_key = post
+                    .media
+                    .first()
+                    .and_then(|m| tab.media_thumbs.get(&m.media_id));
+                crate::core::nested_replies::build_x_quote_hover_preview_card(
+                    post,
+                    is_you,
+                    thumb_key,
+                    timestamp_display_mode,
+                )
+            } else {
+                scry_core::QuoteHoverPreviewCard::unavailable(format!("Post #{sid} — not loaded"))
+            };
+            scry_egui::show_quote_hover_preview(ui.ctx(), pos, &card, &p, scale, Some(store));
+        }
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<(u64, egui::Pos2)>(hover_slot_id));
     }
 
     fn compute_filter_hash(
@@ -1128,6 +1157,13 @@ fn render_egui_reply_pills_row(
                 p.accent,
             );
             note_inner_response_consumption(ui.ctx(), &btn);
+            if btn.hovered()
+                && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+            {
+                let hover_slot_id = Id::unique(("scry_x_hover_preview", tab_id));
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(hover_slot_id, (bl.status_id, pos)));
+            }
             if btn.clicked() {
                 row_emits_ref.borrow_mut().push(XMessage::ToggleNestedTarget {
                     tab_id,

@@ -28,6 +28,78 @@ pub struct ProjectedXNestedNode {
     pub children: Vec<ProjectedXNestedNode>,
 }
 
+/// Encodes an X status ID into a `QuoteHoverPreview` lookup key.
+pub fn x_quote_hover_key(status_id: u64) -> String {
+    format!("x:{status_id}")
+}
+
+/// Parses a `QuoteHoverPreview` key previously created by [`x_quote_hover_key`].
+pub fn parse_x_quote_hover_key(key: &str) -> Option<u64> {
+    key.strip_prefix("x:")?.parse().ok()
+}
+
+/// Builds a toolkit-free [`scry_core::QuoteHoverPreviewCard`] for an X post (used when hovering
+/// `Replies: @handle` backlink pills in both `iced` and `egui`).
+pub fn build_x_quote_hover_preview_card(
+    post: &XPost,
+    is_you: bool,
+    thumb_key: Option<&scry_core::MediaKey>,
+    ts_mode: scry_core::TimestampDisplayMode,
+) -> scry_core::QuoteHoverPreviewCard {
+    let author = if !post.author.name.trim().is_empty() {
+        post.author.name.clone()
+    } else if !post.author.handle.trim().is_empty() {
+        format!("@{}", post.author.handle)
+    } else {
+        "Unknown".to_string()
+    };
+    let mut header_meta = Vec::new();
+    if !post.author.handle.trim().is_empty() {
+        header_meta.push(format!("@{}", post.author.handle));
+    }
+    if post.created_at_unix > 0 {
+        let ts = scry_plugin_sdk::format_post_timestamp(post.created_at_unix, ts_mode, None);
+        if !ts.is_empty() {
+            header_meta.push(ts);
+        }
+    }
+    let (thumbnail_path, thumbnail_url) = match thumb_key {
+        Some(scry_core::MediaKey::Disk(p)) => (Some(p.clone()), None),
+        Some(scry_core::MediaKey::Ephemeral(u)) => (None, Some(u.clone())),
+        None => (None, None),
+    };
+    let body_spans: Vec<scry_core::RichTextSpan<()>> = scry_core::tokenize_entities(
+        &post.text,
+        scry_core::EntityTokenizeOptions {
+            urls: true,
+            mentions: true,
+            hashtags: true,
+        },
+    )
+    .into_iter()
+    .map(|tok| match tok {
+        scry_core::RawEntityToken::Text(s) => scry_core::RichTextSpan::plain(s),
+        scry_core::RawEntityToken::Url { text: s, .. }
+        | scry_core::RawEntityToken::Mention { text: s, .. }
+        | scry_core::RawEntityToken::Hashtag { text: s, .. } => {
+            scry_core::RichTextSpan::styled(s, scry_core::RichTextStyle::Accent)
+                .with_underline(true)
+        }
+    })
+    .collect();
+    scry_core::QuoteHoverPreviewCard {
+        author,
+        header_meta,
+        is_you,
+        is_op: false,
+        title: None,
+        thumbnail_path,
+        thumbnail_url,
+        body_spans,
+        status: scry_core::QuoteHoverPreviewStatus::Ready,
+    }
+}
+
 /// Collects all reply status IDs in `thread` that were written strictly before the OP (along with
 /// any transitive replies to those pre-OP platform ad posts).
 pub fn collect_pre_op_hidden_ids(thread: &ConversationThreadData) -> HashSet<u64> {
@@ -461,5 +533,41 @@ pub fn sync_threaded_auto_nested_replies(tab: &mut XTabSession, hide_posts_befor
             .stream
             .reply_tree
             .seed_auto_edge(p_path.as_slice().to_vec(), child_sid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_quote_hover_key_and_card_projection() {
+        let key = x_quote_hover_key(987654321);
+        assert_eq!(parse_x_quote_hover_key(&key), Some(987654321));
+        assert_eq!(parse_x_quote_hover_key("invalid"), None);
+
+        let mut post = XPost {
+            status_id: 987654321,
+            text: "Hello @bob #rust".to_string(),
+            ..XPost::default()
+        };
+        post.author.name = "Alice".to_string();
+        post.author.handle = "alice".to_string();
+        let thumb = scry_core::MediaKey::ephemeral("https://pbs.twimg.com/media/thumb.jpg");
+        let card = build_x_quote_hover_preview_card(
+            &post,
+            true,
+            Some(&thumb),
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert_eq!(card.status, scry_core::QuoteHoverPreviewStatus::Ready);
+        assert_eq!(card.author, "Alice");
+        assert!(card.is_you);
+        assert!(card.header_meta.iter().any(|m| m == "@alice"));
+        assert_eq!(
+            card.thumbnail_url.as_deref(),
+            Some("https://pbs.twimg.com/media/thumb.jpg")
+        );
+        assert!(!card.body_spans.is_empty());
     }
 }

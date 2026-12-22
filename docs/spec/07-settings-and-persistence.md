@@ -62,6 +62,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `close_to_tray` | `boolean` | `false` | Hide last browser window (and open detached auxiliary windows) to `SystemTray` on close instead of exiting; enabling automatically enables `tray_icon_enabled` |
 | `minimize_to_tray` | `boolean` | `false` | Hide to `SystemTray` when minimized (X11, Windows, macOS; Wayland compositors such as Sway do not report client minimize events); enabling automatically enables `tray_icon_enabled` |
 | `hint_label_alphabet` | `string` | `"sadfjklewcmpgh"` | Configurable lowercase alphabet for prefix-free `HintMode` jump labels (minimum 2 unique characters) |
+| `quote_hover_preview` | `boolean` | `true` | Show transient floating `QuoteHoverPreview` cards when hovering quote/parent links and reply backlink pills |
 | `custom_config_dir` | `string \| null` | `null` | Override config directory |
 | `custom_data_dir` | `string \| null` | `null` | Override data directory |
 | `custom_session_file` | `string \| null` | `null` | Override `tab_tree_session.json` path |

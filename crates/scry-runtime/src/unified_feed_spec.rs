@@ -573,6 +573,7 @@ pub fn project_unified_feed_stream_card(
             underline: false,
             highlight: false,
             link: None,
+            hover_preview_key: None,
         }]
     };
 
@@ -642,6 +643,7 @@ pub fn project_unified_feed_stream_card(
                         underline: false,
                         highlight: false,
                         link: None,
+                        hover_preview_key: None,
                     }]
                 },
                 meta_label: None,

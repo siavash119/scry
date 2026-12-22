@@ -19,7 +19,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 - **Vertical Streams (`VirtualStream`):** Wrap `egui_virtual_list::VirtualList` (configured with `.hide_on_resize(None)`) inside `EguiVirtualStreamState` + `MiddleClickAutoScroll`. Never render multi-item feeds via plain `ScrollArea::vertical()` loops.
 - **Multi-Column Grids (`VirtualGrid`):** Mount catalogs and galleries through `show_virtual_uniform_grid_rows` backed by `scry_core::UniformGridLayout`.
-- **Zero-Allocation Rich Text (`RichTextCache`):** Cache compiled `LayoutJob`s in `RichTextCache` keyed by `(TabId, item_key, revision, wrap_width)` and perform link hit-testing via `Galley` `CharIndex` rather than re-tokenizing per frame.
+- **Zero-Allocation Rich Text (`RichTextCache`) & `QuoteHoverPreview`:** Cache compiled `LayoutJob`s in `RichTextCache` keyed by `(TabId, item_key, revision, wrap_width)` and perform link hit-testing via `Galley` `CharIndex` rather than re-tokenizing per frame. Floating `QuoteHoverPreview` overlays render via `scry_egui::show_quote_hover_preview` (`Order::Tooltip`, `.interactable(false)` pass-through `egui::Area`) driven by `show_selectable_rich_text_with_hover` and pill `.hovered()` responses, suppressed automatically by `should_dismiss_quote_hover_this_frame`.
 
 ---
 

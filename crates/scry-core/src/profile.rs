@@ -926,6 +926,10 @@ pub struct ShellSettings {
     /// aligns the focused post in the viewport. Defaults to [`FocusScrollAlignment::NearestEdge`].
     #[serde(default)]
     pub focus_scroll_alignment: FocusScrollAlignment,
+    /// Whether hovering quote/parent links and reply backlink pills shows a transient floating
+    /// `QuoteHoverPreview` card. Enabled (`true`) by default.
+    #[serde(default = "default_true")]
+    pub quote_hover_preview: bool,
     #[serde(default)]
     pub plugin_themes: HashMap<String, PluginThemeOverride>,
     #[serde(default)]
@@ -1065,6 +1069,7 @@ impl Default for ShellSettings {
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
             focus_scroll_alignment: FocusScrollAlignment::default(),
+            quote_hover_preview: true,
             plugin_themes: HashMap::new(),
             shell_keybinds: HashMap::new(),
             stream_keybinds: HashMap::new(),

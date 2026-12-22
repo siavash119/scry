@@ -16,6 +16,7 @@ pub mod keybind;
 pub mod palette;
 pub mod profile;
 pub mod proxy;
+pub mod quote_hover;
 pub mod refresh;
 pub mod rich_text;
 pub mod screenshot;
@@ -55,6 +56,13 @@ pub use hint_mode::{
     generate_prefix_free_hint_labels, inject_hint_badges_in_spans, normalize_hint_label_alphabet,
 };
 pub use icons::{AppIconVariant, IconId};
+pub use quote_hover::{
+    QUOTE_HOVER_PREVIEW_EDGE_MARGIN, QUOTE_HOVER_PREVIEW_MAX_HEIGHT,
+    QUOTE_HOVER_PREVIEW_MAX_WIDTH, QUOTE_HOVER_PREVIEW_NETWORK_DEBOUNCE_MS,
+    QUOTE_HOVER_PREVIEW_OFFSET_X, QUOTE_HOVER_PREVIEW_OFFSET_Y, QUOTE_HOVER_PREVIEW_THUMB_BOX,
+    QuoteHoverPreviewCard, QuoteHoverPreviewStatus, compute_quote_hover_preview_max_size,
+    compute_quote_hover_preview_pos,
+};
 pub use toast::{TabToast, TabToastTone};
 pub use toolbar::{ToolbarBadgeTone, ToolbarFilterSpec, ToolbarItem, ToolbarSpec};
 pub use cookie::{

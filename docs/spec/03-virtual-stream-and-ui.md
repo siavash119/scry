@@ -100,6 +100,13 @@ Allows expanding replies/quotes directly underneath any card without losing scro
 - `jump_to_focused_nested_post` (`T`): Record current position in `StreamJumpList` and jump main stream focus to the canonical top-level card of the focused nested post.
 - Cycle guard: An inline branch **MUST** track its ancestor path and refuse to expand an already-present ancestor ID (preventing infinite quote loops).
 
+### `QuoteHoverPreview`
+Hovering an outgoing quote/parent link (`>>12345`, `>>>/board/12345`, `> author (#pid)`, `↳ >>u/author`, `^ author`) or an incoming reply backlink pill (`Replies: >>67890`, `Replies: @handle`) — including inside already-expanded `InlineReplyTree` nodes — displays a transient, read-only floating card overlay when `ShellSettings.quote_hover_preview` is `true`:
+- **Content & Bounds:** Renders header metadata (author, `OP` / `(You)` badges, post ID, timestamp), locally cached thumbnail if already available (strictly non-blocking, no synchronous decode), and styled rich body text, clamped to `560 px × 420 px`.
+- **Positioning:** Anchored near the pointer with `(+14 px, +12 px)` offset and `8 px` viewport edge margin, automatically flipping left/above and clamping within viewport bounds without overlapping the hovered trigger.
+- **Timing & Resolution:** Shows immediately (`0 ms`) for targets already in memory. For unloaded cross-thread targets on `chan`, shows a compact loading stub and debounces off-thread resolution (checking local archive before network, respecting `EndpointRateLimiter` and `PrivateTab` isolation, with zero synchronous disk/SQLite I/O on the GUI thread) by `150 ms`, or shows a compact unavailable/404 status line. For unloaded targets in `forum`, `reddit`, `hn`, or `x`, shows a compact not-loaded status line.
+- **Interaction & Dismissal:** Strictly non-interactive (pointer pass-through; clicking the hovered trigger performs its normal expand/jump action and dismisses the preview). Always shown on valid quote/backlink hover even if the target post is visible in the viewport. Dismissed immediately on pointer leave, wheel/scroll, click, tab switch, modal/`HintMode` activation, or window unfocus, and **MUST NEVER** render during offscreen `StreamScreenshot` capture.
+
 ---
 
 ## 6. Per-Tab `RefreshWave` Coordination

@@ -151,6 +151,19 @@ pub fn render_reply_backlink_pills(
 
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+                        && let Some(tid) = tab_id
+                    {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                crate::egui_view::egui_chan_hover_preview_slot_id(tid),
+                                (
+                                    crate::core::quote_hover::chan_local_quote_hover_key(reply_no),
+                                    pos,
+                                ),
+                            );
+                        });
+                    }
                 }
                 if resp.clicked() {
                     mark_card_pointer_consumed(ui.ctx());
@@ -707,6 +720,7 @@ pub fn render_stream_post_card(
             card = card.body(move |ui| {
                 if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                     ui,
+                    env.tab_id,
                     com_id,
                     comment_cache,
                     com_str,
@@ -1378,6 +1392,7 @@ fn render_projected_nested_replies(
                             card = card.body(move |ui| {
                                 if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                                     ui,
+                                    env.tab_id,
                                     com_id,
                                     comment_cache,
                                     com_str,

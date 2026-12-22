@@ -57,18 +57,25 @@ pub fn forum_card_to_stream_card(
     let body_spans = spec
         .body_spans
         .iter()
-        .map(|s| RichTextSpan {
-            text: s.text.clone(),
-            style: s.style,
-            bold: s.bold,
-            underline: s.underline,
-            highlight: s.highlight,
-            link: s.link.as_ref().map(|target| ForumMessage::OpenLink {
-                tab_id,
-                target: target.clone(),
-                background: false,
-                force_external: false,
-            }),
+        .map(|s| {
+            let hover_preview_key = match s.link.as_ref() {
+                Some(ForumLinkTarget::JumpToPost(pid)) if *pid > 0 => Some(format!("forum:{pid}")),
+                _ => None,
+            };
+            RichTextSpan {
+                text: s.text.clone(),
+                style: s.style,
+                bold: s.bold,
+                underline: s.underline,
+                highlight: s.highlight,
+                link: s.link.as_ref().map(|target| ForumMessage::OpenLink {
+                    tab_id,
+                    target: target.clone(),
+                    background: false,
+                    force_external: false,
+                }),
+                hover_preview_key,
+            }
         })
         .collect();
 
@@ -488,6 +495,8 @@ pub fn project_forum_page_spec(
         )
     };
 
+    let hover_previews = build_forum_hover_previews(sess, ts_mode);
+
     StreamPageSpec {
         plugin_prefix: "forum",
         toolbar,
@@ -498,7 +507,81 @@ pub fn project_forum_page_spec(
         state_hash,
         focus_item_key,
         body,
+        hover_previews,
     }
+}
+
+fn build_forum_hover_previews(
+    sess: &ForumTabSession,
+    timestamp_mode: scry_core::TimestampDisplayMode,
+) -> std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard> {
+    let mut map = std::collections::HashMap::new();
+    let Some(ref thread) = sess.thread else {
+        return map;
+    };
+    let mut referenced_pids: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for post in thread.pages.values().flat_map(|ps| ps.iter()) {
+        for q in &post.quotes {
+            if let Some(pid) = q.source_post_id
+                && pid > 0
+            {
+                referenced_pids.insert(pid);
+            }
+        }
+        for sp in &post.body_spans {
+            if let Some(ForumLinkTarget::JumpToPost(pid)) = sp.link
+                && pid > 0
+            {
+                referenced_pids.insert(pid);
+            }
+        }
+    }
+    if referenced_pids.is_empty() {
+        return map;
+    }
+    for post in thread.pages.values().flat_map(|ps| ps.iter()) {
+        if !referenced_pids.contains(&post.post_id) {
+            continue;
+        }
+        let mut header_meta = Vec::new();
+        if let Some(num) = post.post_number {
+            header_meta.push(format!("#{num}"));
+        } else {
+            header_meta.push(format!("#{}", post.post_id));
+        }
+        if post.created_utc > 0 {
+            let ts = crate::core::card_spec::format_forum_timestamp(post.created_utc, timestamp_mode);
+            if !ts.is_empty() {
+                header_meta.push(ts);
+            }
+        }
+        let body_spans: Vec<RichTextSpan<()>> = post
+            .body_spans
+            .iter()
+            .map(RichTextSpan::without_link)
+            .collect();
+        map.insert(
+            format!("forum:{}", post.post_id),
+            scry_core::QuoteHoverPreviewCard {
+                author: post.author.clone(),
+                header_meta,
+                is_you: false,
+                is_op: post.is_op,
+                title: None,
+                thumbnail_path: None,
+                thumbnail_url: None,
+                body_spans,
+                status: scry_core::QuoteHoverPreviewStatus::Ready,
+            },
+        );
+    }
+    for pid in referenced_pids {
+        let key = format!("forum:{pid}");
+        map.entry(key).or_insert_with(|| {
+            scry_core::QuoteHoverPreviewCard::unavailable(format!("Post #{pid} — not loaded"))
+        });
+    }
+    map
 }
 
 fn find_card_key_by_idx<T>(node: &NestedCardNode<T>, target_idx: usize) -> Option<u64> {
@@ -511,4 +594,82 @@ fn find_card_key_by_idx<T>(node: &NestedCardNode<T>, target_idx: usize) -> Optio
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::forum::{ForumLinkTarget, ForumPost, ForumThreadPage, ForumThreadState};
+
+    #[test]
+    fn build_forum_hover_previews_resolves_loaded_and_unloaded_posts() {
+        let p1 = ForumPost {
+            post_id: 101,
+            post_number: Some(1),
+            page_number: 1,
+            author: "Alice".to_string(),
+            author_id: Some(1),
+            author_slug: "alice".to_string(),
+            author_title: None,
+            is_op: true,
+            created_utc: 0,
+            body_spans: vec![RichTextSpan::plain("Opening post body")],
+            plain_text: "Opening post body".to_string(),
+            quotes: Vec::new(),
+            media: Vec::new(),
+            embeds: Vec::new(),
+            spoilers: Vec::new(),
+            reaction_summary: None,
+        };
+        let p2 = ForumPost {
+            post_id: 102,
+            post_number: Some(2),
+            page_number: 1,
+            author: "Bob".to_string(),
+            author_id: Some(2),
+            author_slug: "bob".to_string(),
+            author_title: None,
+            is_op: false,
+            created_utc: 0,
+            body_spans: vec![
+                RichTextSpan::link("> Alice (#101)", ForumLinkTarget::JumpToPost(101)),
+                RichTextSpan::link("> Missing (#999)", ForumLinkTarget::JumpToPost(999)),
+            ],
+            plain_text: String::new(),
+            quotes: Vec::new(),
+            media: Vec::new(),
+            embeds: Vec::new(),
+            spoilers: Vec::new(),
+            reaction_summary: None,
+        };
+        let thread = ForumThreadState::from_page(ForumThreadPage {
+            site_id: "demo".to_string(),
+            thread_id: 1,
+            slug: "demo".to_string(),
+            title: "Demo".to_string(),
+            prefix: None,
+            subforum_id: None,
+            subforum_title: None,
+            current_page: 1,
+            total_pages: 1,
+            posts: vec![p1, p2],
+            fetched_at_unix: 0,
+        });
+        let sess = ForumTabSession {
+            thread: Some(thread),
+            ..Default::default()
+        };
+
+        let map = build_forum_hover_previews(&sess, scry_core::TimestampDisplayMode::SystemTime);
+        let op = map.get("forum:101").expect("loaded op preview");
+        assert_eq!(op.status, scry_core::QuoteHoverPreviewStatus::Ready);
+        assert_eq!(op.author, "Alice");
+        assert!(op.is_op);
+        let missing = map.get("forum:999").expect("missing fallback");
+        assert!(matches!(
+            missing.status,
+            scry_core::QuoteHoverPreviewStatus::Unavailable(_)
+        ));
+        assert!(!map.contains_key("forum:102"));
+    }
 }

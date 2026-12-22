@@ -7,6 +7,7 @@ pub(crate) mod agent_bridge;
 pub mod geometry;
 pub mod message;
 pub mod plugin;
+pub mod quote_hover;
 pub mod screenshot;
 pub mod tasks;
 pub mod update;
@@ -223,6 +224,7 @@ pub struct ChanCore {
     pub media_store: Option<scry_plugin_sdk::MediaStore>,
     pub pending_route_target_posts:
         HashMap<(crate::model::api::SiteId, String, u64), u64>,
+    pub hover_fetch_generations: HashMap<TabId, u64>,
     pub pending_post_url_lookups:
         std::collections::HashSet<(crate::model::api::SiteId, String, u64)>,
     /// Cached native 4chan `board_flags` options keyed by lowercase board code (`code -> label`).
@@ -297,6 +299,7 @@ impl ChanCore {
             plugin_ctx: None,
             media_store: None,
             pending_route_target_posts: HashMap::new(),
+            hover_fetch_generations: HashMap::new(),
             pending_post_url_lookups: std::collections::HashSet::new(),
             fourchan_board_flags: HashMap::new(),
             fourchan_boards_loading: false,

@@ -799,6 +799,7 @@ fn test_headless_rss_iced_view_smoke() {
             scroll: scry_core::ScrollPrefs::default(),
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
+            quote_hover_preview: true,
             modifiers: iced::keyboard::Modifiers::empty(),
         };
         let _el = view.view(&core, *tab_id, route, snap, vctx);
@@ -903,6 +904,7 @@ fn test_headless_rss_egui_view_smoke() {
                     scroll: ScrollPrefs::default(),
                     smooth_wheel_scrolling: false,
                     smooth_keyboard_scrolling: false,
+                    quote_hover_preview: true,
                     modifiers: KeyModifiers::EMPTY,
                 };
                 view.ui(ui, &core, *tab_id, route, snap, &vctx, &mut |m| {

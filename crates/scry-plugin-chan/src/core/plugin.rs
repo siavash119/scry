@@ -1158,7 +1158,8 @@ impl PluginCore for ChanCore {
         }
     }
 
-    fn on_tab_closed(&mut self, _tab_id: TabId, is_private: bool) {
+    fn on_tab_closed(&mut self, tab_id: TabId, is_private: bool) {
+        self.hover_fetch_generations.remove(&tab_id);
         if is_private {
             self.last_clipboard_payload = None;
         }

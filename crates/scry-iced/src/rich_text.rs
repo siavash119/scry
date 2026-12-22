@@ -162,6 +162,35 @@ where
     Link: Clone + 'static,
     Message: Clone + 'a,
 {
+    render_rich_text_spans_with_hover(
+        spans,
+        font_size,
+        default_text_color,
+        palette,
+        selectable,
+        for_screenshot,
+        None,
+        on_link,
+    )
+}
+
+/// Same as [`render_rich_text_spans`], plus optional `QuoteHoverChannel` reporting whenever the
+/// pointer hovers a span carrying `hover_preview_key: Some(...)`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_rich_text_spans_with_hover<'a, Link, Message>(
+    spans: &[RichTextSpan<Link>],
+    font_size: f32,
+    default_text_color: Color,
+    palette: &AppPalette,
+    selectable: bool,
+    for_screenshot: bool,
+    hover_channel: Option<crate::quote_hover_preview::QuoteHoverChannel>,
+    on_link: impl Fn(Link) -> Message + 'a,
+) -> Element<'a, Message>
+where
+    Link: Clone + 'static,
+    Message: Clone + 'a,
+{
     let eff_size = font_size.max(8.0);
     let has_hidden_spoiler = !for_screenshot
         && spans
@@ -197,6 +226,41 @@ where
         None
     };
 
+    let hover_hits = if !for_screenshot
+        && let Some(channel) = hover_channel
+        && spans.iter().any(|s| s.hover_preview_key.is_some())
+    {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        eff_size.to_bits().hash(&mut hasher);
+        let mut hover_spans = Vec::with_capacity(spans.len());
+        for s in spans {
+            s.text.hash(&mut hasher);
+            s.hover_preview_key.hash(&mut hasher);
+            let is_code = s.is_code();
+            let is_italic = matches!(s.style, RichTextStyle::MathInline);
+            let is_bold = s.bold;
+            is_code.hash(&mut hasher);
+            is_italic.hash(&mut hasher);
+            is_bold.hash(&mut hasher);
+            hover_spans.push(RichHoverSpanSpec {
+                text: s.text.clone(),
+                key: s.hover_preview_key.clone(),
+                is_italic,
+                is_code,
+                is_bold,
+            });
+        }
+        Some(RichTextHoverHits {
+            channel,
+            font_size: eff_size,
+            content_hash: hasher.finish(),
+            spans: hover_spans,
+        })
+    } else {
+        None
+    };
+
     let built = build_iced_rich_text_spans(spans, default_text_color, palette, !for_screenshot);
     let mut widget = rich_text(built)
         .size(eff_size)
@@ -216,17 +280,41 @@ where
         revealed_child,
         slop_px,
         selectable,
+        hover_hits,
     }
     .boxed()
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+struct RichHoverSpanSpec {
+    text: String,
+    key: Option<String>,
+    is_italic: bool,
+    is_code: bool,
+    is_bold: bool,
+}
+
+struct RichTextHoverHits {
+    channel: crate::quote_hover_preview::QuoteHoverChannel,
+    font_size: f32,
+    content_hash: u64,
+    spans: Vec<RichHoverSpanSpec>,
+}
+
+struct RichHoverParagraphCache {
+    content_hash: u64,
+    bounds: Size,
+    hint_factor: Option<f32>,
+    paragraph: <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+}
+
+#[derive(Default)]
 struct RichClickSlopState {
     press_origin: Option<iced::Point>,
     pressed_on_link: bool,
     drag_selected_chars: bool,
     custom_link_drag_selection: bool,
     spoiler_hovered: bool,
+    hover_paragraph: Option<RichHoverParagraphCache>,
 }
 
 struct ClickSlopRichText<'a, Message> {
@@ -234,6 +322,7 @@ struct ClickSlopRichText<'a, Message> {
     revealed_child: Option<Element<'a, Message>>,
     slop_px: f32,
     selectable: bool,
+    hover_hits: Option<RichTextHoverHits>,
 }
 
 impl<'a, Message> iced::advanced::widget::Meta for ClickSlopRichText<'a, Message> {}
@@ -502,6 +591,92 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             if st.spoiler_hovered != now_hovered {
                 st.spoiler_hovered = now_hovered;
                 shell.request_redraw();
+            }
+        }
+        if let Some(ref hover) = self.hover_hits
+            && matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+            )
+            && let Some(pos) = cursor.position()
+            && viewport.contains(pos)
+            && layout.bounds().contains(pos)
+        {
+            use iced::advanced::Renderer as _;
+            use iced::advanced::text::{Paragraph as _, Renderer as _};
+            let bounds_sz = layout.bounds().size();
+            let hint_factor = renderer.hint_factor();
+            let needs_rebuild = st.hover_paragraph.as_ref().is_none_or(|c| {
+                c.content_hash != hover.content_hash
+                    || (c.bounds.width - bounds_sz.width).abs() > 0.5
+                    || (c.bounds.height - bounds_sz.height).abs() > 0.5
+                    || c.hint_factor.map(f32::to_bits) != hint_factor.map(f32::to_bits)
+            });
+            if needs_rebuild {
+                let text_spans: Vec<iced::advanced::text::Span<'_, usize>> = hover
+                    .spans
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, span)| {
+                        let mut sp = iced::advanced::text::Span::new(span.text.as_str());
+                        if span.key.is_some() {
+                            sp = sp.link(idx);
+                        }
+                        if span.is_code {
+                            let mut f = iced::Font::MONOSPACE;
+                            if span.is_bold {
+                                f.weight = iced::font::Weight::Bold;
+                            }
+                            sp = sp.font(f);
+                        } else if span.is_italic || span.is_bold {
+                            sp = sp.font(iced::Font {
+                                weight: if span.is_bold {
+                                    iced::font::Weight::Bold
+                                } else {
+                                    iced::font::Weight::Normal
+                                },
+                                style: if span.is_italic {
+                                    iced::font::Style::Italic
+                                } else {
+                                    iced::font::Style::Normal
+                                },
+                                ..iced::Font::DEFAULT
+                            });
+                        }
+                        sp
+                    })
+                    .collect();
+                let paragraph =
+                    <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_spans(
+                        iced::advanced::Text {
+                            content: text_spans.as_slice(),
+                            bounds: bounds_sz,
+                            size: iced::Pixels(hover.font_size),
+                            line_height: renderer.line_height(),
+                            font: renderer.font(),
+                            align_x: iced::advanced::text::Alignment::Default,
+                            align_y: iced::alignment::Vertical::Top,
+                            shaping: iced::advanced::text::Shaping::Advanced,
+                            wrapping: text::Wrapping::WordOrGlyph,
+                            ellipsis: iced::advanced::text::Ellipsis::None,
+                            hint_factor,
+                        },
+                    );
+                st.hover_paragraph = Some(RichHoverParagraphCache {
+                    content_hash: hover.content_hash,
+                    bounds: bounds_sz,
+                    hint_factor,
+                    paragraph,
+                });
+            }
+            if let Some(ref cache) = st.hover_paragraph {
+                let local_pt = iced::Point::new(pos.x - layout.bounds().x, pos.y - layout.bounds().y);
+                if let Some(span_idx) = cache.paragraph.hit_span(local_pt)
+                    && let Some(span) = hover.spans.get(span_idx)
+                    && let Some(ref key) = span.key
+                {
+                    hover.channel.report_hit(key.clone());
+                }
             }
         }
         let (first, rest) = tree.children.split_at_mut(1);

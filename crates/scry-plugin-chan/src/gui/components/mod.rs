@@ -49,6 +49,7 @@ pub struct ViewContext<'a, 'h> {
     pub scale_factor: f32,
     pub modifiers: iced::keyboard::Modifiers,
     pub hint_mode: Option<&'h scry_core::HintModeState>,
+    pub hover_channel: Option<&'h scry_iced::QuoteHoverChannel>,
 }
 
 impl<'a, 'h> ViewContext<'a, 'h> {

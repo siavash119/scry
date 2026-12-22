@@ -35,7 +35,7 @@ use crate::{
     MeasuredLayoutCache, MediaCache, PageLayout, PluginViewContext, RenderedScreenshot,
     RwLockTabViewCache, UniversalCard, VirtualSliceMountSpec, card_padding_to_iced,
     compute_stream_geometry_key, compute_universal_card_width, mount_virtual_stream_slice,
-    render_element_to_rendered_screenshot, render_rich_text_spans, wrap_screenshot_card_column,
+    render_element_to_rendered_screenshot, wrap_screenshot_card_column,
 };
 
 /// Deterministic Iced scroller widget ID for a [`StandardIcedView`] tab.
@@ -163,6 +163,7 @@ pub struct StandardIcedCallbacks<M> {
 pub struct StandardIcedView {
     scroll_prefs: ScrollPrefs,
     layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
+    hover_channel: crate::quote_hover_preview::QuoteHoverChannel,
 }
 
 impl StandardIcedView {
@@ -320,6 +321,12 @@ impl StandardIcedView {
         let prev_scroll = stream.scroll_y;
         let prev_vp_w = stream.viewport_width;
         let prev_vp_h = stream.viewport_height;
+
+        let hover_channel = (ctx.quote_hover_preview
+            && ctx.hint_mode.is_none()
+            && !page.hover_previews.is_empty())
+        .then(|| self.hover_channel.clone());
+        let hover_previews = page.hover_previews;
 
         let body_el: Element<'a, M> = match page.body {
             StreamPageBody::Catalog {
@@ -517,6 +524,7 @@ impl StandardIcedView {
                                 &p,
                                 ctx.hint_mode,
                                 Some((media_cache, &ctx)),
+                                hover_channel.as_ref(),
                             )
                         },
                     );
@@ -552,7 +560,23 @@ impl StandardIcedView {
             }
         };
 
-        PageLayout::view(toolbar_el, body_el, &p)
+        let page_el = PageLayout::view(toolbar_el, body_el, &p);
+        let overlay_enabled = ctx.quote_hover_preview
+            && ctx.hint_mode.is_none()
+            && !hover_previews.is_empty();
+        // Always keep `QuoteHoverPreviewOverlay` mounted at the root so toggling modals,
+        // `HintMode`, or `quote_hover_preview` never flips the root widget tag in `Tree::diff`.
+        crate::quote_hover_preview::QuoteHoverPreviewOverlay::new(
+            page_el,
+            self.hover_channel.clone(),
+            tab_id,
+            overlay_enabled,
+            p,
+            font_scale,
+            Some(media_cache),
+            move |key| hover_previews.get(key).cloned(),
+        )
+        .boxed()
     }
 }
 
@@ -645,6 +669,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
     media_ctx: Option<(&'a MediaCache, &PluginViewContext<'a>)>,
+    hover_channel: Option<&crate::quote_hover_preview::QuoteHoverChannel>,
 ) -> UniversalCard<'a, M> {
     let palette = *p;
     let pill_bg = if bg_override.is_none() && card_idx % 2 == 1 {
@@ -800,6 +825,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                                 underline: false,
                                 highlight: true,
                                 link: None,
+                                hover_preview_key: None,
                             });
                         }
                         link_idx += 1;
@@ -809,13 +835,14 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 out
             });
             let spans_ref = hinted_spans.as_deref().unwrap_or(&spec.body_spans);
-            let rt = render_rich_text_spans(
+            let rt = crate::rich_text::render_rich_text_spans_with_hover(
                 spans_ref,
                 scaled_pt(13.0, font_scale),
                 text_color,
                 &palette,
                 !for_screenshot,
                 for_screenshot,
+                hover_channel.cloned(),
                 |m: M| m,
             );
             body_col = body_col.push(rt);
@@ -845,13 +872,14 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             }
             qcol = qcol.push(qhdr.boxed());
             if !q.body_spans.is_empty() {
-                qcol = qcol.push(render_rich_text_spans(
+                qcol = qcol.push(crate::rich_text::render_rich_text_spans_with_hover(
                     &q.body_spans,
                     scaled_pt(12.0, font_scale),
                     palette.text_primary,
                     &palette,
                     !for_screenshot,
                     for_screenshot,
+                    hover_channel.cloned(),
                     |m: M| m,
                 ));
             }
@@ -1098,6 +1126,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
     media_ctx: Option<(&'a MediaCache, &PluginViewContext<'a>)>,
+    hover_channel: Option<&crate::quote_hover_preview::QuoteHoverChannel>,
 ) -> Element<'a, M> {
     let mctx = IcedCardMeasureCtx {
         viewport_height,
@@ -1169,6 +1198,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
         p,
         hint_mode,
         media_ctx,
+        hover_channel,
     );
 
     let mut overflow_children: Vec<Element<'a, M>> = Vec::new();
@@ -1203,6 +1233,7 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
                 p,
                 hint_mode,
                 media_ctx,
+                hover_channel,
             );
             if can_indent_children {
                 card = card.push_nested_child(child_el, Length::Fill, child_is_focused);
@@ -1302,6 +1333,7 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
         scroll: scry_core::ScrollPrefs::default(),
         smooth_wheel_scrolling: false,
         smooth_keyboard_scrolling: false,
+        quote_hover_preview: false,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
     let mut rendered: Vec<Element<'_, M>> = Vec::with_capacity(roots.len());
@@ -1320,6 +1352,7 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
             &palette,
             None,
             media_cache.as_ref().map(|mc| (mc, &shot_ctx)),
+            None,
         ));
     }
     let root =

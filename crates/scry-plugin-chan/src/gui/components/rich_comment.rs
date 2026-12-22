@@ -107,6 +107,24 @@ impl BodyLineHighlighter<QuoteTarget> for ChanLineHighlighter {
             .collect()
     }
 
+    fn hover_preview_ranges(&self, line: &str) -> Vec<(Range<usize>, String)> {
+        tokenize_rich_line(line)
+            .into_iter()
+            .filter_map(|s| {
+                if s.range.is_empty() {
+                    return None;
+                }
+                match &s.token {
+                    CommentToken::Quote { target, .. } => {
+                        crate::core::quote_hover::chan_quote_hover_key(target)
+                            .map(|key| (s.range, key))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken<QuoteTarget>> {
         match crate::model::api::quote_target_at_col(line, char_col)? {
             QuoteTarget::Url(url) => Some(BodyClickedToken::Url(url)),
@@ -212,20 +230,37 @@ pub fn render_selectable_comment_with_you<'a>(
         );
     }
 
+    let attach_hover_keys = |spans: Vec<scry_core::RichTextSpan<QuoteTarget>>| {
+        spans
+            .into_iter()
+            .map(|mut sp| {
+                if let Some(ref target) = sp.link {
+                    sp.hover_preview_key = crate::core::quote_hover::chan_quote_hover_key(target);
+                }
+                sp
+            })
+            .collect::<Vec<_>>()
+    };
+
     if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
         let annotated = resolve_annotated();
-        let spans = build_comment_rich_spans_with_matcher(&annotated, Some(matcher), enable_math_tags);
+        let spans = attach_hover_keys(build_comment_rich_spans_with_matcher(
+            &annotated,
+            Some(matcher),
+            enable_math_tags,
+        ));
         if spans.iter().any(|s| s.highlight) {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
             let path_vec = current_path.to_vec();
-            return render_rich_text_spans(
+            return scry_iced::render_rich_text_spans_with_hover(
                 &spans,
                 s_body,
                 ctx.palette.text_primary,
                 ctx.palette,
                 true,
                 false,
+                ctx.hover_channel.cloned(),
                 move |target| {
                     post_stream_event(PostStreamMessage::QuoteLeftClicked {
                         path: path_vec.clone(),
@@ -246,7 +281,11 @@ pub fn render_selectable_comment_with_you<'a>(
     let maybe_math = enable_math_tags && contains_math_or_eqn_tag(raw_com);
     if maybe_spoiler || maybe_math {
         let annotated = resolve_annotated();
-        let spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        let spans = attach_hover_keys(build_comment_rich_spans_with_math(
+            &annotated,
+            &[],
+            enable_math_tags,
+        ));
         if spans.iter().any(|s| {
             matches!(
                 s.style,
@@ -258,13 +297,14 @@ pub fn render_selectable_comment_with_you<'a>(
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
             let path_vec = current_path.to_vec();
-            return render_rich_text_spans(
+            return scry_iced::render_rich_text_spans_with_hover(
                 &spans,
                 s_body,
                 ctx.palette.text_primary,
                 ctx.palette,
                 true,
                 false,
+                ctx.hover_channel.cloned(),
                 move |target| {
                     post_stream_event(PostStreamMessage::QuoteLeftClicked {
                         path: path_vec.clone(),
@@ -277,11 +317,12 @@ pub fn render_selectable_comment_with_you<'a>(
 
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
-        build_selectable_body(
+        scry_iced::build_selectable_body_with_hover(
             &entry.content,
             Some(entry.generation.get()),
             chan_body_highlighter(),
             SelectableBodyStyle::new(ctx.palette, ctx.font_scale, base_font_size),
+            ctx.hover_channel.cloned(),
             move |event| {
                 ViewEvent::View(ChanViewMessage::PostStreamCommentBodyEvent {
                     path: path_vec.clone(),
@@ -302,11 +343,12 @@ pub fn render_selectable_comment_with_you<'a>(
         } else {
             crate::model::api::annotate_you_quotes(&clean, you_posts)
         };
-        render_cleaned_comment_with_clickable_quotes(
+        render_cleaned_comment_with_clickable_quotes_hover(
             &annotated,
             current_path,
             ctx.font_scale * (base_font_size / 13.0),
             ctx.palette,
+            ctx.hover_channel,
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => {
                     post_stream_event(PostStreamMessage::QuoteLeftClicked { path, target })
@@ -347,6 +389,7 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
                         underline: sp.underline,
                         bold: sp.bold,
                         highlight: sp.highlight,
+                        hover_preview_key: None,
                     })
                     .collect::<Vec<_>>(),
                 ctx.palette.text_primary,
@@ -472,6 +515,24 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Element<'a, Message> {
+    render_cleaned_comment_with_clickable_quotes_hover(
+        clean,
+        current_path,
+        font_scale,
+        palette,
+        None,
+        map_action,
+    )
+}
+
+pub fn render_cleaned_comment_with_clickable_quotes_hover<'a, Message: 'a + Clone>(
+    clean: &str,
+    current_path: &[u64],
+    font_scale: f32,
+    palette: &AppPalette,
+    hover_channel: Option<&scry_iced::QuoteHoverChannel>,
+    map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Element<'a, Message> {
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
     let line_height_px = (s_body * 1.3).round();
@@ -517,6 +578,7 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                     } else {
                         scry_iced::rich_quote_link_color(palette)
                     };
+                    let hover_key = crate::core::quote_hover::chan_quote_hover_key(&target);
                     let quote_link = mouse_area(
                         rich_text([iced::widget::span(t.to_string())
                             .color(quote_col)
@@ -533,9 +595,16 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                         path: current_path.to_vec(),
                         target,
                     }))
-                    .interaction(iced::mouse::Interaction::Pointer);
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .boxed();
 
-                    line_row = line_row.push(quote_link.boxed());
+                    let quote_el = if let (Some(ch), Some(key)) = (hover_channel, hover_key) {
+                        scry_iced::quote_hover_trigger(quote_link, key, ch.clone())
+                    } else {
+                        quote_link
+                    };
+
+                    line_row = line_row.push(quote_el);
                 }
                 CommentToken::Url { text: t, url } => {
                     let url_link = mouse_area(
@@ -612,6 +681,7 @@ pub fn build_highlighted_comment_spans_with_math<'a, Link: Clone>(
                 underline: sp.underline,
                 bold: sp.bold,
                 highlight: sp.highlight,
+                hover_preview_key: None,
             })
             .collect();
     build_iced_rich_text_spans(&rich_spans, default_text_color, palette, false)
@@ -694,6 +764,7 @@ pub fn render_reply_backlinks_with_you<'a, Message: 'a + Clone>(
         palette,
         you_posts,
         None,
+        None,
         map_action,
     )
 }
@@ -707,6 +778,7 @@ pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     you_posts: &std::collections::HashMap<u64, String>,
     hint_mode: Option<&scry_core::HintModeState>,
+    hover_channel: Option<&scry_iced::QuoteHoverChannel>,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Option<Element<'a, Message>> {
     if replies.is_empty() {
@@ -763,9 +835,20 @@ pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
             path,
             target: crate::model::api::post::QuoteTarget::Local(reply_no),
         }))
-        .interaction(iced::mouse::Interaction::Pointer);
+        .interaction(iced::mouse::Interaction::Pointer)
+        .boxed();
 
-        r_row = r_row.push(reply_btn.boxed());
+        let reply_el = if let Some(ch) = hover_channel {
+            scry_iced::quote_hover_trigger(
+                reply_btn,
+                crate::core::quote_hover::chan_local_quote_hover_key(reply_no),
+                ch.clone(),
+            )
+        } else {
+            reply_btn
+        };
+
+        r_row = r_row.push(reply_el);
     }
 
     Some(r_row.wrap().vertical_spacing(4).boxed())

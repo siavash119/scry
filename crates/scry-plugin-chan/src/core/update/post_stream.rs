@@ -1233,6 +1233,78 @@ impl ChanCore {
                     }
                 }
             }
+            PostStreamMessage::QuoteHoverChanged { tab_id, key } => {
+                let generation = {
+                    let g = self.hover_fetch_generations.entry(tab_id).or_insert(0);
+                    *g = g.wrapping_add(1);
+                    *g
+                };
+                let Some(ref key_str) = key else {
+                    return PluginTask::none();
+                };
+                let Some(crate::model::api::post::QuoteTarget::CrossThread {
+                    board_code: board,
+                    thread_no,
+                    post_no,
+                }) = crate::core::quote_hover::parse_chan_quote_hover_key(key_str)
+                else {
+                    return PluginTask::none();
+                };
+                let target_no = post_no.unwrap_or(thread_no);
+                let known_thread_no = post_no.map(|_| thread_no);
+                let clean_board = board.trim_matches('/').to_string();
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let quote_site = self.resolve_path_site_id(tabs, topo, tab_id, &[]);
+                let scoped_repo = self.repo.for_site(&quote_site);
+                if crate::core::quote_hover::is_cross_thread_quote_resolved_or_negative(
+                    tabs.get(tab_id),
+                    &scoped_repo,
+                    is_private,
+                    &clean_board,
+                    known_thread_no,
+                    target_no,
+                ) {
+                    return PluginTask::none();
+                }
+                let debounce_ms = scry_core::QUOTE_HOVER_PREVIEW_NETWORK_DEBOUNCE_MS;
+                PluginTask::perform(
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(debounce_ms)).await;
+                        Message::PostStream(PostStreamMessage::QuoteHoverDebounceFired {
+                            tab_id,
+                            generation,
+                            board: clean_board,
+                            known_thread_no,
+                            post_no: target_no,
+                        })
+                    },
+                    |m| m,
+                )
+            }
+            PostStreamMessage::QuoteHoverDebounceFired {
+                tab_id,
+                generation,
+                board,
+                known_thread_no,
+                post_no,
+            } => {
+                if active_id != Some(tab_id)
+                    || self.hover_fetch_generations.get(&tab_id).copied() != Some(generation)
+                {
+                    return PluginTask::none();
+                }
+                let quote_site = self.resolve_path_site_id(tabs, topo, tab_id, &[]);
+                self.request_cross_quote_resolution_for_site(
+                    tabs,
+                    topo,
+                    tab_id,
+                    Some(quote_site),
+                    board,
+                    known_thread_no,
+                    post_no,
+                    crate::model::api::RequestPriority::Interactive,
+                )
+            }
             PostStreamMessage::ToggleQuickReply => self.update_inner(
                 tabs,
                 media,

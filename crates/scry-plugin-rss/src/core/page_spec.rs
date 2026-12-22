@@ -75,6 +75,7 @@ pub fn project_rss_entry_card_spec(
             underline: false,
             highlight: false,
             link: None,
+            hover_preview_key: None,
         }]
     } else {
         Vec::new()
@@ -517,6 +518,7 @@ pub fn project_rss_page_spec(
         loading_message: "Loading feed...".to_string(),
         state_hash: compute_rss_state_hash(route, sess, timestamp_mode),
         focus_item_key,
+        hover_previews: std::collections::HashMap::new(),
         body: StreamPageBody::Stream {
             roots,
             max_visual_depth: 0,

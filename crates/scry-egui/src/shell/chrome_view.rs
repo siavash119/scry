@@ -698,6 +698,7 @@ impl BrowserShell {
             scroll: self.core.settings().shell_settings().scroll_prefs(),
             smooth_wheel_scrolling: self.core.settings().smooth_wheel_scrolling,
             smooth_keyboard_scrolling: self.core.settings().smooth_keyboard_scrolling,
+            quote_hover_preview: self.core.quote_hover_preview_enabled_for_window(Some(wid)),
             modifiers: self.core.current_modifiers(),
         };
 

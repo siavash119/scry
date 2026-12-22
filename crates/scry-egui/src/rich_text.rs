@@ -454,6 +454,44 @@ where
     K: Eq + Hash,
     Link: Clone + Send + Sync + 'static,
 {
+    show_selectable_rich_text_with_hover(
+        ui,
+        widget_id,
+        inspection_id,
+        cache,
+        item_key,
+        content_sig,
+        font_size,
+        palette,
+        interactive_links,
+        enable_middle_click,
+        for_screenshot,
+        build_spans,
+    )
+    .0
+}
+
+/// Same as [`show_selectable_rich_text`], but also returns `Option<(Link, Pos2)>` when the pointer
+/// is currently hovering over an interactive link span (for `QuoteHoverPreview`).
+#[allow(clippy::too_many_arguments)]
+pub fn show_selectable_rich_text_with_hover<K, Link>(
+    ui: &mut Ui,
+    widget_id: Id,
+    inspection_id: Option<Id>,
+    cache: Option<&RichTextCache<K, Link>>,
+    item_key: K,
+    content_sig: u64,
+    font_size: f32,
+    palette: &AppPalette,
+    interactive_links: bool,
+    enable_middle_click: bool,
+    for_screenshot: bool,
+    build_spans: impl FnOnce(f32, f32) -> (LayoutJob, Vec<(Range<usize>, Link)>),
+) -> (Option<RichTextInteraction<Link>>, Option<(Link, egui::Pos2)>)
+where
+    K: Eq + Hash,
+    Link: Clone + Send + Sync + 'static,
+{
     let avail_w = ui.available_width().max(40.0);
     let wrap_width_px = avail_w.round().max(40.0) as u32;
     let eff_font_size = font_size.max(8.0);
@@ -524,7 +562,7 @@ where
                 );
             });
         }
-        return None;
+        return (None, None);
     }
 
     // Do NOT chain `.sense(Sense::click())` onto `.selectable(true)`: `.selectable(true)` already
@@ -636,21 +674,23 @@ where
     }
 
     if !interactive_links || cached.interactive_spans.is_empty() {
-        return None;
+        return (None, None);
     }
 
-    if response.hovered()
+    let hovered_link: Option<(Link, egui::Pos2)> = if response.hovered()
         && let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos())
-        && hit_test_galley_span(
+        && let Some(link) = hit_test_galley_span(
             &galley,
             response.rect,
             hover_pos,
             &cached.interactive_spans,
         )
-        .is_some()
     {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
+        Some((link.clone(), hover_pos))
+    } else {
+        None
+    };
 
     let was_dragged = ui.input(|i| {
         i.pointer
@@ -680,7 +720,7 @@ where
             mark_card_pointer_consumed(ui.ctx());
             mark_middle_press_consumed(ui.ctx());
             note_inner_response_consumption(ui.ctx(), &response);
-            return Some(RichTextInteraction::MiddleClick(target.clone()));
+            return (Some(RichTextInteraction::MiddleClick(target.clone())), None);
         }
     }
 
@@ -723,11 +763,14 @@ where
         note_inner_response_consumption(ui.ctx(), &response);
         let mod_bg =
             enable_middle_click && ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        return Some(if mod_bg {
-            RichTextInteraction::MiddleClick(target.clone())
-        } else {
-            RichTextInteraction::PrimaryClick(target.clone())
-        });
+        return (
+            Some(if mod_bg {
+                RichTextInteraction::MiddleClick(target.clone())
+            } else {
+                RichTextInteraction::PrimaryClick(target.clone())
+            }),
+            None,
+        );
     }
 
     if response.secondary_clicked()
@@ -741,10 +784,10 @@ where
     {
         mark_card_pointer_consumed(ui.ctx());
         note_inner_response_consumption(ui.ctx(), &response);
-        return Some(RichTextInteraction::SecondaryClick(target.clone()));
+        return (Some(RichTextInteraction::SecondaryClick(target.clone())), None);
     }
 
-    None
+    (None, hovered_link)
 }
 
 #[cfg(test)]
