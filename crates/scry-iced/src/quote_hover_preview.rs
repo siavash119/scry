@@ -395,6 +395,7 @@ fn peek_preview_thumbnail(
 struct QuoteHoverOverlayState {
     last_tab_id: Option<TabId>,
     active: Option<(String, Point)>,
+    last_reported_key: Option<String>,
     pointer_down: bool,
 }
 
@@ -455,17 +456,18 @@ impl<'a, Message: 'static> QuoteHoverPreviewOverlay<'a, Message> {
         next: Option<(String, Point)>,
         shell: &mut iced::advanced::Shell<'_, Message>,
     ) {
-        let key_changed = state.active.as_ref().map(|(k, _)| k.as_str())
-            != next.as_ref().map(|(k, _)| k.as_str());
+        let next_key = next.as_ref().map(|(k, _)| k.clone());
+        let reported_changed = state.last_reported_key != next_key;
         let pos_changed = state.active != next;
         if pos_changed {
             state.active = next;
-            if key_changed
-                && let Some(ref cb) = self.on_hover_change
-            {
-                shell.publish(cb(state.active.as_ref().map(|(k, _)| k.clone())));
-            }
             shell.request_redraw();
+        }
+        if reported_changed {
+            state.last_reported_key = next_key.clone();
+            if let Some(ref cb) = self.on_hover_change {
+                shell.publish(cb(next_key));
+            }
         }
     }
 }

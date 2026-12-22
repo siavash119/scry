@@ -434,7 +434,7 @@ impl<M> StreamCardSpec<M> {
                     underline: s.underline,
                     highlight: s.highlight,
                     link: None,
-                    hover_preview_key: s.hover_preview_key,
+                    hover_preview_key: None,
                 })
                 .collect(),
             media_grid: self.media_grid.map(|g| StreamMediaGridSpec {
@@ -473,7 +473,7 @@ impl<M> StreamCardSpec<M> {
                             underline: s.underline,
                             highlight: s.highlight,
                             link: None,
-                            hover_preview_key: s.hover_preview_key,
+                            hover_preview_key: None,
                         })
                         .collect(),
                     meta_label: q.meta_label,

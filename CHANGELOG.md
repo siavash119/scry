@@ -2,6 +2,20 @@
 
 All notable changes to **scry** are documented in this file.
 
+## [2026.12.2] — 2026-12-22
+
+### Highlights
+- **Floating Quote & Reply Hover Previews (`QuoteHoverPreview`):**
+  - Added transient, non-interactive floating `QuoteHoverPreview` cards with full parity across both `iced` and `egui` frontends and all five quote-capable plugins: **Chan** (`>>local`, `>>>/board/post`, `ArchiveSubpost`, and `Replies:` backlink pills), **X** (`Replies: @handle` backlink pills), **Reddit** (`↳ >>u/author` & `↳ >>OP`), **Hacker News** (`^ author` & `^^ root`), and **Forum** (`> author (#pid)`), including inside already-expanded `InlineReplyTree` nodes and quoted cards.
+  - Instant `0 ms` display for in-memory targets with locally cached thumbnails (strictly non-blocking, zero GUI-thread disk/SQLite I/O) and `150 ms` debounced off-thread archive/network resolution for unloaded Chan cross-thread targets (honoring `EndpointRateLimiter` and `PrivateTab` isolation).
+  - Auto-flipping viewport-clamped placement (`560 px × 420 px`), immediate dismissal on pointer leave, wheel scroll, click/drag, tab switch, `HintMode`, window unfocus, or any open modal, excluded from `StreamScreenshot`s, and toggleable globally via `ShellSettings.quote_hover_preview` (Settings → Navigation & Scrolling).
+- **Universal `iced` Drag-to-Select Text:**
+  - Enabled drag-to-select across `UniversalCard`, `StandardIcedView` (Reddit, HN, Forum, RSS), `UnifiedFeed`, `XPlugin`, and `NotesIcedView` via built-in card click/middle-click handling and `link_yielding_click_area`, preserving link clicks, double/triple-click selection, and Vim keybinds.
+- **Unified Multi-Attachment Gallery Sub-Focus, >4-Image Paging & Screenshots:**
+  - Added per-attachment gallery sub-focus rings (`{`/`}` / `Shift+ArrowLeft`/`Shift+ArrowRight` cycling), per-tile inline expand & `1:1` zoom (`e`/`z`/`Z`), and sliding 4-tile paging windows for posts with >4 attachments across **Reddit**, **UnifiedFeed**, **X**, **Chan**, **Forum**, and **RSS** in both `iced` and `egui`, with unified multi-attachment screenshots and keybind parity.
+- **Dependencies:**
+  - Updated Cargo workspace dependencies (`quick-xml 0.43.0`, `tokio 1.55.0`, and transitive crates); `iced` verified at latest `master` (`1778a675`).
+
 ## [2026.12.1] — 2026-12-19
 
 ### Highlights

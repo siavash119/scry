@@ -832,7 +832,7 @@ fn build_unified_feed_card<'a>(
                 .size(13.0 * font_scale)
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                .selectable(true)
+                .selectable(!for_screenshot)
                 .boxed()
             }
         };
