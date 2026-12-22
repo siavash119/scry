@@ -718,13 +718,15 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
 
     // 1. Verify XEguiView offscreen wgpu screenshot rendering (when a wgpu adapter is available)
     if scry_egui::is_offscreen_wgpu_available() {
-        let egui_profile = scry_egui::ShellProfile::sandboxed("scry", "scry", false, &sandbox)
-            .with_toolkit_id("egui");
+        let egui_sandbox = TestSandbox::new("egui_x_screenshot_isolated");
+        let egui_profile =
+            scry_egui::ShellProfile::sandboxed("scry", "scry", false, &egui_sandbox)
+                .with_toolkit_id("egui");
         let mut egui_router = scry_egui::ViewRouter::new();
         egui_router.register_plugin(ChanPlugin::new_plugin());
         egui_router.register_plugin(XPlugin::new());
         let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, egui_router);
-        let egui_shots = sandbox.join("egui_shots");
+        let egui_shots = egui_sandbox.join("egui_shots");
         egui_shell.apply_settings_event(SettingsEvent::screenshots_dir_picked(Some(
             egui_shots.clone(),
         )));
@@ -738,9 +740,15 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
         ));
 
         let ctx = egui::Context::default();
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+        let empty_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+        egui_shell.run_headless_frame(&ctx, empty_input());
         egui_shell.submit_url("https://x.com/rustlang/status/6100");
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        egui_shell.run_headless_frame(&ctx, empty_input());
         let tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
@@ -758,7 +766,7 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
         );
         let custom_egui_out = egui_shots.join("egui_x_6100.png");
         egui_shell.stage_next_save_screenshot_path(Some(custom_egui_out.clone()));
-        let mut raw = egui::RawInput::default();
+        let mut raw = empty_input();
         raw.events.push(egui::Event::Key {
             key: egui::Key::P,
             physical_key: Some(egui::Key::P),
@@ -1382,9 +1390,12 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
     );
 
     // 5. egui: All 4 content plugins (`chan`, `x`, `reddit`, `rss`) StreamSelection + wgpu offscreen StreamScreenshot
+    drop(shell);
     if scry_egui::is_offscreen_wgpu_available() {
-        let egui_profile = scry_egui::ShellProfile::sandboxed("scry", "scry", false, &sandbox)
-            .with_toolkit_id("egui");
+        let egui_sandbox = TestSandbox::new("cross_plugin_stream_selection_egui");
+        let egui_profile =
+            scry_egui::ShellProfile::sandboxed("scry", "scry", false, &egui_sandbox)
+                .with_toolkit_id("egui");
         let reddit_dir = egui_profile.plugin_context(REDDIT_PLUGIN_ID).plugin_data_dir;
         let mut egui_router = scry_egui::ViewRouter::new();
         egui_router.register_plugin(ChanPlugin::new_plugin());
@@ -1418,7 +1429,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
             );
         }
 
-        let egui_shots = sandbox.join("egui_four_plugin_shots");
+        let egui_shots = egui_sandbox.join("egui_four_plugin_shots");
         egui_shell.apply_settings_event(SettingsEvent::screenshots_dir_picked(Some(
             egui_shots.clone(),
         )));
@@ -1432,27 +1443,34 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         ));
 
         let ctx = egui::Context::default();
-        let send_egui_key = |shell: &mut scry_egui::BrowserShell, key: egui::Key, alt: bool, shift: bool| {
-            let mut raw = egui::RawInput::default();
-            raw.events.push(egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers {
-                    alt,
-                    shift,
-                    ..Default::default()
-                },
-            });
-            shell.run_headless_frame(&ctx, raw);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+        let empty_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
         };
+        let send_egui_key =
+            |shell: &mut scry_egui::BrowserShell, key: egui::Key, alt: bool, shift: bool| {
+                let mut raw = empty_input();
+                raw.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        alt,
+                        shift,
+                        ..Default::default()
+                    },
+                });
+                shell.run_headless_frame(&ctx, raw);
+            };
 
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        egui_shell.run_headless_frame(&ctx, empty_input());
 
         // 5a. Chan in egui
         egui_shell.submit_url("https://boards.4chan.org/g/thread/88100");
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        egui_shell.run_headless_frame(&ctx, empty_input());
         let egui_chan_tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
@@ -1481,11 +1499,17 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
             ),
         );
         send_egui_key(&mut egui_shell, egui::Key::S, true, false);
+        let chan_state = egui_shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(egui_chan_tid));
         assert!(
-            egui_shell
-                .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
-                .and_then(|t| t.get(egui_chan_tid))
-                .is_some_and(|s| s.is_post_selected(88100))
+            chan_state.is_some_and(|s| s.is_post_selected(88100)),
+            "expected post 88100 selected after Alt+S (egui_chan_tid={egui_chan_tid}, active_tab={:?}, has_thread={}, focused_idx={:?}, selected={:?}, text_edit_focused={})",
+            egui_shell.focused_tree().and_then(|t| t.active_tab_id),
+            chan_state.is_some_and(|s| s.thread_data().is_some()),
+            chan_state.map(|s| s.focused_idx()),
+            chan_state.map(|s| s.selected_posts().len()),
+            ctx.text_edit_focused(),
         );
         let egui_chan_png = egui_shots.join("egui_chan.png");
         egui_shell.stage_next_save_screenshot_path(Some(egui_chan_png.clone()));
@@ -1496,7 +1520,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
 
         // 5b. X in egui
         egui_shell.submit_url("https://x.com/rustlang/status/88200");
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        egui_shell.run_headless_frame(&ctx, empty_input());
         let egui_x_tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
@@ -1529,7 +1553,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
 
         // 5c. Reddit in egui
         egui_shell.submit_url("https://www.reddit.com/r/rust/comments/egui_r1/cross_plugin/");
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        egui_shell.run_headless_frame(&ctx, empty_input());
         let egui_reddit_tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
@@ -1567,7 +1591,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         let egui_rss_url = "https://feeds.example.test/egui-cross.xml";
         let (egui_rss_feed, egui_rss_entries) = sample_rss_feed_and_entries(egui_rss_url);
         egui_shell.submit_url(&format!("rss:{egui_rss_url}"));
-        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        egui_shell.run_headless_frame(&ctx, empty_input());
         let egui_rss_tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
