@@ -510,6 +510,7 @@ impl StandardEguiView {
                                 &p,
                                 ctx.hint_mode,
                                 media,
+                                ctx.image_scaling_mode,
                                 &mut push_msg,
                             );
                             (node.item_key, rects)
@@ -1052,6 +1053,7 @@ fn render_egui_standard_nested_node<M: Clone>(
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
     media: Option<&scry_runtime::MediaStore>,
+    image_scaling_mode: scry_core::ImageScalingMode,
     emit: &mut dyn FnMut(M),
 ) -> CardSlotRects {
     let avail_w = avail_width.max(MIN_NESTED_CARD_WIDTH_PX);
@@ -1184,7 +1186,9 @@ fn render_egui_standard_nested_node<M: Clone>(
             let mut card_grid = CardMediaGrid::for_item(item_key)
                 .tab_id(Some(tab_id))
                 .layout_bounds(inner_w, max_exp_h)
-                .after_body(true);
+                .after_body(true)
+                .for_screenshot(for_screenshot)
+                .image_scaling_mode(image_scaling_mode);
             for tile in grid.tiles.iter().take(scry_core::MAX_CARD_MEDIA_GRID_TILES) {
                 let mut t = CardMediaGridTile::new()
                     .attachment_idx(tile.attachment_idx)
@@ -1278,6 +1282,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                         p,
                         hint_mode,
                         media,
+                        image_scaling_mode,
                         &mut push,
                     )
                 });
@@ -1330,6 +1335,7 @@ fn render_egui_standard_nested_node<M: Clone>(
                 p,
                 hint_mode,
                 media,
+                image_scaling_mode,
                 emit,
             );
         }
@@ -1383,6 +1389,7 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
                 &palette,
                 None,
                 media_store.as_ref(),
+                scry_core::ImageScalingMode::TiledCpu,
                 &mut sink,
             );
             ui.add_space(6.0);

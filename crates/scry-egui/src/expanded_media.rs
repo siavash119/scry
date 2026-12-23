@@ -3,7 +3,7 @@
 //! non-blocking sensitive-blur preview rendering shared by [`crate::media::CardMedia`]
 //! and [`crate::media_grid::CardMediaGrid`].
 
-use scry_core::{MediaKey, TabId, is_expanded_image_oversized};
+use scry_core::{ImageScalingMode, MediaKey, TabId, is_expanded_image_oversized};
 use scry_runtime::MediaStore;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Layout, PointerButton, Pos2, Rect, RichText,
@@ -11,8 +11,8 @@ use egui::{
 };
 
 use crate::media::{
-    media_hscroll_offset_slot, media_key_to_uri, render_exact_media_image_with_fallback,
-    render_media_placeholder, render_streamed_gif_media, trilinear_mipmap_texture_options,
+    media_hscroll_offset_slot, media_key_to_uri, render_media_placeholder,
+    render_static_media_with_scaling, render_streamed_gif_media, trilinear_mipmap_texture_options,
 };
 use crate::theme::AppPalette;
 use crate::universal_card::{
@@ -118,6 +118,7 @@ pub(crate) struct ExpandedMediaParams<'a> {
     pub show_fallback_loading_badge: bool,
     pub shift_held: bool,
     pub for_screenshot: bool,
+    pub image_scaling_mode: ImageScalingMode,
 }
 
 /// Layout and interaction result returned by [`show_expanded_media`].
@@ -188,7 +189,6 @@ pub(crate) fn show_expanded_media(
         if !params.for_screenshot && full_ready && params.full_key != params.thumbnail_key {
             store.mark_expanded_visible(params.tab_id, key, Some((ow, oh)));
         }
-        let uri = media_key_to_uri(key);
         let fallback_uri = if full_ready {
             thumb_ready_key.map(media_key_to_uri)
         } else {
@@ -229,15 +229,18 @@ pub(crate) fn show_expanded_media(
                         params.for_screenshot,
                     )
                 } else {
-                    render_exact_media_image_with_fallback(
+                    render_static_media_with_scaling(
                         ui,
                         params.hit_id,
-                        &uri,
+                        store,
+                        key,
                         fallback_uri.as_deref(),
                         Vec2::new(disp_w, disp_h),
                         CornerRadius::ZERO,
                         tex_opts,
+                        params.image_scaling_mode,
                         p,
+                        params.for_screenshot,
                     )
                 };
                 img_resp_opt = Some(r);
@@ -270,15 +273,18 @@ pub(crate) fn show_expanded_media(
                     params.for_screenshot,
                 )
             } else {
-                render_exact_media_image_with_fallback(
+                render_static_media_with_scaling(
                     ui,
                     params.hit_id,
-                    &uri,
+                    store,
+                    key,
                     fallback_uri.as_deref(),
                     Vec2::new(disp_w, disp_h),
                     CornerRadius::same(4),
                     tex_opts,
+                    params.image_scaling_mode,
                     p,
+                    params.for_screenshot,
                 )
             };
             let rect = r.rect;
@@ -688,6 +694,7 @@ mod tests {
                                 show_fallback_loading_badge: false,
                                 shift_held: false,
                                 for_screenshot,
+                                image_scaling_mode: ImageScalingMode::default(),
                             },
                             &store,
                             &palette,

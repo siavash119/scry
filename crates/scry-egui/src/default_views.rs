@@ -718,7 +718,8 @@ fn render_unified_feed_card(
                     .tab_id(tab_id_opt)
                     .layout_bounds(avail_w, max_exp_h)
                     .after_body(true)
-                    .for_screenshot(for_screenshot);
+                    .for_screenshot(for_screenshot)
+                    .image_scaling_mode(ctx.image_scaling_mode);
                 for (t_idx, att) in eff_owned
                     .iter()
                     .enumerate()
@@ -795,7 +796,7 @@ fn render_unified_feed_card(
                     .stream
                     .media_expansion_mode(item_key, uf_tile_sub_key(tile_u8).as_ref());
                 let full_or_thumb = att.full_media.clone().or_else(|| att.thumbnail.clone());
-                let mut cm = CardMedia::for_item_attachment(item_key, att_idx)
+                let cm = CardMedia::for_item_attachment(item_key, att_idx)
                     .tab_id(tab_id_opt)
                     .thumbnail_maybe(att.thumbnail.clone())
                     .full_media_maybe(full_or_thumb)
@@ -805,10 +806,8 @@ fn render_unified_feed_card(
                     .max_thumbnail_box(UNIFIED_FEED_THUMB_MAX_BOX)
                     .expansion_mode(exp)
                     .layout_bounds(inner_w, ctx.max_exp_h)
-                    .for_screenshot(for_screenshot);
-                if !for_screenshot {
-                    cm = cm.image_scaling_mode(ctx.image_scaling_mode);
-                }
+                    .for_screenshot(for_screenshot)
+                    .image_scaling_mode(ctx.image_scaling_mode);
                 let push_down = cm.should_push_down(media_store);
                 let active_slot =
                     scry_runtime::unified_feed_active_tile(ctx.stream, item_key, multi_count);

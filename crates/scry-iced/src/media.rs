@@ -198,6 +198,8 @@ pub struct AspectFittedImage<'a, Message> {
     handle: iced::widget::image::Handle,
     media_source: Option<(MediaCache, MediaKey, ImageScalingMode, f32)>,
     one_to_one: bool,
+    allow_upscale: bool,
+    cover_crop: bool,
     natural_size: Option<(u32, u32)>,
     is_thumbnail_fallback: bool,
     max_width: f32,
@@ -225,6 +227,8 @@ impl<'a, Message> AspectFittedImage<'a, Message> {
             handle: handle.into(),
             media_source: None,
             one_to_one: false,
+            allow_upscale: false,
+            cover_crop: false,
             natural_size: None,
             is_thumbnail_fallback: false,
             max_width,
@@ -235,7 +239,7 @@ impl<'a, Message> AspectFittedImage<'a, Message> {
     }
 
     /// Attaches full-resolution static image backing from [`MediaCache`] so [`Self`] renders
-    /// expanded static images crisply via [`ImageScalingMode::TiledCpu`] (`CatmullRom` physical
+    /// expanded static images crisply via [`ImageScalingMode::TiledCpu`] (`Lanczos3` physical
     /// pixels sliced into sub-`512k` synchronous tiles) or [`ImageScalingMode::DirectGpu`].
     pub fn media_source(
         mut self,
@@ -257,6 +261,20 @@ impl<'a, Message> AspectFittedImage<'a, Message> {
     /// fitting down to `(max_width, max_height)`.
     pub fn one_to_one(mut self, enabled: bool) -> Self {
         self.one_to_one = enabled;
+        self
+    }
+
+    /// Allows fitting or zooming above `1.0×` natural dimensions (used by `MediaLightbox` for
+    /// small images in `Fit` mode and `>100%` zoomed viewports).
+    pub fn allow_upscale(mut self, enabled: bool) -> Self {
+        self.allow_upscale = enabled;
+        self
+    }
+
+    /// Fills the constrained `(max_width, max_height)` box and center-crops overflowing image
+    /// axes (matching `ContentFit::Cover`) while still using `TiledCpu` `Lanczos3` resampling.
+    pub fn cover_crop(mut self, enabled: bool) -> Self {
+        self.cover_crop = enabled;
         self
     }
 
@@ -315,6 +333,8 @@ struct AspectFittedLayoutSig {
     handle_dims: Option<(u32, u32)>,
     is_thumbnail_fallback: bool,
     one_to_one: bool,
+    allow_upscale: bool,
+    cover_crop: bool,
     max_width_bits: u32,
     max_height_bits: Option<u32>,
     media_key: Option<MediaKey>,
@@ -336,6 +356,8 @@ impl<Message> AspectFittedImage<'_, Message> {
                 .flatten(),
             is_thumbnail_fallback: self.is_thumbnail_fallback,
             one_to_one: self.one_to_one,
+            allow_upscale: self.allow_upscale,
+            cover_crop: self.cover_crop,
             max_width_bits: self.max_width.to_bits(),
             max_height_bits: self.max_height.map(f32::to_bits),
             media_key: self
@@ -416,7 +438,21 @@ where
                 (None, true) => None,
                 (None, false) => Some(limits.max.height.max(1.0)),
             };
-            compute_aspect_fitted_size(intrinsic_w, intrinsic_h, eff_max_w, eff_max_h)
+            if self.cover_crop {
+                iced::Size::new(eff_max_w, eff_max_h.unwrap_or(eff_max_w))
+            } else if self.allow_upscale {
+                let nat_w = (intrinsic_w.max(1)) as f32;
+                let nat_h = (intrinsic_h.max(1)) as f32;
+                let scale_w = eff_max_w / nat_w;
+                let scale = match eff_max_h {
+                    Some(mh) => scale_w.min(mh / nat_h),
+                    None => scale_w,
+                }
+                .max(0.0);
+                iced::Size::new((nat_w * scale).round().max(1.0), (nat_h * scale).round().max(1.0))
+            } else {
+                compute_aspect_fitted_size(intrinsic_w, intrinsic_h, eff_max_w, eff_max_h)
+            }
         };
         let state = tree.state.downcast_mut::<AspectFittedImageState>();
         state.last_sig = Some(self.layout_sig());
@@ -477,6 +513,11 @@ where
         _cursor: iced::advanced::mouse::Cursor,
         viewport: &iced::Rectangle,
     ) {
+        let content_fit = if self.cover_crop {
+            iced::ContentFit::Cover
+        } else {
+            iced::ContentFit::Fill
+        };
         if !self.is_thumbnail_fallback
             && let Some((ref cache, ref key, scaling_mode, raw_sf)) = self.media_source
         {
@@ -497,7 +538,7 @@ where
                         chosen,
                         None,
                         self.border_radius,
-                        iced::ContentFit::Fill,
+                        content_fit,
                         iced::widget::image::FilterMethod::Linear,
                         iced::Rotation::default(),
                         1.0,
@@ -510,20 +551,38 @@ where
                     if let Some(clip_bounds) = bounds.intersection(viewport) {
                         let bw = bounds.width.max(1.0);
                         let bh = bounds.height.max(1.0);
-                        let eff_sf = if raw_sf.is_finite() && raw_sf > 0.0 {
-                            raw_sf.clamp(0.25, 8.0)
+                        let draw_bounds = if self.cover_crop
+                            && let Some((nw, nh)) = self
+                                .natural_size
+                                .or_else(|| cache.resolve_full_dimensions(key.clone()))
+                                .or_else(|| handle_pixel_dimensions(&self.handle))
+                            && nw > 0
+                            && nh > 0
+                        {
+                            let cover_scale = (bw / nw as f32).max(bh / nh as f32);
+                            let cw = (nw as f32 * cover_scale).max(bw);
+                            let ch = (nh as f32 * cover_scale).max(bh);
+                            iced::Rectangle {
+                                x: bounds.x - (cw - bw) * 0.5,
+                                y: bounds.y - (ch - bh) * 0.5,
+                                width: cw,
+                                height: ch,
+                            }
                         } else {
-                            1.0
+                            bounds
                         };
+                        let dbw = draw_bounds.width.max(1.0);
+                        let dbh = draw_bounds.height.max(1.0);
+                        let eff_sf = scry_core::clamp_display_scale_factor(raw_sf);
                         let (phys_w, phys_h) = if self.one_to_one {
                             cache.resolve_full_dimensions(key.clone()).unwrap_or((
-                                (bw * eff_sf).round().max(1.0) as u32,
-                                (bh * eff_sf).round().max(1.0) as u32,
+                                (dbw * eff_sf).round().max(1.0) as u32,
+                                (dbh * eff_sf).round().max(1.0) as u32,
                             ))
                         } else {
                             (
-                                (bw * eff_sf).round().max(1.0) as u32,
-                                (bh * eff_sf).round().max(1.0) as u32,
+                                (dbw * eff_sf).round().max(1.0) as u32,
+                                (dbh * eff_sf).round().max(1.0) as u32,
                             )
                         };
                         let maybe_tiled = if cache.is_progressive_async() {
@@ -532,17 +591,17 @@ where
                             cache.resolve_tiled_cpu(key.clone(), phys_w, phys_h)
                         };
                         if let Some(tiled) = maybe_tiled {
-                            let sx = (tiled.physical_width.max(1) as f32) / bw;
-                            let sy = (tiled.physical_height.max(1) as f32) / bh;
-                            let single_tile_radius = if tiled.tiles.len() == 1 {
+                            let sx = (tiled.physical_width.max(1) as f32) / dbw;
+                            let sy = (tiled.physical_height.max(1) as f32) / dbh;
+                            let single_tile_radius = if tiled.tiles.len() == 1 && !self.cover_crop {
                                 self.border_radius
                             } else {
                                 iced::border::Radius::default()
                             };
                             for tile in &tiled.tiles {
                                 let tile_bounds = iced::Rectangle {
-                                    x: bounds.x + (tile.x as f32) / sx,
-                                    y: bounds.y + (tile.y as f32) / sy,
+                                    x: draw_bounds.x + (tile.x as f32) / sx,
+                                    y: draw_bounds.y + (tile.y as f32) / sy,
                                     width: (tile.width as f32) / sx,
                                     height: (tile.height as f32) / sy,
                                 };
@@ -553,7 +612,7 @@ where
                                     iced::advanced::image::Image {
                                         handle: tile.handle.clone(),
                                         border_radius: single_tile_radius,
-                                        filter_method: iced::widget::image::FilterMethod::Nearest,
+                                        filter_method: iced::widget::image::FilterMethod::Linear,
                                         rotation: iced::Radians(0.0),
                                         opacity: 1.0,
                                     },
@@ -572,7 +631,7 @@ where
                                 &cached_h,
                                 None,
                                 self.border_radius,
-                                iced::ContentFit::Fill,
+                                content_fit,
                                 iced::widget::image::FilterMethod::Linear,
                                 iced::Rotation::default(),
                                 1.0,
@@ -593,7 +652,7 @@ where
             &self.handle,
             None,
             self.border_radius,
-            iced::ContentFit::Fill,
+            content_fit,
             iced::widget::image::FilterMethod::Linear,
             iced::Rotation::default(),
             1.0,
@@ -1102,9 +1161,10 @@ impl MediaCache {
         handle
     }
 
-    /// Resamples the full-resolution static image for `key` in a single `CatmullRom` bicubic pass
-    /// directly to `(target_physical_w, target_physical_h)` (skipping resampling when `1:1`) and
-    /// slices the output into seamless synchronous sub-`512k` (`<= 2048`px wide) tiles.
+    /// Resamples the full-resolution static image for `key` in a single `Lanczos3` pass
+    /// directly to `(target_physical_w, target_physical_h)` (clamped to source dimensions;
+    /// skipping resampling when `1:1`) and slices the output into seamless synchronous sub-`512k`
+    /// (`<= 2048`px wide) tiles.
     pub fn resolve_tiled_cpu(
         &self,
         key: impl Into<MediaKey>,
@@ -2532,12 +2592,33 @@ impl<Message> CardMedia<Message> {
                 let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key
                 {
                     let handle = cache.resolve_handle_nonblocking(tk.clone());
-                    if handle_pixel_dimensions(&handle).is_some() {
-                        image(handle)
-                            .width(Length::Fixed(thumb_px_w))
-                            .height(Length::Fixed(thumb_px_h))
-                            .content_fit(iced::ContentFit::Contain)
-                            .boxed()
+                    if let Some((hw, hh)) = handle_pixel_dimensions(&handle) {
+                        let (src_w, src_h) = cache
+                            .resolve_full_dimensions(tk.clone())
+                            .unwrap_or((hw, hh));
+                        let eff_sf = scry_core::clamp_display_scale_factor(self.scale_factor);
+                        let is_oversized_static = matches!(self.kind, CardMediaKind::StaticImage)
+                            && self.image_scaling_mode == ImageScalingMode::TiledCpu
+                            && scry_core::is_oversized_static_thumbnail(
+                                src_w, src_h, thumb_px_w, thumb_px_h, eff_sf,
+                            );
+                        if is_oversized_static {
+                            AspectFittedImage::new(handle, thumb_px_w, Some(thumb_px_h))
+                                .natural_size(Some((src_w, src_h)))
+                                .media_source(
+                                    cache,
+                                    tk.clone(),
+                                    ImageScalingMode::TiledCpu,
+                                    eff_sf,
+                                )
+                                .boxed()
+                        } else {
+                            image(handle)
+                                .width(Length::Fixed(thumb_px_w))
+                                .height(Length::Fixed(thumb_px_h))
+                                .content_fit(iced::ContentFit::Contain)
+                                .boxed()
+                        }
                     } else {
                         build_placeholder(thumb_px_w, thumb_px_h, "📷 Loading...")
                     }

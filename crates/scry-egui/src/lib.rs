@@ -97,7 +97,7 @@ pub use toolbar::{
 pub use media_grid::{
     CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };
-pub use media_lightbox::show_media_lightbox;
+pub use media_lightbox::{show_media_lightbox, show_media_lightbox_with_scaling};
 pub use plugin::{
     EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
     ViewPlugin, unimplemented_route_placeholder,

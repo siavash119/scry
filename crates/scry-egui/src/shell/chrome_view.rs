@@ -543,11 +543,12 @@ impl BrowserShell {
         }
         if self.core.media_lightbox().is_open
             && self.core.media_lightbox().window_id == Some(wid)
-            && let Some(action) = crate::media_lightbox::show_media_lightbox(
+            && let Some(action) = crate::media_lightbox::show_media_lightbox_with_scaling(
                 &ctx,
                 self.core.media_lightbox(),
                 self.core.media_store(),
                 &content_p,
+                self.core.settings().shell_settings().image_scaling_mode,
             )
         {
             let _ = self.dispatch_shell(ShellAction::MediaLightbox {

@@ -112,7 +112,7 @@ pub use media_grid::{
     BuiltCardMediaGrid, CardMediaGrid, CardMediaGridTile, stream_media_tile_hscroll_id,
     stream_media_tile_id, stream_media_tile_zoom_id,
 };
-pub use media_lightbox::view_media_lightbox;
+pub use media_lightbox::{view_media_lightbox, view_media_lightbox_with_modifiers};
 pub use page_layout::PageLayout;
 pub use plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CorePluginOutcome,

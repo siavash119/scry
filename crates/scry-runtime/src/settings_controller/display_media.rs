@@ -2180,7 +2180,7 @@ impl SettingsController {
             }],
         )
         .with_subtitle(
-            "Tiled CPU resamples static expanded images with Catmull-Rom bicubic filtering to exact window physical pixels across seamless synchronous tiles; Direct GPU uploads uncapped full-resolution textures directly.",
+            "Tiled CPU resamples static expanded images, MediaLightbox, and oversized thumbnails with Lanczos3 filtering to exact window physical pixels across seamless synchronous tiles; Direct GPU uploads uncapped full-resolution textures directly.",
         );
         if self.settings.image_scaling_mode != ImageScalingMode::default() {
             scaling_card = scaling_card.with_reset(

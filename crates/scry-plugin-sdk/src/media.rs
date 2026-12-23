@@ -1669,14 +1669,17 @@ impl MediaStoreShared {
         ) else {
             return;
         };
-        let tiled = if src.width() == phys_w && src.height() == phys_h {
+        // Never CPU-upscale above source natural pixels (prevents RAM blowup at >100% zoom or HiDPI).
+        let eff_w = phys_w.min(src.width().max(1));
+        let eff_h = phys_h.min(src.height().max(1));
+        let tiled = if src.width() == eff_w && src.height() == eff_h {
             slice_rgba_into_sync_tiles(&src)
         } else {
             let resampled = image::imageops::resize(
                 &*src,
-                phys_w,
-                phys_h,
-                image::imageops::FilterType::CatmullRom,
+                eff_w,
+                eff_h,
+                image::imageops::FilterType::Lanczos3,
             );
             slice_rgba_into_sync_tiles(&resampled)
         };
@@ -3141,14 +3144,17 @@ impl MediaStore {
 
         let src =
             s.decode_or_get_full_image(key, epoch, !self.ephemeral_capture_scope, None)?;
-        let tiled = if src.width() == phys_w && src.height() == phys_h {
+        // Never CPU-upscale above source natural pixels (prevents RAM blowup at >100% zoom or HiDPI).
+        let eff_w = phys_w.min(src.width().max(1));
+        let eff_h = phys_h.min(src.height().max(1));
+        let tiled = if src.width() == eff_w && src.height() == eff_h {
             slice_rgba_into_sync_tiles(&src)
         } else {
             let resampled = image::imageops::resize(
                 &*src,
-                phys_w,
-                phys_h,
-                image::imageops::FilterType::CatmullRom,
+                eff_w,
+                eff_h,
+                image::imageops::FilterType::Lanczos3,
             );
             slice_rgba_into_sync_tiles(&resampled)
         };
@@ -4426,5 +4432,47 @@ mod tests {
         assert!(gif_bytes.starts_with(b"GIF8"));
         let anim = GifAnimation::from_bytes(&gif_bytes).expect("transcoded GIF must decode");
         assert!(anim.frame_count() >= 1);
+    }
+
+    #[test]
+    fn tiled_cpu_lanczos3_downscales_smoothly_and_clamps_upscale() {
+        let store = MediaStore::new();
+        // 64x64 1px alternating black/white checkerboard (worst-case aliasing pattern).
+        let mut img = image::RgbaImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+                img.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+            }
+        }
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode checkerboard png");
+        let key = MediaKey::ephemeral("tiled_lanczos3_checkerboard");
+        store.store_private_bytes(&key, png_bytes);
+
+        // 1. 4x downscale (64x64 -> 16x16): Lanczos3 averages the checkerboard into mid-gray,
+        //    never aliased pure black/white.
+        let down = store
+            .resolve_tiled_rgba(key.clone(), 16, 16)
+            .expect("tiled downscale");
+        assert_eq!(down.physical_width, 16);
+        assert_eq!(down.physical_height, 16);
+        assert_eq!(down.tiles.len(), 1);
+        let tile = &down.tiles[0];
+        let mid_idx = ((8 * 16 + 8) * 4) as usize;
+        let mid_r = tile.rgba[mid_idx];
+        assert!(
+            (96..=160).contains(&mid_r),
+            "Lanczos3 4x downscale of 1px checkerboard should average near 128, got {mid_r}"
+        );
+
+        // 2. Upscale request (64x64 -> 256x256): clamped to source 64x64 so CPU never allocates > source.
+        let up = store
+            .resolve_tiled_rgba(key, 256, 256)
+            .expect("tiled clamped upscale");
+        assert_eq!(up.physical_width, 64);
+        assert_eq!(up.physical_height, 64);
     }
 }

@@ -29,8 +29,8 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 - **Zero-HTTP Loader Rule:** `egui_extras` **MUST NEVER** enable the `http` or `all_loaders` Cargo features (enforced by `tests/workspace_hygiene_and_arch_guards.rs`).
 - **Custom `PrivateMediaBytesLoader`:** Map `MediaKey::Disk` to `file://` URIs and `MediaKey::Ephemeral` to `private://` URIs served from `MediaStore` in-memory `SharedPrivateBytes`.
-- **Trilinear Mipmaps:** Render images with `trilinear_mipmap_texture_options()` for crisp downscaling.
-- **Private Texture Purge:** Call `ctx.forget_image(uri)` for every `private://` URI on `PrivateTab` close and `AllPrivateClosed`.
+- **Anti-Aliased Downscaling (`ImageScalingMode::TiledCpu`) & Mipmaps:** Because `egui-wgpu` `0.38.1` hardcodes `mip_level_count: 1` (ignoring `mipmap_mode`), `CardMedia`, `CardMediaGrid`, and `show_media_lightbox_with_scaling` honor `ImageScalingMode::TiledCpu` by rendering static expanded images and oversized (>2×) static thumbnails through `MediaStore::peek_or_enqueue_tiled_rgba_with_epoch` (`FilterType::Lanczos3`, bounded per-context `EguiTiledCpuTextureCache` purged on `forget_private_media_keys`). Pass `trilinear_mipmap_texture_options()` for `DirectGpu`, fallback, thumbnail, and streamed GIF (`render_streamed_gif_media`) textures so `egui-glow` OpenGL mipmaps apply wherever supported.
+- **Private Texture Purge:** Call `forget_private_media_keys(ctx, &purged_keys)` (which clears `file://`/`private://` images, streamed GIFs, and `TiledCpu` tile textures) on `PrivateTab` close and `AllPrivateClosed`.
 
 ---
 

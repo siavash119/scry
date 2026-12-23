@@ -33,6 +33,8 @@ pub fn view_media_lightbox<'a>(
         media,
         theme,
         iced::keyboard::Modifiers::default(),
+        scry_core::ImageScalingMode::default(),
+        1.0,
         on_action,
     )
 }
@@ -42,6 +44,8 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     media: &'a MediaCache,
     theme: AppPalette,
     modifiers: iced::keyboard::Modifiers,
+    image_scaling_mode: scry_core::ImageScalingMode,
+    scale_factor: f32,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = theme;
@@ -71,7 +75,14 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     } else {
         None
     };
-    let raw_viewport = build_viewport(state, media, &p, on_action);
+    let raw_viewport = build_viewport(
+        state,
+        media,
+        &p,
+        image_scaling_mode,
+        scale_factor,
+        on_action,
+    );
     let viewport = if current_image.is_some() {
         LightboxWheelZoom {
             child: raw_viewport,
@@ -252,6 +263,8 @@ fn build_viewport<'a>(
     state: &'a MediaLightboxState,
     media: &'a MediaCache,
     palette: &AppPalette,
+    image_scaling_mode: scry_core::ImageScalingMode,
+    scale_factor: f32,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
@@ -304,18 +317,36 @@ fn build_viewport<'a>(
             .boxed();
     };
 
+    let is_static_full_ready = item.kind != CardMediaTileKind::Gif
+        && media.is_media_available(item.media_key.clone());
+    let natural_dims = resolve_natural_dimensions(item, media, &handle);
+
     if let Some(scale) = state.zoom.scale_factor()
-        && let Some((nat_w, nat_h)) = resolve_natural_dimensions(item, media, &handle)
+        && let Some((nat_w, nat_h)) = natural_dims
         && nat_w > 0
         && nat_h > 0
     {
         let scaled_w = (nat_w as f32 * scale).max(1.0);
         let scaled_h = (nat_h as f32 * scale).max(1.0);
 
-        let img_el = image(handle)
-            .width(Length::Fixed(scaled_w))
-            .height(Length::Fixed(scaled_h))
-            .content_fit(ContentFit::Fill);
+        let img_el: Element<'a, ShellMessage> = if is_static_full_ready {
+            crate::media::AspectFittedImage::new(handle, scaled_w, Some(scaled_h))
+                .natural_size(Some((nat_w, nat_h)))
+                .allow_upscale(true)
+                .media_source(
+                    media,
+                    item.media_key.clone(),
+                    image_scaling_mode,
+                    scale_factor,
+                )
+                .boxed()
+        } else {
+            image(handle)
+                .width(Length::Fixed(scaled_w))
+                .height(Length::Fixed(scaled_h))
+                .content_fit(ContentFit::Fill)
+                .boxed()
+        };
 
         let scrolled = crate::scroll_ops::autoscroll_scrollable(
             scrollable(container(img_el).padding(16))
@@ -342,10 +373,28 @@ fn build_viewport<'a>(
     // Fit mode (or fallback when natural dimensions are unknown).
     // Clicks inside the aspect-fitted image bounds are captured by `LightboxWheelZoom`,
     // while clicks on the dark letterboxed margin fall through to `backdrop` to dismiss.
-    let fitted = image(handle)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .content_fit(ContentFit::Contain);
+    let fitted: Element<'a, ShellMessage> = if is_static_full_ready
+        && let Some((nat_w, nat_h)) = natural_dims
+        && nat_w > 0
+        && nat_h > 0
+    {
+        crate::media::AspectFittedImage::new(handle, f32::INFINITY, Some(f32::INFINITY))
+            .natural_size(Some((nat_w, nat_h)))
+            .allow_upscale(true)
+            .media_source(
+                media,
+                item.media_key.clone(),
+                image_scaling_mode,
+                scale_factor,
+            )
+            .boxed()
+    } else {
+        image(handle)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Contain)
+            .boxed()
+    };
 
     container(fitted)
         .width(Length::Fill)
@@ -830,5 +879,44 @@ mod tests {
         };
         let _ =
             view_media_lightbox(&video_state, &media, DARK_PALETTE, ShellMessage::MediaLightbox);
+
+        // 4. Both TiledCpu and DirectGpu scaling modes build cleanly at Fit, 100%, and 200% zoom.
+        for mode in scry_core::ImageScalingMode::ALL {
+            for zoom in [
+                MediaLightboxZoom::Fit,
+                MediaLightboxZoom::Actual,
+                MediaLightboxZoom::Custom(200),
+            ] {
+                let st = MediaLightboxState {
+                    is_open: true,
+                    window_id: None,
+                    items: vec![MediaLightboxItem {
+                        media_key: MediaKey::ephemeral("lightbox_scaling_test"),
+                        fallback_thumbnail: None,
+                        kind: CardMediaTileKind::Image,
+                        title: "sample.png".to_string(),
+                        subtitle: "640x480".to_string(),
+                        suggested_filename: "sample.png".to_string(),
+                        external_url: None,
+                        natural_dims: Some((640, 480)),
+                        original_fetcher: None,
+                    }],
+                    index: 0,
+                    zoom,
+                    is_private: false,
+                    status: None,
+                    ..Default::default()
+                };
+                let _ = view_media_lightbox_with_modifiers(
+                    &st,
+                    &media,
+                    DARK_PALETTE,
+                    iced::keyboard::Modifiers::default(),
+                    *mode,
+                    1.5,
+                    ShellMessage::MediaLightbox,
+                );
+            }
+        }
     }
 }

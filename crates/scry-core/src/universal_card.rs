@@ -311,6 +311,32 @@ pub fn compute_aspect_fitted_size_2d(
     )
 }
 
+/// Clamps a frontend display scale factor (`os_scale * ui_scale` or `pixels_per_point`) to
+/// a safe finite range (`0.25..=8.0`, defaulting to `1.0`).
+pub fn clamp_display_scale_factor(scale_factor: f32) -> f32 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor.clamp(0.25, 8.0)
+    } else {
+        1.0
+    }
+}
+
+/// Returns `true` when a static thumbnail's natural source dimensions exceed 2× its rendered
+/// physical pixel dimensions (where single-level GPU bilinear filtering aliases badly and
+/// `ImageScalingMode::TiledCpu` should downsample via `Lanczos3`).
+pub fn is_oversized_static_thumbnail(
+    src_w: u32,
+    src_h: u32,
+    disp_w: f32,
+    disp_h: f32,
+    scale_factor: f32,
+) -> bool {
+    let sf = clamp_display_scale_factor(scale_factor);
+    let phys_w = (disp_w * sf).max(1.0);
+    let phys_h = (disp_h * sf).max(1.0);
+    (src_w as f32) > phys_w * 2.0 || (src_h as f32) > phys_h * 2.0
+}
+
 /// Computes pixel `(width, height)` for a card thumbnail scaled so its longer side equals `max_box`
 /// (preserving aspect ratio with shorter side clamped to `>= 35.0`px), falling back from
 /// `(tn_w, tn_h)` to `(orig_w, orig_h)` to `(125, 125)`.

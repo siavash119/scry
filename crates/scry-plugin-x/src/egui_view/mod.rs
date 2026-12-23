@@ -805,6 +805,7 @@ impl XEguiView {
                             rich_cache: Some(rich_cache.as_ref()),
                             search_hl: search_hl.as_ref(),
                             hint_mode: ctx.hint_mode,
+                            image_scaling_mode: ctx.image_scaling_mode,
                             for_screenshot: false,
                         };
                         let slots = render_egui_trend_card(
@@ -879,6 +880,7 @@ impl XEguiView {
                             rich_cache: Some(rich_cache.as_ref()),
                             search_hl: search_hl.as_ref(),
                             hint_mode: ctx.hint_mode,
+                            image_scaling_mode: ctx.image_scaling_mode,
                             for_screenshot: false,
                         };
                         let slots = render_egui_post_card(
@@ -1234,6 +1236,7 @@ struct EguiXCardRenderCtx<'a> {
     rich_cache: Option<&'a RichTextCache<u64, XRichLink>>,
     search_hl: Option<&'a (String, CompiledTextMatcher)>,
     hint_mode: Option<&'a scry_core::HintModeState>,
+    image_scaling_mode: scry_core::ImageScalingMode,
     for_screenshot: bool,
 }
 
@@ -1614,7 +1617,8 @@ fn render_egui_post_card(
                 .tab_id(Some(tab_id))
                 .layout_bounds(avail_w, max_exp_h)
                 .after_body(true)
-                .for_screenshot(for_screenshot);
+                .for_screenshot(for_screenshot)
+                .image_scaling_mode(rcx.image_scaling_mode);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                 let tile_u8 = t_idx as u8;
                 let sub = XSubKey::MediaTile(tile_u8);
@@ -2180,7 +2184,8 @@ fn render_egui_nested_nodes_with_widths(
                                 .tab_id(Some(tab_id))
                                 .layout_bounds(avail_w, max_exp_h)
                                 .after_body(true)
-                                .for_screenshot(for_screenshot);
+                                .for_screenshot(for_screenshot)
+                                .image_scaling_mode(rcx.image_scaling_mode);
                             for (t_idx, att) in post.media.iter().take(4).enumerate() {
                                 let tile_u8 = t_idx as u8;
                                 let sub = XSubKey::NestedPost {
@@ -3099,6 +3104,7 @@ pub fn render_x_screenshot_job(
         rich_cache: None,
         search_hl: None,
         hint_mode: None,
+        image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
         for_screenshot: true,
     };
 

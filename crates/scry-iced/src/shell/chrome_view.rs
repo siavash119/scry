@@ -601,11 +601,18 @@ impl BrowserShell {
             && self.core.media_lightbox().is_open
             && self.core.media_lightbox().window_id == Some(wid)
         {
+            let lightbox_sf = window_id
+                .or_else(|| self.focused_window_id())
+                .map(|w| self.window_scale_factor(w))
+                .unwrap_or(1.0)
+                * self.ui_scale();
             layers.push(crate::media_lightbox::view_media_lightbox_with_modifiers(
                 self.core.media_lightbox(),
                 &self.media_cache,
                 content_palette,
                 self.current_modifiers,
+                self.core.settings().shell_settings().image_scaling_mode,
+                lightbox_sf,
                 ShellMessage::MediaLightbox,
             ));
         }

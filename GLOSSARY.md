@@ -405,3 +405,7 @@ _Avoid_: TrayWidget, StatusBarIcon, BackgroundDaemon
 **TrayBehavior**:
 The user-configured set of shell preferences governing whether `SystemTray` is shown, whether closing the last browser window hides to `SystemTray` instead of exiting, and whether minimizing hides to `SystemTray` on platforms that report client minimize state.
 _Avoid_: TrayConfig, MinimizeFlags, ClosePolicy
+
+**ImageScalingMode**:
+The application-wide shell preference governing how expanded static images, `MediaLightbox` images, and oversized static thumbnails are downscaled for display — either off-thread anti-aliased CPU tiling (`TiledCpu`, default) or direct uncapped GPU texture upload (`DirectGpu`).
+_Avoid_: FilterQuality, AntiAliasMode, TextureScaling

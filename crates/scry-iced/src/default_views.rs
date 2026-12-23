@@ -850,7 +850,9 @@ fn build_unified_feed_card<'a>(
             let mut grid = CardMediaGrid::for_item(item_key)
                 .layout_bounds(inner_w, ctx.max_exp_h)
                 .after_body(true)
-                .for_screenshot(for_screenshot);
+                .for_screenshot(for_screenshot)
+                .image_scaling_mode(ctx.image_scaling_mode)
+                .scale_factor(ctx.scale_factor);
             for (t_idx, att) in eff_media
                 .iter()
                 .enumerate()

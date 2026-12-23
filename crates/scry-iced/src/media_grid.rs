@@ -352,13 +352,19 @@ impl<Message> CardMediaGrid<Message> {
         self
     }
 
+    pub fn image_scaling_mode(mut self, mode: ImageScalingMode) -> Self {
+        self.image_scaling_mode = mode;
+        self
+    }
+
+    pub fn scale_factor(mut self, scale_factor: f32) -> Self {
+        self.scale_factor = scry_core::clamp_display_scale_factor(scale_factor);
+        self
+    }
+
     pub fn view_context(mut self, ctx: &crate::plugin::PluginViewContext<'_>) -> Self {
         self.image_scaling_mode = ctx.image_scaling_mode;
-        self.scale_factor = if ctx.scale_factor.is_finite() && ctx.scale_factor > 0.0 {
-            ctx.scale_factor.clamp(0.25, 8.0)
-        } else {
-            1.0
-        };
+        self.scale_factor = scry_core::clamp_display_scale_factor(ctx.scale_factor);
         self.smooth_wheel_scrolling = ctx.smooth_wheel_scrolling;
         self.modifiers = ctx.modifiers;
         self
@@ -599,13 +605,36 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
     // Unexpanded tile (`1`, `1x2`, `1+2`, `2x2` thumbnail cell or unexpanded sibling)
     let base_thumb: Element<'a, Message> = if let Some(ref tk) = tile.thumbnail_key {
         let handle = cache.resolve_handle_nonblocking(tk.clone());
-        if handle_pixel_dimensions(&handle).is_some() {
-            image(handle)
-                .width(Length::Fixed(slot.width))
-                .height(Length::Fixed(slot.height))
-                .content_fit(ContentFit::Cover)
-                .border_radius(4.0)
-                .boxed()
+        if let Some((hw, hh)) = handle_pixel_dimensions(&handle) {
+            let (src_w, src_h) = tile
+                .thumbnail_dims
+                .or_else(|| cache.resolve_full_dimensions(tk.clone()))
+                .or(tile.natural_dims)
+                .unwrap_or((hw, hh));
+            let is_oversized_static = matches!(tile.kind, CardMediaTileKind::Image)
+                && scaling_mode == ImageScalingMode::TiledCpu
+                && scry_core::is_oversized_static_thumbnail(
+                    src_w,
+                    src_h,
+                    slot.width,
+                    slot.height,
+                    scale_factor,
+                );
+            if is_oversized_static && src_w > 0 && src_h > 0 {
+                crate::media::AspectFittedImage::new(handle, slot.width, Some(slot.height))
+                    .natural_size(Some((src_w, src_h)))
+                    .cover_crop(true)
+                    .border_radius(4.0)
+                    .media_source(cache, tk.clone(), ImageScalingMode::TiledCpu, scale_factor)
+                    .boxed()
+            } else {
+                image(handle)
+                    .width(Length::Fixed(slot.width))
+                    .height(Length::Fixed(slot.height))
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(4.0)
+                    .boxed()
+            }
         } else {
             build_loading_tile_box(slot.width, slot.height, &pal)
         }

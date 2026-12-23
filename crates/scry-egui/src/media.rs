@@ -230,7 +230,47 @@ fn streaming_gif_textures_for(ctx: &egui::Context) -> StreamingGifTextureMap {
     })
 }
 
-/// Evicts all `file://`, `private://`, and streamed GIF textures for `purged_keys` from `ctx`.
+const MAX_EGUI_TILED_CPU_TEXTURES: usize = 64;
+
+struct EguiTiledCpuTile {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    handle: egui::TextureHandle,
+}
+
+struct EguiTiledCpuEntry {
+    epoch: scry_runtime::MediaCacheEpoch,
+    physical_width: u32,
+    physical_height: u32,
+    tiles: Vec<EguiTiledCpuTile>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct EguiTiledCpuTextureCache {
+    tick: u64,
+    entries: HashMap<(MediaKey, u32, u32), EguiTiledCpuEntry>,
+}
+
+type SharedTiledCpuTextureCache = Arc<std::sync::Mutex<EguiTiledCpuTextureCache>>;
+
+fn tiled_cpu_texture_slot() -> Id {
+    Id::unique("scry_egui_tiled_cpu_textures")
+}
+
+fn tiled_cpu_textures_for(ctx: &egui::Context) -> SharedTiledCpuTextureCache {
+    let slot = tiled_cpu_texture_slot();
+    ctx.data_mut(|d| {
+        Arc::clone(d.get_temp_mut_or_insert_with(slot, || {
+            Arc::new(std::sync::Mutex::new(EguiTiledCpuTextureCache::default()))
+        }))
+    })
+}
+
+/// Evicts all `file://`, `private://`, streamed GIF, and `TiledCpu` textures for `purged_keys`
+/// from `ctx`.
 pub fn forget_private_media_keys(ctx: &egui::Context, purged_keys: &HashSet<MediaKey>) {
     if purged_keys.is_empty() {
         return;
@@ -240,6 +280,10 @@ pub fn forget_private_media_keys(ctx: &egui::Context, purged_keys: &HashSet<Medi
         for key in purged_keys {
             guard.remove(key);
         }
+    }
+    let tiled_map = tiled_cpu_textures_for(ctx);
+    if let Ok(mut guard) = tiled_map.lock() {
+        guard.entries.retain(|(k, _, _), _| !purged_keys.contains(k));
     }
     for key in purged_keys {
         let uri = media_key_to_uri(key);
@@ -694,6 +738,7 @@ impl CardMedia {
                         show_fallback_loading_badge: true,
                         shift_held,
                         for_screenshot: self.for_screenshot,
+                        image_scaling_mode: self.image_scaling_mode,
                     },
                     store,
                     &p,
@@ -710,16 +755,40 @@ impl CardMedia {
                 let resp = if let Some(ref tk) = self.thumbnail_key
                     && store.is_media_available(tk.clone())
                 {
-                    let uri = media_key_to_uri(tk);
-                    render_exact_media_image(
-                        ui,
-                        media_hit_id,
-                        &uri,
-                        Vec2::new(thumb_px_w, thumb_px_h),
-                        CornerRadius::same(4),
-                        tex_opts,
-                        &p,
-                    )
+                    let ppp = scry_core::clamp_display_scale_factor(ui.ctx().pixels_per_point());
+                    let is_oversized_static = matches!(self.kind, CardMediaKind::StaticImage)
+                        && self.image_scaling_mode == ImageScalingMode::TiledCpu
+                        && store.resolve_full_dimensions(tk).is_some_and(|(sw, sh)| {
+                            scry_core::is_oversized_static_thumbnail(
+                                sw, sh, thumb_px_w, thumb_px_h, ppp,
+                            )
+                        });
+                    if is_oversized_static {
+                        render_static_media_with_scaling(
+                            ui,
+                            media_hit_id,
+                            store,
+                            tk,
+                            None,
+                            Vec2::new(thumb_px_w, thumb_px_h),
+                            CornerRadius::same(4),
+                            tex_opts,
+                            ImageScalingMode::TiledCpu,
+                            &p,
+                            self.for_screenshot,
+                        )
+                    } else {
+                        let uri = media_key_to_uri(tk);
+                        render_exact_media_image(
+                            ui,
+                            media_hit_id,
+                            &uri,
+                            Vec2::new(thumb_px_w, thumb_px_h),
+                            CornerRadius::same(4),
+                            tex_opts,
+                            &p,
+                        )
+                    }
                 } else {
                     render_media_placeholder(
                         ui,
@@ -795,6 +864,239 @@ fn render_exact_media_image(
     )
 }
 
+struct TiledDrawSpec {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    tex_id: egui::TextureId,
+}
+
+fn upload_or_reuse_tiled_cpu_draws(
+    ctx: &egui::Context,
+    key: &MediaKey,
+    phys_w: u32,
+    phys_h: u32,
+    epoch: scry_runtime::MediaCacheEpoch,
+    tiled: &scry_runtime::TiledRgbaImage,
+) -> Option<(u32, u32, Vec<TiledDrawSpec>)> {
+    let cache = tiled_cpu_textures_for(ctx);
+    let cache_key = (key.clone(), phys_w, phys_h);
+    let mut guard = cache.lock().ok()?;
+    guard.tick = guard.tick.wrapping_add(1);
+    let tick = guard.tick;
+    let needs_upload = guard
+        .entries
+        .get(&cache_key)
+        .is_none_or(|e| e.epoch != epoch);
+    if needs_upload {
+        let mut handles = Vec::with_capacity(tiled.tiles.len());
+        for (idx, tile) in tiled.tiles.iter().enumerate() {
+            let expected_len = (tile.width as usize)
+                .saturating_mul(tile.height as usize)
+                .saturating_mul(4);
+            if tile.width == 0 || tile.height == 0 || tile.rgba.len() != expected_len {
+                continue;
+            }
+            let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                [tile.width as usize, tile.height as usize],
+                &tile.rgba,
+            );
+            let tex = ctx.load_texture(
+                format!(
+                    "scry_tiled_{}_{}x{}_{}",
+                    media_key_to_uri(key),
+                    phys_w,
+                    phys_h,
+                    idx
+                ),
+                color_img,
+                egui::TextureOptions::LINEAR,
+            );
+            handles.push(EguiTiledCpuTile {
+                x: tile.x,
+                y: tile.y,
+                width: tile.width,
+                height: tile.height,
+                handle: tex,
+            });
+        }
+        guard.entries.insert(
+            cache_key.clone(),
+            EguiTiledCpuEntry {
+                epoch,
+                physical_width: tiled.physical_width,
+                physical_height: tiled.physical_height,
+                tiles: handles,
+                last_used: tick,
+            },
+        );
+        while guard.entries.len() > MAX_EGUI_TILED_CPU_TEXTURES {
+            if let Some(evict_key) = guard
+                .entries
+                .iter()
+                .filter(|(k, _)| *k != &cache_key)
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone())
+            {
+                guard.entries.remove(&evict_key);
+            } else {
+                break;
+            }
+        }
+    } else if let Some(entry) = guard.entries.get_mut(&cache_key) {
+        entry.last_used = tick;
+    }
+    let entry = guard.entries.get(&cache_key)?;
+    Some((
+        entry.physical_width,
+        entry.physical_height,
+        entry
+            .tiles
+            .iter()
+            .map(|t| TiledDrawSpec {
+                x: t.x,
+                y: t.y,
+                width: t.width,
+                height: t.height,
+                tex_id: t.handle.id(),
+            })
+            .collect(),
+    ))
+}
+
+/// Attempts to paint a `TiledCpu`-resampled static image filling `draw_rect` (clipped to
+/// `clip_rect`). Returns `true` if tiles were ready and painted; returns `false` (and schedules
+/// a repaint in live mode) while background resampling is in flight.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_tiled_cpu_image_in_rect(
+    ui: &mut Ui,
+    store: &MediaStore,
+    key: &MediaKey,
+    draw_rect: Rect,
+    clip_rect: Rect,
+    corner_radius: CornerRadius,
+    for_screenshot: bool,
+) -> bool {
+    let ppp = scry_core::clamp_display_scale_factor(ui.ctx().pixels_per_point());
+    let phys_w = (draw_rect.width() * ppp).round().max(1.0) as u32;
+    let phys_h = (draw_rect.height() * ppp).round().max(1.0) as u32;
+    let resolved = if for_screenshot {
+        store.resolve_tiled_rgba_with_epoch(key, phys_w, phys_h)
+    } else {
+        store.peek_or_enqueue_tiled_rgba_with_epoch(key, phys_w, phys_h)
+    };
+    let Some((epoch, tiled)) = resolved else {
+        if !for_screenshot {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        return false;
+    };
+    if !draw_rect.intersects(clip_rect) {
+        return true;
+    }
+    if let Some((pw, ph, tiles)) =
+        upload_or_reuse_tiled_cpu_draws(ui.ctx(), key, phys_w, phys_h, epoch, &tiled)
+    {
+        let sx = (pw.max(1) as f32) / draw_rect.width().max(1.0);
+        let sy = (ph.max(1) as f32) / draw_rect.height().max(1.0);
+        let single_radius = if tiles.len() == 1 {
+            corner_radius
+        } else {
+            CornerRadius::ZERO
+        };
+        let eff_clip = clip_rect.intersect(ui.clip_rect());
+        let mut clipped_ui = ui.new_child(egui::UiBuilder::new().max_rect(eff_clip));
+        clipped_ui.set_clip_rect(eff_clip);
+        for tile in tiles {
+            let tile_rect = Rect::from_min_size(
+                egui::Pos2::new(
+                    draw_rect.min.x + (tile.x as f32) / sx,
+                    draw_rect.min.y + (tile.y as f32) / sy,
+                ),
+                Vec2::new((tile.width as f32) / sx, (tile.height as f32) / sy),
+            );
+            if !tile_rect.intersects(eff_clip) {
+                continue;
+            }
+            Image::from_texture((tile.tex_id, tile_rect.size()))
+                .fit_to_exact_size(tile_rect.size())
+                .maintain_aspect_ratio(false)
+                .corner_radius(single_radius)
+                .paint_at(&clipped_ui, tile_rect);
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_static_media_with_scaling(
+    ui: &mut Ui,
+    hit_id: Id,
+    store: &MediaStore,
+    key: &MediaKey,
+    fallback_uri: Option<&str>,
+    exact_size: Vec2,
+    corner_radius: CornerRadius,
+    tex_opts: egui::TextureOptions,
+    scaling_mode: ImageScalingMode,
+    p: &AppPalette,
+    for_screenshot: bool,
+) -> egui::Response {
+    if scaling_mode == ImageScalingMode::TiledCpu {
+        let (rect, _) = ui.allocate_exact_size(exact_size, Sense::hover());
+        let resp = ui.interact(rect, hit_id, Sense::click());
+        if ui.is_rect_visible(rect) {
+            ui.painter_at(rect)
+                .rect_filled(rect, corner_radius, p.bg_input);
+            if paint_tiled_cpu_image_in_rect(
+                ui,
+                store,
+                key,
+                rect,
+                rect,
+                corner_radius,
+                for_screenshot,
+            ) {
+                return resp;
+            }
+            // Tiles still warming off-thread: paint fallback URI into `rect` so no blank flash.
+            let uri = media_key_to_uri(key);
+            let mut img = Image::from_uri(uri)
+                .texture_options(tex_opts)
+                .fit_to_exact_size(exact_size)
+                .maintain_aspect_ratio(false)
+                .corner_radius(corner_radius)
+                .show_loading_spinner(false);
+            if let Some(fb) = fallback_uri
+                && !matches!(img.load_for_size(ui.ctx(), exact_size), Ok(egui::load::TexturePoll::Ready { .. }))
+            {
+                img = Image::from_uri(fb.to_string())
+                    .texture_options(tex_opts)
+                    .fit_to_exact_size(exact_size)
+                    .maintain_aspect_ratio(false)
+                    .corner_radius(corner_radius)
+                    .show_loading_spinner(false);
+            }
+            img.paint_at(ui, rect);
+        }
+        return resp;
+    }
+
+    let uri = media_key_to_uri(key);
+    render_exact_media_image_with_fallback(
+        ui,
+        hit_id,
+        &uri,
+        fallback_uri,
+        exact_size,
+        corner_radius,
+        tex_opts,
+        p,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_streamed_gif_media(
     ui: &mut Ui,
@@ -826,14 +1128,14 @@ pub(crate) fn render_streamed_gif_media(
                         &frame.rgba,
                     );
                     if let Some((cached_seq, tex)) = guard.get_mut(key) {
-                        tex.set(color_img, egui::TextureOptions::LINEAR);
+                        tex.set(color_img, tex_opts);
                         *cached_seq = seq;
                         tex_id_opt = Some(tex.id());
                     } else {
                         let tex = ui.ctx().load_texture(
                             format!("scry_gif_ring_{}", media_key_to_uri(key)),
                             color_img,
-                            egui::TextureOptions::LINEAR,
+                            tex_opts,
                         );
                         let id = tex.id();
                         guard.insert(key.clone(), (seq, tex));
@@ -974,4 +1276,111 @@ fn handle_media_click_response(
 ) {
     let outcome = classify_media_click(ctx, resp, shift_held, can_shift_zoom);
     apply_media_click_outcome(outcome, out);
+}
+
+#[cfg(test)]
+mod tiled_cpu_tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+
+    #[test]
+    fn egui_tiled_cpu_caches_tiles_skips_direct_gpu_and_purges_private_keys() {
+        let ctx = egui::Context::default();
+        let store = MediaStore::new();
+        install_scry_image_loaders(&ctx, store.private_bytes().clone());
+
+        let img = image::RgbaImage::from_pixel(128, 128, image::Rgba([64, 128, 192, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        let key = MediaKey::ephemeral("egui_tiled_cpu_test_priv");
+        store.store_private_bytes(&key, png);
+
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 400.0));
+
+        // 1. DirectGpu mode must NOT populate EguiTiledCpuTextureCache.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = render_static_media_with_scaling(
+                        ui,
+                        Id::unique("test_direct_gpu"),
+                        &store,
+                        &key,
+                        None,
+                        Vec2::new(64.0, 64.0),
+                        CornerRadius::ZERO,
+                        trilinear_mipmap_texture_options(),
+                        ImageScalingMode::DirectGpu,
+                        &DARK_PALETTE,
+                        true,
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            tiled_cpu_textures_for(&ctx)
+                .lock()
+                .expect("lock")
+                .entries
+                .is_empty(),
+            "DirectGpu must bypass EguiTiledCpuTextureCache"
+        );
+
+        // 2. TiledCpu mode (for_screenshot = true resolves synchronously) populates cache.
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = render_static_media_with_scaling(
+                        ui,
+                        Id::unique("test_tiled_cpu"),
+                        &store,
+                        &key,
+                        None,
+                        Vec2::new(64.0, 64.0),
+                        CornerRadius::ZERO,
+                        trilinear_mipmap_texture_options(),
+                        ImageScalingMode::TiledCpu,
+                        &DARK_PALETTE,
+                        true,
+                    );
+                });
+            },
+        );
+        out2.textures_delta.clear();
+        assert_eq!(
+            tiled_cpu_textures_for(&ctx)
+                .lock()
+                .expect("lock")
+                .entries
+                .len(),
+            1,
+            "TiledCpu must populate EguiTiledCpuTextureCache"
+        );
+
+        // 3. forget_private_media_keys evicts the private key from EguiTiledCpuTextureCache.
+        let mut purged = HashSet::new();
+        purged.insert(key);
+        forget_private_media_keys(&ctx, &purged);
+        assert!(
+            tiled_cpu_textures_for(&ctx)
+                .lock()
+                .expect("lock")
+                .entries
+                .is_empty(),
+            "forget_private_media_keys must purge private TiledCpu textures"
+        );
+    }
 }

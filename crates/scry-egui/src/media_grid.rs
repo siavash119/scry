@@ -215,6 +215,7 @@ pub struct CardMediaGrid {
     gap: f32,
     after_body: bool,
     for_screenshot: bool,
+    image_scaling_mode: scry_core::ImageScalingMode,
 }
 
 impl CardMediaGrid {
@@ -231,6 +232,7 @@ impl CardMediaGrid {
             gap: CARD_MEDIA_GRID_GAP,
             after_body: false,
             for_screenshot: false,
+            image_scaling_mode: scry_core::ImageScalingMode::default(),
         }
     }
 
@@ -283,6 +285,11 @@ impl CardMediaGrid {
 
     pub fn for_screenshot(mut self, for_screenshot: bool) -> Self {
         self.for_screenshot = for_screenshot;
+        self
+    }
+
+    pub fn image_scaling_mode(mut self, mode: scry_core::ImageScalingMode) -> Self {
+        self.image_scaling_mode = mode;
         self
     }
 
@@ -372,6 +379,7 @@ impl CardMediaGrid {
                         avail_h,
                         shift_held,
                         self.for_screenshot,
+                        self.image_scaling_mode,
                     );
                     tile_resps.push(resp);
                 }
@@ -402,6 +410,7 @@ impl CardMediaGrid {
                     &p,
                     shift_held,
                     self.for_screenshot,
+                    self.image_scaling_mode,
                 );
                 tile_resps.push(resp);
             }
@@ -427,6 +436,7 @@ fn paint_and_interact_grid_cell(
     p: &AppPalette,
     shift_held: bool,
     for_screenshot: bool,
+    image_scaling_mode: scry_core::ImageScalingMode,
 ) -> CardMediaTileResponse {
     let hit_id = Id::unique(("scry_egui_grid_tile_hit", tile_hash));
     let resp = ui.interact(tile_rect, hit_id, Sense::click());
@@ -448,7 +458,15 @@ fn paint_and_interact_grid_cell(
                 for_screenshot,
             );
         } else {
-            paint_unexpanded_thumbnail_cell(ui, tile, tile_rect, store, p, for_screenshot);
+            paint_unexpanded_thumbnail_cell(
+                ui,
+                tile,
+                tile_rect,
+                store,
+                p,
+                for_screenshot,
+                image_scaling_mode,
+            );
         }
     }
 
@@ -482,6 +500,7 @@ fn show_expanded_flow_tile(
     avail_h: f32,
     shift_held: bool,
     for_screenshot: bool,
+    image_scaling_mode: scry_core::ImageScalingMode,
 ) -> CardMediaTileResponse {
     if !slot.is_expanded_slot {
         let (tile_rect, _) =
@@ -496,6 +515,7 @@ fn show_expanded_flow_tile(
             p,
             shift_held,
             for_screenshot,
+            image_scaling_mode,
         );
     }
 
@@ -532,6 +552,7 @@ fn show_expanded_flow_tile(
             show_fallback_loading_badge: false,
             shift_held,
             for_screenshot,
+            image_scaling_mode,
         },
         store,
         p,
@@ -566,6 +587,7 @@ fn paint_unexpanded_thumbnail_cell(
     store: &MediaStore,
     p: &AppPalette,
     for_screenshot: bool,
+    image_scaling_mode: scry_core::ImageScalingMode,
 ) {
     let painter = ui.painter_at(tile_rect);
     painter.rect_filled(tile_rect, CornerRadius::same(4), p.bg_input);
@@ -578,17 +600,49 @@ fn paint_unexpanded_thumbnail_cell(
             .or_else(|| store.resolve_full_dimensions(tk))
             .or(tile.natural_dims)
             .unwrap_or((320, 200));
-        let (u0, v0, u1, v1) =
-            compute_cover_uv_bounds(sw, sh, tile_rect.width(), tile_rect.height());
-        let uv_rect = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1));
-        Image::from_uri(media_key_to_uri(tk))
-            .uv(uv_rect)
-            .texture_options(trilinear_mipmap_texture_options())
-            .fit_to_exact_size(tile_rect.size())
-            .maintain_aspect_ratio(false)
-            .corner_radius(CornerRadius::same(4))
-            .show_loading_spinner(false)
-            .paint_at(ui, tile_rect);
+        let ppp = scry_core::clamp_display_scale_factor(ui.ctx().pixels_per_point());
+        let is_oversized_static = matches!(tile.kind, CardMediaTileKind::Image)
+            && image_scaling_mode == scry_core::ImageScalingMode::TiledCpu
+            && scry_core::is_oversized_static_thumbnail(
+                sw,
+                sh,
+                tile_rect.width(),
+                tile_rect.height(),
+                ppp,
+            );
+        let painted_tiled = if is_oversized_static && sw > 0 && sh > 0 {
+            let cover_scale =
+                (tile_rect.width() / sw as f32).max(tile_rect.height() / sh as f32);
+            let cover_size = Vec2::new(
+                (sw as f32 * cover_scale).max(tile_rect.width()),
+                (sh as f32 * cover_scale).max(tile_rect.height()),
+            );
+            let cover_rect = Rect::from_center_size(tile_rect.center(), cover_size);
+            crate::media::paint_tiled_cpu_image_in_rect(
+                ui,
+                store,
+                tk,
+                cover_rect,
+                tile_rect,
+                CornerRadius::same(4),
+                for_screenshot,
+            )
+        } else {
+            false
+        };
+        if !painted_tiled {
+            let (u0, v0, u1, v1) =
+                compute_cover_uv_bounds(sw, sh, tile_rect.width(), tile_rect.height());
+            let uv_rect = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1));
+            Image::from_uri(media_key_to_uri(tk))
+                .uv(uv_rect)
+                .texture_options(trilinear_mipmap_texture_options())
+                .fit_to_exact_size(tile_rect.size())
+                .maintain_aspect_ratio(false)
+                .corner_radius(CornerRadius::same(4))
+                .show_loading_spinner(false)
+                .paint_at(ui, tile_rect);
+        }
     } else {
         painter.rect_stroke(
             tile_rect,

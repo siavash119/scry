@@ -14,7 +14,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `custom_colors` | `CustomColors \| null` | `null` (omitted) | 19 hex color strings (`#RRGGBB` / `#RRGGBBAA`) |
 | `keep_sidebar_global_theme` | `boolean` | `false` | Keeps sidebar on global theme when plugin overrides theme |
 | `sidebar_tab_style` | `"minimal" \| "filled"` | `"filled"` | Sidebar active tab indicator style |
-| `image_scaling_mode` | `"tiled_cpu" \| "direct_gpu"` | `"tiled_cpu"` | High-quality CPU tile downscale vs. GPU mipmaps |
+| `image_scaling_mode` | `"tiled_cpu" \| "direct_gpu"` | `"tiled_cpu"` | Application-wide `Lanczos3` CPU tiled downscale vs. direct uncapped GPU upload |
 | `timestamp_display_mode` | `"SystemTime" \| "RelativeRecent" \| "Relative"` | `"SystemTime"` | Card timestamp formatting |
 | `media_residency_policy` | `"warm_lru" \| "evict_on_collapse"` | `"warm_lru"` | `MediaStore` eviction strategy |
 | `media_pin_scope` | `"viewport_visible" \| "active_tab_expanded"` | `"viewport_visible"` | `MediaStore` pinning scope |

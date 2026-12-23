@@ -239,9 +239,9 @@ impl DockablePanelPrefs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageScalingMode {
-    /// Resample static expanded images in a single `CatmullRom` bicubic pass to exact physical
-    /// pixels (`fitted * scale_factor` or `1:1`) and slice outputs exceeding synchronous GPU
-    /// upload limits into seamless edge-to-edge tiles.
+    /// Resample static expanded images in a single `Lanczos3` pass to exact physical pixels
+    /// (`fitted * scale_factor` or `1:1`) and slice outputs exceeding synchronous GPU upload
+    /// limits into seamless edge-to-edge tiles.
     #[default]
     TiledCpu,
     /// Upload uncapped full-resolution RGBA handles directly to the GPU.
@@ -260,7 +260,7 @@ impl ImageScalingMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::TiledCpu => "Tiled CPU (Catmull-Rom)",
+            Self::TiledCpu => "Tiled CPU (Lanczos3)",
             Self::DirectGpu => "Direct GPU (Uncapped)",
         }
     }

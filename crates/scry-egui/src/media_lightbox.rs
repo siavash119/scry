@@ -4,7 +4,7 @@
 //! with zero extra background caches, and provides a clean external-player launch card for videos.
 
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, Direction, Frame, Id, Image, Label, Layout,
+    Align, Align2, Button, Color32, CornerRadius, Direction, Frame, Id, Label, Layout,
     Margin, Order, RichText, ScrollArea, Sense, Stroke, Vec2, vec2,
 };
 use scry_core::CardMediaTileKind;
@@ -40,6 +40,22 @@ pub fn show_media_lightbox(
     state: &MediaLightboxState,
     media: &MediaStore,
     palette: &AppPalette,
+) -> Option<MediaLightboxAction> {
+    show_media_lightbox_with_scaling(
+        ctx,
+        state,
+        media,
+        palette,
+        scry_core::ImageScalingMode::default(),
+    )
+}
+
+pub fn show_media_lightbox_with_scaling(
+    ctx: &egui::Context,
+    state: &MediaLightboxState,
+    media: &MediaStore,
+    palette: &AppPalette,
+    image_scaling_mode: scry_core::ImageScalingMode,
 ) -> Option<MediaLightboxAction> {
     if !state.is_open {
         return None;
@@ -297,7 +313,15 @@ pub fn show_media_lightbox(
                                 });
                             }
                         }
-                        show_image_stage(ui, stage_size, state, item, media, palette);
+                        show_image_stage(
+                            ui,
+                            stage_size,
+                            state,
+                            item,
+                            media,
+                            palette,
+                            image_scaling_mode,
+                        );
                     }
                 }
             });
@@ -444,6 +468,37 @@ fn show_video_stage(
     open_clicked
 }
 
+fn show_zoomable_stage(
+    ui: &mut egui::Ui,
+    stage_size: Vec2,
+    state: &MediaLightboxState,
+    target_size: Vec2,
+    render_content: impl FnOnce(&mut egui::Ui),
+) {
+    match state.zoom {
+        MediaLightboxZoom::Fit => {
+            ui.allocate_ui_with_layout(
+                stage_size,
+                Layout::centered_and_justified(Direction::LeftToRight),
+                render_content,
+            );
+        }
+        MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
+            ScrollArea::both()
+                .id_salt(("scry_media_lightbox_scroll", state.index))
+                .auto_shrink([false, false])
+                .max_width(stage_size.x)
+                .max_height(stage_size.y)
+                .show(ui, |scroll_ui| {
+                    if target_size.y < stage_size.y {
+                        scroll_ui.add_space((stage_size.y - target_size.y) * 0.5);
+                    }
+                    scroll_ui.vertical_centered(render_content);
+                });
+        }
+    }
+}
+
 fn show_image_stage(
     ui: &mut egui::Ui,
     stage_size: Vec2,
@@ -451,6 +506,7 @@ fn show_image_stage(
     item: &MediaLightboxItem,
     media: &MediaStore,
     palette: &AppPalette,
+    image_scaling_mode: scry_core::ImageScalingMode,
 ) {
     let Some(display_key) = item.resolve_display_key(media) else {
         ui.allocate_ui_with_layout(
@@ -483,7 +539,7 @@ fn show_image_stage(
         let (target_w, target_h) =
             state.zoom.display_size(dims, (stage_size.x, stage_size.y), false);
         let target_size = vec2(target_w, target_h);
-        let render_gif = |target_ui: &mut egui::Ui| {
+        show_zoomable_stage(ui, stage_size, state, target_size, |target_ui| {
             let _ = crate::media::render_streamed_gif_media(
                 target_ui,
                 Id::unique(("scry_media_lightbox_gif", state.index)),
@@ -497,69 +553,38 @@ fn show_image_stage(
                 palette,
                 false,
             );
-        };
-        match state.zoom {
-            MediaLightboxZoom::Fit => {
-                ui.allocate_ui_with_layout(
-                    stage_size,
-                    Layout::centered_and_justified(Direction::LeftToRight),
-                    render_gif,
-                );
-            }
-            MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
-                ScrollArea::both()
-                    .id_salt(("scry_media_lightbox_scroll", state.index))
-                    .auto_shrink([false, false])
-                    .max_width(stage_size.x)
-                    .max_height(stage_size.y)
-                    .show(ui, |scroll_ui| {
-                        if target_size.y < stage_size.y {
-                            scroll_ui.add_space((stage_size.y - target_size.y) * 0.5);
-                        }
-                        scroll_ui.vertical_centered(render_gif);
-                    });
-            }
-        }
+        });
         return;
     }
 
-    let uri = media_key_to_uri(display_key);
-    let image = Image::new(uri).texture_options(trilinear_mipmap_texture_options());
+    let Some(dims) = item.resolve_natural_dims(media) else {
+        // Unknown natural dimensions: preserve true aspect ratio via egui's shrink_to_fit.
+        let uri = media_key_to_uri(display_key);
+        let img = egui::Image::new(uri).texture_options(trilinear_mipmap_texture_options());
+        show_zoomable_stage(ui, stage_size, state, stage_size, |target_ui| {
+            target_ui.add(img.max_size(stage_size).shrink_to_fit());
+        });
+        return;
+    };
 
-    match state.zoom {
-        MediaLightboxZoom::Fit => {
-            ui.allocate_ui_with_layout(
-                stage_size,
-                Layout::centered_and_justified(Direction::LeftToRight),
-                |stage_ui| {
-                    stage_ui.add(image.max_size(stage_size).shrink_to_fit());
-                },
-            );
-        }
-        MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
-            let dims = item.resolve_natural_dims(media).unwrap_or((
-                stage_size.x.round().max(1.0) as u32,
-                stage_size.y.round().max(1.0) as u32,
-            ));
-            let (target_w, target_h) =
-                state.zoom.display_size(dims, (stage_size.x, stage_size.y), false);
-            let target_size = vec2(target_w, target_h);
-
-            ScrollArea::both()
-                .id_salt(("scry_media_lightbox_scroll", state.index))
-                .auto_shrink([false, false])
-                .max_width(stage_size.x)
-                .max_height(stage_size.y)
-                .show(ui, |scroll_ui| {
-                    if target_size.y < stage_size.y {
-                        scroll_ui.add_space((stage_size.y - target_size.y) * 0.5);
-                    }
-                    scroll_ui.vertical_centered(|center_ui| {
-                        center_ui.add(image.fit_to_exact_size(target_size));
-                    });
-                });
-        }
-    }
+    let (target_w, target_h) =
+        state.zoom.display_size(dims, (stage_size.x, stage_size.y), false);
+    let target_size = vec2(target_w, target_h);
+    show_zoomable_stage(ui, stage_size, state, target_size, |target_ui| {
+        let _ = crate::media::render_static_media_with_scaling(
+            target_ui,
+            Id::unique(("scry_media_lightbox_static", state.index)),
+            media,
+            display_key,
+            fallback_uri.as_deref(),
+            target_size,
+            CornerRadius::ZERO,
+            trilinear_mipmap_texture_options(),
+            image_scaling_mode,
+            palette,
+            false,
+        );
+    });
 }
 
 #[cfg(test)]
