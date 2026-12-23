@@ -4099,7 +4099,7 @@ fn test_egui_primary_and_secondary_window_titles_follow_active_tab() {
     let out4 = shell.run_headless_frame(&ctx, base_input());
     assert_eq!(
         extract_root_title_cmd(&out4).as_deref(),
-        Some("scry-chan - 🕶️ /wsg/ - #700")
+        Some("scry-chan - [Private] /wsg/ - #700")
     );
 
     // 5. Opening a secondary PrivateWindow tracks its own active tab title independently
@@ -4143,7 +4143,7 @@ fn test_egui_primary_and_secondary_window_titles_follow_active_tab() {
         let priv_wid = shell.workspace().focused_id().expect("private wid");
         assert_ne!(priv_wid, wid);
         assert_eq!(shell.window_title(priv_wid), "scry-chan [Private] - New Tab");
-        assert_eq!(shell.window_title(wid), "scry-chan - 🕶️ /wsg/ - #700");
+        assert_eq!(shell.window_title(wid), "scry-chan - [Private] /wsg/ - #700");
 
         let priv_vp = shell.viewport_id_for_window(priv_wid);
         shell.run_headless_frame(&ctx, base_input());

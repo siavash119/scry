@@ -386,15 +386,25 @@ fn show_video_stage(
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(8, 3))
                             .show(col_ui, |badge_ui| {
-                                badge_ui.label(
-                                    RichText::new("▶ VIDEO")
-                                        .size(11.5)
-                                        .strong()
-                                        .color(crate::theme::contrast_text_on_color(
-                                            palette,
-                                            palette.accent,
-                                        )),
+                                let badge_fg = crate::theme::contrast_text_on_color(
+                                    palette,
+                                    palette.accent,
                                 );
+                                badge_ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    crate::icons::egui_icon(
+                                        ui,
+                                        scry_core::IconId::Play,
+                                        11.0,
+                                        badge_fg,
+                                    );
+                                    ui.label(
+                                        RichText::new("VIDEO")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(badge_fg),
+                                    );
+                                });
                             });
 
                         col_ui.add(

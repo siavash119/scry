@@ -232,7 +232,7 @@ impl<R> WorkspaceWindow<R> {
             let t = tab.title.trim();
             if !t.is_empty() {
                 if tab.is_private && !self.tab_tree.is_private_window {
-                    return format!("{prefix} - 🕶️ {t}");
+                    return format!("{prefix} - [Private] {t}");
                 }
                 return format!("{prefix} - {t}");
             }

@@ -62,11 +62,39 @@ pub fn ui_blank_tab(
             .show(ui, |ui| {
                 ui.set_max_width(480.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(model.heading)
-                            .size(22.0)
-                            .color(p.text_primary),
-                    );
+                    if model.is_private {
+                        let galley = ui.painter().layout_no_wrap(
+                            model.heading.to_string(),
+                            egui::FontId::proportional(22.0),
+                            p.text_primary,
+                        );
+                        let row_w = 20.0 + 6.0 + galley.size().x;
+                        let row_h = galley.size().y.max(22.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(row_w, row_h),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                crate::icons::egui_icon(
+                                    ui,
+                                    scry_core::IconId::Mask,
+                                    20.0,
+                                    p.text_primary,
+                                );
+                                ui.label(
+                                    RichText::new(model.heading)
+                                        .size(22.0)
+                                        .color(p.text_primary),
+                                );
+                            },
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(model.heading)
+                                .size(22.0)
+                                .color(p.text_primary),
+                        );
+                    }
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(&model.subtitle)
@@ -1649,37 +1677,25 @@ fn render_folder_overview(
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                let prev_widgets = ui.visuals().widgets.clone();
+                                                let close_style = crate::icons::IconButtonStyle {
+                                                    fill: p.bg_card,
+                                                    hover_fill: p.bg_card_hover,
+                                                    stroke: Stroke::new(1.0, p.border_color),
+                                                    hover_stroke: Stroke::new(1.0, p.danger),
+                                                    fg: p.danger,
+                                                    hover_fg: p.danger,
+                                                    pad: egui::vec2(8.0, 4.0),
+                                                    corner_radius: 4,
+                                                };
+                                                if crate::icons::egui_icon_button(
+                                                    ui,
+                                                    scry_core::IconId::Xmark,
+                                                    ctrl_pt,
+                                                    &close_style,
+                                                )
+                                                .on_hover_text("Close Tab")
+                                                .clicked()
                                                 {
-                                                    let w = &mut ui.visuals_mut().widgets;
-                                                    w.inactive.weak_bg_fill = p.bg_card;
-                                                    w.inactive.bg_fill = p.bg_card;
-                                                    w.inactive.bg_stroke =
-                                                        Stroke::new(1.0, p.border_color);
-                                                    w.inactive.fg_stroke.color = p.danger;
-                                                    w.hovered.weak_bg_fill = p.bg_card_hover;
-                                                    w.hovered.bg_fill = p.bg_card_hover;
-                                                    w.hovered.bg_stroke =
-                                                        Stroke::new(1.0, p.danger);
-                                                    w.hovered.fg_stroke.color = p.danger;
-                                                    w.hovered.expansion = 0.0;
-                                                    w.active.weak_bg_fill = p.bg_card_hover;
-                                                    w.active.bg_fill = p.bg_card_hover;
-                                                    w.active.bg_stroke =
-                                                        Stroke::new(1.0, p.danger);
-                                                    w.active.fg_stroke.color = p.danger;
-                                                    w.active.expansion = 0.0;
-                                                }
-                                                let close_clicked = ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new("✕").size(ctrl_pt),
-                                                        )
-                                                        .corner_radius(CornerRadius::same(4)),
-                                                    )
-                                                    .clicked();
-                                                ui.visuals_mut().widgets = prev_widgets;
-                                                if close_clicked {
                                                     close_child = Some(cid);
                                                 }
                                                 if crate::toolbar::ui_toolbar_button(ui, "Open", p)

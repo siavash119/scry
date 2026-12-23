@@ -477,7 +477,7 @@ fn ui_archive_entry_card(
     action: &mut Option<ArchiveExplorerAction>,
 ) {
     let stroke = if is_focused {
-        Stroke::new(1.5, p.accent)
+        Stroke::new(2.0, p.accent)
     } else {
         Stroke::new(1.0, p.border_color)
     };
@@ -576,7 +576,7 @@ fn ui_body_hit_card(
     action: &mut Option<ArchiveExplorerAction>,
 ) {
     let stroke = if is_focused {
-        Stroke::new(1.5, p.accent)
+        Stroke::new(2.0, p.accent)
     } else {
         Stroke::new(1.0, p.border_color)
     };

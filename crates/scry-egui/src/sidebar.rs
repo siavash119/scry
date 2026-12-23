@@ -325,12 +325,30 @@ pub fn ui_sidebar_for_window(
             .inner_margin(Margin::same(6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(hist.header_label)
-                            .size(12.0)
-                            .strong()
-                            .color(p.text_secondary),
-                    );
+                    if hist.is_private_scope {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            crate::icons::egui_icon(
+                                ui,
+                                scry_core::IconId::Mask,
+                                12.0,
+                                p.text_secondary,
+                            );
+                            ui.label(
+                                RichText::new(hist.header_label)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(p.text_secondary),
+                            );
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new(hist.header_label)
+                                .size(12.0)
+                                .strong()
+                                .color(p.text_secondary),
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !hist.is_empty()
                             && ui
@@ -417,11 +435,23 @@ pub fn ui_sidebar_for_window(
     // 3. Tabs Section Header (`TABS` + `+` / `📁` / `🕶️` sibling creation buttons)
     let tab_style = sb_model.tab_style;
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(sb_model.tabs_header_label)
-                .size(10.0)
-                .color(p.text_muted),
-        );
+        if sb_model.is_private_window {
+            crate::icons::egui_icon_label(
+                ui,
+                scry_core::IconId::Mask,
+                10.0,
+                p.text_muted,
+                sb_model.tabs_header_label,
+                10.0,
+                p.text_muted,
+            );
+        } else {
+            ui.label(
+                RichText::new(sb_model.tabs_header_label)
+                    .size(10.0)
+                    .color(p.text_muted),
+            );
+        }
         if sb_model.selected_tab_count > 0 {
             let pill_resp = ui.add(
                 egui::Button::new(
@@ -451,13 +481,13 @@ pub fn ui_sidebar_for_window(
                 hover_stroke: Stroke::new(1.0, p.border_subtle),
                 fg: p.text_secondary,
                 hover_fg: p.text_primary,
-                pad: egui::vec2(5.0, 3.0),
+                pad: egui::vec2(6.0, 4.0),
                 corner_radius: 3,
             };
             if crate::icons::egui_icon_button(
                 ui,
-                scry_core::IconId::UserSecret,
-                10.0,
+                scry_core::IconId::Mask,
+                12.0,
                 &mini_btn_style,
             )
             .on_hover_text("New Private Tab")
@@ -468,7 +498,7 @@ pub fn ui_sidebar_for_window(
             if crate::icons::egui_icon_button(
                 ui,
                 scry_core::IconId::Folder,
-                10.0,
+                12.0,
                 &mini_btn_style,
             )
             .on_hover_text("New Container Folder")
@@ -479,7 +509,7 @@ pub fn ui_sidebar_for_window(
             if crate::icons::egui_icon_button(
                 ui,
                 scry_core::IconId::Plus,
-                10.0,
+                12.0,
                 &mini_btn_style,
             )
             .on_hover_text("New Tab")
@@ -836,7 +866,7 @@ pub fn ui_sidebar_for_window(
                             crate::icons::paint_icon(
                                 ui,
                                 icon_rect,
-                                scry_core::IconId::UserSecret,
+                                scry_core::IconId::Mask,
                                 p.accent,
                             );
                             text_left_x += icon_side + 4.0;

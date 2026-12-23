@@ -564,7 +564,7 @@ fn wrap_archive_card<'a>(
     } else {
         p.border_color
     };
-    let border_width = if is_focused { 1.5 } else { 1.0 };
+    let border_width = if is_focused { 2.0 } else { 1.0 };
     container(content)
         .id(archive_explorer_card_id(idx))
         .width(Length::Fill)

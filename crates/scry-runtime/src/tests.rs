@@ -3703,7 +3703,7 @@ fn test_shell_core_sidebar_and_default_tab_view_models() {
     let pub_blank = core.blank_tab_view_model(false);
     assert_eq!(pub_blank.heading, "New Tab");
     let priv_blank = core.blank_tab_view_model(true);
-    assert_eq!(priv_blank.heading, "🕶️ Private Tab");
+    assert_eq!(priv_blank.heading, "Private Tab");
     assert!(priv_blank.subtitle.contains("Ephemeral session"));
 
     let dormant = core.dormant_plugin_view_model("alpha", "Alpha: doc1");

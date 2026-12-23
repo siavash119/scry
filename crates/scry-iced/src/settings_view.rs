@@ -174,9 +174,12 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         .on_input(move |q| map_shell_msg(ShellSettingsMessage::SetSettingsSearchQuery(q)))
         .on_submit(map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults));
     let clear_slot: Element<'a, M> = if !ctx.search_query.is_empty() {
-        container(toolbar_button(
-            "×",
+        container(crate::icons::toolbar_icon_button(
+            scry_core::IconId::Xmark,
+            11.0,
             &p,
+            None,
+            "Clear Search",
             map_shell_msg(ShellSettingsMessage::ClearSettingsSearch),
         ))
         .width(Length::Fixed(26.0))

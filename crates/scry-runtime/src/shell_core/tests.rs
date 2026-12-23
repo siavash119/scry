@@ -223,7 +223,7 @@ fn window_title_formats_normal_private_blank_and_active_tabs() {
         window_id: Some(wid),
         tab_id: priv_tab_id,
     });
-    assert_eq!(normal_core.window_title(wid), "Scry Test - 🕶️ Secret Doc");
+    assert_eq!(normal_core.window_title(wid), "Scry Test - [Private] Secret Doc");
 
     // Private window: blank tab and active tab (no duplicate glasses icon).
     let mut priv_tree = TabTree::<PluginRoute>::new();

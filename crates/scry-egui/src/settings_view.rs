@@ -677,7 +677,15 @@ pub fn ui_settings_surface(
                         Layout::centered_and_justified(egui::Direction::LeftToRight),
                         |ui| {
                             if !search_state.query.is_empty()
-                                && ui_settings_button(ui, "×", &p).clicked()
+                                && crate::icons::egui_toolbar_icon_button(
+                                    ui,
+                                    scry_core::IconId::Xmark,
+                                    11.0,
+                                    &p,
+                                    None,
+                                    "Clear Search",
+                                )
+                                .clicked()
                             {
                                 shell_msgs.push(ShellSettingsMessage::ClearSettingsSearch);
                             }

@@ -116,9 +116,22 @@ pub fn view_blank_tab_from_model<'a>(
         DefaultViewMessage::FocusUrlBar,
     );
 
+    let heading_el: Element<'a, DefaultViewMessage> = if model.is_private {
+        crate::icons::icon_label(
+            scry_core::IconId::Mask,
+            20.0,
+            p.text_primary,
+            heading,
+            22.0,
+            p.text_primary,
+        )
+    } else {
+        text(heading).size(22).color(p.text_primary).boxed()
+    };
+
     let card = container(
         column![
-            text(heading).size(22).color(p.text_primary),
+            heading_el,
             text(subtitle).size(13).color(p.text_secondary),
             Space::new().height(Length::Fixed(8.0)),
             open_url_btn,
@@ -1460,27 +1473,30 @@ pub fn view_container_overview_from_rows<'a>(
                 row_items = row_items.push(pill.boxed());
             }
 
-            let close_btn = button(text("✕").size(12).color(p.danger))
-                .padding([6, 10])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: Some(
-                        if matches!(status, iced::widget::button::Status::Hovered) {
-                            p.bg_card_hover
-                        } else {
-                            p.bg_card
+            let close_btn = crate::icons::with_tooltip(
+                button(crate::icons::icon(scry_core::IconId::Xmark, 12.0, p.danger))
+                    .padding([6, 10])
+                    .style(move |_theme, status| {
+                        let hov = matches!(status, iced::widget::button::Status::Hovered);
+                        iced::widget::button::Style {
+                            background: Some(
+                                if hov { p.bg_card_hover } else { p.bg_card }.into(),
+                            ),
+                            border: iced::Border {
+                                color: if hov { p.danger } else { p.border_color },
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
                         }
-                        .into(),
-                    ),
-                    border: iced::Border {
-                        color: p.border_color,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .on_press(DefaultViewMessage::CloseChild(child_id));
+                    })
+                    .on_press(DefaultViewMessage::CloseChild(child_id))
+                    .boxed(),
+                "Close Tab",
+                &p,
+            );
 
-            row_items = row_items.push(close_btn.boxed());
+            row_items = row_items.push(close_btn);
             list_col = list_col.push(row_items.boxed());
         }
 

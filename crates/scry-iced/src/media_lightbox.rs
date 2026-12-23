@@ -189,12 +189,12 @@ fn build_top_bar<'a>(
 
     if let Some(item) = current {
         if item.kind != CardMediaTileKind::Video {
-            controls = controls.push(lightbox_bar_button(
-                "-",
+            controls = controls.push(crate::icons::with_tooltip(
+                lightbox_bar_button("-", &p, on_action(MediaLightboxAction::ZoomOut)),
+                "Zoom out",
                 &p,
-                on_action(MediaLightboxAction::ZoomOut),
             ));
-            controls = controls.push(
+            controls = controls.push(crate::icons::with_tooltip(
                 button(
                     text(state.zoom.label())
                         .size(12)
@@ -207,11 +207,13 @@ fn build_top_bar<'a>(
                 .on_press(on_action(MediaLightboxAction::ToggleZoom))
                 .style(move |_theme, status| toolbar_button_style(&p, status))
                 .boxed(),
-            );
-            controls = controls.push(lightbox_bar_button(
-                "+",
+                "Toggle Fit / 1:1",
                 &p,
-                on_action(MediaLightboxAction::ZoomIn),
+            ));
+            controls = controls.push(crate::icons::with_tooltip(
+                lightbox_bar_button("+", &p, on_action(MediaLightboxAction::ZoomIn)),
+                "Zoom in",
+                &p,
             ));
         }
 

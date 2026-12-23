@@ -236,7 +236,7 @@ where
             window_id: wid,
             is_private_window: tree.is_private_window,
             tabs_header_label: if tree.is_private_window {
-                "🕶️ TABS [PRIVATE]"
+                "TABS [PRIVATE]"
             } else {
                 "TABS"
             },

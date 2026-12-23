@@ -1883,7 +1883,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert_eq!(app.active_tab_id(), Some(priv_tab_id));
     assert!(app.tree().get_node(priv_tab_id).unwrap().is_private);
-    assert_eq!(app.title(), "scry-chan - 🕶️ /g/ - #110203754");
+    assert_eq!(app.title(), "scry-chan - [Private] /g/ - #110203754");
 
     // Render view with private tab (including context menu)
     let _ = app.sidebar(SidebarMessage::TabContextMenu(priv_tab_id));

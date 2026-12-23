@@ -79,7 +79,7 @@ pub fn tab_collapse_btn_id(tab_id: TabId) -> Id {
 const NAV_BOX_HEIGHT: f32 = 28.0;
 const TOP_ACTIONS_HEIGHT: f32 = 24.0;
 const TABS_HEADER_SPACE_TOP: f32 = 2.0;
-const TABS_HEADER_HEIGHT: f32 = 18.0;
+const TABS_HEADER_HEIGHT: f32 = 22.0;
 const DRAG_TAB_BAR_HEIGHT: f32 = 2.0;
 const DRAG_TAB_ROW_HEIGHT: f32 = 26.0;
 const TAB_LIST_SPACING: f32 = 3.0;
@@ -260,6 +260,7 @@ pub fn is_tab_title_cut_off(
 
 struct RenderedSidebarSpec<A> {
     window_id: Option<iced::window::Id>,
+    is_private_window: bool,
     tabs_header_label: &'static str,
     can_go_back: bool,
     can_go_forward: bool,
@@ -403,6 +404,7 @@ impl Sidebar {
         Self::render_sidebar_spec(
             RenderedSidebarSpec {
                 window_id,
+                is_private_window: model.is_private_window,
                 tabs_header_label: model.tabs_header_label,
                 can_go_back: model.can_go_back,
                 can_go_forward: model.can_go_forward,
@@ -460,7 +462,7 @@ impl Sidebar {
             .is_history_open
             .then(|| project_closed_history(params.closed_history));
         let tabs_header_label = if tab_tree.is_private_window {
-            "🕶️ TABS [PRIVATE]"
+            "TABS [PRIVATE]"
         } else {
             "TABS"
         };
@@ -468,6 +470,7 @@ impl Sidebar {
         Self::render_sidebar_spec(
             RenderedSidebarSpec {
                 window_id: params.window_id,
+                is_private_window: tab_tree.is_private_window,
                 tabs_header_label,
                 can_go_back,
                 can_go_forward,
@@ -918,7 +921,10 @@ impl Sidebar {
                 None
             };
 
-            let mut tab_inner_row = row![].spacing(4).align_y(Alignment::Center);
+            let mut tab_inner_row = row![]
+                .spacing(4)
+                .height(Length::Fill)
+                .align_y(Alignment::Center);
             if tab.is_container {
                 let folder_icon = if tab.is_collapsed {
                     scry_core::IconId::Folder
@@ -933,7 +939,7 @@ impl Sidebar {
             }
             if tab.is_private {
                 tab_inner_row = tab_inner_row.push(crate::icons::icon(
-                    scry_core::IconId::UserSecret,
+                    scry_core::IconId::Mask,
                     (tab_pt - 1.0).max(10.0),
                     p.accent,
                 ));
@@ -949,6 +955,7 @@ impl Sidebar {
                 text(label)
                     .size(tab_pt)
                     .width(Length::Fill)
+                    .align_y(Alignment::Center)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .ellipsis(Ellipsis::End)
                     .color(tab_text_color)
@@ -960,10 +967,11 @@ impl Sidebar {
 
             let tab_btn = button(tab_inner_row)
                 .width(Length::Fill)
+                .height(Length::Fill)
                 .padding(iced::Padding {
-                    top: 5.0,
+                    top: 0.0,
                     right: if show_close_btn { 22.0 } else { 6.0 },
-                    bottom: 5.0,
+                    bottom: 0.0,
                     left: if show_collapse_btn { 22.0 } else { 6.0 },
                 })
                 .style(move |_theme, status| {
@@ -1420,31 +1428,38 @@ impl Sidebar {
             let is_drop_root = drop_target
                 .map(|d| d.position == DropPosition::RootEnd)
                 .unwrap_or(false);
-            let root_end_zone = mouse_area(
-                container(
-                    text(if is_drop_root {
-                        "📥 Drop to move to end of root tabs"
-                    } else {
-                        "── Move to end of root tabs ──"
-                    })
-                    .size(11)
-                    .color(if is_drop_root { p.accent } else { p.text_muted }),
+            let drop_content: Element<'_, SidebarMessage<A>> = if is_drop_root {
+                crate::icons::icon_label(
+                    scry_core::IconId::Inbox,
+                    11.0,
+                    p.accent,
+                    "Drop to move to end of root tabs",
+                    11.0,
+                    p.accent,
                 )
-                .padding([6, 10])
-                .center_x(Length::Fill)
-                .style(move |_theme| iced::widget::container::Style {
-                    background: if is_drop_root {
-                        Some(p.bg_card.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        color: if is_drop_root { p.accent } else { p.border_color },
-                        width: if is_drop_root { 2.0 } else { 1.0 },
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }),
+            } else {
+                text("── Move to end of root tabs ──")
+                    .size(11)
+                    .color(p.text_muted)
+                    .boxed()
+            };
+            let root_end_zone = mouse_area(
+                container(drop_content)
+                    .padding([6, 10])
+                    .center_x(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: if is_drop_root {
+                            Some(p.bg_card.into())
+                        } else {
+                            None
+                        },
+                        border: iced::Border {
+                            color: if is_drop_root { p.accent } else { p.border_color },
+                            width: if is_drop_root { 2.0 } else { 1.0 },
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }),
             )
             .interaction(iced::mouse::Interaction::Grabbing)
             .on_enter(SidebarMessage::DragOver(DropTarget {
@@ -1473,9 +1488,21 @@ impl Sidebar {
             let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
                 column![].spacing(4);
 
-            let mut header_row = row![
-                text(hist.header_label).size(10).color(p.text_secondary),
-                Space::new().width(Length::Fill),
+            let hist_header_el: Element<'_, SidebarMessage<A>> = if hist.is_private_scope {
+                crate::icons::icon_label(
+                    scry_core::IconId::Mask,
+                    10.0,
+                    p.text_secondary,
+                    hist.header_label,
+                    10.0,
+                    p.text_secondary,
+                )
+            } else {
+                text(hist.header_label).size(10).color(p.text_secondary).boxed()
+            };
+            let mut header_row: iced::widget::Row<Element<'_, SidebarMessage<A>>> = row![
+                hist_header_el,
+                Space::new().width(Length::Fill).boxed(),
             ]
             .spacing(4)
             .align_y(Alignment::Center);
@@ -1505,26 +1532,15 @@ impl Sidebar {
                 header_row = header_row.push(clear_all_btn.boxed());
             }
 
-            let close_hist_btn = button(text("✕").size(10).color(p.text_muted))
-                .padding([1, 5])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(
-                        status,
-                        iced::widget::button::Status::Hovered
-                            | iced::widget::button::Status::Pressed
-                    ) {
-                        Some(p.bg_card_hover.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(SidebarMessage::ToggleHistory);
-            header_row = header_row.push(close_hist_btn.boxed());
+            let close_hist_btn = crate::icons::ghost_icon_button(
+                scry_core::IconId::Xmark,
+                10.0,
+                &p,
+                None,
+                "Close History",
+                SidebarMessage::ToggleHistory,
+            );
+            header_row = header_row.push(close_hist_btn);
             hist_col = hist_col.push(header_row.boxed());
 
             if hist.is_empty() {
@@ -1596,28 +1612,17 @@ impl Sidebar {
                         })
                         .on_press(SidebarMessage::ReopenClosedWindow(idx));
 
-                        let del_btn = button(text("✕").size(10).color(p.danger))
-                            .padding([2, 5])
-                            .style(move |_theme, status| iced::widget::button::Style {
-                                background: if matches!(
-                                    status,
-                                    iced::widget::button::Status::Hovered
-                                        | iced::widget::button::Status::Pressed
-                                ) {
-                                    Some(p.bg_card_hover.into())
-                                } else {
-                                    None
-                                },
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .on_press(SidebarMessage::DeleteClosedWindow(idx));
+                        let del_btn = crate::icons::ghost_icon_button(
+                            scry_core::IconId::Xmark,
+                            10.0,
+                            &p,
+                            Some(p.danger),
+                            "Remove from History",
+                            SidebarMessage::DeleteClosedWindow(idx),
+                        );
 
                         hist_col = hist_col.push(
-                            row![open_btn, del_btn]
+                            row![open_btn.boxed(), del_btn]
                                 .spacing(2)
                                 .align_y(Alignment::Center)
                                 .boxed(),
@@ -1686,28 +1691,17 @@ impl Sidebar {
                         })
                         .on_press(SidebarMessage::ReopenClosedTab(idx));
 
-                        let del_btn = button(text("✕").size(10).color(p.danger))
-                            .padding([2, 5])
-                            .style(move |_theme, status| iced::widget::button::Style {
-                                background: if matches!(
-                                    status,
-                                    iced::widget::button::Status::Hovered
-                                        | iced::widget::button::Status::Pressed
-                                ) {
-                                    Some(p.bg_card_hover.into())
-                                } else {
-                                    None
-                                },
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .on_press(SidebarMessage::DeleteClosedTab(idx));
+                        let del_btn = crate::icons::ghost_icon_button(
+                            scry_core::IconId::Xmark,
+                            10.0,
+                            &p,
+                            Some(p.danger),
+                            "Remove from History",
+                            SidebarMessage::DeleteClosedTab(idx),
+                        );
 
                         hist_col = hist_col.push(
-                            row![open_btn, del_btn]
+                            row![open_btn.boxed(), del_btn]
                                 .spacing(2)
                                 .align_y(Alignment::Center)
                                 .boxed(),
@@ -1759,13 +1753,25 @@ impl Sidebar {
         );
         let new_private_btn = make_tabs_header_icon_button(
             SIDEBAR_NEW_PRIVATE_TAB_BTN_ID,
-            scry_core::IconId::UserSecret,
+            scry_core::IconId::Mask,
             "New Private Tab",
             SidebarMessage::NewPrivateTab(None),
             &p,
         );
+        let tabs_header_el: Element<'_, SidebarMessage<A>> = if spec.is_private_window {
+            crate::icons::icon_label(
+                scry_core::IconId::Mask,
+                10.0,
+                p.text_muted,
+                tabs_header_label,
+                10.0,
+                p.text_muted,
+            )
+        } else {
+            text(tabs_header_label).size(10).color(p.text_muted).boxed()
+        };
         let mut tabs_header_row: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
-            row![text(tabs_header_label).size(10).color(p.text_muted).boxed()]
+            row![tabs_header_el]
                 .spacing(3)
                 .height(Length::Fixed(TABS_HEADER_HEIGHT))
                 .width(Length::Fill)
@@ -1863,11 +1869,12 @@ fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
     let p = *palette;
     let btn = container(
         button(
-            container(crate::icons::icon(icon_id, 10.0, p.text_secondary))
-                .center_x(Length::Shrink)
+            container(crate::icons::icon(icon_id, 12.0, p.text_secondary))
+                .center_x(Length::Fill)
                 .center_y(Length::Fill),
         )
-        .padding([0, 5])
+        .padding(0)
+        .width(Length::Fixed(24.0))
         .height(Length::Fixed(TABS_HEADER_HEIGHT))
         .style(move |_theme, status| {
             let hovered = matches!(

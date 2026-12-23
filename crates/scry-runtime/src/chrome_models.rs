@@ -269,7 +269,7 @@ pub fn project_closed_history<R: RouteMeta>(
     closed_history: ClosedHistorySlice<'_, R>,
 ) -> SidebarClosedHistoryModel {
     let header_label = if closed_history.is_private_scope {
-        "🕶️ RECENTLY CLOSED PRIVATE"
+        "RECENTLY CLOSED PRIVATE"
     } else {
         "RECENTLY CLOSED"
     };
@@ -404,7 +404,7 @@ pub struct BlankTabViewModel {
 
 pub fn project_blank_tab_model(is_private: bool, url_hint: &str) -> BlankTabViewModel {
     let heading = if is_private {
-        "🕶️ Private Tab"
+        "Private Tab"
     } else {
         "New Tab"
     };

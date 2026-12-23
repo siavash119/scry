@@ -147,7 +147,7 @@ pub fn build_x_composer_view_spec(core: &XCore, is_private: bool) -> XComposerVi
     XComposerViewSpec {
         panel_title: "✍ Compose X Post",
         chip_label: draft.target.chip_label(),
-        private_badge: is_private.then_some("🕶️ Private RAM"),
+        private_badge: is_private.then_some("Private RAM"),
         min_size: (340.0, 240.0),
         can_reset_target: !matches!(draft.target, XDraftTarget::NewPost),
     }
@@ -203,7 +203,7 @@ mod tests {
             author_handle: "rustlang".to_string(),
         };
         let private_reply = build_x_composer_view_spec(&core, true);
-        assert_eq!(private_reply.private_badge, Some("🕶️ Private RAM"));
+        assert_eq!(private_reply.private_badge, Some("Private RAM"));
         assert!(private_reply.can_reset_target);
         assert!(private_reply.chip_label.contains("rustlang"));
 
