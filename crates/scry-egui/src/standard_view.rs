@@ -22,7 +22,7 @@ use scry_core::{
     TabViewCache, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
     compute_catalog_card_metrics, compute_nested_card_outer_width, nested_card_rail_overhead,
     post_font_scale, resolve_nested_card_tree_widths, stream_card_hint_id, stream_embed_hint_id,
-    stream_span_hint_id,
+    stream_quoted_card_hint_id, stream_quoted_span_hint_id, stream_span_hint_id,
 };
 use scry_runtime::ScrollIntent;
 
@@ -683,6 +683,82 @@ fn standard_rich_text_color(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn show_egui_rich_text_spans<M: Clone>(
+    ui: &mut egui::Ui,
+    spans: &[scry_core::RichTextSpan<M>],
+    font_size_pt: f32,
+    dimmed: bool,
+    p: &AppPalette,
+    prefix: &str,
+    tab_id: TabId,
+    for_screenshot: bool,
+    hint_mode: Option<&HintModeState>,
+    hint_id_for_link: impl Fn(usize) -> String,
+    emit: &mut dyn FnMut(M),
+) {
+    let mut link_idx = 0usize;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for span in spans {
+            let is_hidden_spoiler = matches!(
+                span.style,
+                scry_core::RichTextStyle::Spoiler { revealed: false }
+            );
+            let color = standard_rich_text_color(span.style, dimmed, p);
+            let display_text = if is_hidden_spoiler {
+                "[spoiler]"
+            } else {
+                span.text.as_str()
+            };
+            let mut rt = RichText::new(display_text).size(font_size_pt).color(color);
+            if span.bold {
+                rt = rt.strong();
+            }
+            if matches!(span.style, scry_core::RichTextStyle::MathInline) {
+                rt = rt.italics();
+            }
+            if span.underline {
+                rt = rt.underline();
+            }
+            if is_hidden_spoiler {
+                rt = rt.background_color(p.bg_surface);
+            } else if span.highlight {
+                rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
+            } else if let scry_core::RichTextStyle::MathBlock { boxed } = span.style {
+                rt = rt.background_color(if boxed { p.bg_card_hover } else { p.bg_input });
+            }
+            if matches!(
+                span.style,
+                scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode
+            ) {
+                rt = rt.monospace();
+            }
+            if let Some(ref target) = span.link {
+                if !for_screenshot
+                    && let Some(hm) = hint_mode
+                    && let Some(badge) = hm.badge_for(&hint_id_for_link(link_idx))
+                {
+                    crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
+                }
+                link_idx += 1;
+                show_hoverable_link_label(
+                    ui,
+                    rt,
+                    target,
+                    span.hover_preview_key.as_deref(),
+                    prefix,
+                    tab_id,
+                    for_screenshot,
+                    emit,
+                );
+            } else {
+                ui.label(rt);
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_egui_standard_body<M: Clone>(
     ui: &mut egui::Ui,
     spec: &StreamCardSpec<M>,
@@ -750,83 +826,19 @@ fn show_egui_standard_body<M: Clone>(
     }
 
     if !spec.body_spans.is_empty() {
-        let mut link_idx = 0usize;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for span in &spec.body_spans {
-                let is_hidden_spoiler = matches!(
-                    span.style,
-                    scry_core::RichTextStyle::Spoiler { revealed: false }
-                );
-                let color = standard_rich_text_color(span.style, spec.dimmed, p);
-                let display_text = if is_hidden_spoiler {
-                    "[spoiler]"
-                } else {
-                    span.text.as_str()
-                };
-                let mut rt = RichText::new(display_text)
-                    .size(scaled_pt(13.0, font_scale))
-                    .color(color);
-                if span.bold {
-                    rt = rt.strong();
-                }
-                if matches!(span.style, scry_core::RichTextStyle::MathInline) {
-                    rt = rt.italics();
-                }
-                if span.underline {
-                    rt = rt.underline();
-                }
-                if is_hidden_spoiler {
-                    rt = rt.background_color(p.bg_surface);
-                } else if span.highlight {
-                    rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
-                } else if let scry_core::RichTextStyle::MathBlock { boxed } = span.style {
-                    rt = rt.background_color(if boxed {
-                        p.bg_card_hover
-                    } else {
-                        p.bg_input
-                    });
-                }
-                if matches!(
-                    span.style,
-                    scry_core::RichTextStyle::InlineCode | scry_core::RichTextStyle::BlockCode
-                ) {
-                    rt = rt.monospace();
-                }
-                if let Some(ref target) = span.link {
-                    if !for_screenshot && let Some(hm) = hint_mode {
-                        let hid = stream_span_hint_id(prefix, spec.item_key, link_idx);
-                        if let Some(badge) = hm.badge_for(&hid) {
-                            Frame::new()
-                                .fill(p.accent)
-                                .corner_radius(CornerRadius::same(3))
-                                .inner_margin(Margin::symmetric(3, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(badge.label.to_uppercase())
-                                            .size(10.0)
-                                            .strong()
-                                            .color(p.bg_base),
-                                    );
-                                });
-                        }
-                    }
-                    link_idx += 1;
-                    show_hoverable_link_label(
-                        ui,
-                        rt,
-                        target,
-                        span.hover_preview_key.as_deref(),
-                        prefix,
-                        tab_id,
-                        for_screenshot,
-                        emit,
-                    );
-                } else {
-                    ui.label(rt);
-                }
-            }
-        });
+        show_egui_rich_text_spans(
+            ui,
+            &spec.body_spans,
+            scaled_pt(13.0, font_scale),
+            spec.dimmed,
+            p,
+            prefix,
+            tab_id,
+            for_screenshot,
+            hint_mode,
+            |link_idx| stream_span_hint_id(prefix, spec.item_key, link_idx),
+            emit,
+        );
     }
 
     if let Some(ref q) = spec.quoted_card {
@@ -838,6 +850,14 @@ fn show_egui_standard_body<M: Clone>(
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    if !for_screenshot
+                        && q.on_click.is_some()
+                        && let Some(badge) = hint_mode.and_then(|hm| {
+                            hm.badge_for(&stream_quoted_card_hint_id(prefix, spec.item_key))
+                        })
+                    {
+                        crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
+                    }
                     ui.label(
                         RichText::new(&q.author_label)
                             .size(scaled_pt(11.5, font_scale))
@@ -853,65 +873,19 @@ fn show_egui_standard_body<M: Clone>(
                     }
                 });
                 if !q.body_spans.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        for sp in &q.body_spans {
-                            let is_hidden_spoiler = matches!(
-                                sp.style,
-                                scry_core::RichTextStyle::Spoiler { revealed: false }
-                            );
-                            let color = standard_rich_text_color(sp.style, spec.dimmed, p);
-                            let display_text = if is_hidden_spoiler {
-                                "[spoiler]"
-                            } else {
-                                sp.text.as_str()
-                            };
-                            let mut rt = RichText::new(display_text)
-                                .size(scaled_pt(12.0, font_scale))
-                                .color(color);
-                            if sp.bold {
-                                rt = rt.strong();
-                            }
-                            if matches!(sp.style, scry_core::RichTextStyle::MathInline) {
-                                rt = rt.italics();
-                            }
-                            if sp.underline {
-                                rt = rt.underline();
-                            }
-                            if is_hidden_spoiler {
-                                rt = rt.background_color(p.bg_surface);
-                            } else if sp.highlight {
-                                rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
-                            } else if let scry_core::RichTextStyle::MathBlock { boxed } = sp.style {
-                                rt = rt.background_color(if boxed {
-                                    p.bg_card_hover
-                                } else {
-                                    p.bg_input
-                                });
-                            }
-                            if matches!(
-                                sp.style,
-                                scry_core::RichTextStyle::InlineCode
-                                    | scry_core::RichTextStyle::BlockCode
-                            ) {
-                                rt = rt.monospace();
-                            }
-                            if let Some(ref target) = sp.link {
-                                show_hoverable_link_label(
-                                    ui,
-                                    rt,
-                                    target,
-                                    sp.hover_preview_key.as_deref(),
-                                    prefix,
-                                    tab_id,
-                                    for_screenshot,
-                                    emit,
-                                );
-                            } else {
-                                ui.label(rt);
-                            }
-                        }
-                    });
+                    show_egui_rich_text_spans(
+                        ui,
+                        &q.body_spans,
+                        scaled_pt(12.0, font_scale),
+                        spec.dimmed,
+                        p,
+                        prefix,
+                        tab_id,
+                        for_screenshot,
+                        hint_mode,
+                        |q_link_idx| stream_quoted_span_hint_id(prefix, spec.item_key, q_link_idx),
+                        emit,
+                    );
                 }
                 if let Some(ref meta) = q.meta_label
                     && !meta.is_empty()

@@ -24,7 +24,7 @@ use scry_core::{
     VirtualStream, child_nested_avail_width, compute_catalog_card_metrics,
     compute_nested_card_outer_width, nested_card_rail_overhead, post_font_scale,
     resolve_nested_card_tree_widths, stream_card_hint_id, stream_embed_hint_id,
-    stream_span_hint_id,
+    stream_quoted_card_hint_id, stream_quoted_span_hint_id, stream_span_hint_id,
 };
 use scry_runtime::ScrollIntent;
 
@@ -653,6 +653,44 @@ fn render_load_more_button<'a, M: Clone + 'a>(
     container(btn).padding([6, 0]).boxed()
 }
 
+fn inject_inline_span_hint_badges<M: Clone>(
+    spans: &[scry_core::RichTextSpan<M>],
+    hint_mode: Option<&HintModeState>,
+    for_screenshot: bool,
+    hint_id_for_link: impl Fn(usize) -> String,
+) -> Option<Vec<scry_core::RichTextSpan<M>>> {
+    if for_screenshot {
+        return None;
+    }
+    hint_mode.filter(|hm| hm.active).map(|hm| {
+        let mut out = Vec::with_capacity(spans.len() + 4);
+        let mut link_idx = 0usize;
+        for span in spans {
+            if span.link.is_some() {
+                let hid = hint_id_for_link(link_idx);
+                if let Some(badge) = hm.badge_for(&hid) {
+                    out.push(scry_core::RichTextSpan {
+                        text: format!("[{}] ", badge.label),
+                        style: if badge.is_dimmed {
+                            scry_core::RichTextStyle::Muted
+                        } else {
+                            scry_core::RichTextStyle::Callout
+                        },
+                        bold: !badge.is_dimmed,
+                        underline: false,
+                        highlight: false,
+                        link: None,
+                        hover_preview_key: None,
+                    });
+                }
+                link_idx += 1;
+            }
+            out.push(span.clone());
+        }
+        out
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_standard_universal_card<'a, M: Clone + 'static>(
     spec: &StreamCardSpec<M>,
@@ -811,29 +849,12 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             body_col = body_col.push(crate::hint_mode::view_hint_badge(badge, &palette));
         }
         if !spec.body_spans.is_empty() {
-            let hinted_spans: Option<Vec<scry_core::RichTextSpan<M>>> = hint_mode.map(|hm| {
-                let mut out = Vec::with_capacity(spec.body_spans.len() + 4);
-                let mut link_idx = 0usize;
-                for span in &spec.body_spans {
-                    if span.link.is_some() {
-                        let hid = stream_span_hint_id(prefix, spec.item_key, link_idx);
-                        if let Some(badge) = hm.badge_for(&hid) {
-                            out.push(scry_core::RichTextSpan {
-                                text: format!("[{}] ", badge.label.to_uppercase()),
-                                style: scry_core::RichTextStyle::Accent,
-                                bold: true,
-                                underline: false,
-                                highlight: true,
-                                link: None,
-                                hover_preview_key: None,
-                            });
-                        }
-                        link_idx += 1;
-                    }
-                    out.push(span.clone());
-                }
-                out
-            });
+            let hinted_spans = inject_inline_span_hint_badges(
+                &spec.body_spans,
+                hint_mode,
+                for_screenshot,
+                |link_idx| stream_span_hint_id(prefix, spec.item_key, link_idx),
+            );
             let spans_ref = hinted_spans.as_deref().unwrap_or(&spec.body_spans);
             let rt = crate::rich_text::render_rich_text_spans_with_hover(
                 spans_ref,
@@ -850,7 +871,16 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if let Some(ref q) = spec.quoted_card {
             let mut qcol: iced::widget::Column<Element<'a, M>> =
                 column![].spacing(4).width(Length::Fill);
-            let mut qhdr = row![
+            let mut qhdr: iced::widget::Row<Element<'a, M>> =
+                row![].spacing(6).align_y(Alignment::Center);
+            if !for_screenshot
+                && q.on_click.is_some()
+                && let Some(badge) =
+                    hint_mode.and_then(|hm| hm.badge_for(&stream_quoted_card_hint_id(prefix, spec.item_key)))
+            {
+                qhdr = qhdr.push(crate::hint_mode::view_hint_badge(badge, &palette));
+            }
+            qhdr = qhdr.push(
                 text(q.author_label.clone())
                     .size(scaled_pt(11.5, font_scale))
                     .color(palette.text_secondary)
@@ -859,9 +889,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                         ..iced::Font::DEFAULT
                     })
                     .boxed(),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
+            );
             if !q.timestamp_label.is_empty() {
                 qhdr = qhdr.push(
                     text(q.timestamp_label.clone())
@@ -872,10 +900,17 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             }
             qcol = qcol.push(qhdr.boxed());
             if !q.body_spans.is_empty() {
-                qcol = qcol.push(crate::rich_text::render_rich_text_spans_with_hover(
+                let hinted_q_spans = inject_inline_span_hint_badges(
                     &q.body_spans,
+                    hint_mode,
+                    for_screenshot,
+                    |q_link_idx| stream_quoted_span_hint_id(prefix, spec.item_key, q_link_idx),
+                );
+                let q_spans_ref = hinted_q_spans.as_deref().unwrap_or(&q.body_spans);
+                qcol = qcol.push(crate::rich_text::render_rich_text_spans_with_hover(
+                    q_spans_ref,
                     scaled_pt(12.0, font_scale),
-                    palette.text_primary,
+                    text_color,
                     &palette,
                     !for_screenshot,
                     for_screenshot,

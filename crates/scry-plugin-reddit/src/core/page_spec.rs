@@ -212,14 +212,23 @@ pub fn reddit_card_to_stream_card(
     } else {
         spec.footer_pills
             .iter()
-            .map(|pill| StreamFooterPillSpec {
-                label: pill.label.clone(),
-                tone: map_tone(pill.tone),
-                on_click: pill.action.as_ref().map(|target| RedditMessage::OpenLink {
-                    tab_id,
-                    target: target.clone(),
-                }),
-                hint_id: None,
+            .enumerate()
+            .map(|(pill_idx, pill)| {
+                let hint_id = match pill.action {
+                    Some(RedditLinkTarget::ExternalVideo(_) | RedditLinkTarget::ExternalUrl(_)) => {
+                        Some(format!("reddit:pill:{item_key}:{pill_idx}"))
+                    }
+                    _ => None,
+                };
+                StreamFooterPillSpec {
+                    label: pill.label.clone(),
+                    tone: map_tone(pill.tone),
+                    on_click: pill.action.as_ref().map(|target| RedditMessage::OpenLink {
+                        tab_id,
+                        target: target.clone(),
+                    }),
+                    hint_id,
+                }
             })
             .collect()
     };
@@ -933,5 +942,119 @@ mod tests {
             map["reddit:missing99"].status,
             scry_core::QuoteHoverPreviewStatus::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn reddit_op_crosspost_link_is_collected_in_hint_mode() {
+        use crate::model::submission::RedditCrosspost;
+        use crate::{RedditCommentTree, RedditMediaKind, RedditSubmission};
+
+        let core = RedditCore::new();
+        let route = RedditRoute::Thread {
+            subreddit: "rust".to_string(),
+            submission_id: "xpost_op".to_string(),
+            slug: None,
+            comment_id: None,
+            sort: None,
+        };
+        let mut sess = RedditTabSession::new(route.clone());
+        sess.thread = Some(RedditCommentTree {
+            submission: RedditSubmission {
+                id: "xpost_op".to_string(),
+                fullname: "t3_xpost_op".to_string(),
+                subreddit: "rust".to_string(),
+                author: "op_user".to_string(),
+                title: "Check out this crosspost".to_string(),
+                selftext: String::new(),
+                permalink: "/r/rust/comments/xpost_op/".to_string(),
+                url: "https://www.reddit.com/r/programming/comments/orig99/".to_string(),
+                domain: "reddit.com".to_string(),
+                score: 42,
+                num_comments: 3,
+                created_utc: 1_750_000_000,
+                flair_text: None,
+                over_18: false,
+                spoiler: false,
+                stickied: false,
+                locked: false,
+                archived: false,
+                media: RedditMediaKind::Video {
+                    fallback_url: "https://v.redd.it/xpost_vid/DASH_720.mp4".to_string(),
+                    dash_url: None,
+                    poster_url: None,
+                    duration_secs: Some(12),
+                    width: Some(1280),
+                    height: Some(720),
+                },
+                crosspost: Some(RedditCrosspost {
+                    id: "orig99".to_string(),
+                    subreddit: "programming".to_string(),
+                    author: "orig_author".to_string(),
+                    title: "Original Programming Thread".to_string(),
+                    permalink: "/r/programming/comments/orig99/".to_string(),
+                    score: 900,
+                    num_comments: 120,
+                    created_utc: 1_749_999_000,
+                }),
+            },
+            roots: Vec::new(),
+        });
+
+        let page = project_reddit_page_spec(
+            &core,
+            1,
+            &route,
+            &sess,
+            false,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::Relative,
+        );
+        let op_item_key = match &page.body {
+            StreamPageBody::Stream { roots, .. } => roots.first().expect("op card").item_key,
+            _ => panic!("expected stream body"),
+        };
+        let hints = page.collect_visible_hints(
+            &sess.stream,
+            "reddit",
+            1,
+            1200.0,
+            800.0,
+            |msg, hint_id, _| match msg {
+                RedditMessage::OpenLink {
+                    target:
+                        RedditLinkTarget::ExternalUrl(u) | RedditLinkTarget::ExternalVideo(u),
+                    ..
+                } => Some(scry_core::HintCandidate::open_url(hint_id, u.clone())),
+                RedditMessage::OpenLink {
+                    target: RedditLinkTarget::Route(r),
+                    ..
+                } => Some(scry_core::HintCandidate::open_url(
+                    hint_id,
+                    r.canonical_url(),
+                )),
+                _ => None,
+            },
+        );
+        let expected_crosspost_id =
+            scry_core::stream_quoted_span_hint_id("reddit", op_item_key, 0);
+        assert!(
+            hints.iter().any(|h| h.id == expected_crosspost_id
+                && matches!(
+                    &h.action,
+                    scry_core::HintTargetAction::OpenUrl { url }
+                        if url.contains("/r/programming/comments/orig99")
+                )),
+            "OP crosspost link must be picked up in HintMode with canonical ID {expected_crosspost_id}; got hints: {hints:?}"
+        );
+        assert!(
+            hints.iter().any(|h| h.id.starts_with(&format!("reddit:pill:{op_item_key}:"))
+                && matches!(
+                    &h.action,
+                    scry_core::HintTargetAction::OpenUrl { url }
+                        if url == "https://v.redd.it/xpost_vid/DASH_720.mp4"
+                )),
+            "ExternalVideo footer pill must be picked up in HintMode; got hints: {hints:?}"
+        );
     }
 }

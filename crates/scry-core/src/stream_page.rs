@@ -56,6 +56,18 @@ pub fn stream_span_hint_id(prefix: &str, item_key: u64, link_idx: usize) -> Stri
     format!("{prefix}:span:{item_key}:{link_idx}")
 }
 
+/// Canonical `HintMode` target ID for a clickable [`StreamQuotedCardSpec`] (e.g. quote/crosspost
+/// card) (`"{prefix}:quote:{item_key}"`).
+pub fn stream_quoted_card_hint_id(prefix: &str, item_key: u64) -> String {
+    format!("{prefix}:quote:{item_key}")
+}
+
+/// Canonical `HintMode` target ID for a rich-text span link inside a [`StreamQuotedCardSpec`]'s body
+/// (e.g. a Reddit OP crosspost link) (`"{prefix}:quote_span:{item_key}:{link_idx}"`).
+pub fn stream_quoted_span_hint_id(prefix: &str, item_key: u64, link_idx: usize) -> String {
+    format!("{prefix}:quote_span:{item_key}:{link_idx}")
+}
+
 /// Canonical `HintMode` target ID for a catalog tile in a [`StreamPageBody::Catalog`].
 pub fn stream_catalog_tile_hint_id(item_key: u64) -> String {
     format!("cat:{item_key}")
@@ -623,9 +635,9 @@ pub struct StreamPageSpec<M> {
 
 impl<M> StreamPageSpec<M> {
     /// Collects visible [`HintCandidate`]s directly from this projected page using the exact same
-    /// target IDs (`stream_card_hint_id`, `stream_span_hint_id`, `stream_embed_hint_id`,
-    /// `stream_catalog_tile_hint_id`, `footer_pills[i].hint_id`) that `StandardPluginView` uses
-    /// to place `HintLabel` badges.
+    /// target IDs (`stream_card_hint_id`, `stream_span_hint_id`, `stream_quoted_card_hint_id`,
+    /// `stream_quoted_span_hint_id`, `stream_embed_hint_id`, `stream_catalog_tile_hint_id`,
+    /// `footer_pills[i].hint_id`) that `StandardPluginView` uses to place `HintLabel` badges.
     pub fn collect_visible_hints<K>(
         &self,
         stream: &VirtualStream<K>,
@@ -698,7 +710,17 @@ fn collect_node_hints<M>(
         return;
     }
     let item_key = node.spec.item_key;
+    let mut emitted_card_hint = false;
     if let Some(ref msg) = node.spec.on_click {
+        let hid = stream_card_hint_id(prefix, item_key);
+        if let Some(cand) = map_message(msg, hid, item_key) {
+            out.push(cand);
+            emitted_card_hint = true;
+        }
+    }
+    if !emitted_card_hint
+        && let Some((_, Some(ref msg))) = node.spec.title
+    {
         let hid = stream_card_hint_id(prefix, item_key);
         if let Some(cand) = map_message(msg, hid, item_key) {
             out.push(cand);
@@ -712,6 +734,24 @@ fn collect_node_hints<M>(
                 out.push(cand);
             }
             link_idx += 1;
+        }
+    }
+    if let Some(ref q) = node.spec.quoted_card {
+        if let Some(ref msg) = q.on_click {
+            let hid = stream_quoted_card_hint_id(prefix, item_key);
+            if let Some(cand) = map_message(msg, hid, item_key) {
+                out.push(cand);
+            }
+        }
+        let mut q_link_idx = 0usize;
+        for span in &q.body_spans {
+            if let Some(ref msg) = span.link {
+                let hid = stream_quoted_span_hint_id(prefix, item_key, q_link_idx);
+                if let Some(cand) = map_message(msg, hid, item_key) {
+                    out.push(cand);
+                }
+                q_link_idx += 1;
+            }
         }
     }
     for (embed_idx, emb) in node.spec.embeds.iter().enumerate() {
@@ -800,7 +840,10 @@ mod tests {
         let child_card = StreamCardSpec {
             key: "c:2".to_string(),
             item_key: 2,
-            title: None,
+            title: Some((
+                "Clickable Child Title".to_string(),
+                Some("https://example.com/child-title".to_string()),
+            )),
             header_chips: Vec::new(),
             body_spans: vec![RichTextSpan {
                 text: "https://example.com/nested".to_string(),
@@ -836,7 +879,10 @@ mod tests {
         let root_card = StreamCardSpec {
             key: "c:1".to_string(),
             item_key: 1,
-            title: None,
+            title: Some((
+                "Root Title".to_string(),
+                Some("https://example.com/root-title".to_string()),
+            )),
             header_chips: Vec::new(),
             body_spans: vec![RichTextSpan {
                 text: "https://example.com/root".to_string(),
@@ -848,7 +894,16 @@ mod tests {
                 hover_preview_key: None,
             }],
             media_grid: None,
-            quoted_card: None,
+            quoted_card: Some(Box::new(StreamQuotedCardSpec {
+                author_label: "r/rust · u/ferris".to_string(),
+                timestamp_label: "1h ago".to_string(),
+                body_spans: vec![RichTextSpan::link(
+                    "Original Crosspost".to_string(),
+                    "https://www.reddit.com/r/rust/comments/orig1/".to_string(),
+                )],
+                meta_label: None,
+                on_click: Some("https://www.reddit.com/r/rust/comments/orig1/card".to_string()),
+            })),
             media_pills: Vec::new(),
             embeds: Vec::new(),
             footer_pills: vec![StreamFooterPillSpec {
@@ -868,7 +923,7 @@ mod tests {
             is_filtered_stub: false,
             filtered_stub_label: None,
             on_reveal_stub: None,
-            on_click: None,
+            on_click: Some("https://example.com/root-card".to_string()),
             on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
@@ -908,6 +963,17 @@ mod tests {
             Some(HintCandidate::open_url(hid, u.clone()))
         });
         let ids: Vec<&str> = hints.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(ids, vec!["demo:span:1:0", "demo:read:1", "demo:span:2:0"]);
+        assert_eq!(
+            ids,
+            vec![
+                "demo:card:1",
+                "demo:span:1:0",
+                "demo:quote:1",
+                "demo:quote_span:1:0",
+                "demo:read:1",
+                "demo:card:2",
+                "demo:span:2:0",
+            ]
+        );
     }
 }
