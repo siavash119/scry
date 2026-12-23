@@ -465,18 +465,14 @@ impl PluginCore for XCore {
                         let effective_thread = outcome.thread;
 
                         let media_ref = state.media.shallow_static_clone();
+                        let explicitly_unarchived = state
+                            .tab(tab_id)
+                            .is_some_and(|t| t.archive_state.explicitly_unarchived);
                         let (stored_archived, stored_full_media) = if !is_priv
-                            && !state
-                                .tab(tab_id)
-                                .is_some_and(|t| t.archive_state.explicitly_unarchived)
-                            && let Some(ref store) = self.store
+                            && !explicitly_unarchived
+                            && let Some(t) = state.tab(tab_id)
                         {
-                            let a = store.is_thread_pinned(status_id).unwrap_or(false);
-                            let fm = a
-                                && store
-                                    .is_thread_full_media_archived(status_id)
-                                    .unwrap_or(false);
-                            (a, fm)
+                            (t.archive_state.is_archived, t.archive_state.is_full_media_archived)
                         } else {
                             (false, false)
                         };
@@ -551,40 +547,52 @@ impl PluginCore for XCore {
                         let items = tab.projected_items_with_settings(&self.settings);
 
                         let mut tasks = Vec::new();
-                        if !is_priv
-                            && persist_to_disk
-                            && let Some(store) = self.store.clone()
-                        {
+                        if !is_priv && let Some(store) = self.store.clone() {
                             let thread_for_bg = effective_thread.clone();
                             tasks.push(PluginTask::future(async move {
-                                let (merged, ct, co, pins, stats) =
+                                let (merged, ct, co, pins, final_pin, final_fm, stats) =
                                     tokio::task::spawn_blocking(move || {
-                                        let merged = store
-                                            .ingest_thread(
-                                                &thread_for_bg,
-                                                eff_archive.retention_policy,
-                                                effective_pin,
-                                                now,
-                                            )
-                                            .unwrap_or(thread_for_bg);
-                                        if effective_pin && effective_full_media {
-                                            let _ = store
-                                                .set_thread_full_media_archived(status_id, true);
-                                        }
-                                        if effect.persist_rolling {
-                                            let _ = store.prune_rolling_cache_throttled(
-                                                now,
-                                                eff_archive.rolling_max_age_days,
-                                                eff_archive.rolling_max_size_mib,
-                                            );
-                                        }
+                                        let db_archived = !explicitly_unarchived
+                                            && store.is_thread_pinned(status_id).unwrap_or(false);
+                                        let db_full_media = db_archived
+                                            && store
+                                                .is_thread_full_media_archived(status_id)
+                                                .unwrap_or(false);
+                                        let final_pin = effective_pin || db_archived;
+                                        let final_fm = effective_full_media || db_full_media;
+                                        let should_persist = persist_to_disk || final_pin;
+                                        let merged = if should_persist {
+                                            let m = store
+                                                .ingest_thread(
+                                                    &thread_for_bg,
+                                                    eff_archive.retention_policy,
+                                                    final_pin,
+                                                    now,
+                                                )
+                                                .unwrap_or(thread_for_bg);
+                                            if final_pin && final_fm {
+                                                let _ = store.set_thread_full_media_archived(
+                                                    status_id, true,
+                                                );
+                                            }
+                                            if effect.persist_rolling {
+                                                let _ = store.prune_rolling_cache_throttled(
+                                                    now,
+                                                    eff_archive.rolling_max_age_days,
+                                                    eff_archive.rolling_max_size_mib,
+                                                );
+                                            }
+                                            m
+                                        } else {
+                                            thread_for_bg
+                                        };
                                         let (ct, co) = store
                                             .load_thread(status_id)
                                             .ok()
                                             .flatten()
                                             .map(|r| (r.media_thumbs, r.media_origs))
                                             .unwrap_or_default();
-                                        let pins = if effective_pin {
+                                        let pins = if final_pin {
                                             HashSet::new()
                                         } else {
                                             let all_posts: Vec<XPost> = merged
@@ -600,7 +608,7 @@ impl PluginCore for XCore {
                                                 .unwrap_or_default()
                                         };
                                         let stats = store.stats().unwrap_or_default();
-                                        (merged, ct, co, pins, stats)
+                                        (merged, ct, co, pins, final_pin, final_fm, stats)
                                     })
                                     .await
                                     .unwrap_or_else(|_| {
@@ -616,6 +624,8 @@ impl PluginCore for XCore {
                                             HashMap::new(),
                                             HashMap::new(),
                                             HashSet::new(),
+                                            effective_pin,
+                                            effective_full_media,
                                             XStoreStats::default(),
                                         )
                                     });
@@ -626,6 +636,8 @@ impl PluginCore for XCore {
                                     cached_thumbs: ct,
                                     cached_origs: co,
                                     pinned_post_ids: pins,
+                                    is_archived: final_pin,
+                                    is_full_media_archived: final_fm,
                                     stats,
                                 }
                             }));
@@ -712,23 +724,32 @@ impl PluginCore for XCore {
                             author_hint: author_hint.clone(),
                         }
                         .canonical_url();
-                        if !is_priv
+                        let mark_deleted_task = if !is_priv
                             && matches!(err, XClientError::NotFound)
-                            && let Some(ref store) = self.store
-                            && let Ok(Some(preserved)) =
-                                store.mark_pinned_thread_remotely_deleted(status_id, now_unix_secs())
+                            && let Some(store) = self.store.clone()
                         {
-                            let tab = state.tab_or_default(tab_id, false);
-                            tab.loading = false;
-                            tab.error_message = None;
-                            tab.archive_state.is_archived = true;
-                            tab.archive_state.is_full_media_archived =
-                                preserved.full_media_archived;
-                            tab.media_thumbs.extend(preserved.media_thumbs);
-                            tab.media_origs.extend(preserved.media_origs);
-                            tab.set_thread(Some(preserved.thread));
-                            return PluginOutcome::from_task(self.spawn_store_stats_refresh());
-                        }
+                            let now = now_unix_secs();
+                            Some(PluginTask::future(async move {
+                                let (preserved, stats) = tokio::task::spawn_blocking(move || {
+                                    let p = store
+                                        .mark_pinned_thread_remotely_deleted(status_id, now)
+                                        .ok()
+                                        .flatten();
+                                    let s = store.stats().unwrap_or_default();
+                                    (p, s)
+                                })
+                                .await
+                                .unwrap_or_else(|_| (None, XStoreStats::default()));
+                                XMessage::PinnedThreadMarkedDeleted {
+                                    tab_id,
+                                    status_id,
+                                    preserved: Box::new(preserved),
+                                    stats,
+                                }
+                            }))
+                        } else {
+                            None
+                        };
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.pending_background_poll = false;
                         tab.loading = false;
@@ -737,7 +758,11 @@ impl PluginCore for XCore {
                         if tab.thread.is_none() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
-                        PluginOutcome::none()
+                        if let Some(task) = mark_deleted_task {
+                            PluginOutcome::from_task(task)
+                        } else {
+                            PluginOutcome::none()
+                        }
                     }
                 }
             }
@@ -757,7 +782,6 @@ impl PluginCore for XCore {
                 match result {
                     Ok(page_box) => {
                         let page = *page_box;
-                        let eff_archive = self.effective_archive_settings();
                         let media_ref = state.media.shallow_static_clone();
                         let existing_thumbs: HashMap<String, MediaKey> = state
                             .tab_mut(tab_id)
@@ -773,61 +797,17 @@ impl PluginCore for XCore {
                             is_priv,
                         );
                         let mut tasks = vec![thumb_task];
-                        if !is_priv && let Some(store) = self.store.clone() {
-                            let now = now_unix_secs();
-                            let feed_key = feed_cache_key_for_route(&cur_route);
-                            let is_append = append_cursor.is_some();
-                            let page_for_bg = page.clone();
-                            let route_for_bg = cur_route.clone();
-                            tasks.push(PluginTask::future(async move {
-                                let (hydrated_page, ct, co, pins, stats) =
-                                    tokio::task::spawn_blocking(move || {
-                                        let hydrated = if let Some(fk) = feed_key {
-                                            store
-                                                .ingest_feed_view(
-                                                    &fk,
-                                                    None,
-                                                    &page_for_bg,
-                                                    is_append,
-                                                    eff_archive.retention_policy,
-                                                    now,
-                                                )
-                                                .unwrap_or(page_for_bg)
-                                        } else {
-                                            let _ = store.ingest_posts(
-                                                &page_for_bg.posts,
-                                                eff_archive.retention_policy,
-                                                false,
-                                                now,
-                                            );
-                                            page_for_bg
-                                        };
-                                        if eff_archive.retention_policy.persists_rolling() {
-                                            let _ = store.prune_rolling_cache_throttled(
-                                                now,
-                                                eff_archive.rolling_max_age_days,
-                                                eff_archive.rolling_max_size_mib,
-                                            );
-                                        }
-                                        let (ct, co, pins) = store
-                                            .collect_media_and_pins_for_posts(&hydrated.posts, None)
-                                            .unwrap_or_default();
-                                        let stats = store.stats().unwrap_or_default();
-                                        (hydrated, ct, co, pins, stats)
-                                    })
-                                    .await
-                                    .unwrap_or_default();
-                                XMessage::TimelinePersisted {
-                                    tab_id,
-                                    expected_route: route_for_bg,
-                                    append_cursor: is_append,
-                                    hydrated_page: Box::new(hydrated_page),
-                                    cached_thumbs: ct,
-                                    cached_origs: co,
-                                    pinned_post_ids: pins,
-                                    stats,
-                                }
-                            }));
+                        if !is_priv
+                            && let Some(persist_task) = self.spawn_timeline_persist_task(
+                                tab_id,
+                                cur_route.clone(),
+                                None,
+                                page.clone(),
+                                append_cursor.is_some(),
+                                None,
+                            )
+                        {
+                            tasks.push(persist_task);
                         }
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.pending_background_poll = false;
@@ -927,54 +907,13 @@ impl PluginCore for XCore {
                 }
                 match result {
                     Ok(outcome_box) => {
-                        let mut outcome = *outcome_box;
-                        let mut cached_thumbs = HashMap::new();
-                        let mut cached_origs = HashMap::new();
-                        let mut pinned_ids = HashSet::new();
+                        let outcome = *outcome_box;
                         let av_id = outcome.profile.avatar_media_id();
                         let eff_archive = self.effective_archive_settings();
-                        if !is_priv && let Some(ref store) = self.store {
-                            let now = now_unix_secs();
-                            if let Some(feed_key) = feed_cache_key_for_route(&cur_route) {
-                                if let Ok(hydrated_page) = store.ingest_feed_view(
-                                    &feed_key,
-                                    Some(&outcome.profile),
-                                    &outcome.page,
-                                    append_cursor.is_some(),
-                                    eff_archive.retention_policy,
-                                    now,
-                                ) {
-                                    outcome.page = hydrated_page;
-                                }
-                            } else {
-                                let _ = store.ingest_posts(
-                                    &outcome.page.posts,
-                                    eff_archive.retention_policy,
-                                    false,
-                                    now,
-                                );
-                            }
-                            if eff_archive.retention_policy == RetentionPolicy::RollingWithArchived
-                            {
-                                let _ = store.prune_rolling_cache(
-                                    now,
-                                    eff_archive.rolling_max_age_days,
-                                    eff_archive.rolling_max_size_mib,
-                                );
-                            }
-                            if let Ok((ct, co, pins)) = store
-                                .collect_media_and_pins_for_posts(&outcome.page.posts, Some(&av_id))
-                            {
-                                cached_thumbs = ct;
-                                cached_origs = co;
-                                pinned_ids = pins;
-                            }
-                        }
-                        let mut existing_thumbs = state
+                        let existing_thumbs = state
                             .tab(tab_id)
                             .map(|t| t.media_thumbs.clone())
                             .unwrap_or_default();
-                        existing_thumbs.extend(cached_thumbs.clone());
                         let mut attachments: Vec<(u64, XMediaAttachment)> = Vec::new();
                         if let Some(ref av_url) = outcome.profile.avatar_url {
                             attachments.push((
@@ -1017,6 +956,19 @@ impl PluginCore for XCore {
                             pinned,
                             is_priv,
                         );
+                        let mut tasks = vec![thumb_task];
+                        if !is_priv
+                            && let Some(persist_task) = self.spawn_timeline_persist_task(
+                                tab_id,
+                                cur_route.clone(),
+                                Some(outcome.profile.clone()),
+                                outcome.page.clone(),
+                                append_cursor.is_some(),
+                                Some(av_id),
+                            )
+                        {
+                            tasks.push(persist_task);
+                        }
 
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.pending_background_poll = false;
@@ -1025,9 +977,6 @@ impl PluginCore for XCore {
                         tab.last_refreshed_unix = Some(chrono::Utc::now().timestamp());
                         tab.error_message = None;
                         tab.auth_recovery = outcome.auth_recovery;
-                        tab.media_thumbs.extend(cached_thumbs);
-                        tab.media_origs.extend(cached_origs);
-                        tab.pinned_post_ids.extend(pinned_ids);
                         tab.user_profile = Some(outcome.profile);
                         if append_cursor.is_some() {
                             if tab.timeline().is_some() {
@@ -1053,7 +1002,7 @@ impl PluginCore for XCore {
                         let is_active = ctx.active_tab == Some(tab_id);
                         let badge_opt =
                             self.reconcile_loaded_posts_and_badge(is_active, is_priv, tab);
-                        let mut out = PluginOutcome::from_task(thumb_task);
+                        let mut out = PluginOutcome::from_task(PluginTask::batch(tasks));
                         if let Some(badge) = badge_opt {
                             out = out.with_badge(tab_id, badge);
                         }
@@ -2213,6 +2162,8 @@ impl PluginCore for XCore {
                 cached_thumbs,
                 cached_origs,
                 pinned_post_ids,
+                is_archived,
+                is_full_media_archived,
                 stats,
             } => {
                 self.cached_store_stats = stats;
@@ -2220,7 +2171,14 @@ impl PluginCore for XCore {
                     state.route(tab_id),
                     Some(XRoute::ConversationThread { status_id: cur, .. }) if *cur == status_id
                 );
+                let mut follow_up_task: Option<PluginTask<XMessage>> = None;
+                let eff_archive = self.effective_archive_settings();
+                let media_ref = state.media.shallow_static_clone();
                 if still_matching && let Some(tab) = state.tab_mut(tab_id) {
+                    if !tab.archive_state.explicitly_unarchived && is_archived {
+                        tab.archive_state.is_archived = true;
+                        tab.archive_state.is_full_media_archived |= is_full_media_archived;
+                    }
                     tab.media_thumbs.extend(cached_thumbs);
                     tab.media_origs.extend(cached_origs);
                     tab.pinned_post_ids.extend(pinned_post_ids);
@@ -2231,10 +2189,98 @@ impl PluginCore for XCore {
                             self.settings.hide_posts_before_op,
                         );
                     }
-                    if tab.archive_state.full_media_downloading && !tab.has_missing_full_media() {
+                    if !tab.archive_state.explicitly_unarchived
+                        && tab.archive_state.is_archived
+                        && let Some(ref thread) = tab.thread
+                    {
+                        for p in thread
+                            .ancestors
+                            .iter()
+                            .chain(thread.focal_post.iter())
+                            .chain(thread.replies.iter().map(|(r, _)| r))
+                        {
+                            tab.pinned_post_ids.insert(p.status_id);
+                        }
+                    }
+                    let wants_full_media = !tab.archive_state.explicitly_unarchived
+                        && tab.archive_state.is_archived
+                        && (tab.archive_state.is_full_media_archived
+                            || (eff_archive.retention_policy.archives_all_visited()
+                                && eff_archive.archive_full_media_by_default));
+                    if wants_full_media
+                        && tab.has_missing_full_media()
+                        && !tab.archive_state.full_media_downloading
+                        && let Some(thread_clone) = tab.thread.clone()
+                    {
+                        let existing_thumbs: HashMap<String, MediaKey> = tab
+                            .media_thumbs
+                            .iter()
+                            .filter(|(_, k)| media_ref.is_key_resident(k))
+                            .map(|(id, k)| (id.clone(), k.clone()))
+                            .collect();
+                        let existing_origs: HashMap<String, MediaKey> = tab
+                            .media_origs
+                            .iter()
+                            .filter(|(_, k)| media_ref.is_key_resident(k))
+                            .map(|(id, k)| (id.clone(), k.clone()))
+                            .collect();
+                        tab.archive_state.full_media_downloading = true;
+                        let (orig_count, task) = self
+                            .spawn_pin_archive_media_downloads_with_priority(
+                                tab_id,
+                                &thread_clone,
+                                &existing_thumbs,
+                                &existing_origs,
+                                RequestPriority::Background,
+                            );
+                        if orig_count == 0 {
+                            tab.archive_state
+                                .finish_full_media_download(!tab.has_missing_full_media());
+                        } else {
+                            tab.pending_full_media_downloads =
+                                tab.pending_full_media_downloads.saturating_add(orig_count);
+                        }
+                        follow_up_task = Some(task);
+                    } else if tab.archive_state.full_media_downloading
+                        && !tab.has_missing_full_media()
+                    {
                         tab.pending_full_media_downloads = 0;
                         tab.archive_state.finish_full_media_download(true);
                     }
+                }
+                if let Some(task) = follow_up_task {
+                    PluginOutcome::from_task(task)
+                } else {
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::PinnedThreadMarkedDeleted {
+                tab_id,
+                status_id,
+                preserved,
+                stats,
+            } => {
+                self.cached_store_stats = stats;
+                let still_matching = matches!(
+                    state.route(tab_id),
+                    Some(XRoute::ConversationThread { status_id: cur, .. }) if *cur == status_id
+                );
+                if still_matching
+                    && let Some(preserved) = *preserved
+                    && let Some(tab) = state.tab_mut(tab_id)
+                {
+                    tab.loading = false;
+                    tab.error_message = None;
+                    tab.auth_recovery = None;
+                    tab.archive_state.is_archived = true;
+                    tab.archive_state.is_full_media_archived = preserved.full_media_archived;
+                    tab.media_thumbs.extend(preserved.media_thumbs);
+                    tab.media_origs.extend(preserved.media_origs);
+                    tab.set_thread(Some(preserved.thread));
+                    nested_replies::sync_threaded_auto_nested_replies(
+                        tab,
+                        self.settings.hide_posts_before_op,
+                    );
                 }
                 PluginOutcome::none()
             }
@@ -2255,8 +2301,21 @@ impl PluginCore for XCore {
                     tab.media_thumbs.extend(cached_thumbs);
                     tab.media_origs.extend(cached_origs);
                     tab.pinned_post_ids.extend(pinned_post_ids);
-                    if !append_cursor && !hydrated_page.posts.is_empty() {
-                        tab.set_timeline(Some(TimelineData::from_page(*hydrated_page)));
+                    if !hydrated_page.posts.is_empty() {
+                        if !append_cursor {
+                            tab.set_timeline(Some(TimelineData::from_page(*hydrated_page)));
+                        } else if let Some(tl) = tab.timeline_mut() {
+                            let by_id: HashMap<u64, crate::XPost> = hydrated_page
+                                .posts
+                                .into_iter()
+                                .map(|p| (p.status_id, p))
+                                .collect();
+                            for post in &mut tl.posts {
+                                if let Some(hydrated) = by_id.get(&post.status_id) {
+                                    *post = hydrated.clone();
+                                }
+                            }
+                        }
                     }
                 }
                 PluginOutcome::none()

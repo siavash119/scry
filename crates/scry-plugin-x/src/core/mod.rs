@@ -73,8 +73,7 @@ use crate::model::settings::{
     MAX_AUTO_REFRESH_STALE_PAGES_MINS, XArchiveNamingConfig, XExternalPlaybackMode, XSettings,
 };
 use crate::model::store::{
-    RetentionPolicy, XStore, XStoreStats, fetch_verified_image_bytes, fetch_verified_mp4_bytes,
-    now_unix_secs,
+    XStore, XStoreStats, fetch_verified_image_bytes, fetch_verified_mp4_bytes, now_unix_secs,
 };
 use crate::model::timeline::{
     TimelineData, TimelinePage, TrendLocation, TrendsFetchOutcome, UserProfileFetchOutcome,
@@ -299,6 +298,14 @@ pub enum XMessage {
         cached_thumbs: HashMap<String, MediaKey>,
         cached_origs: HashMap<String, MediaKey>,
         pinned_post_ids: HashSet<u64>,
+        is_archived: bool,
+        is_full_media_archived: bool,
+        stats: XStoreStats,
+    },
+    PinnedThreadMarkedDeleted {
+        tab_id: TabId,
+        status_id: u64,
+        preserved: Box<Option<crate::model::store::CachedThreadRecord>>,
         stats: XStoreStats,
     },
     TimelinePersisted {
@@ -701,6 +708,69 @@ impl XCore {
             merged_newest_first: true,
             pending_open_tab_focus: HashMap::new(),
         }
+    }
+
+    pub(crate) fn spawn_timeline_persist_task(
+        &self,
+        tab_id: TabId,
+        cur_route: XRoute,
+        profile: Option<crate::XUserProfile>,
+        page: crate::TimelinePage,
+        is_append: bool,
+        avatar_media_id: Option<String>,
+    ) -> Option<PluginTask<XMessage>> {
+        let store = self.store.clone()?;
+        let eff_archive = self.effective_archive_settings();
+        let now = now_unix_secs();
+        let feed_key = feed_cache_key_for_route(&cur_route);
+        Some(PluginTask::future(async move {
+            let (hydrated_page, ct, co, pins, stats) = tokio::task::spawn_blocking(move || {
+                let hydrated = if let Some(fk) = feed_key {
+                    store
+                        .ingest_feed_view(
+                            &fk,
+                            profile.as_ref(),
+                            &page,
+                            is_append,
+                            eff_archive.retention_policy,
+                            now,
+                        )
+                        .unwrap_or(page)
+                } else {
+                    let _ = store.ingest_posts(
+                        &page.posts,
+                        eff_archive.retention_policy,
+                        false,
+                        now,
+                    );
+                    page
+                };
+                if eff_archive.retention_policy.persists_rolling() {
+                    let _ = store.prune_rolling_cache_throttled(
+                        now,
+                        eff_archive.rolling_max_age_days,
+                        eff_archive.rolling_max_size_mib,
+                    );
+                }
+                let (ct, co, pins) = store
+                    .collect_media_and_pins_for_posts(&hydrated.posts, avatar_media_id.as_deref())
+                    .unwrap_or_default();
+                let stats = store.stats().unwrap_or_default();
+                (hydrated, ct, co, pins, stats)
+            })
+            .await
+            .unwrap_or_default();
+            XMessage::TimelinePersisted {
+                tab_id,
+                expected_route: cur_route,
+                append_cursor: is_append,
+                hydrated_page: Box::new(hydrated_page),
+                cached_thumbs: ct,
+                cached_origs: co,
+                pinned_post_ids: pins,
+                stats,
+            }
+        }))
     }
 
     pub fn default_pinned_archive_dir(&self) -> PathBuf {
@@ -2630,7 +2700,12 @@ mod tests {
             bottom_cursor: None,
         };
         store
-            .ingest_thread(&thread, RetentionPolicy::RollingWithArchived, false, cached_ts)
+            .ingest_thread(
+                &thread,
+                crate::model::store::RetentionPolicy::RollingWithArchived,
+                false,
+                cached_ts,
+            )
             .expect("ingest cached thread");
 
         let feed_route = XRoute::UserProfile {
@@ -2651,7 +2726,7 @@ mod tests {
                 None,
                 &page,
                 false,
-                RetentionPolicy::RollingWithArchived,
+                crate::model::store::RetentionPolicy::RollingWithArchived,
                 cached_ts,
             )
             .expect("ingest cached feed");

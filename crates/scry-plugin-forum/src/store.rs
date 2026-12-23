@@ -124,7 +124,7 @@ impl ForumStore {
         canonical_url: &str,
         explicit_archive: bool,
         archive_settings: &ArchiveSettings,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let json = serde_json::to_string(state).map_err(|e| format!("Serialize thread: {e}"))?;
         let extra = serde_json::to_string(&ForumThreadExtraMeta {
             site_id: state.site_id.clone(),
@@ -137,7 +137,7 @@ impl ForumStore {
         let doc_key = Self::thread_doc_key(&state.site_id, state.thread_id);
         let searchable = state.searchable_text();
         let author = state.first_author();
-        let _ = self.docs.save_document(
+        self.docs.save_document(
             DocumentWrite {
                 doc_key: &doc_key,
                 title: &state.title,
@@ -150,8 +150,7 @@ impl ForumStore {
                 explicit_archive,
             },
             archive_settings,
-        )?;
-        Ok(())
+        )
     }
 
     pub fn load_thread(

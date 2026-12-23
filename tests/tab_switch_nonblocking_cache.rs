@@ -694,3 +694,540 @@ async fn test_cold_tab_switch_never_synchronously_loads_from_disk_cache() {
         hn_after_nav.and_then(|s| s.thread.as_ref().map(|t| t.story.id))
     );
 }
+
+/// Regression guard: holds an exclusive SQLite lock (`PRAGMA locking_mode = EXCLUSIVE;
+/// BEGIN EXCLUSIVE;`) in-process via `rusqlite` on `hn_store.sqlite` and both X SQLite tiers
+/// (`x_store.db` pinned + rolling) while booting, navigating to an HN thread and an X post,
+/// toggling HN archive, and delivering loaded network/error responses.
+/// Any synchronous SQLite read/write on the UI thread stalls for the lock hold duration (~300ms)
+/// and fails the `< 80ms` budget immediately.
+#[tokio::test]
+async fn test_opening_hn_thread_and_x_post_never_blocks_ui_on_locked_sqlite() {
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct ExclusiveDbLock {
+        release_tx: Option<mpsc::Sender<()>>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ExclusiveDbLock {
+        fn acquire(db_paths: &[PathBuf]) -> Self {
+            let paths = db_paths.to_vec();
+            let (ready_tx, ready_rx) = mpsc::channel::<()>();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let join = std::thread::spawn(move || {
+                let mut conns = Vec::with_capacity(paths.len());
+                for p in &paths {
+                    let conn = rusqlite::Connection::open(p).expect("open sqlite for exclusive lock");
+                    conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+                        .expect("acquire exclusive sqlite lock");
+                    conns.push(conn);
+                }
+                let _ = ready_tx.send(());
+                let _ = release_rx.recv();
+                for conn in conns {
+                    let _ = conn.execute_batch("COMMIT; PRAGMA locking_mode = NORMAL;");
+                }
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("timed out acquiring exclusive sqlite lock");
+            Self {
+                release_tx: Some(release_tx),
+                join: Some(join),
+            }
+        }
+
+        fn release(mut self) {
+            if let Some(tx) = self.release_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    impl Drop for ExclusiveDbLock {
+        fn drop(&mut self) {
+            if let Some(tx) = self.release_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    let budget = Duration::from_millis(80);
+    let sandbox = TestSandbox::new("hn_x_open_nonblocking_locked_sqlite");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+    let archive_settings = ArchiveSettings::default();
+
+    // Seed HnStore with thread 8863
+    let hn_ctx = profile.plugin_context_for(HN_PLUGIN_ID, &shell_settings);
+    let hn_store = HnStore::new(hn_ctx.plugin_data_dir);
+    let hn_tree = HnCommentTree {
+        story: HnStory {
+            id: 8863,
+            title: "My YC app: Dropbox".to_string(),
+            author: "dhouston".to_string(),
+            score: 100,
+            descendants: 0,
+            created_utc: 1_700_000_000,
+            url: None,
+            domain: None,
+            text_html: Some("Cached HN body".to_string()),
+            item_type: "story".to_string(),
+            dead: false,
+            deleted: false,
+            kids: Vec::new(),
+        },
+        roots: Vec::new(),
+        fetched_at_unix: 1_700_000_000,
+        source: "algolia".to_string(),
+    };
+    hn_store
+        .save_thread(&hn_tree, true, &archive_settings)
+        .expect("seed hn_store");
+    let hn_db_path = hn_store.db_path().to_path_buf();
+
+    // Seed both pinned and rolling XStore tiers with status 1234567890
+    let x_ctx = profile.plugin_context_for(X_PLUGIN_ID, &shell_settings);
+    let x_rolling_dir = x_ctx.rolling_cache_dir.clone();
+    let x_store = XStore::from_settings_with_rolling_dir(
+        &x_ctx.plugin_data_dir,
+        &x_rolling_dir,
+        &scry_plugin_x::XSettings::default(),
+    );
+    let x_post = XPost {
+        status_id: 1_234_567_890,
+        author: XAuthor {
+            handle: "alice".to_string(),
+            name: "Alice".to_string(),
+            ..Default::default()
+        },
+        text: "Cached X post".to_string(),
+        is_note_tweet: false,
+        created_at_unix: now_unix_secs(),
+        created_at_display: "now".to_string(),
+        in_reply_to_status_id: None,
+        in_reply_to_handle: None,
+        in_reply_to_user_id: None,
+        reposted_by: None,
+        media: Vec::new(),
+        quoted_post: None,
+        reply_count: 0,
+        repost_count: 0,
+        like_count: 0,
+        bookmark_count: 0,
+        view_count: None,
+        is_tombstone: false,
+        poll: None,
+        liked: false,
+        reposted: false,
+        bookmarked: false,
+        possibly_sensitive: false,
+        deleted: false,
+    };
+    let x_thread = ConversationThreadData {
+        focal_status_id: 1_234_567_890,
+        ancestors: Vec::new(),
+        focal_post: Some(x_post.clone()),
+        replies: Vec::new(),
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    x_store
+        .ingest_thread(&x_thread, RetentionPolicy::default(), true, now_unix_secs())
+        .expect("seed pinned x_store");
+    let mut rolling_post = x_post.clone();
+    rolling_post.status_id = 1_234_567_891;
+    let rolling_thread = ConversationThreadData {
+        focal_status_id: 1_234_567_891,
+        ancestors: Vec::new(),
+        focal_post: Some(rolling_post),
+        replies: Vec::new(),
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    x_store
+        .ingest_thread(
+            &rolling_thread,
+            RetentionPolicy::default(),
+            false,
+            now_unix_secs(),
+        )
+        .expect("seed rolling x_store");
+    let mut x_db_paths = vec![x_store.db_path().to_path_buf()];
+    let rolling_db = x_store.rolling_db_path().to_path_buf();
+    if rolling_db != x_db_paths[0] {
+        x_db_paths.push(rolling_db);
+    }
+    // Seed ForumStore with a vi-control thread
+    let forum_ctx = profile.plugin_context_for(FORUM_PLUGIN_ID, &shell_settings);
+    let forum_store = ForumStore::new(&forum_ctx.plugin_data_dir);
+    let forum_page = scry_plugin_forum::model::forum::ForumThreadPage {
+        site_id: "vi-control".to_string(),
+        thread_id: 99_001,
+        slug: "locked-sqlite-test".to_string(),
+        title: "Locked SQLite Test Thread".to_string(),
+        prefix: None,
+        subforum_id: Some(12),
+        subforum_title: Some("General".to_string()),
+        current_page: 1,
+        total_pages: 1,
+        posts: vec![ForumPost {
+            post_id: 1001,
+            post_number: Some(1),
+            page_number: 1,
+            author: "tester".to_string(),
+            author_id: Some(1),
+            author_slug: "tester".to_string(),
+            author_title: None,
+            is_op: true,
+            created_utc: 1_700_000_000,
+            body_spans: Vec::new(),
+            plain_text: "Cached forum post".to_string(),
+            quotes: Vec::new(),
+            media: Vec::new(),
+            embeds: Vec::new(),
+            spoilers: Vec::new(),
+            reaction_summary: None,
+        }],
+        fetched_at_unix: 1_700_000_000,
+    };
+    let forum_thread = ForumThreadState::from_page(forum_page.clone());
+    forum_store
+        .save_thread(
+            &forum_thread,
+            "https://vi-control.net/community/threads/locked-sqlite-test.99001/",
+            true,
+            &archive_settings,
+        )
+        .expect("seed forum_store");
+    let forum_db_path = forum_ctx.plugin_data_dir.join("forum_store.sqlite");
+
+    let all_db_paths: Vec<PathBuf> = std::iter::once(hn_db_path.clone())
+        .chain(x_db_paths.iter().cloned())
+        .chain(std::iter::once(forum_db_path.clone()))
+        .collect();
+
+    // 0. Boot ShellCore while all HN, X, and Forum SQLite tiers are exclusively locked.
+    let router = RuntimeRouter::new()
+        .with_plugin(HnPlugin::new())
+        .with_plugin(XPlugin::new())
+        .with_plugin(ForumPlugin::new());
+    let lock_boot = ExclusiveDbLock::acquire(&all_db_paths);
+    let t_boot = Instant::now();
+    let (mut core, boot_fx) = ShellCore::boot(ShellBoot::new(profile, router));
+    let boot_elapsed = t_boot.elapsed();
+    lock_boot.release();
+    assert!(
+        boot_elapsed < budget,
+        "UI blocked for {boot_elapsed:?} during ShellCore::boot on locked HN/X SQLite!"
+    );
+    let _ = boot_fx.plugin_tasks.collect_all().await;
+    let win_id = core.workspace().focused_id().expect("focused window");
+
+    // 1. Navigate to HN thread while hn_store.sqlite is exclusively locked.
+    let lock_hn = ExclusiveDbLock::acquire(std::slice::from_ref(&hn_db_path));
+    let t0 = Instant::now();
+    let fx_hn_open = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("https://news.ycombinator.com/item?id=8863".to_string()),
+    });
+    let hn_open_elapsed = t0.elapsed();
+    lock_hn.release();
+    assert!(
+        hn_open_elapsed < budget,
+        "UI blocked for {hn_open_elapsed:?} while opening HN thread on locked hn_store.sqlite!"
+    );
+
+    // 2. Navigate to X post while both X SQLite tiers are exclusively locked.
+    let lock_x = ExclusiveDbLock::acquire(&x_db_paths);
+    let t1 = Instant::now();
+    let fx_x_open = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("https://x.com/alice/status/1234567890".to_string()),
+    });
+    let x_open_elapsed = t1.elapsed();
+    lock_x.release();
+    assert!(
+        x_open_elapsed < budget,
+        "UI blocked for {x_open_elapsed:?} while opening X post on locked x_store.db!"
+    );
+
+    // 3. Deliver the background tasks' plugin messages while SQLite is exclusively locked.
+    let hn_msgs = fx_hn_open.plugin_tasks.collect_all().await;
+    let hn_msg_count = hn_msgs.len();
+    let lock_hn2 = ExclusiveDbLock::acquire(std::slice::from_ref(&hn_db_path));
+    let t2 = Instant::now();
+    for msg in hn_msgs {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let hn_msg_elapsed = t2.elapsed();
+    lock_hn2.release();
+    assert!(
+        hn_msg_elapsed < budget,
+        "UI blocked for {hn_msg_elapsed:?} while handling {hn_msg_count} HN PluginMessage(s) on locked hn_store.sqlite!"
+    );
+
+    let x_msgs = fx_x_open.plugin_tasks.collect_all().await;
+    let x_msg_count = x_msgs.len();
+    let lock_x2 = ExclusiveDbLock::acquire(&x_db_paths);
+    let t3 = Instant::now();
+    for msg in x_msgs {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let x_msg_elapsed = t3.elapsed();
+    lock_x2.release();
+    assert!(
+        x_msg_elapsed < budget,
+        "UI blocked for {x_msg_elapsed:?} while handling {x_msg_count} X PluginMessage(s) on locked x_store.db!"
+    );
+
+    // 4. Deliver fresh network `HnMessage::ThreadFetched` and `ToggleArchiveThread` while locked.
+    let hn_tab_id = core
+        .workspace()
+        .all_live_tab_ids()
+        .into_iter()
+        .find(|&tid| {
+            core.router()
+                .plugin_tabs::<HnPlugin>(HN_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .is_some()
+        })
+        .expect("hn tab id");
+    let lock_hn3 = ExclusiveDbLock::acquire(std::slice::from_ref(&hn_db_path));
+    let t4 = Instant::now();
+    let fx_hn_fetched = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            HN_PLUGIN_ID,
+            scry_plugin_hn::HnMessage::ThreadFetched {
+                tab_id: hn_tab_id,
+                story_id: 8863,
+                result: Ok(hn_tree.clone()),
+            },
+        ),
+    ));
+    let fx_hn_toggle = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            HN_PLUGIN_ID,
+            scry_plugin_hn::HnMessage::ToggleArchiveThread(hn_tab_id),
+        ),
+    ));
+    let hn_fetched_elapsed = t4.elapsed();
+    lock_hn3.release();
+    assert!(
+        hn_fetched_elapsed < budget,
+        "UI blocked for {hn_fetched_elapsed:?} while handling HN ThreadFetched + ToggleArchiveThread (tab={hn_tab_id:?}) on locked hn_store.sqlite!"
+    );
+    for msg in fx_hn_fetched.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    for msg in fx_hn_toggle.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let hn_is_archived_after_toggle = core
+        .router()
+        .plugin_tabs::<HnPlugin>(HN_PLUGIN_ID)
+        .and_then(|t| t.get(hn_tab_id))
+        .expect("hn tab after toggle")
+        .is_archived;
+    assert!(
+        !hn_is_archived_after_toggle,
+        "HN ToggleArchiveThread should persist unarchived state after ThreadPersisted settles"
+    );
+
+    // 5. Deliver fresh network `XMessage::ConversationLoaded` (Ok & Err(NotFound)) and
+    //    `UserProfileLoaded` while both X SQLite tiers are locked, then verify persisted state.
+    let x_tab_id = core
+        .workspace()
+        .all_live_tab_ids()
+        .into_iter()
+        .find(|&tid| {
+            core.router()
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .is_some()
+        })
+        .expect("x tab id");
+    let fx_x_profile_open = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("https://x.com/alice".to_string()),
+    });
+    let _ = fx_x_profile_open.plugin_tasks.collect_all().await;
+    let x_profile_tab_id = core
+        .workspace()
+        .all_live_tab_ids()
+        .into_iter()
+        .find(|&tid| tid != x_tab_id && core.router().plugin_tabs::<XPlugin>(X_PLUGIN_ID).and_then(|t| t.get(tid)).is_some())
+        .expect("x profile tab id");
+
+    let lock_x3 = ExclusiveDbLock::acquire(&x_db_paths);
+    let t5 = Instant::now();
+    let fx_x_loaded = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_plugin_x::XMessage::ConversationLoaded {
+                tab_id: x_tab_id,
+                status_id: 1_234_567_890,
+                result: Ok(Box::new(
+                    scry_plugin_x::client::conversation::ConversationFetchOutcome {
+                        thread: x_thread.clone(),
+                        auth_recovery: None,
+                    },
+                )),
+            },
+        ),
+    ));
+    let fx_x_not_found = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_plugin_x::XMessage::ConversationLoaded {
+                tab_id: x_tab_id,
+                status_id: 1_234_567_890,
+                result: Err(scry_plugin_x::client::XClientError::NotFound),
+            },
+        ),
+    ));
+    let fx_x_profile = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_plugin_x::XMessage::UserProfileLoaded {
+                tab_id: x_profile_tab_id,
+                expected_route: XRoute::UserProfile {
+                    handle: "alice".to_string(),
+                    tab: scry_plugin_x::model::route::UserProfileTab::Posts,
+                },
+                append_cursor: None,
+                result: Ok(Box::new(scry_plugin_x::UserProfileFetchOutcome {
+                    profile: scry_plugin_x::XUserProfile {
+                        rest_id: "1".to_string(),
+                        handle: "alice".to_string(),
+                        name: "Alice".to_string(),
+                        ..Default::default()
+                    },
+                    page: scry_plugin_x::TimelinePage {
+                        posts: vec![x_post.clone()],
+                        top_cursor: None,
+                        bottom_cursor: None,
+                        trends: Vec::new(),
+                        resolved_location_name: None,
+                    },
+                    auth_recovery: None,
+                })),
+            },
+        ),
+    ));
+    let x_loaded_elapsed = t5.elapsed();
+    lock_x3.release();
+    assert!(
+        x_loaded_elapsed < budget,
+        "UI blocked for {x_loaded_elapsed:?} while handling X ConversationLoaded/NotFound/UserProfileLoaded (tab={x_tab_id:?}) on locked x_store.db!"
+    );
+    for msg in fx_x_loaded.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    for msg in fx_x_not_found.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    for msg in fx_x_profile.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let x_tab_after = core
+        .router()
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(x_tab_id))
+        .expect("x tab after persistence");
+    assert!(
+        x_tab_after.archive_state.is_archived,
+        "X ConversationPersisted / PinnedThreadMarkedDeleted should preserve archived state"
+    );
+
+    // 6. Navigate to Forum thread and dispatch ThreadPageFetched + ToggleArchiveThread + ArchiveAllPages while locked.
+    let lock_forum = ExclusiveDbLock::acquire(std::slice::from_ref(&forum_db_path));
+    let t6 = Instant::now();
+    let fx_forum_open = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("https://vi-control.net/community/threads/locked-sqlite-test.99001/".to_string()),
+    });
+    let forum_open_elapsed = t6.elapsed();
+    lock_forum.release();
+    assert!(
+        forum_open_elapsed < budget,
+        "UI blocked for {forum_open_elapsed:?} while opening Forum thread on locked forum_store.sqlite!"
+    );
+    let _ = fx_forum_open.plugin_tasks.collect_all().await;
+    let forum_tab_id = core
+        .workspace()
+        .all_live_tab_ids()
+        .into_iter()
+        .find(|&tid| {
+            core.router()
+                .plugin_tabs::<ForumPlugin>(FORUM_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .is_some()
+        })
+        .expect("forum tab id");
+    let lock_forum2 = ExclusiveDbLock::acquire(std::slice::from_ref(&forum_db_path));
+    let t7 = Instant::now();
+    let fx_forum_fetched = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            FORUM_PLUGIN_ID,
+            scry_plugin_forum::ForumMessage::ThreadPageFetched {
+                tab_id: forum_tab_id,
+                route: ForumRoute::Thread {
+                    site_id: "vi-control".to_string(),
+                    thread_id: 99_001,
+                    slug: "locked-sqlite-test".to_string(),
+                    page: 1,
+                    focus_post_id: None,
+                },
+                append: false,
+                result: Ok(forum_page),
+            },
+        ),
+    ));
+    let fx_forum_toggle = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            FORUM_PLUGIN_ID,
+            scry_plugin_forum::ForumMessage::ToggleArchiveThread(forum_tab_id),
+        ),
+    ));
+    let fx_forum_archive_all = core.dispatch(ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            FORUM_PLUGIN_ID,
+            scry_plugin_forum::ForumMessage::ArchiveAllPages(forum_tab_id),
+        ),
+    ));
+    let forum_msg_elapsed = t7.elapsed();
+    lock_forum2.release();
+    assert!(
+        forum_msg_elapsed < budget,
+        "UI blocked for {forum_msg_elapsed:?} while handling Forum ThreadPageFetched/ToggleArchiveThread/ArchiveAllPages (tab={forum_tab_id:?}) on locked forum_store.sqlite!"
+    );
+    for msg in fx_forum_fetched.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    for msg in fx_forum_toggle.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    for msg in fx_forum_archive_all.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let forum_is_archived = core
+        .router()
+        .plugin_tabs::<ForumPlugin>(FORUM_PLUGIN_ID)
+        .and_then(|t| t.get(forum_tab_id))
+        .expect("forum tab after persistence")
+        .is_archived;
+    assert!(
+        forum_is_archived,
+        "Forum ArchiveAllPages should leave thread archived after ThreadPersisted settles"
+    );
+}

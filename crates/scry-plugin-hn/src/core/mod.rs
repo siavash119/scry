@@ -118,6 +118,7 @@ pub struct HnTabSession {
     pub error: Option<String>,
     pub last_refreshed_unix: Option<u64>,
     pub is_archived: bool,
+    pub archive_mutation_gen: u64,
     pub collapsed_comments: HashSet<u64>,
     pub flat_expanded_replies: scry_core::FlatReplyTree<u64>,
     pub revealed_stubs: HashSet<String>,
@@ -159,6 +160,7 @@ impl HnTabSession {
             error: None,
             last_refreshed_unix: None,
             is_archived: false,
+            archive_mutation_gen: 0,
             collapsed_comments: HashSet::new(),
             flat_expanded_replies: scry_core::FlatReplyTree::new(Self::MAX_FLAT_INLINE_NESTED_DEPTH),
             revealed_stubs: HashSet::new(),
@@ -613,6 +615,21 @@ pub enum HnMessage {
         story_id: u64,
         result: Result<HnCommentTree, String>,
     },
+    /// Off-thread SQLite persistence result for a fetched or toggled HN thread.
+    ThreadPersisted {
+        tab_id: TabId,
+        story_id: u64,
+        archive_gen: u64,
+        rollback_archived: Option<bool>,
+        result: Result<bool, String>,
+        stats_gen: u64,
+        stats: HnStoreStats,
+    },
+    /// Off-thread SQLite store statistics refresh.
+    StoreStatsLoaded {
+        stats_gen: u64,
+        stats: HnStoreStats,
+    },
     SwitchFeed {
         tab_id: TabId,
         kind: HnFeedKind,
@@ -706,6 +723,7 @@ pub struct HnCore {
     pub default_data_dir: PathBuf,
     pub last_content_size: Option<(f32, f32)>,
     pending_open_tab_focus: HashMap<TabId, u64>,
+    store_stats_gen: u64,
 }
 
 impl Default for HnCore {
@@ -750,7 +768,54 @@ impl HnCore {
             default_data_dir,
             last_content_size: None,
             pending_open_tab_focus: HashMap::new(),
+            store_stats_gen: 0,
         }
+    }
+
+    fn push_task(tasks: &mut PluginTask<HnMessage>, task: PluginTask<HnMessage>) {
+        let prev = std::mem::replace(tasks, PluginTask::none());
+        *tasks = PluginTask::batch([prev, task]);
+    }
+
+    fn next_store_stats_gen(&mut self) -> u64 {
+        self.store_stats_gen = self.store_stats_gen.wrapping_add(1);
+        self.store_stats_gen
+    }
+
+    fn spawn_store_stats_refresh(&mut self) -> PluginTask<HnMessage> {
+        let store = self.store.clone();
+        let stats_gen = self.next_store_stats_gen();
+        PluginTask::perform(
+            async move {
+                let stats = tokio::task::spawn_blocking(move || store.stats())
+                    .await
+                    .unwrap_or_default();
+                HnMessage::StoreStatsLoaded { stats_gen, stats }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn spawn_save_listing(
+        &mut self,
+        cache_key: String,
+        page: HnListingPage,
+    ) -> PluginTask<HnMessage> {
+        let arch = self.effective_archive_settings();
+        let store = self.store.clone();
+        let stats_gen = self.next_store_stats_gen();
+        PluginTask::perform(
+            async move {
+                let stats = tokio::task::spawn_blocking(move || {
+                    let _ = store.save_listing(&cache_key, &page, &arch);
+                    store.stats()
+                })
+                .await
+                .unwrap_or_default();
+                HnMessage::StoreStatsLoaded { stats_gen, stats }
+            },
+            std::convert::identity,
+        )
     }
 
     fn effective_archive_settings(&self) -> ArchiveSettings {
@@ -910,6 +975,7 @@ impl HnCore {
             sess.listing = None;
             sess.last_refreshed_unix = None;
             sess.is_archived = false;
+            sess.archive_mutation_gen = sess.archive_mutation_gen.wrapping_add(1);
         }
         sess.route = route.clone();
         sess.thread_sort = self.settings.default_thread_sort;
@@ -1100,12 +1166,11 @@ impl PluginCore for HnCore {
             self.settings.enforce_rate_limits,
         );
         self.on_proxy_policy_changed(&ctx.proxy_policy);
-        self.cached_store_stats = self.store.stats();
         self.max_card_width_draft = self
             .settings
             .effective_max_card_width_px(self.global_card_layout)
             .to_string();
-        PluginTask::none()
+        self.spawn_store_stats_refresh()
     }
 
     fn settings(&self) -> Self::Settings {
@@ -1117,6 +1182,7 @@ impl PluginCore for HnCore {
         settings: Self::Settings,
         _tabs: &mut PluginTabStore<Self::TabState>,
     ) {
+        let data_dir_changed = self.settings.custom_data_dir != settings.custom_data_dir;
         self.settings = settings;
         let data_dir = self
             .settings
@@ -1128,7 +1194,10 @@ impl PluginCore for HnCore {
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
         );
-        self.cached_store_stats = self.store.stats();
+        if data_dir_changed {
+            self.next_store_stats_gen();
+            self.cached_store_stats = HnStoreStats::default();
+        }
         self.max_card_width_draft = self
             .settings
             .effective_max_card_width_px(self.global_card_layout)
@@ -1299,9 +1368,8 @@ impl PluginCore for HnCore {
                             sess.error = None;
                             sess.last_refreshed_unix = Some(page.fetched_at_unix);
                             if !is_private {
-                                let arch = self.effective_archive_settings();
-                                let _ = self.store.save_listing(&route.cache_key(), &page, &arch);
-                                self.cached_store_stats = self.store.stats();
+                                let task = self.spawn_save_listing(route.cache_key(), page.clone());
+                                Self::push_task(&mut out.tasks, task);
                             }
                             sess.listing = Some(page);
                             self.recompute_search_matches(sess);
@@ -1374,12 +1442,11 @@ impl PluginCore for HnCore {
                                     page.total_pages = total_pages;
                                 }
                                 if !is_private {
-                                    let arch = self.effective_archive_settings();
-                                    let _ = self.store.save_listing(
-                                        &sess.route.cache_key(),
-                                        page,
-                                        &arch,
+                                    let task = self.spawn_save_listing(
+                                        sess.route.cache_key(),
+                                        page.clone(),
                                     );
+                                    Self::push_task(&mut out.tasks, task);
                                 }
                             }
                             sess.load_more_focused = false;
@@ -1407,10 +1474,39 @@ impl PluginCore for HnCore {
                                 .push((tab_id, tree.story.title.clone()));
                             if !is_private {
                                 let arch = self.effective_archive_settings();
-                                if let Ok(archived) = self.store.save_thread(&tree, false, &arch) {
-                                    sess.is_archived = archived;
-                                    self.cached_store_stats = self.store.stats();
-                                }
+                                let store = self.store.clone();
+                                let tree_bg = tree.clone();
+                                let story_id = tree.story.id;
+                                let archive_gen = sess.archive_mutation_gen;
+                                let stats_gen = self.next_store_stats_gen();
+                                Self::push_task(
+                                    &mut out.tasks,
+                                    PluginTask::perform(
+                                        async move {
+                                            let (result, stats) =
+                                                tokio::task::spawn_blocking(move || {
+                                                    let res = store
+                                                        .save_thread(&tree_bg, false, &arch)
+                                                        .map_err(|e| e.to_string());
+                                                    (res, store.stats())
+                                                })
+                                                .await
+                                                .unwrap_or_else(|e| {
+                                                    (Err(e.to_string()), HnStoreStats::default())
+                                                });
+                                            HnMessage::ThreadPersisted {
+                                                tab_id,
+                                                story_id,
+                                                archive_gen,
+                                                rollback_archived: None,
+                                                result,
+                                                stats_gen,
+                                                stats,
+                                            }
+                                        },
+                                        std::convert::identity,
+                                    ),
+                                );
                             }
                             sess.thread = Some(tree);
                             self.recompute_search_matches(sess);
@@ -1637,32 +1733,108 @@ impl PluginCore for HnCore {
                     sess.stream.focused_idx = index;
                 }
             }
+            HnMessage::ThreadPersisted {
+                tab_id,
+                story_id,
+                archive_gen,
+                rollback_archived,
+                result,
+                stats_gen,
+                stats,
+            } => {
+                if stats_gen == self.store_stats_gen {
+                    self.cached_store_stats = stats;
+                }
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && matches!(sess.route, HnRoute::Item { id } if id == story_id)
+                    && sess.archive_mutation_gen == archive_gen
+                {
+                    match result {
+                        Ok(archived) => {
+                            sess.is_archived = archived;
+                        }
+                        Err(err) => {
+                            if let Some(prior) = rollback_archived {
+                                sess.is_archived = prior;
+                                out.push_tab_toast(
+                                    tab_id,
+                                    scry_core::TabToast::error(format!(
+                                        "Failed to update archive: {err}"
+                                    )),
+                                    Some(std::time::Duration::from_secs(3)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            HnMessage::StoreStatsLoaded { stats_gen, stats } => {
+                if stats_gen == self.store_stats_gen {
+                    self.cached_store_stats = stats;
+                }
+            }
             HnMessage::ToggleArchiveThread(tab_id) => {
                 let is_private = state.topology.is_tab_private(tab_id);
                 if !is_private
                     && let Some(sess) = state.tab_mut(tab_id)
                     && let Some(ref tree) = sess.thread
                 {
-                    let new_archived = !sess.is_archived;
+                    let prior_archived = sess.is_archived;
+                    let new_archived = !prior_archived;
+                    sess.is_archived = new_archived;
+                    sess.archive_mutation_gen = sess.archive_mutation_gen.wrapping_add(1);
+                    let archive_gen = sess.archive_mutation_gen;
+                    let story_id = tree.story.id;
+                    let tree_bg = tree.clone();
+                    let store = self.store.clone();
+                    let arch = self.effective_archive_settings();
+                    let stats_gen = self.next_store_stats_gen();
                     if new_archived {
-                        let arch = self.effective_archive_settings();
-                        if self.store.save_thread(tree, true, &arch).is_ok() {
-                            sess.is_archived = true;
-                            out.push_tab_toast(
-                                tab_id,
-                                scry_core::TabToast::success("Archived thread"),
-                                Some(std::time::Duration::from_secs(2)),
-                            );
-                        }
-                    } else if self.store.set_thread_archived(tree.story.id, false).is_ok() {
-                        sess.is_archived = false;
+                        out.push_tab_toast(
+                            tab_id,
+                            scry_core::TabToast::success("Archived thread"),
+                            Some(std::time::Duration::from_secs(2)),
+                        );
+                    } else {
                         out.push_tab_toast(
                             tab_id,
                             scry_core::TabToast::info("Unarchived thread"),
                             Some(std::time::Duration::from_secs(2)),
                         );
                     }
-                    self.cached_store_stats = self.store.stats();
+                    Self::push_task(
+                        &mut out.tasks,
+                        PluginTask::perform(
+                            async move {
+                                let (result, stats) = tokio::task::spawn_blocking(move || {
+                                    let res = if new_archived {
+                                        store
+                                            .save_thread(&tree_bg, true, &arch)
+                                            .map(|_| true)
+                                            .map_err(|e| e.to_string())
+                                    } else {
+                                        store
+                                            .set_thread_archived(story_id, false)
+                                            .map(|_| false)
+                                            .map_err(|e| e.to_string())
+                                    };
+                                    (res, store.stats())
+                                })
+                                .await
+                                .unwrap_or_else(|e| (Err(e.to_string()), HnStoreStats::default()));
+                                HnMessage::ThreadPersisted {
+                                    tab_id,
+                                    story_id,
+                                    archive_gen,
+                                    rollback_archived: Some(prior_archived),
+                                    result,
+                                    stats_gen,
+                                    stats,
+                                }
+                            },
+                            std::convert::identity,
+                        ),
+                    );
                 }
             }
             HnMessage::UpdateFilterQuery { tab_id, query } => {
@@ -1794,8 +1966,23 @@ impl PluginCore for HnCore {
                 );
             }
             HnMessage::ClearRollingCache => {
-                let _ = self.store.clear_rolling_cache();
-                self.cached_store_stats = self.store.stats();
+                let store = self.store.clone();
+                let stats_gen = self.next_store_stats_gen();
+                Self::push_task(
+                    &mut out.tasks,
+                    PluginTask::perform(
+                        async move {
+                            let stats = tokio::task::spawn_blocking(move || {
+                                let _ = store.clear_rolling_cache();
+                                store.stats()
+                            })
+                            .await
+                            .unwrap_or_default();
+                            HnMessage::StoreStatsLoaded { stats_gen, stats }
+                        },
+                        std::convert::identity,
+                    ),
+                );
             }
             HnMessage::SetCustomDataDirText(text) => {
                 let trimmed = text.trim();
@@ -1807,13 +1994,15 @@ impl PluginCore for HnCore {
                     self.settings.custom_data_dir = Some(path.clone());
                     self.store = HnStore::new(path);
                 }
-                self.cached_store_stats = self.store.stats();
+                let task = self.spawn_store_stats_refresh();
+                Self::push_task(&mut out.tasks, task);
                 out.save_settings = true;
             }
             HnMessage::ResetCustomDataDir => {
                 self.settings.custom_data_dir = None;
                 self.store = HnStore::new(self.default_data_dir.clone());
-                self.cached_store_stats = self.store.stats();
+                let task = self.spawn_store_stats_refresh();
+                Self::push_task(&mut out.tasks, task);
                 out.save_settings = true;
             }
             HnMessage::SetFilterRulesText(text) => {
