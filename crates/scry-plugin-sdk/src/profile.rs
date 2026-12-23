@@ -600,32 +600,53 @@ fn write_file_sync(path: &Path, content: &str) {
     let _ = std::fs::write(path, content);
 }
 
+fn spawn_coalescing_writer_thread(
+    name: &str,
+    write_fn: fn(&Path, &str),
+) -> std::sync::mpsc::Sender<(PathBuf, String)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+    let _ = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            while let Ok((first_path, first_content)) = rx.recv() {
+                // Drain any already-queued writes and coalesce duplicate paths to their latest
+                // snapshot so rapid tab switches never queue redundant disk writes.
+                let mut latest: std::collections::BTreeMap<PathBuf, String> =
+                    std::collections::BTreeMap::new();
+                latest.insert(first_path, first_content);
+                while let Ok((p, c)) = rx.try_recv() {
+                    latest.insert(p, c);
+                }
+                for (p, c) in latest {
+                    write_fn(&p, &c);
+                }
+            }
+        });
+    tx
+}
+
+fn write_atomic_0600_str(path: &Path, content: &str) {
+    let _ = crate::verified_io::write_atomic_0600(path, content.as_bytes());
+}
+
 /// Persists `content` atomically with `0600` permissions (via `verified_io::write_atomic_0600`),
-/// synchronously when `is_sandboxed` is `true` and on a FIFO background writer thread in production.
+/// synchronously when `is_sandboxed` is `true` and on a coalescing background writer thread in
+/// production.
 pub fn persist_file_atomic_nonblocking(path: PathBuf, content: String, is_sandboxed: bool) {
     if is_sandboxed {
-        let _ = crate::verified_io::write_atomic_0600(&path, content.as_bytes());
+        write_atomic_0600_str(&path, &content);
         return;
     }
     static ATOMIC_BG_WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(PathBuf, String)>> =
         std::sync::OnceLock::new();
-    let tx = ATOMIC_BG_WRITER.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
-        let _ = std::thread::Builder::new()
-            .name("scry-atomic-writer".to_string())
-            .spawn(move || {
-                while let Ok((p, c)) = rx.recv() {
-                    let _ = crate::verified_io::write_atomic_0600(&p, c.as_bytes());
-                }
-            });
-        tx
-    });
+    let tx = ATOMIC_BG_WRITER
+        .get_or_init(|| spawn_coalescing_writer_thread("scry-atomic-writer", write_atomic_0600_str));
     if let Err(std::sync::mpsc::SendError((p, c))) = tx.send((path, content)) {
-        let _ = crate::verified_io::write_atomic_0600(&p, c.as_bytes());
+        write_atomic_0600_str(&p, &c);
     }
 }
 
-/// Persists `content` to `path` off the GUI thread via a FIFO background writer thread in
+/// Persists `content` to `path` off the GUI thread via a coalescing background writer thread in
 /// production (`!is_sandboxed`), or synchronously inside `ShellProfile::sandboxed` test profiles
 /// so unit tests observe deterministic immediate filesystem state.
 pub fn persist_file_nonblocking(path: PathBuf, content: String, is_sandboxed: bool) {
@@ -635,19 +656,10 @@ pub fn persist_file_nonblocking(path: PathBuf, content: String, is_sandboxed: bo
     }
     static BG_WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(PathBuf, String)>> =
         std::sync::OnceLock::new();
-    let tx = BG_WRITER.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
-        let _ = std::thread::Builder::new()
-            .name("scry-bg-writer".to_string())
-            .spawn(move || {
-                while let Ok((p, c)) = rx.recv() {
-                    write_file_sync(&p, &c);
-                }
-            });
-        tx
-    });
-    if tx.send((path.clone(), content.clone())).is_err() {
-        write_file_sync(&path, &content);
+    let tx = BG_WRITER
+        .get_or_init(|| spawn_coalescing_writer_thread("scry-bg-writer", write_file_sync));
+    if let Err(std::sync::mpsc::SendError((p, c))) = tx.send((path, content)) {
+        write_file_sync(&p, &c);
     }
 }
 
@@ -1394,5 +1406,96 @@ mod tests {
             let bytes = std::fs::read(&icon).expect("read png");
             assert_eq!(bytes.as_slice(), variant.png_64_bytes());
         }
+    }
+
+    #[test]
+    fn coalescing_writer_thread_coalesces_duplicate_paths_and_preserves_distinct_files() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex, OnceLock};
+
+        static GATE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+        static FIRST_ENTERED: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+        static WRITE_COUNT_A: AtomicUsize = AtomicUsize::new(0);
+        static TARGET_A_NAME: &str = "session_coalesce.json";
+
+        fn gated_write(path: &Path, content: &str) {
+            if path.file_name().and_then(|n| n.to_str()) == Some(TARGET_A_NAME) {
+                let prev = WRITE_COUNT_A.fetch_add(1, Ordering::SeqCst);
+                if prev == 0 {
+                    // Signal that the first write started, then pause until the burst is queued.
+                    let (em, ec) = FIRST_ENTERED
+                        .get_or_init(|| (Mutex::new(false), Condvar::new()));
+                    if let Ok(mut started) = em.lock() {
+                        *started = true;
+                        ec.notify_all();
+                    }
+                    let (gm, gc) = GATE.get_or_init(|| (Mutex::new(false), Condvar::new()));
+                    if let Ok(mut open) = gm.lock() {
+                        while !*open {
+                            open = match gc.wait(open) {
+                                Ok(g) => g,
+                                Err(e) => e.into_inner(),
+                            };
+                        }
+                    }
+                }
+            }
+            write_atomic_0600_str(path, content);
+        }
+
+        let sandbox = TestSandbox::new("coalescing_writer_thread");
+        let p_a = sandbox.join(TARGET_A_NAME);
+        let p_b = sandbox.join("settings_coalesce.json");
+
+        let tx = spawn_coalescing_writer_thread("test-coalescing-writer", gated_write);
+        // Trigger the first write and wait until the worker thread is paused inside `gated_write`.
+        tx.send((p_a.clone(), "{\"rev\":0}".to_string())).expect("send initial");
+        {
+            let (em, ec) = FIRST_ENTERED.get_or_init(|| (Mutex::new(false), Condvar::new()));
+            let mut started = em.lock().expect("lock entered");
+            while !*started {
+                started = ec.wait(started).expect("wait entered");
+            }
+        }
+
+        // Queue 24 more writes to `p_a` + 1 write to `p_b` while the worker is blocked.
+        for i in 1..25 {
+            tx.send((p_a.clone(), format!("{{\"rev\":{i}}}"))).expect("send a");
+            if i == 10 {
+                tx.send((p_b.clone(), "{\"theme\":\"dark\"}".to_string())).expect("send b");
+            }
+        }
+        // Release the gate and drop `tx` so the worker drains all queued writes in one coalesced batch.
+        {
+            let (gm, gc) = GATE.get_or_init(|| (Mutex::new(false), Condvar::new()));
+            let mut open = gm.lock().expect("lock gate");
+            *open = true;
+            gc.notify_all();
+        }
+        drop(tx);
+
+        for _ in 0..100 {
+            let a_ok = std::fs::read_to_string(&p_a).ok().as_deref() == Some("{\"rev\":24}");
+            let b_ok = std::fs::read_to_string(&p_b).ok().as_deref() == Some("{\"theme\":\"dark\"}");
+            if a_ok && b_ok {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&p_a).ok().as_deref(),
+            Some("{\"rev\":24}"),
+            "burst writes to same path must settle on latest snapshot"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&p_b).ok().as_deref(),
+            Some("{\"theme\":\"dark\"}"),
+            "distinct paths in same burst must both be written"
+        );
+        let writes_a = WRITE_COUNT_A.load(Ordering::SeqCst);
+        assert!(
+            writes_a <= 2,
+            "expected 25 queued writes to coalesce to <=2 disk writes, got {writes_a}"
+        );
     }
 }

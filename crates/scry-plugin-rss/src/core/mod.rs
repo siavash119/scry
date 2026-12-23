@@ -355,6 +355,24 @@ impl RssTabSession {
 
 /// Messages processed by [`RssCore::update`].
 #[derive(Debug, Clone)]
+pub struct RssCacheHydrated {
+    pub tab_id: TabId,
+    pub route: RssRoute,
+    pub cached: Option<(RssFeed, Vec<RssEntry>)>,
+    pub downloaded_media: HashMap<String, MediaKey>,
+    pub archived_media_urls: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RssSubscriptionsLoaded {
+    pub tab_id: TabId,
+    pub subscriptions: Vec<FeedSubscription>,
+    pub entries: Vec<RssEntry>,
+    pub downloaded_media: HashMap<String, MediaKey>,
+    pub archived_media_urls: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
 pub enum RssMessage {
     Noop,
     RefreshTab(TabId),
@@ -363,11 +381,8 @@ pub enum RssMessage {
         route: RssRoute,
         result: Box<Result<(RssFeed, Vec<RssEntry>), RssClientError>>,
     },
-    SubscriptionsLoaded {
-        tab_id: TabId,
-        subscriptions: Vec<FeedSubscription>,
-        entries: Vec<RssEntry>,
-    },
+    SubscriptionsLoaded(Box<RssSubscriptionsLoaded>),
+    CacheHydrated(Box<RssCacheHydrated>),
     ToggleEntryRead {
         tab_id: TabId,
         feed_url: String,
@@ -564,20 +579,33 @@ impl RssCore {
     fn spawn_load_subscriptions(&self, tab_id: TabId, unread_only: bool) -> PluginTask<RssMessage> {
         let store = self.store.clone();
         PluginTask::future(async move {
-            let (subscriptions, entries) = tokio::task::spawn_blocking(move || {
-                let subs = store.list_subscriptions().unwrap_or_default();
-                let entries = store
-                    .load_all_subscribed_entries(unread_only, 500)
-                    .unwrap_or_default();
-                (subs, entries)
-            })
-            .await
-            .unwrap_or_default();
-            RssMessage::SubscriptionsLoaded {
+            let (subscriptions, entries, downloaded_media, archived_media_urls) =
+                tokio::task::spawn_blocking(move || {
+                    let subs = store.list_subscriptions().unwrap_or_default();
+                    let entries = store
+                        .load_all_subscribed_entries(unread_only, 500)
+                        .unwrap_or_default();
+                    let mut downloaded = HashMap::new();
+                    let mut archived = HashSet::new();
+                    scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
+                        false,
+                        entries.iter().filter_map(|e| e.media_url.as_deref()),
+                        |u| store.media_path_for_url(u),
+                        |u| store.rolling_media_path_for_url(u),
+                        &mut downloaded,
+                        &mut archived,
+                    );
+                    (subs, entries, downloaded, archived)
+                })
+                .await
+                .unwrap_or_else(|_| (Vec::new(), Vec::new(), HashMap::new(), HashSet::new()));
+            RssMessage::SubscriptionsLoaded(Box::new(RssSubscriptionsLoaded {
                 tab_id,
                 subscriptions,
                 entries,
-            }
+                downloaded_media,
+                archived_media_urls,
+            }))
         })
     }
 
@@ -595,6 +623,55 @@ impl RssCore {
             &mut sess.downloaded_media,
             &mut sess.archived_media_urls,
         );
+    }
+
+    fn spawn_cache_hydration(
+        &self,
+        tab_id: TabId,
+        route: RssRoute,
+        feed_url: String,
+        entry_id_filter: Option<String>,
+    ) -> PluginTask<RssMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let (cached, downloaded_media, archived_media_urls) =
+                tokio::task::spawn_blocking(move || {
+                    let mut downloaded = HashMap::new();
+                    let mut archived = HashSet::new();
+                    let cached = store
+                        .load_feed_and_entries(&feed_url)
+                        .ok()
+                        .flatten()
+                        .map(|(feed, entries)| {
+                            let entries = match entry_id_filter {
+                                Some(ref target_id) => entries
+                                    .into_iter()
+                                    .filter(|e| e.entry_id == *target_id)
+                                    .collect(),
+                                None => entries,
+                            };
+                            scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
+                                false,
+                                entries.iter().filter_map(|e| e.media_url.as_deref()),
+                                |u| store.media_path_for_url(u),
+                                |u| store.rolling_media_path_for_url(u),
+                                &mut downloaded,
+                                &mut archived,
+                            );
+                            (feed, entries)
+                        });
+                    (cached, downloaded, archived)
+                })
+                .await
+                .unwrap_or_else(|_| (None, HashMap::new(), HashSet::new()));
+            RssMessage::CacheHydrated(Box::new(RssCacheHydrated {
+                tab_id,
+                route,
+                cached,
+                downloaded_media,
+                archived_media_urls,
+            }))
+        })
     }
 
     fn load_route_for_tab(
@@ -624,43 +701,22 @@ impl RssCore {
                 }
             }
             RssRoute::Feed { url } => {
-                if !force_remote
-                    && !is_private
-                    && let Ok(Some((feed, entries))) = self.store.load_feed_and_entries(url)
-                {
-                    sess.archive_state = ThreadArchiveState {
-                        is_archived: feed.is_archived,
-                        is_full_media_archived: feed.is_full_media,
-                        full_media_downloading: false,
-                        explicitly_unarchived: false,
-                    };
-                    sess.last_refreshed_unix = feed.last_fetched_ts;
-                    sess.feed = Some(feed);
-                    self.seed_persisted_entry_media(is_private, sess, &entries);
-                    sess.entries = entries;
-                    sess.loading = false;
-                    return PluginTask::none();
-                }
                 sess.loading = true;
+                if !force_remote && !is_private {
+                    return self.spawn_cache_hydration(tab_id, route.clone(), url.clone(), None);
+                }
                 self.spawn_fetch_feed(tab_id, route.clone(), url.clone())
             }
             RssRoute::Article { feed_url, entry_id } => {
-                if !is_private
-                    && let Ok(Some((feed, entries))) = self.store.load_feed_and_entries(feed_url)
-                {
-                    let filtered: Vec<RssEntry> = entries
-                        .into_iter()
-                        .filter(|e| e.entry_id == *entry_id)
-                        .collect();
-                    sess.feed = Some(feed);
-                    if !filtered.is_empty() {
-                        self.seed_persisted_entry_media(is_private, sess, &filtered);
-                        sess.entries = filtered;
-                        sess.loading = false;
-                        return PluginTask::none();
-                    }
-                }
                 sess.loading = true;
+                if !force_remote && !is_private {
+                    return self.spawn_cache_hydration(
+                        tab_id,
+                        route.clone(),
+                        feed_url.clone(),
+                        Some(entry_id.clone()),
+                    );
+                }
                 self.spawn_fetch_feed(tab_id, route.clone(), feed_url.clone())
             }
         }
@@ -1016,6 +1072,65 @@ impl PluginCore for RssCore {
 
         match msg {
             RssMessage::Noop => {}
+            RssMessage::CacheHydrated(payload) => {
+                let RssCacheHydrated {
+                    tab_id,
+                    route,
+                    cached,
+                    downloaded_media,
+                    archived_media_urls,
+                } = *payload;
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && sess.route == route
+                    && sess.feed.is_none()
+                    && sess.entries.is_empty()
+                {
+                    match &route {
+                        RssRoute::Feed { url } => {
+                            if let Some((feed, entries)) = cached {
+                                sess.archive_state = ThreadArchiveState {
+                                    is_archived: feed.is_archived,
+                                    is_full_media_archived: feed.is_full_media,
+                                    full_media_downloading: false,
+                                    explicitly_unarchived: false,
+                                };
+                                sess.last_refreshed_unix = feed.last_fetched_ts;
+                                sess.feed = Some(feed);
+                                sess.downloaded_media.extend(downloaded_media);
+                                sess.archived_media_urls.extend(archived_media_urls);
+                                sess.entries = entries;
+                                sess.loading = false;
+                            } else {
+                                sess.loading = true;
+                                out.tasks =
+                                    self.spawn_fetch_feed(tab_id, route.clone(), url.clone());
+                            }
+                        }
+                        RssRoute::Article { feed_url, .. } => {
+                            let mut hydrated = false;
+                            if let Some((feed, filtered)) = cached {
+                                sess.feed = Some(feed);
+                                if !filtered.is_empty() {
+                                    sess.downloaded_media.extend(downloaded_media);
+                                    sess.archived_media_urls.extend(archived_media_urls);
+                                    sess.entries = filtered;
+                                    sess.loading = false;
+                                    hydrated = true;
+                                }
+                            }
+                            if !hydrated {
+                                sess.loading = true;
+                                out.tasks = self.spawn_fetch_feed(
+                                    tab_id,
+                                    route.clone(),
+                                    feed_url.clone(),
+                                );
+                            }
+                        }
+                        RssRoute::Subscriptions => {}
+                    }
+                }
+            }
             RssMessage::RefreshTab(tab_id) => {
                 if state.tab(tab_id).is_some_and(|s| s.loading) {
                     return out;
@@ -1101,17 +1216,21 @@ impl PluginCore for RssCore {
                     }
                 }
             }
-            RssMessage::SubscriptionsLoaded {
-                tab_id,
-                subscriptions,
-                entries,
-            } => {
+            RssMessage::SubscriptionsLoaded(payload) => {
+                let RssSubscriptionsLoaded {
+                    tab_id,
+                    subscriptions,
+                    entries,
+                    downloaded_media,
+                    archived_media_urls,
+                } = *payload;
                 let is_priv = state.is_tab_private(tab_id);
                 let sess = state.tab_or_default(tab_id, is_priv);
                 sess.loading = false;
                 sess.subscriptions = subscriptions;
                 if !is_priv {
-                    self.seed_persisted_entry_media(is_priv, sess, &entries);
+                    sess.downloaded_media.extend(downloaded_media);
+                    sess.archived_media_urls.extend(archived_media_urls);
                 }
                 sess.entries = entries;
             }

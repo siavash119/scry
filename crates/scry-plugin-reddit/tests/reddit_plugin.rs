@@ -5166,16 +5166,24 @@ fn test_reddit_tab_activated_rehydrates_evicted_media_and_prunes_stale_keys() {
                 is_private: false,
             },
         );
-        for m in out.tasks.collect_all().await {
-            let _ = core.update(
-                PluginUpdateContext::default(),
-                PluginStateRef {
-                    tabs: &mut tabs,
-                    topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
-                    media: &mut media,
-                },
-                m,
-            );
+        let mut pending = out.tasks;
+        while !pending.is_empty() {
+            let mut next = Vec::new();
+            for m in pending.collect_all().await {
+                let u = core.update(
+                    PluginUpdateContext::default(),
+                    PluginStateRef {
+                        tabs: &mut tabs,
+                        topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
+                        media: &mut media,
+                    },
+                    m,
+                );
+                if !u.tasks.is_empty() {
+                    next.push(u.tasks);
+                }
+            }
+            pending = scry_plugin_sdk::PluginTask::batch(next);
         }
 
         let tk = tabs

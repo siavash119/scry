@@ -6,6 +6,29 @@ use scry_plugin_x::model::post::{
 };
 use scry_plugin_x::{RetentionPolicy, XStore};
 
+#[cfg(feature = "egui")]
+async fn pump_egui_until(
+    shell: &mut scry_egui::BrowserShell,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    mut ready: impl FnMut(&scry_egui::BrowserShell) -> bool,
+) {
+    for _ in 0..50 {
+        shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            },
+        );
+        if ready(shell) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 fn sample_post(status_id: u64, handle: &str, text: &str, created_at_unix: i64) -> XPost {
     XPost {
         status_id,
@@ -982,18 +1005,25 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
 
-        // Submit URL while completely offline -> must hydrate immediately from x_store.db BEFORE network completes!
+        // Submit URL while completely offline -> must hydrate off-thread from x_store.db without
+        // blocking the UI thread, BEFORE network completes!
         egui_shell.submit_url("https://x.com/arch_focal/status/800");
         let egui_tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .expect("egui tab");
+        pump_egui_until(&mut egui_shell, &ctx, screen, |s| {
+            s.plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(egui_tid))
+                .is_some_and(|st| st.thread().is_some())
+        })
+        .await;
         {
             let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("egui tabs");
             let tstate = tabs.get(egui_tid).expect("hydrated offline tab");
             let th = tstate
                 .thread()
-                .expect("offline-first SQLite WAL cache must hydrate thread immediately before network refresh");
+                .expect("offline-first SQLite WAL cache must hydrate thread off-thread before network refresh");
             assert!(tstate.is_archived());
             let r801 = th.find_post(801).expect("cached ghost post 801");
             assert!(r801.deleted);
@@ -1365,17 +1395,26 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
         let router = scry_egui::ViewRouter::new().with_plugin(offline_x);
         let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, router);
 
+        let egui_ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+
         egui_shell.submit_url("x://home");
         let home_tid = egui_shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .expect("home_tid");
+        pump_egui_until(&mut egui_shell, &egui_ctx, screen, |s| {
+            s.plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(home_tid))
+                .is_some_and(|st| st.timeline().is_some())
+        })
+        .await;
         {
             let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
             let tstate = tabs.get(home_tid).expect("home tab");
             let tl = tstate
                 .timeline()
-                .expect("offline HomeTimeline must hydrate from SQLite feed_views before network refresh");
+                .expect("offline HomeTimeline must hydrate from SQLite feed_views off-thread");
             assert_eq!(tl.posts.len(), 1);
             assert_eq!(tl.posts[0].status_id, 9101);
             assert!(tstate.media_thumbs.contains_key("fm_9101_i"));
@@ -1386,6 +1425,12 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .expect("prof_tid");
+        pump_egui_until(&mut egui_shell, &egui_ctx, screen, |s| {
+            s.plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(prof_tid))
+                .is_some_and(|st| st.timeline().is_some())
+        })
+        .await;
         {
             let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
             let tstate = tabs.get(prof_tid).expect("prof tab");

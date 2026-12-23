@@ -1196,8 +1196,16 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
             is_private: false,
         },
     );
-    for m in load_out.tasks.collect_all().await {
-        let _ = core.update(PluginUpdateContext::default(), state_ref!(), m);
+    let mut pending = load_out.tasks;
+    while !pending.is_empty() {
+        let mut next = Vec::new();
+        for m in pending.collect_all().await {
+            let out = core.update(PluginUpdateContext::default(), state_ref!(), m);
+            if !out.tasks.is_empty() {
+                next.push(out.tasks);
+            }
+        }
+        pending = scry_plugin_sdk::PluginTask::batch(next);
     }
 
     // Optimistic Like + Bookmark when server fails -> immediate toggle then rollback!

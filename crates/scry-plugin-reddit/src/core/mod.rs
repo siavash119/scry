@@ -131,6 +131,7 @@ pub struct RedditTabSession {
     pub last_refreshed_unix: Option<i64>,
     pub loading: bool,
     pub loading_more: bool,
+    pub load_gen: u64,
     pub error_message: Option<String>,
     pub auth_recovery: Option<AuthRecoveryState>,
     pub filter_query: String,
@@ -182,6 +183,7 @@ impl RedditTabSession {
             last_refreshed_unix: None,
             loading: false,
             loading_more: false,
+            load_gen: 0,
             error_message: None,
             auth_recovery: None,
             filter_query: String::new(),
@@ -1493,9 +1495,31 @@ pub fn reddit_card_filename_item_id(card_key: &str) -> u64 {
 }
 
 #[derive(Debug, Clone)]
+pub struct RedditCacheHydrated {
+    pub tab_id: TabId,
+    pub route: RedditRoute,
+    pub load_gen: u64,
+    pub thread: Option<crate::store::CachedThreadRecord>,
+    pub listing: Option<crate::store::CachedListingRecord>,
+    pub downloaded_media: HashMap<String, MediaKey>,
+    pub archived_media_urls: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedditDiskMediaRehydrated {
+    pub tab_id: TabId,
+    pub route: RedditRoute,
+    pub evicted_urls: Vec<(String, PathBuf)>,
+    pub downloaded_media: HashMap<String, MediaKey>,
+    pub archived_media_urls: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
 pub enum RedditMessage {
     Noop,
     RefreshTab(TabId),
+    CacheHydrated(Box<RedditCacheHydrated>),
+    DiskMediaRehydrated(Box<RedditDiskMediaRehydrated>),
     LoadMoreListing(TabId),
     LoadMoreComments {
         tab_id: TabId,
@@ -1914,14 +1938,42 @@ impl RedditCore {
         scry_plugin_sdk::media_hydration::prune_evicted_media_keys(&mut sess.downloaded_media, media);
     }
 
-    fn seed_disk_media_for_url(&self, is_private: bool, sess: &mut RedditTabSession, url: &str) {
+    fn seed_persisted_disk_media_for_thread(
+        store: &RedditStore,
+        tree: &RedditCommentTree,
+        downloaded_media: &mut HashMap<String, MediaKey>,
+        archived_media_urls: &mut HashSet<String>,
+    ) {
+        let mut urls = Self::collect_full_media_urls_for_tree(tree);
+        Self::collect_thumb_urls_for_submission(&tree.submission, &mut urls);
+        Self::collect_comment_media_urls(&tree.roots, &mut urls);
         scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
-            is_private,
-            [url],
-            |u| self.store.media_path_for_url(u),
-            |u| self.store.rolling_media_path_for_url(u),
-            &mut sess.downloaded_media,
-            &mut sess.archived_media_urls,
+            false,
+            urls.iter().map(String::as_str),
+            |u| store.media_path_for_url(u),
+            |u| store.rolling_media_path_for_url(u),
+            downloaded_media,
+            archived_media_urls,
+        );
+    }
+
+    fn seed_persisted_disk_media_for_listing(
+        store: &RedditStore,
+        page: &RedditListingPage,
+        downloaded_media: &mut HashMap<String, MediaKey>,
+        archived_media_urls: &mut HashSet<String>,
+    ) {
+        let mut urls = Vec::new();
+        for sub in &page.submissions {
+            Self::collect_thumb_urls_for_submission(sub, &mut urls);
+        }
+        scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
+            false,
+            urls.iter().map(String::as_str),
+            |u| store.media_path_for_url(u),
+            |u| store.rolling_media_path_for_url(u),
+            downloaded_media,
+            archived_media_urls,
         );
     }
 
@@ -1931,30 +1983,15 @@ impl RedditCore {
         sess: &mut RedditTabSession,
         tree: &RedditCommentTree,
     ) {
-        for url in Self::collect_full_media_urls_for_tree(tree) {
-            self.seed_disk_media_for_url(is_private, sess, &url);
+        if is_private {
+            return;
         }
-        let mut thumb_urls = Vec::new();
-        Self::collect_thumb_urls_for_submission(&tree.submission, &mut thumb_urls);
-        Self::collect_comment_media_urls(&tree.roots, &mut thumb_urls);
-        for url in thumb_urls {
-            self.seed_disk_media_for_url(is_private, sess, &url);
-        }
-    }
-
-    fn seed_persisted_listing_media_urls(
-        &self,
-        is_private: bool,
-        sess: &mut RedditTabSession,
-        page: &RedditListingPage,
-    ) {
-        let mut urls = Vec::new();
-        for sub in &page.submissions {
-            Self::collect_thumb_urls_for_submission(sub, &mut urls);
-        }
-        for url in urls {
-            self.seed_disk_media_for_url(is_private, sess, &url);
-        }
+        Self::seed_persisted_disk_media_for_thread(
+            &self.store,
+            tree,
+            &mut sess.downloaded_media,
+            &mut sess.archived_media_urls,
+        );
     }
 
     fn ensure_expanded_media_resident(
@@ -2021,19 +2058,67 @@ impl RedditCore {
         media: &scry_plugin_sdk::MediaStore,
         is_private: bool,
     ) -> PluginTask<RedditMessage> {
-        Self::prune_evicted_downloaded_media(sess, media);
-        if !is_private {
-            if let Some(tree) = sess.thread.clone() {
-                self.seed_persisted_media_urls(is_private, sess, &tree);
-            } else if let Some(page) = sess.listing.clone() {
-                self.seed_persisted_listing_media_urls(is_private, sess, &page);
-            }
-        }
+        scry_plugin_sdk::media_hydration::prune_evicted_ephemeral_media_keys(
+            &mut sess.downloaded_media,
+            media,
+        );
         let thumb_urls = Self::collect_thumb_urls_for_session(sess);
         let orig_urls = self.collect_expanded_full_media_urls(sess);
-        let thumb_task = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
-        let orig_task = self.spawn_media_downloads(tab_id, sess, orig_urls, true);
-        PluginTask::batch(vec![thumb_task, orig_task])
+        if is_private {
+            let thumb_task = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
+            let orig_task = self.spawn_media_downloads(tab_id, sess, orig_urls, true);
+            return PluginTask::batch(vec![thumb_task, orig_task]);
+        }
+        // Check both evicted disk keys and missing URLs off the UI thread so warm tab switches
+        // never perform synchronous filesystem `stat()` syscalls.
+        let disk_entries = scry_plugin_sdk::media_hydration::collect_disk_media_entries(
+            &sess.downloaded_media,
+        );
+        let mut missing_urls: Vec<String> = thumb_urls
+            .iter()
+            .chain(orig_urls.iter())
+            .filter(|u| !sess.downloaded_media.contains_key(u.as_str()))
+            .cloned()
+            .collect();
+        missing_urls.sort();
+        missing_urls.dedup();
+        if disk_entries.is_empty() && missing_urls.is_empty() {
+            return PluginTask::none();
+        }
+        let store = self.store.clone();
+        let route = sess.route.clone();
+        PluginTask::future(async move {
+            let (evicted_urls, downloaded_media, archived_media_urls) =
+                tokio::task::spawn_blocking(move || {
+                    let evicted =
+                        scry_plugin_sdk::media_hydration::find_missing_disk_media_entries(
+                            disk_entries,
+                        );
+                    let mut downloaded = HashMap::new();
+                    let mut archived = HashSet::new();
+                    scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
+                        false,
+                        missing_urls
+                            .iter()
+                            .map(String::as_str)
+                            .chain(evicted.iter().map(|(u, _)| u.as_str())),
+                        |u| store.media_path_for_url(u),
+                        |u| store.rolling_media_path_for_url(u),
+                        &mut downloaded,
+                        &mut archived,
+                    );
+                    (evicted, downloaded, archived)
+                })
+                .await
+                .unwrap_or_else(|_| (Vec::new(), HashMap::new(), HashSet::new()));
+            RedditMessage::DiskMediaRehydrated(Box::new(RedditDiskMediaRehydrated {
+                tab_id,
+                route,
+                evicted_urls,
+                downloaded_media,
+                archived_media_urls,
+            }))
+        })
     }
 
     fn rehydrate_tab_if_ready(
@@ -2146,81 +2231,90 @@ impl RedditCore {
         is_private: bool,
         force_remote: bool,
     ) -> Option<PluginTask<RedditMessage>> {
-        let now = chrono::Utc::now().timestamp();
         let media_ref = state.media.shallow_static_clone();
         let session = state.tab_or_default(tab_id, is_private);
         if session.route != *route {
             session.inflight_media.clear();
         }
-        Self::prune_evicted_downloaded_media(session, &media_ref);
+        session.load_gen = session.load_gen.wrapping_add(1);
+        let load_gen = session.load_gen;
+        scry_plugin_sdk::media_hydration::prune_evicted_ephemeral_media_keys(
+            &mut session.downloaded_media,
+            &media_ref,
+        );
         session.route = route.clone();
         session.error_message = None;
         session.auth_recovery = None;
 
-        let mut cached_thumb_task = PluginTask::none();
-        if !force_remote && !is_private {
-            match route {
-                RedditRoute::Thread {
-                    submission_id,
-                    comment_id,
-                    sort,
-                    ..
-                } => {
-                    if comment_id.is_none()
-                        && sort.is_none()
-                        && let Ok(Some(rec)) = self.store.load_thread(submission_id)
-                    {
-                        let tree = rec.tree;
-                        self.seed_persisted_media_urls(is_private, session, &tree);
-                        session.thread = Some(tree);
-                        session.listing = None;
-                        session.archive_state = ThreadArchiveState {
-                            is_archived: rec.archived,
-                            is_full_media_archived: rec.full_media_archived,
-                            full_media_downloading: false,
-                            explicitly_unarchived: false,
-                        };
-                        session.last_refreshed_unix = Some(rec.cached_at_unix);
-                        session.loading = false;
-                        let thumb_urls = Self::collect_thumb_urls_for_session(session);
-                        cached_thumb_task =
-                            self.spawn_media_downloads(tab_id, session, thumb_urls, false);
-                        if !is_cache_stale(
-                            rec.cached_at_unix,
-                            self.settings.auto_refresh_stale_pages_mins,
-                            now,
-                        ) {
-                            return Some(cached_thumb_task);
+        let is_uncached_thread_variant = matches!(
+            route,
+            RedditRoute::Thread {
+                comment_id: Some(_),
+                ..
+            } | RedditRoute::Thread { sort: Some(_), .. }
+        );
+        if !force_remote && !is_private && !is_uncached_thread_variant {
+            session.loading = true;
+            let store = self.store.clone();
+            let cache_route = route.clone();
+            return Some(PluginTask::future(async move {
+                let r_for_blocking = cache_route.clone();
+                let (thread, listing, downloaded_media, archived_media_urls) =
+                    tokio::task::spawn_blocking(move || {
+                        let mut downloaded = HashMap::new();
+                        let mut archived = HashSet::new();
+                        match &r_for_blocking {
+                            RedditRoute::Thread {
+                                submission_id,
+                                comment_id,
+                                sort,
+                                ..
+                            } if comment_id.is_none() && sort.is_none() => {
+                                let rec = store.load_thread(submission_id).ok().flatten();
+                                if let Some(ref r) = rec {
+                                    Self::seed_persisted_disk_media_for_thread(
+                                        &store,
+                                        &r.tree,
+                                        &mut downloaded,
+                                        &mut archived,
+                                    );
+                                }
+                                (rec, None, downloaded, archived)
+                            }
+                            RedditRoute::Thread { .. } => (None, None, downloaded, archived),
+                            _ => {
+                                let rec = store
+                                    .load_listing(&r_for_blocking.cache_key())
+                                    .ok()
+                                    .flatten();
+                                if let Some(ref r) = rec {
+                                    Self::seed_persisted_disk_media_for_listing(
+                                        &store,
+                                        &r.page,
+                                        &mut downloaded,
+                                        &mut archived,
+                                    );
+                                }
+                                (None, rec, downloaded, archived)
+                            }
                         }
-                    }
-                }
-                _ => {
-                    if let Ok(Some(rec)) = self.store.load_listing(&route.cache_key()) {
-                        self.seed_persisted_listing_media_urls(is_private, session, &rec.page);
-                        session.listing = Some(rec.page);
-                        session.thread = None;
-                        session.last_refreshed_unix = Some(rec.cached_at_unix);
-                        session.loading = false;
-                        let thumb_urls = Self::collect_thumb_urls_for_session(session);
-                        cached_thumb_task =
-                            self.spawn_media_downloads(tab_id, session, thumb_urls, false);
-                        if !is_cache_stale(
-                            rec.cached_at_unix,
-                            self.settings.auto_refresh_stale_pages_mins,
-                            now,
-                        ) {
-                            return Some(cached_thumb_task);
-                        }
-                    }
-                }
-            }
+                    })
+                    .await
+                    .unwrap_or_else(|_| (None, None, HashMap::new(), HashSet::new()));
+                RedditMessage::CacheHydrated(Box::new(RedditCacheHydrated {
+                    tab_id,
+                    route: cache_route,
+                    load_gen,
+                    thread,
+                    listing,
+                    downloaded_media,
+                    archived_media_urls,
+                }))
+            }));
         }
 
         session.loading = true;
-        Some(PluginTask::batch(vec![
-            cached_thumb_task,
-            self.spawn_fetch_route(tab_id, route.clone(), None, is_private),
-        ]))
+        Some(self.spawn_fetch_route(tab_id, route.clone(), None, is_private))
     }
 
     fn collect_thumb_urls_for_submission(sub: &RedditSubmission, out: &mut Vec<String>) {
@@ -2671,6 +2765,95 @@ impl PluginCore for RedditCore {
         let mut out = PluginOutcome::none();
         match msg {
             RedditMessage::Noop => {}
+            RedditMessage::DiskMediaRehydrated(payload) => {
+                let RedditDiskMediaRehydrated {
+                    tab_id,
+                    route,
+                    evicted_urls,
+                    downloaded_media,
+                    archived_media_urls,
+                } = *payload;
+                if let Some(session) = state.tab_mut(tab_id)
+                    && session.route == route
+                {
+                    for (url, checked_path) in evicted_urls {
+                        if session.downloaded_media.get(&url) == Some(&MediaKey::Disk(checked_path))
+                        {
+                            session.downloaded_media.remove(&url);
+                        }
+                    }
+                    session.downloaded_media.extend(downloaded_media);
+                    session.archived_media_urls.extend(archived_media_urls);
+                    let thumb_urls = Self::collect_thumb_urls_for_session(session);
+                    let orig_urls = self.collect_expanded_full_media_urls(session);
+                    let thumb_task =
+                        self.spawn_media_downloads(tab_id, session, thumb_urls, false);
+                    let orig_task = self.spawn_media_downloads(tab_id, session, orig_urls, true);
+                    out.tasks = PluginTask::batch(vec![thumb_task, orig_task]);
+                }
+            }
+            RedditMessage::CacheHydrated(payload) => {
+                let RedditCacheHydrated {
+                    tab_id,
+                    route,
+                    load_gen,
+                    thread,
+                    listing,
+                    downloaded_media,
+                    archived_media_urls,
+                } = *payload;
+                let now = chrono::Utc::now().timestamp();
+                let stale_mins = self.settings.auto_refresh_stale_pages_mins;
+                let mut cached_thumb_task = PluginTask::none();
+                let mut need_remote = true;
+                if let Some(session) = state.tab_mut(tab_id)
+                    && session.route == route
+                    && session.load_gen == load_gen
+                {
+                    let cached_at_unix = if let Some(rec) = thread {
+                        session.thread = Some(rec.tree);
+                        session.listing = None;
+                        session.archive_state = ThreadArchiveState {
+                            is_archived: rec.archived,
+                            is_full_media_archived: rec.full_media_archived,
+                            full_media_downloading: false,
+                            explicitly_unarchived: false,
+                        };
+                        Some(rec.cached_at_unix)
+                    } else if let Some(rec) = listing {
+                        session.listing = Some(rec.page);
+                        session.thread = None;
+                        Some(rec.cached_at_unix)
+                    } else {
+                        None
+                    };
+                    if let Some(cached_at) = cached_at_unix {
+                        session.downloaded_media.extend(downloaded_media);
+                        session.archived_media_urls.extend(archived_media_urls);
+                        session.last_refreshed_unix = Some(cached_at);
+                        let thumb_urls = Self::collect_thumb_urls_for_session(session);
+                        cached_thumb_task =
+                            self.spawn_media_downloads(tab_id, session, thumb_urls, false);
+                        if !is_cache_stale(cached_at, stale_mins, now) {
+                            session.loading = false;
+                            need_remote = false;
+                        }
+                    }
+                    if need_remote {
+                        session.loading = true;
+                    }
+                } else {
+                    need_remote = false;
+                }
+                if need_remote {
+                    out.tasks = PluginTask::batch(vec![
+                        cached_thumb_task,
+                        self.spawn_fetch_route(tab_id, route, None, false),
+                    ]);
+                } else {
+                    out.tasks = cached_thumb_task;
+                }
+            }
             RedditMessage::RefreshTab(tab_id) => {
                 if state.tab(tab_id).is_some_and(|s| s.loading) {
                     return out;
@@ -3459,6 +3642,7 @@ impl PluginCore for RedditCore {
                 let is_priv = state.is_tab_private(tab_id);
                 let media_ref = state.media.shallow_static_clone();
                 let sess = state.tab_or_default(tab_id, is_priv);
+                sess.load_gen = sess.load_gen.wrapping_add(1);
                 sess.loading = false;
                 sess.loading_more = false;
                 match result {
@@ -3533,6 +3717,7 @@ impl PluginCore for RedditCore {
                 let is_priv = state.is_tab_private(tab_id);
                 let media_ref = state.media.shallow_static_clone();
                 let sess = state.tab_or_default(tab_id, is_priv);
+                sess.load_gen = sess.load_gen.wrapping_add(1);
                 sess.loading = false;
                 match result {
                     Ok(tree) => {

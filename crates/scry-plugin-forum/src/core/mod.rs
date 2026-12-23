@@ -537,8 +537,19 @@ impl ForumTabSession {
 }
 
 #[derive(Debug, Clone)]
+pub struct ForumCacheHydrated {
+    pub tab_id: TabId,
+    pub route: ForumRoute,
+    pub site_index: Option<ForumSiteIndexPage>,
+    pub listing: Option<ForumListingPage>,
+    pub thread: Option<(ForumThreadState, bool)>,
+    pub clear_loading: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum ForumMessage {
     RefreshTab(TabId),
+    CacheHydrated(Box<ForumCacheHydrated>),
     SiteIndexFetched {
         tab_id: TabId,
         site_id: String,
@@ -1053,6 +1064,9 @@ impl ForumCore {
             let route_matches = existing.route == route
                 || (matches!(route, ForumRoute::ProbeUrl { .. }) && existing.probed_site.is_some());
             if route_matches {
+                if existing.is_loading {
+                    return;
+                }
                 let last_fetched = existing
                     .thread
                     .as_ref()
@@ -1085,48 +1099,73 @@ impl ForumCore {
 
         let mut sess = ForumTabSession::new(route.clone(), &self.settings);
 
-        // Offline-first hydration from SQLite (strictly skipped for PrivateTab!)
-        if !is_private {
-            let store = self.store();
-            match &route {
-                ForumRoute::SiteIndex { site_id } => {
-                    if let Ok(Some(idx)) = store.load_site_index(site_id) {
-                        sess.site_index = Some(idx);
-                    }
-                }
-                ForumRoute::Subforum {
-                    site_id,
-                    subforum_id,
-                    slug,
-                    page,
-                } => {
-                    let sf_key = subforum_id.map_or_else(|| slug.clone(), |id| id.to_string());
-                    let key = format!("subforum:{site_id}:{sf_key}:{page}");
-                    if let Ok(Some(l)) = store.load_listing(&key) {
-                        sess.listing = Some(l);
-                    }
-                }
-                ForumRoute::WhatsNew { site_id, page } => {
-                    let key = format!("whats_new:{site_id}:{page}");
-                    if let Ok(Some(l)) = store.load_listing(&key) {
-                        sess.listing = Some(l);
-                    }
-                }
-                ForumRoute::Thread {
-                    site_id, thread_id, ..
-                } => {
-                    if let Ok(Some((st, archived))) = store.load_thread(site_id, *thread_id) {
-                        sess.is_archived = archived;
-                        sess.thread = Some(st);
-                    }
-                }
-                ForumRoute::Member { .. } | ForumRoute::ProbeUrl { .. } => {}
-            }
-        }
+        let fetch_task = self.spawn_fetch_for_route(tab_id, &route, None, is_private, false);
+        let clear_loading = fetch_task.is_none();
 
-        sess.is_loading = true;
-        if let Some(task) = self.spawn_fetch_for_route(tab_id, &route, None, is_private, false) {
-            outcome.tasks = task;
+        // Offline-first hydration from SQLite off the UI thread (strictly skipped for PrivateTab!)
+        let cache_task = if !is_private
+            && !matches!(route, ForumRoute::Member { .. } | ForumRoute::ProbeUrl { .. })
+        {
+            let store = self.store().clone();
+            let cache_route = route.clone();
+            Some(PluginTask::future(async move {
+                let r_for_blocking = cache_route.clone();
+                let (site_index, listing, thread) =
+                    tokio::task::spawn_blocking(move || match &r_for_blocking {
+                        ForumRoute::SiteIndex { site_id } => {
+                            (store.load_site_index(site_id).ok().flatten(), None, None)
+                        }
+                        ForumRoute::Subforum {
+                            site_id,
+                            subforum_id,
+                            slug,
+                            page,
+                        } => {
+                            let sf_key =
+                                subforum_id.map_or_else(|| slug.clone(), |id| id.to_string());
+                            let key = format!("subforum:{site_id}:{sf_key}:{page}");
+                            (None, store.load_listing(&key).ok().flatten(), None)
+                        }
+                        ForumRoute::WhatsNew { site_id, page } => {
+                            let key = format!("whats_new:{site_id}:{page}");
+                            (None, store.load_listing(&key).ok().flatten(), None)
+                        }
+                        ForumRoute::Thread {
+                            site_id, thread_id, ..
+                        } => (
+                            None,
+                            None,
+                            store.load_thread(site_id, *thread_id).ok().flatten(),
+                        ),
+                        ForumRoute::Member { .. } | ForumRoute::ProbeUrl { .. } => {
+                            (None, None, None)
+                        }
+                    })
+                    .await
+                    .unwrap_or((None, None, None));
+                ForumMessage::CacheHydrated(Box::new(ForumCacheHydrated {
+                    tab_id,
+                    route: cache_route,
+                    site_index,
+                    listing,
+                    thread,
+                    clear_loading,
+                }))
+            }))
+        } else {
+            None
+        };
+
+        sess.is_loading = fetch_task.is_some() || cache_task.is_some();
+        let mut tasks = Vec::new();
+        if let Some(ct) = cache_task {
+            tasks.push(ct);
+        }
+        if let Some(task) = fetch_task {
+            tasks.push(task);
+        }
+        if !tasks.is_empty() {
+            outcome.tasks = PluginTask::batch(tasks);
         }
         state.tabs.insert(tab_id, sess, is_private);
     }
@@ -1376,9 +1415,45 @@ impl PluginCore for ForumCore {
         let mut outcome = PluginOutcome::none();
 
         match msg {
+            ForumMessage::CacheHydrated(payload) => {
+                let ForumCacheHydrated {
+                    tab_id,
+                    route,
+                    site_index,
+                    listing,
+                    thread,
+                    clear_loading,
+                } = *payload;
+                if let Some(sess) = state.tabs.get_mut(tab_id)
+                    && sess.route == route
+                {
+                    if sess.site_index.is_none()
+                        && let Some(idx) = site_index
+                    {
+                        sess.site_index = Some(idx);
+                    }
+                    if sess.listing.is_none()
+                        && let Some(l) = listing
+                    {
+                        sess.listing = Some(l);
+                    }
+                    if sess.thread.is_none()
+                        && let Some((st, archived)) = thread
+                    {
+                        sess.is_archived = archived;
+                        sess.thread = Some(st);
+                    }
+                    if clear_loading {
+                        sess.is_loading = false;
+                    }
+                }
+            }
             ForumMessage::RefreshTab(tab_id) => {
                 let is_private = state.topology.is_tab_private(tab_id);
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    if sess.is_loading {
+                        return outcome;
+                    }
                     let route = sess.route.clone();
                     let probed = sess.probed_site.clone();
                     sess.is_loading = true;

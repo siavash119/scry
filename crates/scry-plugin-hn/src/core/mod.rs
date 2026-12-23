@@ -592,6 +592,12 @@ impl HnTabSession {
 #[derive(Debug, Clone)]
 pub enum HnMessage {
     RefreshTab(TabId),
+    CacheHydrated {
+        tab_id: TabId,
+        route: HnRoute,
+        thread: Option<Box<crate::store::CachedThreadRecord>>,
+        listing: Option<Box<crate::store::CachedListingRecord>>,
+    },
     ListingFetched {
         tab_id: TabId,
         route: HnRoute,
@@ -899,34 +905,49 @@ impl HnCore {
             return;
         }
         let sess = state.tab_or_default(tab_id, is_private);
+        if sess.route != route {
+            sess.thread = None;
+            sess.listing = None;
+            sess.last_refreshed_unix = None;
+            sess.is_archived = false;
+        }
         sess.route = route.clone();
         sess.thread_sort = self.settings.default_thread_sort;
         if let Some((cw, ch)) = self.last_content_size {
             sess.stream.set_viewport_size(cw, ch);
         }
 
-        if !is_private {
-            match &route {
-                HnRoute::Item { id } => {
-                    if let Some(rec) = self.store.load_thread(*id) {
-                        out.title_updates
-                            .push((tab_id, rec.tree.story.title.clone()));
-                        sess.is_archived = rec.archived;
-                        sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
-                        sess.thread = Some(rec.tree);
-                    }
+        let cache_task = if !is_private && sess.thread.is_none() && sess.listing.is_none() {
+            let store = self.store.clone();
+            let cache_route = route.clone();
+            Some(PluginTask::future(async move {
+                let r_for_blocking = cache_route.clone();
+                let (thread, listing) = tokio::task::spawn_blocking(move || match &r_for_blocking {
+                    HnRoute::Item { id } => (store.load_thread(*id).map(Box::new), None),
+                    _ => (
+                        None,
+                        store.load_listing(&r_for_blocking.cache_key()).map(Box::new),
+                    ),
+                })
+                .await
+                .unwrap_or((None, None));
+                HnMessage::CacheHydrated {
+                    tab_id,
+                    route: cache_route,
+                    thread,
+                    listing,
                 }
-                _ => {
-                    if let Some(rec) = self.store.load_listing(&route.cache_key()) {
-                        sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
-                        sess.listing = Some(rec.page);
-                    }
-                }
-            }
-        }
+            }))
+        } else {
+            None
+        };
 
         sess.is_loading = true;
         self.spawn_fetch_for_route(tab_id, route, out);
+        if let Some(cache_task) = cache_task {
+            let fetch_task = std::mem::replace(&mut out.tasks, PluginTask::none());
+            out.tasks = PluginTask::batch(vec![cache_task, fetch_task]);
+        }
     }
 }
 
@@ -1232,6 +1253,31 @@ impl PluginCore for HnCore {
         let mut out = PluginOutcome::none();
 
         match msg {
+            HnMessage::CacheHydrated {
+                tab_id,
+                route,
+                thread,
+                listing,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && sess.route == route
+                    && sess.thread.is_none()
+                    && sess.listing.is_none()
+                {
+                    if let Some(rec) = thread {
+                        let rec = *rec;
+                        out.title_updates
+                            .push((tab_id, rec.tree.story.title.clone()));
+                        sess.is_archived = rec.archived;
+                        sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
+                        sess.thread = Some(rec.tree);
+                    } else if let Some(rec) = listing {
+                        let rec = *rec;
+                        sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
+                        sess.listing = Some(rec.page);
+                    }
+                }
+            }
             HnMessage::RefreshTab(tab_id) => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     let route = sess.route.clone();

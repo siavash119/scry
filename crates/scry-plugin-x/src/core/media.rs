@@ -379,9 +379,6 @@ impl XCore {
         tab: &mut XTabSession,
         is_private: bool,
     ) -> PluginTask<XMessage> {
-        // Prune disk keys whose rolling-cache files were evicted while the tab remained open
-        // (e.g., across in-tab `SwitchHomeMode` / `SwitchUserProfileTab` route switches).
-        scry_plugin_sdk::media_hydration::prune_missing_disk_media_keys(&mut tab.media_thumbs);
         let mut atts = Vec::new();
         for post in tab.collect_all_posts() {
             for att in &post.media {
@@ -437,18 +434,64 @@ impl XCore {
         state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginTask<XMessage> {
         let media_ref = state.media.shallow_static_clone();
+        let disk_checks = {
+            let Some(tab) = state.tab_mut(tab_id) else {
+                return PluginTask::none();
+            };
+            // Prune ephemeral RAM-only keys immediately (pure in-memory check, zero syscalls).
+            scry_plugin_sdk::media_hydration::prune_evicted_ephemeral_media_keys(
+                &mut tab.media_thumbs,
+                &media_ref,
+            );
+            scry_plugin_sdk::media_hydration::prune_evicted_ephemeral_media_keys(
+                &mut tab.media_origs,
+                &media_ref,
+            );
+            if is_priv {
+                None
+            } else {
+                let disk_thumbs = scry_plugin_sdk::media_hydration::collect_disk_media_entries(
+                    &tab.media_thumbs,
+                );
+                let disk_origs = scry_plugin_sdk::media_hydration::collect_disk_media_entries(
+                    &tab.media_origs,
+                );
+                if disk_thumbs.is_empty() && disk_origs.is_empty() {
+                    None
+                } else {
+                    Some((disk_thumbs, disk_origs))
+                }
+            }
+        };
+        let route_snapshot = state.route(tab_id).cloned();
+        if let Some((disk_thumbs, disk_origs)) = disk_checks {
+            return PluginTask::future(async move {
+                let (evicted_thumbs, evicted_origs) =
+                    tokio::task::spawn_blocking(move || {
+                        let evicted_t =
+                            scry_plugin_sdk::media_hydration::find_missing_disk_media_entries(
+                                disk_thumbs,
+                            );
+                        let evicted_o =
+                            scry_plugin_sdk::media_hydration::find_missing_disk_media_entries(
+                                disk_origs,
+                            );
+                        (evicted_t, evicted_o)
+                    })
+                    .await
+                    .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+                XMessage::DiskMediaPruned(Box::new(XDiskMediaPruned {
+                    tab_id,
+                    route: route_snapshot,
+                    evicted_thumbs,
+                    evicted_origs,
+                }))
+            });
+        }
         let thumb_task = {
             let Some(tab) = state.tab_mut(tab_id) else {
                 return PluginTask::none();
             };
-            scry_plugin_sdk::media_hydration::prune_evicted_media_keys(
-                &mut tab.media_thumbs,
-                &media_ref,
-            );
-            scry_plugin_sdk::media_hydration::prune_evicted_media_keys(
-                &mut tab.media_origs,
-                &media_ref,
-            );
             self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_priv)
         };
         let orig_task = self.rehydrate_evicted_expanded_originals(tab_id, is_priv, state);
@@ -491,12 +534,17 @@ impl XCore {
             if !matches!(att.kind, XMediaKind::Image) {
                 continue;
             }
-            let need_orig = Self::sync_attachment_expansion_residency(
-                &media_ref,
-                tab_id,
-                tab.media_origs.get(&att.media_id),
-                true,
-            );
+            let need_orig = match tab.media_origs.get(&att.media_id) {
+                // Disk keys were already verified off-thread before calling this helper; pin in RAM
+                // without re-statting on the UI thread.
+                Some(ok @ MediaKey::Disk(_)) => {
+                    media_ref.pin_tab_expanded(tab_id, ok);
+                    false
+                }
+                other => Self::sync_attachment_expansion_residency(
+                    &media_ref, tab_id, other, true,
+                ),
+            };
             if need_orig && scheduled_ids.insert(att.media_id.clone()) {
                 tasks.push(self.spawn_orig_download(
                     tab_id, owner_sid, att, persist, pinned, is_priv,

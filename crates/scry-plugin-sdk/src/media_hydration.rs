@@ -45,6 +45,45 @@ where
     map.retain(|_, key| media.is_key_resident(key));
 }
 
+/// Removes any [`MediaKey::Ephemeral`] entries from `map` whose bytes were evicted from RAM in
+/// `media`, while leaving [`MediaKey::Disk`] entries untouched so the UI thread never performs
+/// synchronous filesystem `stat()` syscalls.
+pub fn prune_evicted_ephemeral_media_keys<K, S>(
+    map: &mut HashMap<K, MediaKey, S>,
+    media: &MediaStore,
+) where
+    K: Eq + Hash,
+    S: BuildHasher,
+{
+    map.retain(|_, key| match key {
+        MediaKey::Ephemeral(_) => media.has_private_bytes(key),
+        MediaKey::Disk(_) => true,
+    });
+}
+
+/// Collects `(key, path)` pairs for all [`MediaKey::Disk`] entries in `map` so callers can verify
+/// file existence off the UI thread (e.g., inside `tokio::task::spawn_blocking`).
+pub fn collect_disk_media_entries<K, S>(map: &HashMap<K, MediaKey, S>) -> Vec<(K, PathBuf)>
+where
+    K: Clone,
+{
+    map.iter()
+        .filter_map(|(k, v)| match v {
+            MediaKey::Disk(path) => Some((k.clone(), path.clone())),
+            MediaKey::Ephemeral(_) => None,
+        })
+        .collect()
+}
+
+/// Filters `entries` down to those whose backing file no longer exists on disk (`!path.is_file()`).
+/// Intended to be invoked off the UI thread (inside `tokio::task::spawn_blocking`).
+pub fn find_missing_disk_media_entries<K>(entries: Vec<(K, PathBuf)>) -> Vec<(K, PathBuf)> {
+    entries
+        .into_iter()
+        .filter(|(_, path)| !path.is_file())
+        .collect()
+}
+
 /// Removes any [`MediaKey::Disk`] entries from `map` whose backing file no longer exists on disk,
 /// while preserving [`MediaKey::Ephemeral`] keys.
 pub fn prune_missing_disk_media_keys<K, S>(map: &mut HashMap<K, MediaKey, S>)

@@ -102,9 +102,29 @@ pub const ACTION_TOGGLE_HIDE_BEFORE_OP: &str = "toggle_hide_before_op";
 pub use session::{XScreenshotJob, XStreamProjection, XTabSession};
 
 #[derive(Debug, Clone)]
+pub struct XCacheHydrated {
+    pub tab_id: TabId,
+    pub route: XRoute,
+    pub priority: RequestPriority,
+    pub force_remote: bool,
+    pub thread: Option<Box<crate::model::store::CachedThreadRecord>>,
+    pub feed: Option<Box<crate::model::store::CachedFeedRecord>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct XDiskMediaPruned {
+    pub tab_id: TabId,
+    pub route: Option<XRoute>,
+    pub evicted_thumbs: Vec<(String, PathBuf)>,
+    pub evicted_origs: Vec<(String, PathBuf)>,
+}
+
+#[derive(Debug, Clone)]
 pub enum XMessage {
     Noop,
     RefreshTab(TabId),
+    CacheHydrated(Box<XCacheHydrated>),
+    DiskMediaPruned(Box<XDiskMediaPruned>),
     ToggleConversationMode(TabId),
     ToggleListingViewMode(TabId),
     SyncViewport {
@@ -950,46 +970,112 @@ impl XCore {
         force_remote: bool,
         tab: &mut XTabSession,
     ) -> PluginTask<XMessage> {
-        // Offline-first hydration from isolated SQLite WAL store (`x_store.db`) for normal tabs
-        let mut hydrated_cached_at: Option<i64> = None;
-        if !is_private
-            && let XRoute::ConversationThread { status_id, .. } = route
-            && tab.thread.is_none()
-            && let Some(ref store) = self.store
-            && let Ok(Some(cached)) = store.load_thread(*status_id)
-        {
-            hydrated_cached_at = cached.is_full_thread.then_some(cached.cached_at_unix);
-            if cached.is_full_thread {
-                tab.last_refreshed_unix = Some(cached.cached_at_unix);
+        // Offline-first hydration from isolated SQLite WAL store (`x_store.db`) off the UI thread.
+        if !is_private && let Some(ref store) = self.store {
+            let need_thread =
+                matches!(route, XRoute::ConversationThread { .. }) && tab.thread.is_none();
+            let feed_key = if !need_thread && tab.timeline().is_none() {
+                feed_cache_key_for_route(route)
+            } else {
+                None
+            };
+            if need_thread || feed_key.is_some() {
+                tab.loading = true;
+                tab.pending_background_poll = matches!(priority, RequestPriority::Background);
+                let store = store.clone();
+                let cache_route = route.clone();
+                return PluginTask::future(async move {
+                    let r_for_blocking = cache_route.clone();
+                    let (thread, feed) = tokio::task::spawn_blocking(move || {
+                        if let XRoute::ConversationThread { status_id, .. } = &r_for_blocking {
+                            (
+                                store.load_thread(*status_id).ok().flatten().map(Box::new),
+                                None,
+                            )
+                        } else if let Some(fk) = feed_key {
+                            (
+                                None,
+                                store.load_feed_view(&fk).ok().flatten().map(Box::new),
+                            )
+                        } else {
+                            (None, None)
+                        }
+                    })
+                    .await
+                    .unwrap_or((None, None));
+                    XMessage::CacheHydrated(Box::new(XCacheHydrated {
+                        tab_id,
+                        route: cache_route,
+                        priority,
+                        force_remote,
+                        thread,
+                        feed,
+                    }))
+                });
             }
-            tab.archive_state.is_archived = cached.pinned;
-            tab.archive_state.is_full_media_archived = cached.full_media_archived;
-            if cached.pinned {
-                for p in cached.thread.ancestors.iter().chain(cached.thread.focal_post.iter()).chain(cached.thread.replies.iter().map(|(r, _)| r)) {
-                    tab.pinned_post_ids.insert(p.status_id);
+        }
+
+        self.spawn_remote_route_load(tab_id, route, priority, is_private, tab)
+    }
+
+    pub(super) fn apply_cache_hydrated_and_continue(
+        &self,
+        payload: XCacheHydrated,
+        tab: &mut XTabSession,
+    ) -> PluginTask<XMessage> {
+        let XCacheHydrated {
+            tab_id,
+            route,
+            priority,
+            force_remote,
+            thread,
+            feed,
+        } = payload;
+        let already_loaded = (matches!(route, XRoute::ConversationThread { .. })
+            && tab.thread.is_some())
+            || (feed_cache_key_for_route(&route).is_some() && tab.timeline().is_some());
+        if already_loaded && !force_remote {
+            return PluginTask::none();
+        }
+        let mut hydrated_cached_at: Option<i64> = None;
+        if let Some(cached) = thread {
+            if tab.thread.is_none() {
+                hydrated_cached_at = cached.is_full_thread.then_some(cached.cached_at_unix);
+                if cached.is_full_thread {
+                    tab.last_refreshed_unix = Some(cached.cached_at_unix);
+                }
+                tab.archive_state.is_archived = cached.pinned;
+                tab.archive_state.is_full_media_archived = cached.full_media_archived;
+                if cached.pinned {
+                    for p in cached
+                        .thread
+                        .ancestors
+                        .iter()
+                        .chain(cached.thread.focal_post.iter())
+                        .chain(cached.thread.replies.iter().map(|(r, _)| r))
+                    {
+                        tab.pinned_post_ids.insert(p.status_id);
+                    }
+                }
+                tab.media_thumbs.extend(cached.media_thumbs);
+                tab.media_origs.extend(cached.media_origs);
+                tab.set_thread(Some(cached.thread));
+                nested_replies::sync_threaded_auto_nested_replies(
+                    tab,
+                    self.settings.hide_posts_before_op,
+                );
+                let items = tab.projected_items_with_settings(&self.settings);
+                if !tab.focal_focused_once && !items.is_empty() {
+                    tab.focal_focused_once = true;
+                    let focal_idx = tab
+                        .thread()
+                        .and_then(|t| t.focal_index_in(&items))
+                        .unwrap_or(0);
+                    let _ = tab.stream.set_focus(focal_idx, None);
                 }
             }
-            tab.media_thumbs.extend(cached.media_thumbs);
-            tab.media_origs.extend(cached.media_origs);
-            tab.set_thread(Some(cached.thread));
-            nested_replies::sync_threaded_auto_nested_replies(
-                tab,
-                self.settings.hide_posts_before_op,
-            );
-            let items = tab.projected_items_with_settings(&self.settings);
-            if !tab.focal_focused_once && !items.is_empty() {
-                tab.focal_focused_once = true;
-                let focal_idx = tab
-                    .thread()
-                    .and_then(|t| t.focal_index_in(&items))
-                    .unwrap_or(0);
-                let _ = tab.stream.set_focus(focal_idx, None);
-            }
-        } else if !is_private
-            && let Some(feed_key) = feed_cache_key_for_route(route)
+        } else if let Some(cached_feed) = feed
             && tab.timeline().is_none()
-            && let Some(ref store) = self.store
-            && let Ok(Some(cached_feed)) = store.load_feed_view(&feed_key)
         {
             hydrated_cached_at = Some(cached_feed.cached_at_unix);
             tab.last_refreshed_unix = Some(cached_feed.cached_at_unix);
@@ -1003,7 +1089,7 @@ impl XCore {
         }
 
         let cached_thumb_task = if hydrated_cached_at.is_some() {
-            self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_private)
+            self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, false)
         } else {
             PluginTask::none()
         };
@@ -1021,6 +1107,18 @@ impl XCore {
             return cached_thumb_task;
         }
 
+        let remote_task = self.spawn_remote_route_load(tab_id, &route, priority, false, tab);
+        PluginTask::batch(vec![cached_thumb_task, remote_task])
+    }
+
+    fn spawn_remote_route_load(
+        &self,
+        tab_id: TabId,
+        route: &XRoute,
+        priority: RequestPriority,
+        is_private: bool,
+        tab: &mut XTabSession,
+    ) -> PluginTask<XMessage> {
         if route_requires_session_immediately(route)
             && !self.cookie_store.has_authenticated_session(is_private)
         {
@@ -1030,13 +1128,13 @@ impl XCore {
                 "x.com",
                 route.canonical_url(),
             ));
-            return cached_thumb_task;
+            return PluginTask::none();
         }
 
         let is_bg = matches!(priority, RequestPriority::Background);
         tab.pending_background_poll = is_bg;
 
-        let remote_task = match route {
+        match route {
             XRoute::ConversationThread { status_id, .. } => {
                 tab.loading = true;
                 if !is_bg {
@@ -1237,8 +1335,7 @@ impl XCore {
                     }
                 })
             }
-        };
-        PluginTask::batch(vec![cached_thumb_task, remote_task])
+        }
     }
 
     fn spawn_timeline_cursor_load(
@@ -2503,8 +2600,8 @@ mod tests {
         assert_eq!(back.auto_refresh_stale_pages_mins, 0);
     }
 
-    #[test]
-    fn test_cached_sqlite_hydration_skips_remote_unless_stale_or_manual_refresh() {
+    #[tokio::test]
+    async fn test_cached_sqlite_hydration_skips_remote_unless_stale_or_manual_refresh() {
         use crate::model::post::XAuthor;
 
         let sandbox = scry_core::TestSandbox::new("x_stale_refresh_test");
@@ -2564,13 +2661,34 @@ mod tests {
         core.is_sandboxed = true;
         core.settings.auto_refresh_stale_pages_mins = 0;
 
-        // 1. Cached thread with auto_refresh_stale_pages_mins == 0 => hydrates & returns empty task
+        async fn settle_cache(
+            core: &XCore,
+            task: PluginTask<XMessage>,
+            tab: &mut XTabSession,
+        ) -> PluginTask<XMessage> {
+            let msgs = task.collect_all().await;
+            assert_eq!(msgs.len(), 1, "expected single CacheHydrated message");
+            match msgs.into_iter().next().expect("msg") {
+                XMessage::CacheHydrated(payload) => {
+                    core.apply_cache_hydrated_and_continue(*payload, tab)
+                }
+                other => panic!("expected XMessage::CacheHydrated, got {other:?}"),
+            }
+        }
+
+        // 1. Cached thread with auto_refresh_stale_pages_mins == 0 => non-blocking cache task,
+        //    then hydrates & returns empty remote task
         let thread_route = XRoute::ConversationThread {
             author_hint: Some("rustlang".to_string()),
             status_id: 9001,
         };
         let mut thread_tab = XTabSession::default();
-        let task_thread_off = core.spawn_route_load(1, &thread_route, false, &mut thread_tab);
+        let cache_task_off = core.spawn_route_load(1, &thread_route, false, &mut thread_tab);
+        assert!(
+            thread_tab.thread().is_none(),
+            "must not synchronously read SQLite on UI thread"
+        );
+        let task_thread_off = settle_cache(&core, cache_task_off, &mut thread_tab).await;
         assert!(task_thread_off.is_empty(), "expected no remote fetch when stale-refresh is Off");
         assert!(!thread_tab.loading);
         assert_eq!(thread_tab.last_refreshed_unix, Some(cached_ts));
@@ -2578,7 +2696,12 @@ mod tests {
 
         // 2. Cached timeline with auto_refresh_stale_pages_mins == 0 => hydrates & returns empty task
         let mut feed_tab = XTabSession::default();
-        let task_feed_off = core.spawn_route_load(2, &feed_route, false, &mut feed_tab);
+        let cache_feed_off = core.spawn_route_load(2, &feed_route, false, &mut feed_tab);
+        assert!(
+            feed_tab.timeline().is_none(),
+            "must not synchronously read SQLite on UI thread"
+        );
+        let task_feed_off = settle_cache(&core, cache_feed_off, &mut feed_tab).await;
         assert!(task_feed_off.is_empty(), "expected no remote fetch for cached timeline when Off");
         assert!(!feed_tab.loading);
         assert_eq!(feed_tab.last_refreshed_unix, Some(cached_ts));
@@ -2587,14 +2710,16 @@ mod tests {
         // 3. With auto_refresh_stale_pages_mins = 60 (30m old < 60m) => still fresh, no remote fetch
         core.settings.auto_refresh_stale_pages_mins = 60;
         let mut fresh_tab = XTabSession::default();
-        let task_fresh = core.spawn_route_load(3, &thread_route, false, &mut fresh_tab);
+        let cache_fresh = core.spawn_route_load(3, &thread_route, false, &mut fresh_tab);
+        let task_fresh = settle_cache(&core, cache_fresh, &mut fresh_tab).await;
         assert!(task_fresh.is_empty(), "30m-old cache should be fresh under 60m threshold");
         assert_eq!(fresh_tab.last_refreshed_unix, Some(cached_ts));
 
         // 4. With auto_refresh_stale_pages_mins = 15 (30m old >= 15m) => stale, spawns remote fetch!
         core.settings.auto_refresh_stale_pages_mins = 15;
         let mut stale_tab = XTabSession::default();
-        let task_stale = core.spawn_route_load(4, &thread_route, false, &mut stale_tab);
+        let cache_stale = core.spawn_route_load(4, &thread_route, false, &mut stale_tab);
+        let task_stale = settle_cache(&core, cache_stale, &mut stale_tab).await;
         assert!(!task_stale.is_empty(), "30m-old cache should trigger remote refresh under 15m threshold");
         assert!(stale_tab.loading);
         assert_eq!(stale_tab.last_refreshed_unix, Some(cached_ts));

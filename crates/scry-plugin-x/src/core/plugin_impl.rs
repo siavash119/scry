@@ -398,6 +398,47 @@ impl PluginCore for XCore {
                 }
                 PluginOutcome::none()
             }
+            XMessage::DiskMediaPruned(payload) => {
+                let XDiskMediaPruned {
+                    tab_id,
+                    route,
+                    evicted_thumbs,
+                    evicted_origs,
+                } = *payload;
+                if state.route(tab_id).cloned() != route {
+                    return PluginOutcome::none();
+                }
+                let is_priv = state.is_tab_private(tab_id);
+                let thumb_task = {
+                    let Some(tab) = state.tab_mut(tab_id) else {
+                        return PluginOutcome::none();
+                    };
+                    for (id, checked_path) in evicted_thumbs {
+                        if tab.media_thumbs.get(&id) == Some(&MediaKey::Disk(checked_path)) {
+                            tab.media_thumbs.remove(&id);
+                        }
+                    }
+                    for (id, checked_path) in evicted_origs {
+                        if tab.media_origs.get(&id) == Some(&MediaKey::Disk(checked_path)) {
+                            tab.media_origs.remove(&id);
+                        }
+                    }
+                    self.spawn_missing_thumb_downloads_for_tab(tab_id, tab, is_priv)
+                };
+                let orig_task = self.rehydrate_evicted_expanded_originals(tab_id, is_priv, &mut state);
+                PluginOutcome::from_task(PluginTask::batch(vec![thumb_task, orig_task]))
+            }
+            XMessage::CacheHydrated(payload) => {
+                let tab_id = payload.tab_id;
+                if state.route(tab_id) != Some(&payload.route) {
+                    return PluginOutcome::none();
+                }
+                let Some(tab) = state.tab_mut(tab_id) else {
+                    return PluginOutcome::none();
+                };
+                let task = self.apply_cache_hydrated_and_continue(*payload, tab);
+                PluginOutcome::from_task(task)
+            }
             XMessage::ConversationLoaded {
                 tab_id,
                 status_id,
@@ -3395,23 +3436,27 @@ impl PluginCore for XCore {
             }
             PluginEvent::ContainerActivated {
                 container_id,
-                descendants,
+                ref descendants,
                 is_private,
             }
             | PluginEvent::ContainerChildrenChanged {
                 container_id,
-                descendants,
+                ref descendants,
                 is_private,
             }
             | PluginEvent::ContainerInputsChanged {
                 container_id,
-                descendants,
+                ref descendants,
                 is_private,
             } => {
+                // `ContainerInputsChanged` fires on every child message (including `DiskMediaPruned`
+                // and `MediaFetched`), so only rehydrate evicted media on explicit container
+                // activation or structural child changes to avoid ping-pong loops.
+                let should_rehydrate = !matches!(event, PluginEvent::ContainerInputsChanged { .. });
                 let default_mode = self.settings.default_conversation_mode;
                 let mut tasks = Vec::new();
                 let mut rehydrate_children = Vec::new();
-                for (child_id, child_route) in &descendants {
+                for (child_id, child_route) in descendants {
                     let child_priv = is_private || state.is_tab_private(*child_id);
                     let child_tab = state.tab_or_default(*child_id, child_priv);
                     if !child_tab.has_loaded_content() && !child_tab.loading {
@@ -3422,14 +3467,14 @@ impl PluginCore for XCore {
                             child_priv,
                             child_tab,
                         ));
-                    } else if !child_tab.loading {
+                    } else if should_rehydrate && !child_tab.loading {
                         rehydrate_children.push((*child_id, child_priv));
                     }
                 }
                 for (child_id, child_priv) in rehydrate_children {
                     tasks.push(self.rehydrate_evicted_tab_media(child_id, child_priv, &mut state));
                 }
-                self.rebuild_merged_container_tab(container_id, &descendants, &mut state);
+                self.rebuild_merged_container_tab(container_id, descendants, &mut state);
                 PluginOutcome::from_task(PluginTask::batch(tasks))
             }
             PluginEvent::HeaderAction(action_id) if action_id == X_COMPOSER_PANEL_KEY => {
