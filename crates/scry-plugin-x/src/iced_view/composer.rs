@@ -103,15 +103,19 @@ pub fn view_composer_panel<'a>(
     let mut col_items: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::new();
 
     // Target chip row + optional reset to New Post
+    let target_bg = scry_iced::nested_card_surface(&p, false);
     let mut target_row = row![
-        container(
-            text(format!("🎯 {chip_label}"))
-                .size(12)
-                .color(p.text_primary),
-        )
+        container(scry_iced::icons::icon_label(
+            scry_core::IconId::Pen,
+            12.0,
+            p.accent,
+            chip_label,
+            12.0,
+            p.text_primary,
+        ))
         .padding([4, 8])
         .style(move |_t| iced::widget::container::Style {
-            background: Some(p.bg_input.into()),
+            background: Some(target_bg.into()),
             border: iced::Border {
                 color: p.accent,
                 width: 1.0,
@@ -125,9 +129,13 @@ pub fn view_composer_panel<'a>(
     .align_y(Alignment::Center);
 
     if spec.can_reset_target {
-        target_row = target_row.push(toolbar_button(
-            "↺ New Post",
+        target_row = target_row.push(scry_iced::icons::toolbar_icon_label_button(
+            scry_core::IconId::RotateRight,
+            12.0,
+            "New Post",
+            12.0,
             &p,
+            None,
             ViewEvent::Core(XMessage::ResetComposerTargetToNew { is_private: is_priv }),
         ));
     }
@@ -296,7 +304,7 @@ pub fn view_composer_panel<'a>(
 
     // Submit & Clear row
     let submit_lbl = if lane.submitting {
-        "⏳ Publishing…"
+        "Publishing…"
     } else if draft.long_form {
         "Publish Long-Form"
     } else {
@@ -308,7 +316,23 @@ pub fn view_composer_panel<'a>(
     };
 
     let is_disabled = over_limit || draft.is_empty();
-    let submit_btn = button(text(submit_lbl).size(12.5))
+    let submit_content: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> = if lane.submitting {
+        let fg = if is_disabled {
+            p.text_muted
+        } else {
+            scry_iced::theme::contrast_text_on_color(&p, p.accent)
+        };
+        row![
+            scry_iced::icons::icon(scry_core::IconId::Spinner, 12.5, fg),
+            text(submit_lbl).size(12.5),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)
+        .boxed()
+    } else {
+        text(submit_lbl).size(12.5).boxed()
+    };
+    let submit_btn = button(submit_content)
         .padding([6, 14])
         .style(move |_t, status| {
             let hov = matches!(
@@ -597,30 +621,43 @@ pub fn render_iced_inline_confirmations<'a>(
 ) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
     let p_copy = *p;
     if tab.pending_repost_confirm == Some(post.status_id) {
-        let rt_lbl = if post.reposted {
-            "↩ Undo Repost"
+        let (rt_icon, rt_lbl) = if post.reposted {
+            (scry_core::IconId::Reply, "Undo Repost")
         } else {
-            "🔁 Confirm Repost"
+            (scry_core::IconId::Retweet, "Confirm Repost")
         };
+        let chip_sz = (11.5 * scale).round();
         let bar = row![
             text("Repost or Quote?")
                 .size((12.0 * scale).round())
                 .color(p.text_primary)
                 .boxed(),
-            compact_action_chip(
-                rt_lbl.to_string(),
+            compact_action_chip_content(
+                scry_iced::icons::icon_label(
+                    rt_icon,
+                    chip_sz,
+                    p.accent_green,
+                    rt_lbl,
+                    chip_sz,
+                    p.accent_green,
+                ),
                 Some(p.accent_green),
-                scale,
                 p,
                 XMessage::ConfirmRepost {
                     tab_id,
                     status_id: post.status_id,
                 },
             ),
-            compact_action_chip(
-                "✍ Quote Post".to_string(),
+            compact_action_chip_content(
+                scry_iced::icons::icon_label(
+                    scry_core::IconId::Pen,
+                    chip_sz,
+                    p.accent,
+                    "Quote Post",
+                    chip_sz,
+                    p.accent,
+                ),
                 Some(p.accent),
-                scale,
                 p,
                 XMessage::OpenComposerQuote {
                     tab_id: Some(tab_id),
@@ -657,15 +694,22 @@ pub fn render_iced_inline_confirmations<'a>(
     }
 
     if tab.pending_delete_confirm == Some(post.status_id) {
+        let chip_sz = (11.5 * scale).round();
         let bar = row![
             text("Delete your post permanently?")
                 .size((12.0 * scale).round())
                 .color(p.danger)
                 .boxed(),
-            compact_action_chip(
-                "🗑 Confirm Delete".to_string(),
+            compact_action_chip_content(
+                scry_iced::icons::icon_label(
+                    scry_core::IconId::Trash,
+                    chip_sz,
+                    p.danger,
+                    "Confirm Delete",
+                    chip_sz,
+                    p.danger,
+                ),
                 Some(p.danger),
-                scale,
                 p,
                 XMessage::ConfirmDeletePost {
                     tab_id,

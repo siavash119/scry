@@ -36,6 +36,8 @@ pub fn is_x_panel_private<M>(
 pub struct XProfileHeaderModel {
     pub avatar_initial: String,
     pub display_name: String,
+    pub is_verified: bool,
+    pub is_protected: bool,
     pub handle_label: String,
     pub stats_label: String,
     pub website_label: Option<String>,
@@ -49,13 +51,7 @@ pub fn build_x_profile_header_model(prof: &XUserProfile) -> XProfileHeaderModel 
         .unwrap_or('@')
         .to_uppercase()
         .to_string();
-    let display_name = if prof.verified {
-        format!("{} ✓", prof.name)
-    } else if prof.protected {
-        format!("{} 🔒", prof.name)
-    } else {
-        prof.name.clone()
-    };
+    let display_name = prof.name.clone();
     let handle_label = format!("@{}", prof.handle);
     let stats_label = format!(
         "{} Followers · {} Following · {} Posts",
@@ -63,10 +59,12 @@ pub fn build_x_profile_header_model(prof: &XUserProfile) -> XProfileHeaderModel 
         format_compact_count(prof.following_count),
         format_compact_count(prof.statuses_count),
     );
-    let website_label = prof.website_url.as_ref().map(|site| format!("🔗 {site}"));
+    let website_label = prof.website_url.clone();
     XProfileHeaderModel {
         avatar_initial,
         display_name,
+        is_verified: prof.verified,
+        is_protected: prof.protected,
         handle_label,
         stats_label,
         website_label,
@@ -176,12 +174,14 @@ mod tests {
         };
         let model = build_x_profile_header_model(&prof);
         assert_eq!(model.avatar_initial, "R");
-        assert_eq!(model.display_name, "rustlang ✓");
+        assert_eq!(model.display_name, "rustlang");
+        assert!(model.is_verified);
+        assert!(!model.is_protected);
         assert_eq!(model.handle_label, "@rustlang");
         assert!(model.stats_label.contains("Followers"));
         assert_eq!(
             model.website_label.as_deref(),
-            Some("🔗 https://rust-lang.org")
+            Some("https://rust-lang.org")
         );
 
         // Synthetic WOEID chip appears when typing an unknown numeric WOEID.

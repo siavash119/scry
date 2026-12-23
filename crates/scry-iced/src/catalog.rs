@@ -25,6 +25,18 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn catalog_tile_border(spec: &CatalogTileSpec, p: &AppPalette) -> (iced::Color, f32) {
+    if spec.is_focused {
+        (p.accent, 2.0)
+    } else if spec.is_matched {
+        (p.match_highlight, 2.0)
+    } else if spec.is_selected {
+        (p.accent, 1.5)
+    } else {
+        (p.border_color, 1.0)
+    }
+}
+
 /// Renders a single uniform [`CatalogTileSpec`] card for `scry-iced`.
 ///
 /// - When `spec.thumbnail` is `Some(key)`, renders a centered `metrics.thumb_box × metrics.thumb_box`
@@ -43,20 +55,7 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let card_h = compute_catalog_tile_height(spec, metrics, layout_mode);
     let p = *palette;
-    let border_color = if spec.is_focused {
-        p.accent
-    } else if spec.is_selected {
-        p.accent_green
-    } else if spec.is_matched {
-        p.match_highlight
-    } else {
-        p.border_color
-    };
-    let border_width = if spec.is_focused || spec.is_selected || spec.is_matched {
-        2.0
-    } else {
-        1.0
-    };
+    let (border_color, border_width) = catalog_tile_border(spec, &p);
 
     let mut body_col = column![]
         .spacing(4)
@@ -70,7 +69,7 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
             top_row = top_row.push(crate::icons::icon(
                 scry_core::IconId::Thumbtack,
                 (metrics.eyebrow_font_pt - 0.5).max(8.5),
-                p.accent_green,
+                p.accent_orange,
             ));
         }
         if let Some(ref eyebrow) = spec.header_eyebrow {
@@ -542,5 +541,36 @@ mod tests {
             1u64,
             Some(2u64),
         );
+    }
+
+    #[test]
+    fn catalog_tile_border_follows_spec_precedence() {
+        let pal = AppPalette::default();
+        let mut tile = CatalogTileSpec {
+            item_key: 1,
+            thumbnail: None,
+            thumbnail_dims: None,
+            media_badge: None,
+            sensitive_blurred: false,
+            header_eyebrow: None,
+            title: None,
+            title_normal_weight: false,
+            flair: None,
+            teaser: String::new(),
+            teaser_is_link: false,
+            stats_line: String::new(),
+            is_focused: false,
+            is_matched: false,
+            is_selected: false,
+            is_sticky: false,
+            hint_id: None,
+        };
+        assert_eq!(catalog_tile_border(&tile, &pal), (pal.border_color, 1.0));
+        tile.is_selected = true;
+        assert_eq!(catalog_tile_border(&tile, &pal), (pal.accent, 1.5));
+        tile.is_matched = true;
+        assert_eq!(catalog_tile_border(&tile, &pal), (pal.match_highlight, 2.0));
+        tile.is_focused = true;
+        assert_eq!(catalog_tile_border(&tile, &pal), (pal.accent, 2.0));
     }
 }

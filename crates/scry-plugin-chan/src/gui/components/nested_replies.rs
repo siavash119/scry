@@ -109,33 +109,16 @@ fn render_projected_nested_nodes<'a>(
                     .spacing(8)
                     .align_y(iced::Alignment::Center);
                 if !for_screenshot {
-                    let unnest_path = parent_path.to_vec();
-                    let unnest_btn = button(text("✕").size(badge_font).wrapping(Wrapping::None))
-                        .on_press(post_stream_event(PostStreamMessage::QuoteLeftClicked {
-                            path: unnest_path,
-                            target: QuoteTarget::Local(quoted_no),
-                        }))
-                        .padding([1.0, badge_h_pad * 0.5])
-                        .style(move |_theme, status| {
-                            let hovered = matches!(
-                                status,
-                                iced::widget::button::Status::Hovered
-                                    | iced::widget::button::Status::Pressed
-                            );
-                            let bg = if hovered { p.danger_hover } else { p.danger };
-                            iced::widget::button::Style {
-                                background: Some(bg.into()),
-                                text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }
-                        });
+                    let unnest_btn = chan_unnest_close_button(
+                        parent_path.to_vec(),
+                        quoted_no,
+                        badge_font,
+                        badge_h_pad,
+                        p,
+                    );
                     hdr_row = hdr_row
                         .push(Space::new().width(Length::Fill).boxed())
-                        .push(unnest_btn.boxed());
+                        .push(unnest_btn);
                 }
 
                 let body_el: Element<'a, ChanIcedEvent> = if !for_screenshot {
@@ -203,33 +186,16 @@ fn render_projected_nested_nodes<'a>(
                     .spacing(8)
                     .align_y(iced::Alignment::Center);
                 if !for_screenshot {
-                    let unnest_path = parent_path.to_vec();
-                    let unnest_btn = button(text("✕").size(badge_font).wrapping(Wrapping::None))
-                        .on_press(post_stream_event(PostStreamMessage::QuoteLeftClicked {
-                            path: unnest_path,
-                            target: QuoteTarget::Local(quoted_no),
-                        }))
-                        .padding([1.0, badge_h_pad * 0.5])
-                        .style(move |_theme, status| {
-                            let hovered = matches!(
-                                status,
-                                iced::widget::button::Status::Hovered
-                                    | iced::widget::button::Status::Pressed
-                            );
-                            let bg = if hovered { p.danger_hover } else { p.danger };
-                            iced::widget::button::Style {
-                                background: Some(bg.into()),
-                                text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }
-                        });
+                    let unnest_btn = chan_unnest_close_button(
+                        parent_path.to_vec(),
+                        quoted_no,
+                        badge_font,
+                        badge_h_pad,
+                        p,
+                    );
                     hdr_row = hdr_row
                         .push(Space::new().width(Length::Fill).boxed())
-                        .push(unnest_btn.boxed());
+                        .push(unnest_btn);
                 }
 
                 let inner_card = container(hdr_row)
@@ -479,30 +445,13 @@ fn render_projected_nested_nodes<'a>(
                 }
 
                 if !for_screenshot {
-                    let unnest_path = parent_path.to_vec();
-                    let unnest_btn = button(text("✕").size(badge_font).wrapping(Wrapping::None))
-                        .on_press(post_stream_event(PostStreamMessage::QuoteLeftClicked {
-                            path: unnest_path,
-                            target: QuoteTarget::Local(quoted_no),
-                        }))
-                        .padding([1.0, badge_h_pad * 0.5])
-                        .style(move |_theme, status| {
-                            let hovered = matches!(
-                                status,
-                                iced::widget::button::Status::Hovered
-                                    | iced::widget::button::Status::Pressed
-                            );
-                            let bg = if hovered { p.danger_hover } else { p.danger };
-                            iced::widget::button::Style {
-                                background: Some(bg.into()),
-                                text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }
-                        });
+                    let unnest_btn = chan_unnest_close_button(
+                        parent_path.to_vec(),
+                        quoted_no,
+                        badge_font,
+                        badge_h_pad,
+                        p,
+                    );
                     let num_right_msg = if info.is_cross {
                         post_stream_event(PostStreamMessage::OpenThread {
                             board_code: info.board_code.to_string(),
@@ -566,4 +515,44 @@ fn render_projected_nested_nodes<'a>(
     }
 
     (elements, max_row_width)
+}
+
+fn chan_unnest_close_button<'a>(
+    unnest_path: Vec<u64>,
+    quoted_no: u64,
+    badge_font: f32,
+    badge_h_pad: f32,
+    p: scry_iced::AppPalette,
+) -> Element<'a, ChanIcedEvent> {
+    let rest_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
+    let hover_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger_hover);
+    let btn = button(scry_iced::icons::hover_icon(
+        scry_core::IconId::Xmark,
+        badge_font,
+        rest_fg,
+        hover_fg,
+    ))
+    .on_press(post_stream_event(PostStreamMessage::QuoteLeftClicked {
+        path: unnest_path,
+        target: QuoteTarget::Local(quoted_no),
+    }))
+    .padding([2.0, badge_h_pad * 0.5])
+    .style(move |_theme, status| {
+        let hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        let bg = if hovered { p.danger_hover } else { p.danger };
+        iced::widget::button::Style {
+            background: Some(bg.into()),
+            text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
+            border: iced::Border {
+                radius: 3.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    })
+    .boxed();
+    scry_iced::icons::with_tooltip(btn, "Close", &p)
 }

@@ -987,17 +987,97 @@ fn render_poll_element<'a>(
         );
     }
     let status_lbl = if poll.counts_are_final {
-        format!("📊 Final results · {} votes", format_compact_count(total))
+        format!("Final results · {} votes", format_compact_count(total))
     } else {
-        format!("📊 Poll · {} votes", format_compact_count(total))
+        format!("Poll · {} votes", format_compact_count(total))
     };
-    rows.push(
-        text(status_lbl)
-            .size((11.0 * scale).round())
-            .color(p.text_muted)
-            .boxed(),
-    );
+    let status_sz = (11.0 * scale).round();
+    rows.push(scry_iced::icons::icon_label(
+        scry_core::IconId::ChartColumn,
+        status_sz,
+        p.text_muted,
+        status_lbl,
+        status_sz,
+        p.text_muted,
+    ));
     column(rows).spacing(4).width(Length::Fill).boxed()
+}
+
+fn render_iced_author_name<'a>(
+    name: &str,
+    verified: bool,
+    protected: bool,
+    size: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let badge = if verified {
+        Some(scry_core::IconId::Check)
+    } else if protected {
+        Some(scry_core::IconId::Lock)
+    } else {
+        None
+    };
+    if let Some(badge) = badge {
+        row![
+            text(name.to_string()).size(size).color(p.text_primary),
+            scry_iced::icons::icon(badge, (size - 2.0).max(9.0), p.text_primary),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .boxed()
+    } else {
+        text(name.to_string())
+            .size(size)
+            .color(p.text_primary)
+            .boxed()
+    }
+}
+
+fn render_iced_reply_action_pill<'a>(
+    icon_id: scry_core::IconId,
+    label: String,
+    rest_bg: iced::Color,
+    h_pad: u16,
+    scale: f32,
+    p: &AppPalette,
+    on_press: ViewEvent<XMessage, XIcedViewMsg>,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let p_copy = *p;
+    let sz = (11.0 * scale).round();
+    button(
+        row![
+            scry_iced::icons::hover_icon(icon_id, sz, p_copy.accent, p_copy.accent_hover),
+            text(label)
+                .size(sz)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, h_pad])
+    .style(move |_theme, status| {
+        let hov = matches!(status, iced::widget::button::Status::Hovered);
+        iced::widget::button::Style {
+            background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
+            text_color: if hov {
+                p_copy.accent_hover
+            } else {
+                p_copy.accent
+            },
+            border: iced::Border {
+                color: if hov {
+                    p_copy.accent
+                } else {
+                    p_copy.border_subtle
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(on_press)
+    .boxed()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1076,41 +1156,27 @@ fn render_iced_reply_pills_row<'a>(
             return None;
         }
         let is_fetching = tab.loading_inline_threads.contains(&parent_path.leaf_id());
-        let lbl = if is_fetching {
-            "⏳ Loading replies…".to_string()
+        let (chip_icon, lbl) = if is_fetching {
+            (scry_core::IconId::Spinner, "Loading replies…".to_string())
         } else {
-            format!("💬 Show {} replies", format_compact_count(unloaded_replies))
+            (
+                scry_core::IconId::Comment,
+                format!("Show {} replies", format_compact_count(unloaded_replies)),
+            )
         };
-        let chip = button(text(lbl).size((11.0 * scale).round()))
-            .padding([2, 7])
-            .style(move |_theme, status| {
-                let hov = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
-                    text_color: if hov {
-                        p_copy.accent_hover
-                    } else {
-                        p_copy.accent
-                    },
-                    border: iced::Border {
-                        color: if hov {
-                            p_copy.accent
-                        } else {
-                            p_copy.border_subtle
-                        },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ViewEvent::Core(XMessage::LoadMoreForPost {
+        return Some(render_iced_reply_action_pill(
+            chip_icon,
+            lbl,
+            rest_bg,
+            7,
+            scale,
+            p,
+            ViewEvent::Core(XMessage::LoadMoreForPost {
                 tab_id,
                 status_id: parent_path.leaf_id(),
                 parent_path: Some(parent_path),
-            }))
-            .boxed();
-        return Some(chip);
+            }),
+        ));
     }
 
     let mut pills: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
@@ -1173,46 +1239,27 @@ fn render_iced_reply_pills_row<'a>(
     if unloaded_replies > 0 {
         let leaf_sid = parent_path.leaf_id();
         let is_fetching = tab.loading_inline_threads.contains(&leaf_sid);
-        let more_lbl = if is_fetching {
-            "⏳ Loading…".to_string()
+        let (more_icon, more_lbl) = if is_fetching {
+            (scry_core::IconId::Spinner, "Loading…".to_string())
         } else {
-            format!("⬇ +{} more", format_compact_count(unloaded_replies))
-        };
-        pills.push(
-            button(
-                text(more_lbl)
-                    .size((11.0 * scale).round())
-                    .wrapping(iced::widget::text::Wrapping::None),
+            (
+                scry_core::IconId::ChevronDown,
+                format!("+{} more", format_compact_count(unloaded_replies)),
             )
-            .padding([2, 6])
-            .style(move |_theme, status| {
-                let hov = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
-                    text_color: if hov {
-                        p_copy.accent_hover
-                    } else {
-                        p_copy.accent
-                    },
-                    border: iced::Border {
-                        color: if hov {
-                            p_copy.accent
-                        } else {
-                            p_copy.border_subtle
-                        },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ViewEvent::Core(XMessage::LoadMoreForPost {
+        };
+        pills.push(render_iced_reply_action_pill(
+            more_icon,
+            more_lbl,
+            rest_bg,
+            6,
+            scale,
+            p,
+            ViewEvent::Core(XMessage::LoadMoreForPost {
                 tab_id,
                 status_id: leaf_sid,
                 parent_path: Some(parent_path),
-            }))
-            .boxed(),
-        );
+            }),
+        ));
     }
     Some(
         row(pills)
@@ -1402,20 +1449,14 @@ fn render_iced_post_card<'a>(
         card = card.semantic_border(Some((p.accent_green, 1.5)));
     }
 
-    let author_lbl = if post.author.verified {
-        format!("{} ✓", post.author.name)
-    } else if post.author.protected {
-        format!("{} 🔒", post.author.name)
-    } else {
-        post.author.name.clone()
-    };
     card = card
-        .push_header_item(
-            text(author_lbl)
-                .size((13.5 * scale).round())
-                .color(p.text_primary)
-                .boxed(),
-        )
+        .push_header_item(render_iced_author_name(
+            &post.author.name,
+            post.author.verified,
+            post.author.protected,
+            (13.5 * scale).round(),
+            p,
+        ))
         .push_header_item(
             text(format!("@{}", post.author.handle))
                 .size((12.5 * scale).round())
@@ -1469,13 +1510,16 @@ fn render_iced_post_card<'a>(
     }
 
     if let Some(ref reposter) = post.reposted_by {
+        let repost_sz = (11.5 * scale).round();
         card = card.push_sub_header(
-            text(format!(
-                "🔁 Reposted by {} (@{})",
-                reposter.name, reposter.handle
-            ))
-            .size((11.5 * scale).round())
-            .color(p.text_secondary)
+            row![
+                scry_iced::icons::icon(scry_core::IconId::Retweet, repost_sz, p.text_secondary),
+                text(format!("Reposted by {} (@{})", reposter.name, reposter.handle))
+                    .size(repost_sz)
+                    .color(p.text_secondary),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center)
             .boxed(),
         );
     }
@@ -1769,45 +1813,63 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 Some(XSubKey::NestedPost { path, .. }) if path == node.path
             );
         let make_unnest_btn = || {
-            button(text("✕").size((11.0 * scale).round()))
-                .padding([1, 6])
-                .style(move |_theme, status| {
-                    let hov = matches!(status, iced::widget::button::Status::Hovered);
-                    iced::widget::button::Style {
-                        background: Some(
-                            if hov {
-                                p_copy.bg_card_hover
-                            } else {
-                                p_copy.bg_card
-                            }
-                            .into(),
-                        ),
-                        text_color: if hov { p_copy.danger } else { p_copy.text_muted },
-                        border: iced::Border {
-                            color: if hov {
-                                p_copy.danger
-                            } else {
-                                p_copy.border_subtle
-                            },
-                            width: 1.0,
-                            radius: 4.0.into(),
+            let btn = button(scry_iced::icons::hover_icon(
+                scry_core::IconId::Xmark,
+                (11.0 * scale).round(),
+                p_copy.text_muted,
+                p_copy.danger,
+            ))
+            .padding([3, 6])
+            .style(move |_theme, status| {
+                let hov = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if hov {
+                            p_copy.bg_card_hover
+                        } else {
+                            p_copy.bg_card
+                        }
+                        .into(),
+                    ),
+                    text_color: if hov { p_copy.danger } else { p_copy.text_muted },
+                    border: iced::Border {
+                        color: if hov {
+                            p_copy.danger
+                        } else {
+                            p_copy.border_subtle
                         },
-                        ..Default::default()
-                    }
-                })
-                .on_press(ViewEvent::Core(XMessage::UnnestPath {
-                    tab_id,
-                    path: node.path,
-                }))
-                .boxed()
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ViewEvent::Core(XMessage::UnnestPath {
+                tab_id,
+                path: node.path,
+            }))
+            .boxed();
+            scry_iced::icons::with_tooltip(btn, "Close", p)
         };
 
         let Some(ref post) = node.post else {
-            let lbl = if !for_screenshot && node.is_loading {
-                format!("⏳ Loading post #{}…", node.status_id)
-            } else {
-                format!("Post #{} unavailable", node.status_id)
-            };
+            let stub_sz = (12.0 * scale).round();
+            let header_el: Element<'_, ViewEvent<XMessage, XIcedViewMsg>> =
+                if !for_screenshot && node.is_loading {
+                    scry_iced::icons::icon_label(
+                        scry_core::IconId::Spinner,
+                        stub_sz,
+                        p.text_muted,
+                        format!("Loading post #{}…", node.status_id),
+                        stub_sz,
+                        p.text_muted,
+                    )
+                } else {
+                    text(format!("Post #{} unavailable", node.status_id))
+                        .size(stub_sz)
+                        .color(p.text_muted)
+                        .boxed()
+                };
             let mut card = UniversalCard::new(depth, p)
                 .width(card_w_len)
                 .background_override(Some(bg_color))
@@ -1815,12 +1877,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 .compact(true)
                 .font_scale(scale)
                 .for_screenshot(for_screenshot)
-                .push_header_item(
-                    text(lbl)
-                        .size((12.0 * scale).round())
-                        .color(p.text_muted)
-                        .boxed(),
-                );
+                .push_header_item(header_el);
             if !for_screenshot {
                 card = card
                     .id(x_nested_card_id(tab_id, node.path.as_slice()))
@@ -1838,26 +1895,19 @@ fn render_iced_nested_nodes_with_widths<'a>(
             continue;
         };
 
-        let author_lbl = if post.author.verified {
-            format!("{} ✓", post.author.name)
-        } else if post.author.protected {
-            format!("{} 🔒", post.author.name)
-        } else {
-            post.author.name.clone()
-        };
-
         let mut card = UniversalCard::new(depth, p)
             .width(card_w_len)
             .background_override(Some(bg_color))
             .padding(Padding::from([8.0, 12.0]))
             .font_scale(scale)
             .for_screenshot(for_screenshot)
-            .push_header_item(
-                text(author_lbl)
-                    .size((13.0 * scale).round())
-                    .color(p.text_primary)
-                    .boxed(),
-            )
+            .push_header_item(render_iced_author_name(
+                &post.author.name,
+                post.author.verified,
+                post.author.protected,
+                (13.0 * scale).round(),
+                p,
+            ))
             .push_header_item(
                 text(format!("@{}", post.author.handle))
                     .size((12.0 * scale).round())
@@ -2170,12 +2220,13 @@ fn render_quoted_post_element<'a>(
     {
         header_items.push(scry_iced::hint_mode::view_hint_badge(badge, p));
     }
-    header_items.push(
-        text(qp.author.name.clone())
-            .size((12.0 * scale).round())
-            .color(p.text_primary)
-            .boxed(),
-    );
+    header_items.push(render_iced_author_name(
+        &qp.author.name,
+        qp.author.verified,
+        qp.author.protected,
+        (12.0 * scale).round(),
+        p,
+    ));
     header_items.push(
         text(format!("@{}", qp.author.handle))
             .size((11.5 * scale).round())
@@ -2278,10 +2329,13 @@ fn render_user_profile_header<'a>(
 
     let mut info_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
         row![
-            text(model.display_name)
-                .size((16.0 * scale).round())
-                .color(p.text_primary)
-                .boxed(),
+            render_iced_author_name(
+                &model.display_name,
+                model.is_verified,
+                model.is_protected,
+                (16.0 * scale).round(),
+                p,
+            ),
             text(model.handle_label)
                 .size((13.5 * scale).round())
                 .color(p.text_secondary)
@@ -2309,8 +2363,23 @@ fn render_user_profile_header<'a>(
     }
     if let (Some(site), Some(site_lbl)) = (prof.website_url.as_ref(), model.website_label) {
         let site_url = site.clone();
+        let site_sz = (11.5 * scale).round();
         info_col.push(
-            button(text(site_lbl).size((11.5 * scale).round()))
+            button(
+                row![
+                    scry_iced::icons::hover_icon(
+                        scry_core::IconId::ArrowUpRightFromSquare,
+                        site_sz,
+                        p_copy.accent,
+                        p_copy.accent_hover,
+                    ),
+                    text(site_lbl)
+                        .size(site_sz)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
                 .padding([3, 8])
                 .style(move |_theme, status| {
                     let hov = matches!(status, iced::widget::button::Status::Hovered);

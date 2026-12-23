@@ -93,6 +93,28 @@ pub fn with_tooltip<'a, Message: 'a>(
         .boxed()
 }
 
+/// Renders a palette-tinted SVG icon that switches to `hover_color` when hovered.
+pub fn hover_icon<'a, Message: 'a>(
+    id: IconId,
+    size: f32,
+    rest_color: Color,
+    hover_color: Color,
+) -> Element<'a, Message> {
+    let px = size.max(8.0);
+    svg(svg_handle(id))
+        .width(Length::Fixed(px))
+        .height(Length::Fixed(px))
+        .content_fit(ContentFit::Contain)
+        .style(move |_theme, status| svg::Style {
+            color: Some(if matches!(status, svg::Status::Hovered) {
+                hover_color
+            } else {
+                rest_color
+            }),
+        })
+        .boxed()
+}
+
 /// Frameless ghost icon button (transparent idle, subtle `bg_card_hover` on hover) with a
 /// themed hover tooltip. Used for inline card footer/header actions, file-info rows, and
 /// dockable-panel header buttons.

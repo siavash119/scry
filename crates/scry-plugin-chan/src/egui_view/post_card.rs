@@ -1856,32 +1856,18 @@ fn egui_nested_unnest_btn(
     h_pad: f32,
     p: &AppPalette,
 ) -> egui::Response {
-    let prev_pad = ui.spacing().button_padding;
-    let prev_widgets = ui.visuals().widgets.clone();
-    ui.spacing_mut().button_padding = egui::vec2(h_pad, 1.0);
-    {
-        let w = &mut ui.visuals_mut().widgets;
-        let idle_fg = contrast_text_on_color(p, p.danger);
-        let hover_fg = contrast_text_on_color(p, p.danger_hover);
-        w.inactive.weak_bg_fill = p.danger;
-        w.inactive.bg_fill = p.danger;
-        w.inactive.bg_stroke = Stroke::NONE;
-        w.inactive.fg_stroke.color = idle_fg;
-        w.hovered.weak_bg_fill = p.danger_hover;
-        w.hovered.bg_fill = p.danger_hover;
-        w.hovered.bg_stroke = Stroke::NONE;
-        w.hovered.fg_stroke.color = hover_fg;
-        w.active.weak_bg_fill = p.danger_hover;
-        w.active.bg_fill = p.danger_hover;
-        w.active.bg_stroke = Stroke::NONE;
-        w.active.fg_stroke.color = hover_fg;
-    }
-    let resp = ui.add(
-        egui::Button::new(RichText::new("✕").size(font_size))
-            .small()
-            .corner_radius(CornerRadius::same(3)),
-    );
-    ui.visuals_mut().widgets = prev_widgets;
-    ui.spacing_mut().button_padding = prev_pad;
-    resp
+    let idle_fg = contrast_text_on_color(p, p.danger);
+    let hover_fg = contrast_text_on_color(p, p.danger_hover);
+    let style = scry_egui::icons::IconButtonStyle {
+        fill: p.danger,
+        hover_fill: p.danger_hover,
+        stroke: Stroke::NONE,
+        hover_stroke: Stroke::NONE,
+        fg: idle_fg,
+        hover_fg,
+        pad: egui::vec2(h_pad, 2.0),
+        corner_radius: 3,
+    };
+    scry_egui::icons::egui_icon_button(ui, scry_core::IconId::Xmark, font_size, &style)
+        .on_hover_text("Close")
 }

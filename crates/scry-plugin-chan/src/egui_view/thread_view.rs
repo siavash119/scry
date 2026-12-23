@@ -1141,8 +1141,13 @@ pub(crate) fn render_single_gallery_tile(
     let is_selected = !for_screenshot && session.is_post_selected(p_no);
 
     let metrics = compute_attachment_gallery_card_metrics(att, scale, gallery_layout_mode);
-    let border_col = if is_focused { p.accent } else { p.border_color };
-    let border_w: f32 = if is_focused { 2.0 } else { 1.0 };
+    let (border_col, border_w) = if is_focused {
+        (p.accent, 2.0_f32)
+    } else if is_selected {
+        (p.accent, 1.5_f32)
+    } else {
+        (p.border_color, 1.0_f32)
+    };
     let custom_border = border_w > 1.0;
     let inner_w: f32 = metrics.outer_width - 16.0 - 2.0;
     let header_h = metrics.header_h;

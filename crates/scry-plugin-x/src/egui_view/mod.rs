@@ -1052,19 +1052,61 @@ fn egui_styled_chip_button(
     resp
 }
 
+fn render_egui_author_name(
+    ui: &mut egui::Ui,
+    name: &str,
+    verified: bool,
+    protected: bool,
+    size: f32,
+    p: &AppPalette,
+) {
+    let badge = if verified {
+        Some(scry_core::IconId::Check)
+    } else if protected {
+        Some(scry_core::IconId::Lock)
+    } else {
+        None
+    };
+    if let Some(badge) = badge {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new(name).size(size).strong().color(p.text_primary));
+            scry_egui::icons::egui_icon(ui, badge, (size - 2.0).max(9.0), p.text_primary);
+        });
+    } else {
+        ui.label(RichText::new(name).size(size).strong().color(p.text_primary));
+    }
+}
+
+fn egui_reply_action_pill_style(
+    rest_bg: egui::Color32,
+    p: &AppPalette,
+) -> scry_egui::icons::IconButtonStyle {
+    scry_egui::icons::IconButtonStyle {
+        fill: rest_bg,
+        hover_fill: p.bg_card_hover,
+        stroke: Stroke::new(1.0, p.border_subtle),
+        hover_stroke: Stroke::new(1.0, p.accent),
+        fg: p.accent,
+        hover_fg: p.accent_hover,
+        pad: Vec2::new(6.0, 2.0),
+        corner_radius: 4,
+    }
+}
+
 fn egui_unnest_close_button(ui: &mut egui::Ui, scale: f32, p: &AppPalette) -> egui::Response {
-    egui_styled_chip_button(
-        ui,
-        "✕",
-        (11.0 * scale).round(),
-        Vec2::new(6.0, 2.0),
-        p.bg_card,
-        p.bg_card_hover,
-        p.border_subtle,
-        p.danger,
-        p.text_muted,
-        p.danger,
-    )
+    let style = scry_egui::icons::IconButtonStyle {
+        fill: p.bg_card,
+        hover_fill: p.bg_card_hover,
+        stroke: Stroke::new(1.0, p.border_subtle),
+        hover_stroke: Stroke::new(1.0, p.danger),
+        fg: p.text_muted,
+        hover_fg: p.danger,
+        pad: Vec2::new(6.0, 3.0),
+        corner_radius: 4,
+    };
+    scry_egui::icons::egui_icon_button(ui, scry_core::IconId::Xmark, (11.0 * scale).round(), &style)
+        .on_hover_text("Close")
 }
 
 fn egui_reply_to_chip(
@@ -1115,22 +1157,21 @@ fn render_egui_reply_pills_row(
         if backlinks.is_empty() {
             if unloaded_replies > 0 {
                 let is_fetching = tab.loading_inline_threads.contains(&parent_path.leaf_id());
-                let lbl = if is_fetching {
-                    "⏳ Loading replies…".to_string()
+                let (chip_icon, lbl) = if is_fetching {
+                    (scry_core::IconId::Spinner, "Loading replies…".to_string())
                 } else {
-                    format!("💬 Show {} replies", format_compact_count(unloaded_replies))
+                    (
+                        scry_core::IconId::Comment,
+                        format!("Show {} replies", format_compact_count(unloaded_replies)),
+                    )
                 };
-                let btn = egui_styled_chip_button(
+                let style = egui_reply_action_pill_style(rest_bg, p);
+                let btn = scry_egui::icons::egui_compact_icon_label_pill(
                     ui,
+                    chip_icon,
                     &lbl,
                     (11.0 * scale).round(),
-                    Vec2::new(6.0, 2.0),
-                    rest_bg,
-                    p.bg_card_hover,
-                    p.border_subtle,
-                    p.accent,
-                    p.accent,
-                    p.accent_hover,
+                    &style,
                 );
                 note_inner_response_consumption(ui.ctx(), &btn);
                 if btn.clicked() {
@@ -1190,22 +1231,21 @@ fn render_egui_reply_pills_row(
         if unloaded_replies > 0 {
             let leaf_sid = parent_path.leaf_id();
             let is_fetching = tab.loading_inline_threads.contains(&leaf_sid);
-            let more_lbl = if is_fetching {
-                "⏳ Loading…".to_string()
+            let (more_icon, more_lbl) = if is_fetching {
+                (scry_core::IconId::Spinner, "Loading…".to_string())
             } else {
-                format!("⬇ +{} more", format_compact_count(unloaded_replies))
+                (
+                    scry_core::IconId::ChevronDown,
+                    format!("+{} more", format_compact_count(unloaded_replies)),
+                )
             };
-            let btn = egui_styled_chip_button(
+            let style = egui_reply_action_pill_style(rest_bg, p);
+            let btn = scry_egui::icons::egui_compact_icon_label_pill(
                 ui,
+                more_icon,
                 &more_lbl,
                 (11.0 * scale).round(),
-                Vec2::new(6.0, 2.0),
-                rest_bg,
-                p.bg_card_hover,
-                p.border_subtle,
-                p.accent,
-                p.accent,
-                p.accent_hover,
+                &style,
             );
             note_inner_response_consumption(ui.ctx(), &btn);
             if btn.clicked() {
@@ -1406,18 +1446,13 @@ fn render_egui_post_card(
     }
 
     card = card.header_left(|ui| {
-        let author_lbl = if post.author.verified {
-            format!("{} ✓", post.author.name)
-        } else if post.author.protected {
-            format!("{} 🔒", post.author.name)
-        } else {
-            post.author.name.clone()
-        };
-        ui.label(
-            RichText::new(author_lbl)
-                .size((13.5 * scale).round())
-                .strong()
-                .color(p.text_primary),
+        render_egui_author_name(
+            ui,
+            &post.author.name,
+            post.author.verified,
+            post.author.protected,
+            (13.5 * scale).round(),
+            p,
         );
         ui.label(
             RichText::new(format!("@{}", post.author.handle))
@@ -1482,15 +1517,17 @@ fn render_egui_post_card(
     });
 
     if let Some(ref reposter) = post.reposted_by {
-        let r_txt = format!(
-            "🔁 Reposted by {} (@{})",
-            reposter.name, reposter.handle
-        );
+        let r_txt = format!("Reposted by {} (@{})", reposter.name, reposter.handle);
+        let repost_sz = (11.5 * scale).round();
         card = card.push_sub_header(move |ui| {
-            ui.label(
-                RichText::new(r_txt)
-                    .size((11.5 * scale).round())
-                    .color(p.text_secondary),
+            scry_egui::icons::egui_icon_label(
+                ui,
+                scry_core::IconId::Retweet,
+                repost_sz,
+                p.text_secondary,
+                &r_txt,
+                repost_sz,
+                p.text_secondary,
             );
         });
     }
@@ -1923,11 +1960,13 @@ fn render_egui_nested_nodes_with_widths(
                     let path_copy = node.path;
 
                     let Some(ref post) = node.post else {
-                        let lbl = if !for_screenshot && node.is_loading {
-                            format!("⏳ Loading post #{}…", node.status_id)
+                        let is_loading_stub = !for_screenshot && node.is_loading;
+                        let lbl = if is_loading_stub {
+                            format!("Loading post #{}…", node.status_id)
                         } else {
                             format!("Post #{} unavailable", node.status_id)
                         };
+                        let stub_sz = (12.0 * scale).round();
                         let id_tag = if for_screenshot {
                             "x_shot_nested_missing"
                         } else {
@@ -1945,11 +1984,23 @@ fn render_egui_nested_nodes_with_widths(
                                     .font_scale(scale)
                                     .for_screenshot(for_screenshot)
                                     .header_left(|ui| {
-                                        ui.label(
-                                            RichText::new(lbl)
-                                                .size((12.0 * scale).round())
-                                                .color(p.text_muted),
-                                        );
+                                        if is_loading_stub {
+                                            scry_egui::icons::egui_icon_label(
+                                                ui,
+                                                scry_core::IconId::Spinner,
+                                                stub_sz,
+                                                p.text_muted,
+                                                &lbl,
+                                                stub_sz,
+                                                p.text_muted,
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(&lbl)
+                                                    .size(stub_sz)
+                                                    .color(p.text_muted),
+                                            );
+                                        }
                                     });
                                 if !for_screenshot {
                                     card = card.focused(is_sub_focused).header_right(|ui| {
@@ -2001,18 +2052,13 @@ fn render_egui_nested_nodes_with_widths(
                         .font_scale(scale)
                         .for_screenshot(for_screenshot)
                         .header_left(|ui| {
-                            let author_lbl = if post.author.verified {
-                                format!("{} ✓", post.author.name)
-                            } else if post.author.protected {
-                                format!("{} 🔒", post.author.name)
-                            } else {
-                                post.author.name.clone()
-                            };
-                            ui.label(
-                                RichText::new(author_lbl)
-                                    .size((13.0 * scale).round())
-                                    .strong()
-                                    .color(p.text_primary),
+                            render_egui_author_name(
+                                ui,
+                                &post.author.name,
+                                post.author.verified,
+                                post.author.protected,
+                                (13.0 * scale).round(),
+                                p,
                             );
                             ui.label(
                                 RichText::new(format!("@{}", post.author.handle))
@@ -2484,14 +2530,19 @@ fn render_egui_poll(ui: &mut egui::Ui, poll: &XPoll, scale: f32, p: &AppPalette)
                 });
         }
         let summary = if poll.counts_are_final {
-            format!("📊 Final results · {} votes", format_compact_count(total))
+            format!("Final results · {} votes", format_compact_count(total))
         } else {
-            format!("📊 Poll · {} votes", format_compact_count(total))
+            format!("Poll · {} votes", format_compact_count(total))
         };
-        ui.label(
-            RichText::new(summary)
-                .size((11.0 * scale).round())
-                .color(p.text_muted),
+        let summary_sz = (11.0 * scale).round();
+        scry_egui::icons::egui_icon_label(
+            ui,
+            scry_core::IconId::ChartColumn,
+            summary_sz,
+            p.text_muted,
+            &summary,
+            summary_sz,
+            p.text_muted,
         );
     });
 }
@@ -2530,11 +2581,13 @@ fn render_egui_quoted_post(
                     {
                         scry_egui::hint_mode::ui_inline_hint_badge(ui, badge, p);
                     }
-                    ui.label(
-                        RichText::new(&qp.author.name)
-                            .size((12.0 * scale).round())
-                            .strong()
-                            .color(p.text_primary),
+                    render_egui_author_name(
+                        ui,
+                        &qp.author.name,
+                        qp.author.verified,
+                        qp.author.protected,
+                        (12.0 * scale).round(),
+                        p,
                     );
                     ui.label(
                         RichText::new(format!("@{}", qp.author.handle))
@@ -2672,11 +2725,13 @@ fn render_egui_user_profile_header(
                             ui.spacing_mut().item_spacing.y = 4.0;
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.label(
-                                    RichText::new(&model.display_name)
-                                        .size((16.0 * scale).round())
-                                        .strong()
-                                        .color(p.text_primary),
+                                render_egui_author_name(
+                                    ui,
+                                    &model.display_name,
+                                    model.is_verified,
+                                    model.is_protected,
+                                    (16.0 * scale).round(),
+                                    p,
                                 );
                                 ui.label(
                                     RichText::new(&model.handle_label)
@@ -2709,18 +2764,31 @@ fn render_egui_user_profile_header(
 
                             if let (Some(site), Some(site_lbl)) =
                                 (prof.website_url.as_ref(), model.website_label.as_deref())
-                                && ui
-                                    .button(
-                                        RichText::new(site_lbl)
-                                            .size((11.5 * scale).round())
-                                            .color(p.accent),
-                                    )
-                                    .clicked()
                             {
-                                emit(XMessage::OpenOutboundUrl {
-                                    tab_id,
-                                    url: site.clone(),
-                                });
+                                let style = scry_egui::icons::IconButtonStyle {
+                                    fill: p.bg_input,
+                                    hover_fill: p.bg_card_hover,
+                                    stroke: Stroke::new(1.0, p.border_subtle),
+                                    hover_stroke: Stroke::new(1.0, p.accent),
+                                    fg: p.accent,
+                                    hover_fg: p.accent_hover,
+                                    pad: Vec2::new(8.0, 3.0),
+                                    corner_radius: 4,
+                                };
+                                if scry_egui::icons::egui_compact_icon_label_pill(
+                                    ui,
+                                    scry_core::IconId::ArrowUpRightFromSquare,
+                                    site_lbl,
+                                    (11.5 * scale).round(),
+                                    &style,
+                                )
+                                .clicked()
+                                {
+                                    emit(XMessage::OpenOutboundUrl {
+                                        tab_id,
+                                        url: site.clone(),
+                                    });
+                                }
                             }
                         });
                     });

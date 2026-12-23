@@ -73,23 +73,28 @@ pub fn ui_composer_panel(
     let chip_label = spec.chip_label;
 
     // 1. Target chip + Long-Form toggle
+    let target_bg = scry_egui::nested_card_surface(&p, false);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         Frame::NONE
-            .fill(p.bg_input)
+            .fill(target_bg)
             .stroke(Stroke::new(1.0, p.accent))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(8, 3))
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(format!("🎯 {chip_label}"))
-                        .size(12.0)
-                        .color(p.text_primary),
+                scry_egui::icons::egui_icon_label(
+                    ui,
+                    scry_core::IconId::Pen,
+                    12.0,
+                    p.accent,
+                    &chip_label,
+                    12.0,
+                    p.text_primary,
                 );
             });
         if let Some(priv_badge) = spec.private_badge {
             Frame::NONE
-                .fill(p.bg_input)
+                .fill(target_bg)
                 .stroke(Stroke::new(1.0, p.border_subtle))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(6, 3))
@@ -102,7 +107,13 @@ pub fn ui_composer_panel(
                 });
         }
         if spec.can_reset_target
-            && scry_egui::ui_toolbar_button(ui, "↺ New Post", &p).clicked()
+            && scry_egui::icons::egui_toolbar_icon_label_button(
+                ui,
+                scry_core::IconId::RotateRight,
+                "New Post",
+                &p,
+            )
+            .clicked()
         {
             emit(XMessage::ResetComposerTargetToNew {
                 is_private: is_priv,
@@ -249,7 +260,7 @@ pub fn ui_composer_panel(
 
     // 6. Submit & Clear buttons
     let submit_lbl = if lane.submitting {
-        "⏳ Publishing…"
+        "Publishing…"
     } else if draft.long_form {
         "Publish Long-Form"
     } else {
@@ -263,7 +274,42 @@ pub fn ui_composer_panel(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let is_disabled = over_limit || draft.is_empty();
-        let clicked = if is_disabled {
+        let clicked = if lane.submitting {
+            let style = if is_disabled {
+                let border = if over_limit { p.danger } else { p.border_subtle };
+                scry_egui::icons::IconButtonStyle {
+                    fill: p.bg_input,
+                    hover_fill: p.bg_input,
+                    stroke: Stroke::new(1.0, border),
+                    hover_stroke: Stroke::new(1.0, border),
+                    fg: p.text_muted,
+                    hover_fg: p.text_muted,
+                    pad: egui::vec2(14.0, 6.0),
+                    corner_radius: 5,
+                }
+            } else {
+                let idle_fg = scry_egui::theme::contrast_text_on_color(&p, p.accent);
+                let hover_fg = scry_egui::theme::contrast_text_on_color(&p, p.accent_hover);
+                scry_egui::icons::IconButtonStyle {
+                    fill: p.accent,
+                    hover_fill: p.accent_hover,
+                    stroke: Stroke::NONE,
+                    hover_stroke: Stroke::NONE,
+                    fg: idle_fg,
+                    hover_fg,
+                    pad: egui::vec2(14.0, 6.0),
+                    corner_radius: 5,
+                }
+            };
+            scry_egui::icons::egui_compact_icon_label_pill(
+                ui,
+                scry_core::IconId::Spinner,
+                submit_lbl,
+                12.5,
+                &style,
+            )
+            .clicked()
+        } else if is_disabled {
             let border = if over_limit { p.danger } else { p.border_subtle };
             let btn = egui::Button::new(RichText::new(submit_lbl).size(12.5).color(p.text_muted))
                 .wrap_mode(egui::TextWrapMode::Extend)
@@ -288,6 +334,33 @@ pub fn ui_composer_panel(
     });
 
     Some(meta)
+}
+
+fn egui_compact_icon_action_chip(
+    ui: &mut egui::Ui,
+    icon_id: scry_core::IconId,
+    label: &str,
+    accent: egui::Color32,
+    scale: f32,
+    p: &AppPalette,
+) -> egui::Response {
+    let style = scry_egui::icons::IconButtonStyle {
+        fill: p.bg_input,
+        hover_fill: p.bg_card_hover,
+        stroke: Stroke::new(1.0, accent),
+        hover_stroke: Stroke::new(1.0, accent),
+        fg: accent,
+        hover_fg: accent,
+        pad: egui::vec2(7.0, 2.0),
+        corner_radius: 4,
+    };
+    scry_egui::icons::egui_compact_icon_label_pill(
+        ui,
+        icon_id,
+        label,
+        (11.5 * scale).round(),
+        &style,
+    )
 }
 
 fn egui_compact_action_chip(
@@ -577,16 +650,16 @@ pub fn render_egui_inline_confirmations(
                             .size((12.0 * scale).round())
                             .color(p.text_primary),
                     );
-                    let rt_lbl = if post.reposted {
-                        "↩ Undo Repost"
+                    let (rt_icon, rt_lbl) = if post.reposted {
+                        (scry_core::IconId::Reply, "Undo Repost")
                     } else {
-                        "🔁 Confirm Repost"
+                        (scry_core::IconId::Retweet, "Confirm Repost")
                     };
-                    let b1 = egui_compact_action_chip(
+                    let b1 = egui_compact_icon_action_chip(
                         ui,
+                        rt_icon,
                         rt_lbl,
-                        Some(p.accent_green),
-                        None,
+                        p.accent_green,
                         scale,
                         p,
                     );
@@ -597,11 +670,11 @@ pub fn render_egui_inline_confirmations(
                             status_id: post.status_id,
                         });
                     }
-                    let b2 = egui_compact_action_chip(
+                    let b2 = egui_compact_icon_action_chip(
                         ui,
-                        "✍ Quote Post",
-                        Some(p.accent),
-                        None,
+                        scry_core::IconId::Pen,
+                        "Quote Post",
+                        p.accent,
                         scale,
                         p,
                     );
@@ -634,11 +707,11 @@ pub fn render_egui_inline_confirmations(
                             .size((12.0 * scale).round())
                             .color(p.danger),
                     );
-                    let b1 = egui_compact_action_chip(
+                    let b1 = egui_compact_icon_action_chip(
                         ui,
-                        "🗑 Confirm Delete",
-                        Some(p.danger),
-                        None,
+                        scry_core::IconId::Trash,
+                        "Confirm Delete",
+                        p.danger,
                         scale,
                         p,
                     );

@@ -449,6 +449,13 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         .align_x(Alignment::Center)
         .width(Length::Fixed(174.0));
 
+        let (border_color, border_width) = if self.is_focused {
+            (p.accent, 2.0)
+        } else if self.is_selected {
+            (p.accent, 1.5)
+        } else {
+            (p.border_color, 1.0)
+        };
         let card_container = container(card_col)
             .id(self.card_id)
             .padding(8)
@@ -457,8 +464,8 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_card.into()),
                 border: iced::Border {
-                    color: if self.is_focused { p.accent } else { p.border_color },
-                    width: if self.is_focused { 2.0 } else { 1.0 },
+                    color: border_color,
+                    width: border_width,
                     radius: 6.0.into(),
                 },
                 ..Default::default()
