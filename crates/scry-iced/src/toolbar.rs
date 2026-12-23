@@ -203,8 +203,7 @@ pub fn toolbar_toggle_button_fixed<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let p = *palette;
     let content = container(text(label.into()).size(12).wrapping(Wrapping::None))
-        .width(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center);
+        .center_x(Length::Fill);
     button(content)
         .width(Length::Fixed(width_px))
         .padding([4, 8])
@@ -250,8 +249,7 @@ pub fn toolbar_refresh_button_wave<'a, Message: 'a + Clone>(
         12.0,
         fg,
     ))
-    .width(Length::Fill)
-    .align_x(iced::alignment::Horizontal::Center);
+    .center_x(Length::Fill);
     let btn = button(content)
         .width(Length::Fixed(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH))
         .padding([4, 8])
@@ -596,9 +594,13 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         on_press: Message,
     ) -> Element<'a, Message> {
         button(
-            container(text(label.into()).size(12).color(palette.text_primary))
-                .width(Length::Fill)
-                .center_x(Length::Fill),
+            container(
+                text(label.into())
+                    .size(12)
+                    .wrapping(Wrapping::None)
+                    .color(palette.text_primary),
+            )
+            .center_x(Length::Fill),
         )
         .width(Length::Fixed(width_px))
         .padding([4, 8])
@@ -790,7 +792,7 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                 on_press,
             } => {
                 let mut el: Element<'a, M> = if !enabled || on_press.is_none() {
-                    let content: Element<'a, M> = if let Some(icon_id) = icon {
+                    let inner: Element<'a, M> = if let Some(icon_id) = icon {
                         crate::icons::icon_label(
                             icon_id,
                             11.5,
@@ -801,6 +803,11 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                         )
                     } else {
                         text(label).size(12).wrapping(Wrapping::None).boxed()
+                    };
+                    let content: Element<'a, M> = if min_width.is_some() {
+                        container(inner).center_x(Length::Fill).boxed()
+                    } else {
+                        inner
                     };
                     let mut b = button(content)
                         .padding([4, 8])

@@ -1,8 +1,7 @@
 //! Shared Iced thread-toolbar controls for 1-click `ThreadArchive` and `FullMediaArchive`
 //! across `ChanPlugin`, `XPlugin`, and `RedditPlugin`.
 
-use iced::widget::text::Wrapping;
-use iced::widget::{button, row, text};
+use iced::widget::{button, container, row};
 use iced::{Alignment, Element, Length, Widget};
 use scry_core::{FullMediaButtonState, ThreadArchiveState};
 
@@ -35,15 +34,15 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
         p.text_secondary
     };
     let archive_btn = button(
-        row![
-            crate::icons::icon(state.archive_button_icon(), 11.5, archive_fg),
-            text(state.archive_button_text())
-                .size(12)
-                .wrapping(Wrapping::None)
-                .color(archive_fg),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
+        container(crate::icons::icon_label(
+            state.archive_button_icon(),
+            11.5,
+            archive_fg,
+            state.archive_button_text(),
+            12.0,
+            archive_fg,
+        ))
+        .center_x(Length::Fill),
     )
     .width(Length::Fixed(ARCHIVE_BUTTON_WIDTH))
     .padding([4, 8])
@@ -62,15 +61,15 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
         p.text_muted
     };
     let mut full_btn = button(
-        row![
-            crate::icons::icon(full_state.icon(), 11.5, full_fg),
-            text(full_state.text_label())
-                .size(12)
-                .wrapping(Wrapping::None)
-                .color(full_fg),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
+        container(crate::icons::icon_label(
+            full_state.icon(),
+            11.5,
+            full_fg,
+            full_state.text_label(),
+            12.0,
+            full_fg,
+        ))
+        .center_x(Length::Fill),
     )
     .width(Length::Fixed(ARCHIVE_FULL_BUTTON_WIDTH))
     .padding([4, 8])

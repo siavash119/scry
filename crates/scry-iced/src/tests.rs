@@ -87,6 +87,119 @@ async fn test_toolbar_wraps_without_squeezing_or_overflowing_on_narrow_window() 
     assert!(narrow_tree.size.height > wide_tree.size.height);
 }
 
+#[tokio::test]
+async fn test_fixed_width_archive_and_toolbar_buttons_center_content_horizontally() {
+    let Some(renderer) = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("vello-cpu"),
+    )
+    .await
+    else {
+        panic!("headless renderer unavailable");
+    };
+
+    // Helper: inside `button(container(content).center_x(Length::Fill))`, tree nodes are
+    // button -> container (fills inner width = btn_w - 2*8px padding) -> content (Shrink width,
+    // centered in both the container and the outer button).
+    let assert_button_centered = |btn_node: &Tree, expected_w: f32, label: &str| {
+        const BUTTON_HORIZONTAL_PADDING: f32 = 16.0; // padding([4, 8]) => 8px left + 8px right
+        assert!(
+            (btn_node.size.width - expected_w).abs() <= 0.5,
+            "{label}: expected button width {expected_w}, got {}",
+            btn_node.size.width
+        );
+        let container_node = btn_node
+            .children
+            .first()
+            .unwrap_or_else(|| panic!("{label}: button missing container child"));
+        let expected_inner_w = expected_w - BUTTON_HORIZONTAL_PADDING;
+        assert!(
+            (container_node.size.width - expected_inner_w).abs() <= 1.0,
+            "{label}: expected inner container to fill button inner width≈{expected_inner_w:.2}, got {:.2}",
+            container_node.size.width
+        );
+        let content_node = container_node
+            .children
+            .first()
+            .unwrap_or_else(|| panic!("{label}: container missing content child"));
+        let c_w = container_node.size.width;
+        let inner_w = content_node.size.width;
+        assert!(
+            inner_w < c_w,
+            "{label}: expected inner content ({inner_w}) to be narrower than container ({c_w}) so centering is observable",
+        );
+        let content_x_in_btn = container_node.translation.x + content_node.translation.x;
+        let expected_x_in_btn = (btn_node.size.width - inner_w) / 2.0;
+        assert!(
+            (content_x_in_btn - expected_x_in_btn).abs() <= 1.0,
+            "{label}: expected centered x in button≈{expected_x_in_btn:.2}, got {content_x_in_btn:.2} (btn_w={:.2}, content_w={inner_w:.2})",
+            btn_node.size.width,
+        );
+    };
+
+    let state = scry_core::ThreadArchiveState::default();
+    let mut archive_el = crate::archive_toolbar::view_archive_toolbar_controls(
+        state,
+        false,
+        true,
+        DARK_PALETTE,
+        "toggle_archive",
+        "archive_full",
+    )
+    .expect("non-private tab renders archive toolbar controls");
+    let mut archive_tree = Tree::empty();
+    archive_tree.diff(&mut archive_el);
+    let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 200.0));
+    archive_el.layout(&mut archive_tree, &renderer, &limits);
+    assert_eq!(archive_tree.children.len(), 2);
+    assert_button_centered(
+        &archive_tree.children[0],
+        crate::archive_toolbar::ARCHIVE_BUTTON_WIDTH,
+        "Archive button",
+    );
+    assert_button_centered(
+        &archive_tree.children[1],
+        crate::archive_toolbar::ARCHIVE_FULL_BUTTON_WIDTH,
+        "Archive Full button",
+    );
+
+    // Also verify disabled fixed-width `ToolbarItem::Button` via `view_toolbar_spec`.
+    let spec = scry_core::ToolbarSpec::new().push_left(scry_core::ToolbarItem::Button {
+        icon: Some(scry_core::IconId::Download),
+        label: "Full".into(),
+        active: false,
+        min_width: Some(112.0),
+        enabled: false,
+        tooltip: None,
+        on_press: None::<&'static str>,
+    });
+    let mut spec_el = crate::toolbar::view_toolbar_spec(spec, &DARK_PALETTE);
+    let mut spec_tree = Tree::empty();
+    spec_tree.diff(&mut spec_el);
+    spec_el.layout(&mut spec_tree, &renderer, &limits);
+    // Post-order walk: return the deepest node matching `target_w` so even if the inner `Fill`
+    // container were regressed away, lookup still finds the button and `assert_button_centered`
+    // reports the exact centering/width failure.
+    fn find_button_with_width(node: &Tree, target_w: f32) -> Option<&Tree> {
+        for child in &node.children {
+            if let Some(found) = find_button_with_width(child, target_w) {
+                return Some(found);
+            }
+        }
+        if (node.size.width - target_w).abs() <= 0.5 && !node.children.is_empty() {
+            return Some(node);
+        }
+        None
+    }
+    let disabled_btn = find_button_with_width(&spec_tree, 112.0)
+        .expect("disabled 112px toolbar button present in layout");
+    assert_button_centered(
+        disabled_btn,
+        112.0,
+        "Disabled fixed-width ToolbarItem::Button",
+    );
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DummyNoteRoute {
     slug: String,
