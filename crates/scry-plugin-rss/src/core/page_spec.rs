@@ -445,6 +445,12 @@ pub fn project_rss_page_spec(
         });
     }
 
+    let has_active_filter = !matches!(route, RssRoute::Article { .. })
+        && (sess.unread_only
+            || !sess.filter_query.trim().is_empty()
+            || sess.stream.is_selected_only());
+    let filtered_empty = !sess.entries.is_empty() && has_active_filter;
+
     let empty_message = if matches!(route, RssRoute::Article { .. }) {
         if let Some(entry) = sess.entries.first() {
             let card = project_rss_entry_card_spec(
@@ -504,11 +510,92 @@ pub fn project_rss_page_spec(
                 });
             }
         }
+        // When on `Subscriptions` with existing subscriptions, `subs_card` occupies `roots[0]`
+        // so `roots.is_empty()` is false even if 0 entries are visible. Append an explicit
+        // empty-entries notice card below the subscriptions strip so users still see feedback
+        // and an inline Refresh action (when not filtered-empty).
+        if matches!(route, RssRoute::Subscriptions)
+            && !sess.subscriptions.is_empty()
+            && visible_indices.is_empty()
+            && !sess.loading
+            && sess.error_message.is_none()
+        {
+            let notice_text = if filtered_empty {
+                "No RSS entries match the active filters."
+            } else {
+                "No RSS entries to display."
+            };
+            let footer_pills = if filtered_empty {
+                Vec::new()
+            } else {
+                vec![StreamFooterPillSpec {
+                    label: "Refresh".to_string(),
+                    tone: StreamTone::Accent,
+                    on_click: Some(RssMessage::RefreshTab(tab_id)),
+                    hint_id: None,
+                }]
+            };
+            let notice_card = StreamCardSpec {
+                key: "rss:empty_entries_notice".to_string(),
+                item_key: scry_core::VIRTUAL_STREAM_SENTINEL_START - 11,
+                title: None,
+                header_chips: Vec::new(),
+                body_spans: vec![scry_core::RichTextSpan::plain(notice_text)],
+                media_grid: None,
+                quoted_card: None,
+                media_pills: Vec::new(),
+                embeds: Vec::new(),
+                footer_pills,
+                raw_depth: 0,
+                is_focused: false,
+                is_selected: false,
+                is_matched: false,
+                is_op: false,
+                is_sticky: false,
+                is_category_header: true,
+                dimmed: true,
+                is_filtered_stub: false,
+                filtered_stub_label: None,
+                on_reveal_stub: None,
+                on_click: None,
+                on_middle_click: None,
+                width_mode: CardWidthMode::Expand,
+                max_width_px,
+                hover_target_key: None,
+            };
+            roots.push(NestedCardNode {
+                card_idx: roots.len(),
+                item_key: notice_card.item_key,
+                raw_depth: 0,
+                spec: notice_card,
+                children: Vec::new(),
+            });
+        }
         if matches!(route, RssRoute::Subscriptions) && sess.subscriptions.is_empty() {
-            "No subscriptions yet. Open a feed URL or import an OPML file.".to_string()
+            if is_private {
+                "No subscriptions yet. Open a feed URL to browse.".to_string()
+            } else {
+                "No subscriptions yet. Open a feed URL or import an OPML file.".to_string()
+            }
+        } else if filtered_empty {
+            "No RSS entries match the active filters.".to_string()
         } else {
             "No RSS entries to display.".to_string()
         }
+    };
+
+    let empty_action = if matches!(route, RssRoute::Subscriptions) && sess.subscriptions.is_empty() {
+        (!is_private).then(|| scry_core::StreamEmptyActionSpec {
+            label: "Import OPML".to_string(),
+            on_click: RssMessage::RequestImportOpmlDialog,
+        })
+    } else if filtered_empty {
+        None
+    } else {
+        Some(scry_core::StreamEmptyActionSpec {
+            label: "Refresh".to_string(),
+            on_click: RssMessage::RefreshTab(tab_id),
+        })
     };
 
     StreamPageSpec {
@@ -518,6 +605,7 @@ pub fn project_rss_page_spec(
         error: sess.error_message.clone(),
         is_loading: sess.loading,
         loading_message: "Loading feed...".to_string(),
+        empty_action,
         state_hash: compute_rss_state_hash(route, sess, timestamp_mode),
         focus_item_key,
         hover_previews: std::collections::HashMap::new(),
@@ -527,5 +615,154 @@ pub fn project_rss_page_spec(
             load_more: None,
             empty_message,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FeedSubscription, RssEntry};
+
+    #[test]
+    fn rss_empty_action_respects_private_tab_filter_and_subscriptions_strip() {
+        let core = RssCore::new();
+        let tab_id: TabId = 13;
+        let subs_route = RssRoute::Subscriptions;
+        let mut sess = RssTabSession::new(subs_route.clone(), false);
+
+        // Empty Subscriptions (non-private) -> Import OPML.
+        let page_public = project_rss_page_spec(
+            &core,
+            tab_id,
+            &subs_route,
+            &sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let act = page_public
+            .empty_action
+            .expect("public empty subscriptions offers Import OPML");
+        assert_eq!(act.label, "Import OPML");
+        assert!(matches!(act.on_click, RssMessage::RequestImportOpmlDialog));
+
+        // Empty Subscriptions (private) -> None and copy omits OPML import.
+        let page_private = project_rss_page_spec(
+            &core,
+            tab_id,
+            &subs_route,
+            &sess,
+            true,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert!(page_private.empty_action.is_none());
+        if let StreamPageBody::Stream { empty_message, .. } = page_private.body {
+            assert!(!empty_message.contains("OPML"));
+        }
+
+        // Subscriptions non-empty with 0 visible entries -> notice card appended with Refresh pill.
+        sess.subscriptions.push(FeedSubscription {
+            feed_url: "https://example.com/feed.xml".to_string(),
+            title: "Example".to_string(),
+            site_url: None,
+            category: None,
+            last_fetched_ts: None,
+            etag: None,
+            last_modified: None,
+        });
+        let page_subs_no_entries = project_rss_page_spec(
+            &core,
+            tab_id,
+            &subs_route,
+            &sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        if let StreamPageBody::Stream { roots, .. } = page_subs_no_entries.body {
+            assert_eq!(roots.len(), 2);
+            assert_eq!(roots[1].spec.key, "rss:empty_entries_notice");
+            assert_eq!(roots[1].spec.footer_pills.len(), 1);
+            assert_eq!(roots[1].spec.footer_pills[0].label, "Refresh");
+        } else {
+            panic!("expected Stream body");
+        }
+
+        // Subscriptions non-empty with entries hidden by filter -> notice card omits Refresh pill.
+        sess.entries.push(RssEntry {
+            key: 99,
+            feed_url: "https://example.com/feed.xml".to_string(),
+            entry_id: "e99".to_string(),
+            title: "Read item".to_string(),
+            author: None,
+            link: None,
+            published_ts: None,
+            summary: String::new(),
+            content_text: String::new(),
+            media_url: None,
+            is_read: true,
+        });
+        sess.unread_only = true;
+        let page_subs_filtered_empty = project_rss_page_spec(
+            &core,
+            tab_id,
+            &subs_route,
+            &sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        if let StreamPageBody::Stream { roots, .. } = page_subs_filtered_empty.body {
+            assert_eq!(roots.len(), 2);
+            assert_eq!(roots[1].spec.key, "rss:empty_entries_notice");
+            assert!(roots[1].spec.footer_pills.is_empty());
+        } else {
+            panic!("expected Stream body");
+        }
+
+        // Feed route unloaded -> Refresh; Feed route with entries + non-matching filter -> None.
+        let feed_route = RssRoute::Feed {
+            url: "https://example.com/feed.xml".to_string(),
+        };
+        let mut feed_sess = RssTabSession::new(feed_route.clone(), false);
+        let page_feed_empty = project_rss_page_spec(
+            &core,
+            tab_id,
+            &feed_route,
+            &feed_sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert_eq!(
+            page_feed_empty.empty_action.as_ref().map(|a| a.label.as_str()),
+            Some("Refresh")
+        );
+
+        feed_sess.entries.push(RssEntry {
+            key: 1,
+            feed_url: "https://example.com/feed.xml".to_string(),
+            entry_id: "e1".to_string(),
+            title: "Hello RSS".to_string(),
+            author: None,
+            link: None,
+            published_ts: None,
+            summary: String::new(),
+            content_text: String::new(),
+            media_url: None,
+            is_read: false,
+        });
+        feed_sess.filter_query = "zzz_no_match".to_string();
+        let page_feed_filtered = project_rss_page_spec(
+            &core,
+            tab_id,
+            &feed_route,
+            &feed_sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert!(page_feed_filtered.empty_action.is_none());
     }
 }

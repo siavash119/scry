@@ -308,6 +308,33 @@ pub fn universal_card_clickable_pill(
     universal_card_clickable_pill_scaled(ui, label, 1.0, palette)
 }
 
+/// Renders a scaled compact clickable badge pill with a leading [`scry_core::IconId`] SVG icon
+/// inside a [`UniversalCard`] header.
+pub fn universal_card_clickable_icon_pill_scaled(
+    ui: &mut Ui,
+    id: scry_core::IconId,
+    label: &str,
+    font_scale: f32,
+    palette: &AppPalette,
+) -> egui::Response {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let sz = (11.0 * scale).round();
+    let style = crate::icons::IconButtonStyle {
+        fill: p.bg_card_alt,
+        hover_fill: p.bg_card_hover,
+        stroke: Stroke::new(1.0, p.border_subtle),
+        hover_stroke: Stroke::new(1.0, p.accent),
+        fg: p.text_secondary,
+        hover_fg: p.accent,
+        pad: egui::vec2(6.0, 2.0),
+        corner_radius: 4,
+    };
+    let resp = crate::icons::egui_compact_icon_label_pill(ui, id, label, sz, &style);
+    note_inner_response_consumption(ui.ctx(), &resp);
+    resp
+}
+
 /// Renders a scaled compact clickable badge pill inside a [`UniversalCard`] header.
 pub fn universal_card_clickable_pill_scaled(
     ui: &mut Ui,
@@ -788,7 +815,7 @@ impl<'a> UniversalCard<'a> {
     }
 
     /// Configures this [`UniversalCard`] as a compact single-row collapsed filter stub
-    /// (`🔇 Filtered … — activate to expand`). Sets `resp.stub_toggle_clicked = true` when either
+    /// (`Filtered … — activate to expand` with `IconId::VolumeXmark`). Sets `resp.stub_toggle_clicked = true` when either
     /// the card or its `"Expand"` pill is clicked.
     pub fn collapsed_stub(mut self, stub: CollapsedCardStubSpec<'_>) -> Self {
         self.is_compact = true;
@@ -809,7 +836,7 @@ impl<'a> UniversalCard<'a> {
         self
     }
 
-    /// Displays a compact `"🔇 Collapse"` header pill when `active` is `true` so a card expanded
+    /// Displays a compact `IconId::VolumeXmark` + `"Collapse"` header pill when `active` is `true` so a card expanded
     /// from a filter stub can be re-collapsed inline (`resp.stub_toggle_clicked == true`).
     pub fn expanded_filter_stub(mut self, active: bool) -> Self {
         self.expanded_filter_stub_active = active;
@@ -1023,10 +1050,15 @@ impl<'a> UniversalCard<'a> {
 
         let header_left_fn: Option<UiSlot<'_>> = if let Some(stub_lbl) = collapsed_stub_label {
             Some(Box::new(move |ui: &mut Ui| {
-                ui.label(
-                    RichText::new(stub_lbl)
-                        .size((12.0 * scale).round())
-                        .color(p.text_muted),
+                let sz = (12.0 * scale).round();
+                crate::icons::egui_icon_label(
+                    ui,
+                    scry_core::IconId::VolumeXmark,
+                    sz,
+                    p.text_muted,
+                    &stub_lbl,
+                    sz,
+                    p.text_muted,
                 );
             }))
         } else {
@@ -1103,8 +1135,9 @@ impl<'a> UniversalCard<'a> {
                                     lfn(ui);
                                 }
                                 if show_expanded_stub_pill
-                                    && universal_card_clickable_pill_scaled(
+                                    && universal_card_clickable_icon_pill_scaled(
                                         ui,
+                                        scry_core::IconId::VolumeXmark,
                                         DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
                                         scale,
                                         &p,

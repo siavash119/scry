@@ -18,7 +18,8 @@ use scry_core::{
     AuthRecoveryAction, CardLayoutSettings, CardPadding, CardWidthMode, CookieImportSource,
     CookieImportSourceOption, HintModeState, MIN_NESTED_CARD_WIDTH_PX, NESTED_CARD_RAIL_INDENT_PX,
     NestedCardNode, NestedCardWidthTree, STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING,
-    StreamCardSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId,
+    StreamCardSpec, StreamEmptyActionSpec, StreamLoadMoreSpec, StreamPageBody, StreamPageSpec,
+    StreamTone, TabId,
     TabViewCache, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
     compute_catalog_card_metrics, compute_nested_card_outer_width, nested_card_rail_overhead,
     post_font_scale, resolve_nested_card_tree_widths, stream_card_hint_id, stream_embed_hint_id,
@@ -27,7 +28,7 @@ use scry_core::{
 use scry_runtime::ScrollIntent;
 
 use crate::catalog::{CatalogLoadMoreTile, CatalogTileClickKind, ui_catalog_grid};
-use crate::toolbar::ui_toolbar_spec;
+use crate::toolbar::{ui_toolbar_button, ui_toolbar_spec};
 use crate::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
     EguiScrollSurface, EguiViewContext, EguiVirtualStreamState, OffscreenRenderOptions,
@@ -315,6 +316,7 @@ impl StandardEguiView {
 
         let tab_cache = self.ensure_tab_mut(tab_id, is_private);
         let (last_y, last_vp_w, last_vp_h) = tab_cache.last_viewport.unwrap_or((0.0, 0.0, 0.0));
+        let empty_action = page.empty_action;
 
         match page.body {
             StreamPageBody::Catalog {
@@ -323,13 +325,23 @@ impl StandardEguiView {
                 empty_message,
             } => {
                 if page.is_loading && tiles.is_empty() {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new(&page.loading_message).color(p.text_muted));
+                    if page.auth_recovery.is_none() && page.error.is_none() {
+                        show_egui_empty_state(
+                            ui,
+                            &page.loading_message,
+                            None,
+                            font_scale,
+                            &p,
+                            &mut emitted,
+                        );
+                    } else {
+                        ui.add_space(16.0);
+                        ui.label(RichText::new(&page.loading_message).color(p.text_muted));
+                    }
                     return emitted;
                 }
                 if tiles.is_empty() && page.auth_recovery.is_none() && page.error.is_none() {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new(&empty_message).color(p.text_muted));
+                    show_egui_empty_state(ui, &empty_message, empty_action, font_scale, &p, &mut emitted);
                     return emitted;
                 }
 
@@ -440,13 +452,23 @@ impl StandardEguiView {
                 empty_message,
             } => {
                 if page.is_loading && roots.is_empty() {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new(&page.loading_message).color(p.text_muted));
+                    if page.auth_recovery.is_none() && page.error.is_none() {
+                        show_egui_empty_state(
+                            ui,
+                            &page.loading_message,
+                            None,
+                            font_scale,
+                            &p,
+                            &mut emitted,
+                        );
+                    } else {
+                        ui.add_space(16.0);
+                        ui.label(RichText::new(&page.loading_message).color(p.text_muted));
+                    }
                     return emitted;
                 }
                 if roots.is_empty() && page.auth_recovery.is_none() && page.error.is_none() {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new(&empty_message).color(p.text_muted));
+                    show_egui_empty_state(ui, &empty_message, empty_action, font_scale, &p, &mut emitted);
                     return emitted;
                 }
 
@@ -680,6 +702,36 @@ fn standard_rich_text_color(
             p.text_primary
         }
     }
+}
+
+fn show_egui_empty_state<M>(
+    ui: &mut egui::Ui,
+    empty_message: &str,
+    empty_action: Option<StreamEmptyActionSpec<M>>,
+    font_scale: f32,
+    p: &AppPalette,
+    emitted: &mut Vec<M>,
+) {
+    let estimated_content_h = if empty_action.is_some() {
+        scaled_pt(58.0, font_scale)
+    } else {
+        scaled_pt(22.0, font_scale)
+    };
+    let top_pad = ((ui.available_height() - estimated_content_h) * 0.5).max(24.0);
+    ui.add_space(top_pad);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new(empty_message)
+                .size(scaled_pt(13.5, font_scale))
+                .color(p.text_muted),
+        );
+        if let Some(action) = empty_action {
+            ui.add_space(10.0);
+            if ui_toolbar_button(ui, &action.label, p).clicked() {
+                emitted.push(action.on_click);
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1074,12 +1126,12 @@ fn render_egui_standard_nested_node<M: Clone>(
         3 => p.accent_green,
         _ => p.border_subtle,
     };
-    let semantic_border = if node.spec.is_selected && !for_screenshot {
-        Some((p.accent, 2.0))
-    } else if is_nested {
+    let semantic_border = if is_nested {
         Some((depth_border_col, 1.0))
     } else if node.spec.is_sticky {
         Some((p.accent_orange, 1.0))
+    } else if node.spec.is_selected && !for_screenshot {
+        Some((p.accent, 1.5))
     } else {
         None
     };
@@ -1402,4 +1454,104 @@ pub fn standard_screenshot_renderer() -> crate::OffscreenScreenshotRenderer {
             .ok_or_else(|| "Invalid StandardScreenshotJob payload".to_string())?;
         render_standard_screenshot_job(job, private_bytes)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egui_empty_state_emits_action_on_button_click_and_suppresses_when_none() {
+        let ctx = egui::Context::default();
+        let palette = AppPalette::default();
+        let make_input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            predicted_dt: 1.0 / 60.0,
+            events,
+            ..Default::default()
+        };
+        let run_frame = |events: Vec<egui::Event>, f: &mut dyn FnMut(&mut egui::Ui)| {
+            let mut out = ctx.run_ui(make_input(events), f);
+            out.textures_delta.clear();
+        };
+
+        // First pass: render the empty state and capture the button rect.
+        let mut button_center = egui::Pos2::ZERO;
+        run_frame(Vec::new(), &mut |ui| {
+            let mut emitted: Vec<&'static str> = Vec::new();
+            let before = ui.available_rect_before_wrap();
+            show_egui_empty_state(
+                ui,
+                "No items loaded.",
+                Some(StreamEmptyActionSpec {
+                    label: "Refresh".to_string(),
+                    on_click: "refresh",
+                }),
+                1.0,
+                &palette,
+                &mut emitted,
+            );
+            assert!(emitted.is_empty());
+            // The button sits centered horizontally near the bottom of the empty-state block.
+            let after = ui.min_rect();
+            button_center = egui::pos2(before.center().x, after.bottom() - 8.0);
+        });
+
+        let click_events = |pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(button_center),
+                egui::Event::PointerButton {
+                    pos: button_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+
+        // Second pass: click at button_center (press then release across two frames).
+        run_frame(click_events(true), &mut |ui| {
+            let mut emitted: Vec<&'static str> = Vec::new();
+            show_egui_empty_state(
+                ui,
+                "No items loaded.",
+                Some(StreamEmptyActionSpec {
+                    label: "Refresh".to_string(),
+                    on_click: "refresh",
+                }),
+                1.0,
+                &palette,
+                &mut emitted,
+            );
+        });
+
+        let mut clicked_msgs: Vec<&'static str> = Vec::new();
+        run_frame(click_events(false), &mut |ui| {
+            show_egui_empty_state(
+                ui,
+                "No items loaded.",
+                Some(StreamEmptyActionSpec {
+                    label: "Refresh".to_string(),
+                    on_click: "refresh",
+                }),
+                1.0,
+                &palette,
+                &mut clicked_msgs,
+            );
+        });
+        assert_eq!(clicked_msgs, vec!["refresh"]);
+
+        // Passing None emits nothing even when clicked at the same position.
+        let mut suppressed_msgs: Vec<&'static str> = Vec::new();
+        run_frame(click_events(true), &mut |ui| {
+            show_egui_empty_state(ui, "No items loaded.", None, 1.0, &palette, &mut suppressed_msgs);
+        });
+        run_frame(click_events(false), &mut |ui| {
+            show_egui_empty_state(ui, "No items loaded.", None, 1.0, &palette, &mut suppressed_msgs);
+        });
+        assert!(suppressed_msgs.is_empty());
+    }
 }

@@ -536,6 +536,16 @@ pub fn project_reddit_page_spec(
     let state_hash = compute_reddit_state_hash(core, route, sess, timestamp_mode);
     let mut focus_item_key: Option<u64> = None;
 
+    let has_active_filter = !sess.filter_query.trim().is_empty()
+        || sess.media_only
+        || sess.stream.is_selected_only();
+    let has_loaded_data = sess.thread.is_some()
+        || sess
+            .listing
+            .as_ref()
+            .is_some_and(|l| !l.submissions.is_empty());
+    let filtered_empty = has_loaded_data && has_active_filter;
+
     let body = if let Some((op_card, comment_roots)) =
         sess.project_thread_tree(&core.settings, timestamp_mode)
     {
@@ -579,7 +589,11 @@ pub fn project_reddit_page_spec(
             roots,
             max_visual_depth: 6,
             load_more: None,
-            empty_message: "No comments loaded yet.".to_string(),
+            empty_message: if filtered_empty {
+                "No Reddit items match the active filters.".to_string()
+            } else {
+                "No comments loaded yet.".to_string()
+            },
         }
     } else if route.supports_catalog_view()
         && sess.effective_listing_view_mode(&core.settings) == ListingViewMode::Catalog
@@ -624,7 +638,11 @@ pub fn project_reddit_page_spec(
         StreamPageBody::Catalog {
             tiles,
             load_more,
-            empty_message: "No Reddit posts loaded yet. Click Refresh to fetch.".to_string(),
+            empty_message: if filtered_empty {
+                "No Reddit items match the active filters.".to_string()
+            } else {
+                "No Reddit posts loaded yet. Click Refresh to fetch.".to_string()
+            },
         }
     } else {
         let cards = sess.project_cards(&core.settings, timestamp_mode);
@@ -673,7 +691,11 @@ pub fn project_reddit_page_spec(
             roots,
             max_visual_depth: 6,
             load_more,
-            empty_message: "No Reddit items loaded yet. Click Refresh to fetch.".to_string(),
+            empty_message: if filtered_empty {
+                "No Reddit items match the active filters.".to_string()
+            } else {
+                "No Reddit items loaded yet. Click Refresh to fetch.".to_string()
+            },
         }
     };
 
@@ -686,6 +708,10 @@ pub fn project_reddit_page_spec(
         error: sess.error_message.clone(),
         is_loading: sess.loading,
         loading_message: "Loading Reddit…".to_string(),
+        empty_action: (!filtered_empty).then(|| scry_core::StreamEmptyActionSpec {
+            label: "Refresh".to_string(),
+            on_click: RedditMessage::RefreshTab(tab_id),
+        }),
         state_hash,
         focus_item_key,
         body,
@@ -1056,5 +1082,71 @@ mod tests {
                 )),
             "ExternalVideo footer pill must be picked up in HintMode; got hints: {hints:?}"
         );
+    }
+
+    #[test]
+    fn reddit_empty_action_offers_refresh_when_unloaded_and_suppresses_when_filtered_empty() {
+        let core = RedditCore::new();
+        let tab_id: TabId = 7;
+        let route = RedditRoute::Subreddit {
+            subreddit: "rust".to_string(),
+            sort: RedditListingSort::Hot,
+            time: None,
+        };
+        let mut sess = RedditTabSession::new(route.clone());
+
+        let page_unloaded = project_reddit_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let act = page_unloaded.empty_action.expect("unloaded offers Refresh");
+        assert_eq!(act.label, "Refresh");
+
+        let post = crate::model::RedditSubmission {
+            id: "p1".to_string(),
+            fullname: "t3_p1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "alice".to_string(),
+            title: "Rust async".to_string(),
+            selftext: String::new(),
+            permalink: "/r/rust/comments/p1/rust_async/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/p1/rust_async/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 1,
+            num_comments: 0,
+            created_utc: 0,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: crate::model::RedditMediaKind::SelfText,
+            crosspost: None,
+        };
+        sess.listing = Some(crate::model::RedditListingPage {
+            submissions: vec![post],
+            after: None,
+            before: None,
+        });
+        sess.filter_query = "zzz_no_match".to_string();
+
+        let page_filtered = project_reddit_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert!(page_filtered.empty_action.is_none());
     }
 }

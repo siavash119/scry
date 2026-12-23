@@ -211,13 +211,22 @@ pub fn toolbar_icon_toggle_button<'a, Message: 'a + Clone>(
     let fg = if is_active {
         contrast_text_on_color(&pal, pal.accent)
     } else {
-        pal.text_primary
+        pal.text_secondary
     };
-    button(icon_label(id, icon_size, fg, label, text_size, fg))
-        .padding(Padding::from([4.0, 8.0]))
-        .style(move |_theme, status| toolbar_toggle_button_style(&pal, is_active, status))
-        .on_press(msg)
-        .boxed()
+    button(
+        row![
+            icon(id, icon_size, fg),
+            text(label.into())
+                .size(text_size)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, 8.0]))
+    .style(move |_theme, status| toolbar_toggle_button_style(&pal, is_active, status))
+    .on_press(msg)
+    .boxed()
 }
 
 #[cfg(test)]

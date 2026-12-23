@@ -14,8 +14,9 @@ pub const DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL: &str = "▲ Collapse";
 
 /// Default action button label (`"Expand"`) shown on a collapsed filter stub card.
 pub const DEFAULT_COLLAPSED_STUB_EXPAND_LABEL: &str = "Expand";
-/// Default header pill label (`"🔇 Collapse"`) shown on an expanded filter-stub card.
-pub const DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL: &str = "🔇 Collapse";
+/// Default header pill label (`"Collapse"`) shown alongside [`crate::IconId::VolumeXmark`] on an
+/// expanded filter-stub card.
+pub const DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL: &str = "Collapse";
 
 /// Base minimum horizontal width (`300.0`px at `1.0x` font scale) required to keep card body text
 /// side-by-side to the right of an inline-expanded image.
@@ -920,7 +921,7 @@ pub enum CardMediaSpec {
 }
 
 /// Declarative specification for a compact single-row collapsed filter stub rendered by
-/// `UniversalCard` (`🔇 Filtered … — activate to expand`).
+/// `UniversalCard` (`Filtered … — activate to expand`, paired with [`crate::IconId::VolumeXmark`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollapsedCardStubSpec<'a> {
     pub subject: Cow<'a, str>,
@@ -935,13 +936,14 @@ impl<'a> CollapsedCardStubSpec<'a> {
         }
     }
 
-    /// Formats the canonical muted stub summary string (`"🔇 Filtered <subject> (<reason>) — activate to expand"`).
+    /// Formats the canonical muted stub summary string (`"Filtered <subject> (<reason>) — activate to expand"`).
+    /// Frontends pair this label with [`crate::IconId::VolumeXmark`].
     pub fn format_label(&self) -> String {
         let subj = self.subject.trim();
         if let Some(r) = self.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            format!("🔇 Filtered {subj} ({r}) — activate to expand")
+            format!("Filtered {subj} ({r}) — activate to expand")
         } else {
-            format!("🔇 Filtered {subj} — activate to expand")
+            format!("Filtered {subj} — activate to expand")
         }
     }
 
@@ -1046,7 +1048,8 @@ impl<'a> UniversalCardSpec<'a> {
             header_items: vec![HeaderItemSpec {
                 label: Cow::Owned(stub.format_label()),
                 font_size: (12.0 * scale).round(),
-                horizontal_padding: 8.0,
+                // Account for leading `IconId::VolumeXmark` SVG (`(12.0 * scale).round()`) + 5px gap.
+                horizontal_padding: (12.0 * scale).round() + 5.0 + 8.0,
             }],
             right_header_items: vec![HeaderItemSpec {
                 label: Cow::Borrowed(DEFAULT_COLLAPSED_STUB_EXPAND_LABEL),

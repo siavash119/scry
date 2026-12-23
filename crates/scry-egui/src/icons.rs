@@ -308,13 +308,39 @@ pub fn egui_toolbar_icon_label_button_sized(
     style: &IconButtonStyle,
 ) -> Response {
     let icon_px = (text_size * 0.95).max(10.0);
+    egui_icon_label_button_inner(ui, id, label, min_width, 24.0, icon_px, text_size, enabled, style)
+}
+
+/// Compact bordered pill button rendering an SVG icon + label without toolbar `24px` min-height.
+pub fn egui_compact_icon_label_pill(
+    ui: &mut Ui,
+    id: IconId,
+    label: &str,
+    text_size: f32,
+    style: &IconButtonStyle,
+) -> Response {
+    egui_icon_label_button_inner(ui, id, label, 0.0, 0.0, text_size.max(8.0), text_size, true, style)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn egui_icon_label_button_inner(
+    ui: &mut Ui,
+    id: IconId,
+    label: &str,
+    min_width: f32,
+    min_height: f32,
+    icon_px: f32,
+    text_size: f32,
+    enabled: bool,
+    style: &IconButtonStyle,
+) -> Response {
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
         egui::FontId::proportional(text_size),
         style.fg,
     );
     let content_w = icon_px + 5.0 + galley.size().x;
-    let height = (galley.size().y.max(icon_px) + style.pad.y * 2.0).max(24.0);
+    let height = (galley.size().y.max(icon_px) + style.pad.y * 2.0).max(min_height);
     let width = (content_w + style.pad.x * 2.0).max(min_width);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
@@ -368,15 +394,12 @@ pub fn egui_toolbar_icon_toggle_button(
     p: &AppPalette,
 ) -> Response {
     let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
-    let resp = egui_toolbar_icon_label_button_sized(
-        ui,
-        id,
-        label,
-        0.0,
-        ctrl_pt,
-        true,
-        &IconButtonStyle::toolbar(p, active),
-    );
+    let mut style = IconButtonStyle::toolbar(p, active);
+    if !active {
+        style.fg = p.text_secondary;
+        style.hover_fg = p.text_primary;
+    }
+    let resp = egui_toolbar_icon_label_button_sized(ui, id, label, 0.0, ctrl_pt, true, &style);
     crate::toolbar::record_toolbar_item_width(ui, resp.rect.width());
     resp
 }
@@ -389,7 +412,18 @@ pub fn egui_toolbar_icon_label_button(
     label: &str,
     p: &AppPalette,
 ) -> Response {
-    egui_toolbar_icon_toggle_button(ui, id, label, false, p)
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let resp = egui_toolbar_icon_label_button_sized(
+        ui,
+        id,
+        label,
+        0.0,
+        ctrl_pt,
+        true,
+        &IconButtonStyle::toolbar(p, false),
+    );
+    crate::toolbar::record_toolbar_item_width(ui, resp.rect.width());
+    resp
 }
 
 #[cfg(test)]

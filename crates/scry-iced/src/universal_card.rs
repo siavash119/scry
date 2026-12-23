@@ -204,6 +204,54 @@ pub fn universal_card_clickable_pill<'a, Message: Clone + 'a>(
     universal_card_clickable_pill_scaled(label, 1.0, on_press, palette)
 }
 
+fn universal_card_clickable_pill_style(
+    p: AppPalette,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    let is_hovered = matches!(
+        status,
+        iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+    );
+    iced::widget::button::Style {
+        background: Some(if is_hovered { p.bg_card_hover } else { p.bg_card_alt }.into()),
+        text_color: if is_hovered { p.accent } else { p.text_secondary },
+        border: iced::Border {
+            color: if is_hovered { p.accent } else { p.border_subtle },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Renders a scaled compact clickable badge pill with a leading [`scry_core::IconId`] SVG icon
+/// inside a [`UniversalCard`] header.
+pub fn universal_card_clickable_icon_pill_scaled<'a, Message: Clone + 'a>(
+    id: scry_core::IconId,
+    label: impl Into<String>,
+    font_scale: f32,
+    on_press: Message,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let sz = (11.0 * scale).round();
+    button(
+        row![
+            crate::icons::icon(id, sz, p.text_secondary),
+            text(label.into())
+                .size(sz)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 6])
+    .style(move |_theme, status| universal_card_clickable_pill_style(p, status))
+    .on_press(on_press)
+    .boxed()
+}
+
 /// Renders a scaled compact clickable badge pill inside a [`UniversalCard`] header.
 pub fn universal_card_clickable_pill_scaled<'a, Message: Clone + 'a>(
     label: impl Into<String>,
@@ -219,22 +267,7 @@ pub fn universal_card_clickable_pill_scaled<'a, Message: Clone + 'a>(
             .wrapping(iced::widget::text::Wrapping::None),
     )
     .padding([2, 6])
-    .style(move |_theme, status| {
-        let is_hovered = matches!(
-            status,
-            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
-        );
-        iced::widget::button::Style {
-            background: Some(if is_hovered { p.bg_card_hover } else { p.bg_card_alt }.into()),
-            text_color: if is_hovered { p.accent } else { p.text_secondary },
-            border: iced::Border {
-                color: if is_hovered { p.accent } else { p.border_subtle },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        }
-    })
+    .style(move |_theme, status| universal_card_clickable_pill_style(p, status))
     .on_press(on_press)
     .boxed()
 }
@@ -541,7 +574,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
     }
 
     /// Configures this [`UniversalCard`] as a compact single-row collapsed filter stub
-    /// (`🔇 Filtered … — activate to expand`), wiring both card click and a right-aligned
+    /// (`Filtered … — activate to expand` with `IconId::VolumeXmark`), wiring both card click and a right-aligned
     /// `"Expand"` button to `on_expand`.
     pub fn collapsed_stub(mut self, stub: CollapsedCardStubSpec<'_>, on_expand: Message) -> Self {
         let lbl = stub.format_label();
@@ -563,7 +596,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         self
     }
 
-    /// Attaches a compact `"🔇 Collapse"` header pill on a card that was expanded from a
+    /// Attaches a compact `IconId::VolumeXmark` + `"Collapse"` header pill on a card that was expanded from a
     /// collapsed filter stub so the user can re-collapse it inline.
     pub fn expanded_filter_stub(mut self, on_collapse: Message) -> Self {
         self.expanded_stub_collapse = Some(on_collapse);
@@ -815,12 +848,15 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         if let Some((stub_lbl, on_expand)) = self.collapsed_stub.take() {
             self.header_items.clear();
             self.right_header_items.clear();
-            self.header_items.push(
-                text(stub_lbl)
-                    .size((12.0 * scale).round())
-                    .color(p.text_muted)
-                    .boxed(),
-            );
+            let sz = (12.0 * scale).round();
+            self.header_items.push(crate::icons::icon_label(
+                scry_core::IconId::VolumeXmark,
+                sz,
+                p.text_muted,
+                stub_lbl,
+                sz,
+                p.text_muted,
+            ));
             if !self.for_screenshot {
                 self.right_header_items
                     .push(universal_card_clickable_pill_scaled(
@@ -844,12 +880,14 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         if !self.for_screenshot
             && let Some(collapse_msg) = self.expanded_stub_collapse.take()
         {
-            self.header_items.push(universal_card_clickable_pill_scaled(
-                DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
-                scale,
-                collapse_msg,
-                &p,
-            ));
+            self.header_items
+                .push(universal_card_clickable_icon_pill_scaled(
+                    scry_core::IconId::VolumeXmark,
+                    DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
+                    scale,
+                    collapse_msg,
+                    &p,
+                ));
         }
 
         if self.is_matched && !self.for_screenshot {

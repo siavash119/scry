@@ -344,6 +344,11 @@ pub fn project_hn_page_spec(
     let is_catalog = route.is_listing()
         && sess.effective_listing_view_mode(&core.settings) == ListingViewMode::Catalog;
 
+    let has_active_filter = !sess.filter_query.trim().is_empty() || sess.selected_only_filter;
+    let has_loaded_data = sess.thread.is_some()
+        || sess.listing.as_ref().is_some_and(|l| !l.stories.is_empty());
+    let filtered_empty = has_loaded_data && has_active_filter;
+
     let (body, focus_item_key) = if is_catalog {
         let projected = sess.project_catalog_tiles(&core.settings, ts_mode, &matched_set);
         let focus_key = projected
@@ -384,7 +389,11 @@ pub fn project_hn_page_spec(
             StreamPageBody::Catalog {
                 tiles,
                 load_more,
-                empty_message: "No stories loaded yet. Click Refresh to fetch.".to_string(),
+                empty_message: if filtered_empty {
+                    "No Hacker News items match the active filters.".to_string()
+                } else {
+                    "No stories loaded yet. Click Refresh to fetch.".to_string()
+                },
             },
             focus_key,
         )
@@ -425,8 +434,11 @@ pub fn project_hn_page_spec(
                 roots,
                 max_visual_depth: core.settings.max_comment_indent_depth,
                 load_more,
-                empty_message: "No Hacker News items loaded yet. Click Refresh to fetch."
-                    .to_string(),
+                empty_message: if filtered_empty {
+                    "No Hacker News items match the active filters.".to_string()
+                } else {
+                    "No Hacker News items loaded yet. Click Refresh to fetch.".to_string()
+                },
             },
             focus_key,
         )
@@ -441,6 +453,10 @@ pub fn project_hn_page_spec(
         error: sess.error.clone(),
         is_loading: sess.is_loading,
         loading_message: "Loading Hacker News...".to_string(),
+        empty_action: (!filtered_empty).then(|| scry_core::StreamEmptyActionSpec {
+            label: "Refresh".to_string(),
+            on_click: HnMessage::RefreshTab(tab_id),
+        }),
         state_hash,
         focus_item_key,
         body,
@@ -655,5 +671,56 @@ mod tests {
             map["hn:999"].status,
             scry_core::QuoteHoverPreviewStatus::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn hn_empty_action_offers_refresh_when_unloaded_and_suppresses_when_filtered_empty() {
+        let core = HnCore::new();
+        let tab_id: TabId = 9;
+        let route = HnRoute::Feed {
+            kind: crate::model::HnFeedKind::Top,
+        };
+        let mut sess = HnTabSession::new(route.clone(), &core.settings);
+
+        let page_unloaded = project_hn_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let act = page_unloaded.empty_action.expect("unloaded offers Refresh");
+        assert_eq!(act.label, "Refresh");
+
+        sess.listing = Some(crate::model::HnListingPage {
+            stories: vec![crate::model::HnStory {
+                id: 42,
+                title: "Show HN: Rust".to_string(),
+                url: None,
+                domain: None,
+                author: "pg".to_string(),
+                score: 10,
+                descendants: 0,
+                created_utc: 0,
+                text_html: None,
+                item_type: "story".to_string(),
+                dead: false,
+                deleted: false,
+                kids: Vec::new(),
+            }],
+            all_ids: vec![42],
+            next_offset: 1,
+            ..Default::default()
+        });
+        sess.filter_query = "zzz_no_match".to_string();
+
+        let page_filtered = project_hn_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert!(page_filtered.empty_action.is_none());
     }
 }

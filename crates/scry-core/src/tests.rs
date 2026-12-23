@@ -2630,7 +2630,7 @@ fn test_virtual_stream_expanded_filter_stubs_card_stub_spec_and_slash_regex_feed
     );
     assert_eq!(
         stub.format_label(),
-        "🔇 Filtered post by @alice (Keyword \"spoiler\") — activate to expand"
+        "Filtered post by @alice (Keyword \"spoiler\") — activate to expand"
     );
     let spec = stub.to_card_spec(1.0, CardPadding::from([10.0, 14.0]), false);
     let (_, outer_w, outer_h) = compute_universal_card_geometry(

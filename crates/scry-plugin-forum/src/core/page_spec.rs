@@ -391,6 +391,16 @@ pub fn project_forum_page_spec(
     let is_catalog = active_route.is_listing()
         && sess.effective_listing_view_mode(&core.settings) == ListingViewMode::Catalog;
 
+    let has_active_filter = !sess.filter_query.trim().is_empty() || sess.selected_only_filter;
+    let has_loaded_data = sess.thread.is_some()
+        || sess.member.is_some()
+        || sess.listing.as_ref().is_some_and(|l| !l.threads.is_empty())
+        || sess
+            .site_index
+            .as_ref()
+            .is_some_and(|s| !s.categories.is_empty());
+    let filtered_empty = has_loaded_data && has_active_filter;
+
     let (body, focus_item_key) = if is_catalog {
         let projected = sess.project_catalog_tiles(&core.settings, ts_mode, &matched_set);
         let focus_key = projected
@@ -424,7 +434,11 @@ pub fn project_forum_page_spec(
             StreamPageBody::Catalog {
                 tiles,
                 load_more,
-                empty_message: "No forum threads loaded yet. Click Refresh to fetch.".to_string(),
+                empty_message: if filtered_empty {
+                    "No forum items match the active filters.".to_string()
+                } else {
+                    "No forum threads loaded yet. Click Refresh to fetch.".to_string()
+                },
             },
             focus_key,
         )
@@ -453,7 +467,11 @@ pub fn project_forum_page_spec(
                 roots,
                 max_visual_depth: core.settings.max_nested_indent_depth,
                 load_more,
-                empty_message: "No posts loaded yet. Click Refresh to fetch.".to_string(),
+                empty_message: if filtered_empty {
+                    "No forum items match the active filters.".to_string()
+                } else {
+                    "No posts loaded yet. Click Refresh to fetch.".to_string()
+                },
             },
             focus_key,
         )
@@ -490,7 +508,11 @@ pub fn project_forum_page_spec(
                 roots,
                 max_visual_depth: 0,
                 load_more,
-                empty_message: "No forum items loaded yet. Click Refresh to fetch.".to_string(),
+                empty_message: if filtered_empty {
+                    "No forum items match the active filters.".to_string()
+                } else {
+                    "No forum items loaded yet. Click Refresh to fetch.".to_string()
+                },
             },
             focus_key,
         )
@@ -505,6 +527,10 @@ pub fn project_forum_page_spec(
         error: sess.error.clone(),
         is_loading: sess.is_loading,
         loading_message: "Loading forum...".to_string(),
+        empty_action: (!filtered_empty).then(|| scry_core::StreamEmptyActionSpec {
+            label: "Refresh".to_string(),
+            on_click: ForumMessage::RefreshTab(tab_id),
+        }),
         state_hash,
         focus_item_key,
         body,
@@ -672,5 +698,62 @@ mod tests {
             scry_core::QuoteHoverPreviewStatus::Unavailable(_)
         ));
         assert!(!map.contains_key("forum:102"));
+    }
+
+    #[test]
+    fn forum_empty_action_offers_refresh_when_unloaded_and_suppresses_when_filtered_empty() {
+        let core = ForumCore::new();
+        let tab_id: TabId = 11;
+        let route = ForumRoute::SiteIndex {
+            site_id: "demo".to_string(),
+        };
+        let mut sess = ForumTabSession::new(route.clone(), &core.settings);
+
+        let page_unloaded = project_forum_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let act = page_unloaded.empty_action.expect("unloaded offers Refresh");
+        assert_eq!(act.label, "Refresh");
+
+        sess.listing = Some(crate::model::forum::ForumListingPage {
+            site_id: "demo".to_string(),
+            title: "General".to_string(),
+            subforum_id: Some(1),
+            threads: vec![crate::model::forum::ForumThreadSummary {
+                thread_id: 10,
+                slug: "hello".to_string(),
+                title: "Hello world".to_string(),
+                prefix: None,
+                author: "Alice".to_string(),
+                author_id: None,
+                subforum_id: Some(1),
+                subforum_title: None,
+                created_utc: 0,
+                last_post_utc: 0,
+                last_poster: None,
+                reply_count: 1,
+                view_count: 5,
+                is_sticky: false,
+                is_locked: false,
+                snippet: None,
+            }],
+            current_page: 1,
+            total_pages: 1,
+            fetched_at_unix: 0,
+        });
+        sess.filter_query = "zzz_no_match".to_string();
+
+        let page_filtered = project_forum_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        assert!(page_filtered.empty_action.is_none());
     }
 }

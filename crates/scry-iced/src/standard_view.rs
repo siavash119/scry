@@ -328,6 +328,7 @@ impl StandardIcedView {
         let hover_channel = Some(self.hover_channel.clone());
         let hover_previews = page.hover_previews;
 
+        let empty_action = page.empty_action;
         let body_el: Element<'a, M> = match page.body {
             StreamPageBody::Catalog {
                 tiles,
@@ -335,9 +336,26 @@ impl StandardIcedView {
                 empty_message,
             } => {
                 if page.is_loading && tiles.is_empty() {
-                    centered_status_text(page.loading_message, font_scale, &p)
+                    if auth_banner.is_none() && error_banner.is_none() {
+                        centered_empty_state(page.loading_message, None, font_scale, &p)
+                    } else {
+                        let mut banner_col: iced::widget::Column<Element<'a, M>> =
+                            column![].spacing(8).padding([8, 16]).width(Length::Fill);
+                        if let Some(a) = auth_banner {
+                            banner_col = banner_col.push(a);
+                        } else if let Some(e) = error_banner {
+                            banner_col = banner_col.push(e);
+                        }
+                        banner_col = banner_col.push(
+                            text(page.loading_message)
+                                .size(scaled_pt(13.0, font_scale))
+                                .color(p.text_muted)
+                                .boxed(),
+                        );
+                        banner_col.boxed()
+                    }
                 } else if tiles.is_empty() && auth_banner.is_none() && error_banner.is_none() {
-                    centered_status_text(empty_message, font_scale, &p)
+                    centered_empty_state(empty_message, empty_action, font_scale, &p)
                 } else {
                     let tile_specs: Vec<scry_core::CatalogTileSpec> =
                         tiles.iter().map(|t| t.spec.clone()).collect();
@@ -445,30 +463,29 @@ impl StandardIcedView {
                 load_more,
                 empty_message,
             } => {
-                let mut list_col: iced::widget::Column<Element<'a, M>> =
-                    column![].spacing(8).padding([8, 16]).width(Length::Fill);
-
-                if let Some(a) = auth_banner {
-                    list_col = list_col.push(a);
-                } else if let Some(e) = error_banner {
-                    list_col = list_col.push(e);
-                }
-
-                if page.is_loading && roots.is_empty() {
-                    list_col = list_col.push(
-                        text(page.loading_message)
-                            .size(scaled_pt(13.0, font_scale))
-                            .color(p.text_muted)
-                            .boxed(),
-                    );
-                } else if roots.is_empty() {
-                    list_col = list_col.push(
-                        text(empty_message)
-                            .size(scaled_pt(13.0, font_scale))
-                            .color(p.text_muted)
-                            .boxed(),
-                    );
+                if page.is_loading && roots.is_empty() && auth_banner.is_none() && error_banner.is_none()
+                {
+                    centered_empty_state(page.loading_message, None, font_scale, &p)
+                } else if roots.is_empty() && auth_banner.is_none() && error_banner.is_none() {
+                    centered_empty_state(empty_message, empty_action, font_scale, &p)
                 } else {
+                    let mut list_col: iced::widget::Column<Element<'a, M>> =
+                        column![].spacing(8).padding([8, 16]).width(Length::Fill);
+
+                    if let Some(a) = auth_banner {
+                        list_col = list_col.push(a);
+                    } else if let Some(e) = error_banner {
+                        list_col = list_col.push(e);
+                    }
+
+                    if page.is_loading && roots.is_empty() {
+                        list_col = list_col.push(
+                            text(page.loading_message)
+                                .size(scaled_pt(13.0, font_scale))
+                                .color(p.text_muted)
+                                .boxed(),
+                        );
+                    } else if !roots.is_empty() {
                     let stream_avail_w = (vp_w - 32.0).max(220.0);
                     let total_items = roots.len();
                     let focused_vis_idx = page.focus_item_key.and_then(|fk| {
@@ -557,6 +574,7 @@ impl StandardIcedView {
                             }
                         }),
                 )
+                }
             }
         };
 
@@ -587,8 +605,24 @@ fn node_contains_key<M>(node: &NestedCardNode<StreamCardSpec<M>>, key: u64) -> b
     node.children.iter().any(|c| node_contains_key(c, key))
 }
 
-fn centered_status_text<'a, M: 'a>(msg: String, font_scale: f32, p: &AppPalette) -> Element<'a, M> {
-    container(text(msg).size(scaled_pt(13.5, font_scale)).color(p.text_muted))
+fn centered_empty_state<'a, M: Clone + 'a>(
+    msg: String,
+    action: Option<scry_core::StreamEmptyActionSpec<M>>,
+    font_scale: f32,
+    p: &AppPalette,
+) -> Element<'a, M> {
+    let mut col: iced::widget::Column<Element<'a, M>> = column![
+        text(msg)
+            .size(scaled_pt(13.5, font_scale))
+            .color(p.text_muted)
+            .boxed(),
+    ]
+    .spacing(10)
+    .align_x(Alignment::Center);
+    if let Some(act) = action {
+        col = col.push(crate::toolbar::toolbar_button(act.label, p, act.on_click));
+    }
+    container(col)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .padding(24)
@@ -1205,12 +1239,12 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
         3 => p.accent_green,
         _ => p.border_subtle,
     };
-    let semantic_border = if node.spec.is_selected && !for_screenshot {
-        Some((p.accent, 2.0))
-    } else if is_nested {
+    let semantic_border = if is_nested {
         Some((depth_border_col, 1.0))
     } else if node.spec.is_sticky {
         Some((p.accent_orange, 1.0))
+    } else if node.spec.is_selected && !for_screenshot {
+        Some((p.accent, 1.5))
     } else {
         None
     };

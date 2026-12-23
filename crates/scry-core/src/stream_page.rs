@@ -617,6 +617,14 @@ impl<M> StreamPageBody<M> {
     }
 }
 
+/// Single primary action button rendered directly inside an empty state (e.g.
+/// `Refresh` or `Import OPML`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEmptyActionSpec<M> {
+    pub label: String,
+    pub on_click: M,
+}
+
 /// Complete declarative page projection for any standard site plugin tab.
 pub struct StreamPageSpec<M> {
     pub plugin_prefix: &'static str,
@@ -625,6 +633,8 @@ pub struct StreamPageSpec<M> {
     pub error: Option<String>,
     pub is_loading: bool,
     pub loading_message: String,
+    /// Optional single primary action button rendered directly inside an empty state.
+    pub empty_action: Option<StreamEmptyActionSpec<M>>,
     pub state_hash: u64,
     pub focus_item_key: Option<u64>,
     pub body: StreamPageBody<M>,
@@ -936,6 +946,7 @@ mod tests {
             error: None,
             is_loading: false,
             loading_message: String::new(),
+            empty_action: None,
             state_hash: 0,
             focus_item_key: Some(1),
             hover_previews: std::collections::HashMap::new(),
