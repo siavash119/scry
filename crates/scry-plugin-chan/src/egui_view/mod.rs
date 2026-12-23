@@ -78,6 +78,12 @@ pub(crate) fn egui_chan_hover_preview_slot_id(tab_id: TabId) -> Id {
     Id::unique(("scry_chan_hover_preview", tab_id))
 }
 
+/// Canonical per-tab temporary `egui::Id` slot storing the last active `QuoteHoverPreview` target
+/// key in `ChanEguiView` so `thread_view` and `post_card` read/write the identical `Id`.
+pub(crate) fn egui_chan_last_hover_key_slot_id(tab_id: TabId) -> Id {
+    Id::unique(("scry_chan_last_hover_key", tab_id))
+}
+
 pub fn egui_plugin_input_id(role: &PluginInputRole) -> Id {
     match role {
         PluginInputRole::ComposerBody => Id::unique("chan_egui_qr_comment_input"),

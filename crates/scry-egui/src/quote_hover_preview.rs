@@ -30,6 +30,79 @@ pub fn should_dismiss_quote_hover_this_frame(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Synchronizes a per-tab `QuoteHoverPreview` target key in `ctx.data` temp storage, returning
+/// `true` when the key changed (and scheduling a repaint so visible target cards update their
+/// highlight border on the next frame).
+pub fn sync_quote_hover_target_key<K: Clone + Default + PartialEq + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    slot_id: Id,
+    next: Option<K>,
+) -> bool {
+    let prev = ctx.data(|d| d.get_temp::<K>(slot_id));
+    if prev != next {
+        ctx.data_mut(|d| match &next {
+            Some(k) => {
+                d.insert_temp(slot_id, k.clone());
+            }
+            None => {
+                d.remove_temp::<K>(slot_id);
+            }
+        });
+        ctx.request_repaint();
+        true
+    } else {
+        false
+    }
+}
+
+/// Checks dismissal/screenshot/HintMode guards and `slot_id` temp storage, painting a 2px
+/// rounded highlight border over `card_rect` when the active hover key matches any entry in
+/// `target_keys`.
+pub fn maybe_paint_quote_hover_target_border<K: Clone + PartialEq + Send + Sync + 'static>(
+    ui: &egui::Ui,
+    card_rect: egui::Rect,
+    palette: &AppPalette,
+    for_screenshot: bool,
+    hint_mode_active: bool,
+    slot_id: Id,
+    target_keys: &[K],
+) {
+    if for_screenshot
+        || hint_mode_active
+        || target_keys.is_empty()
+        || should_dismiss_quote_hover_this_frame(ui.ctx())
+    {
+        return;
+    }
+    let is_target = ui.ctx().data(|d| {
+        d.get_temp::<K>(slot_id)
+            .is_some_and(|active| target_keys.contains(&active))
+    });
+    if is_target {
+        paint_quote_hover_target_border(ui, card_rect, palette);
+    }
+}
+
+/// Paints a 2px rounded highlight border over `card_rect` when the card is the visible target
+/// of an active `QuoteHoverPreview` hover. Zero layout shift; clipped automatically to the
+/// enclosing `ScrollArea` viewport.
+pub fn paint_quote_hover_target_border(
+    ui: &egui::Ui,
+    card_rect: egui::Rect,
+    palette: &AppPalette,
+) {
+    if !card_rect.intersects(ui.clip_rect()) {
+        return;
+    }
+    let border_color = crate::rich_text::rich_quote_link_color(palette);
+    ui.painter().rect_stroke(
+        card_rect,
+        CornerRadius::same(6),
+        Stroke::new(2.0, border_color),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Renders a strictly non-interactive floating [`QuoteHoverPreviewCard`] anchored near
 /// `pointer_pos`, auto-flipping and clamping within the viewport bounds.
 pub fn show_quote_hover_preview(

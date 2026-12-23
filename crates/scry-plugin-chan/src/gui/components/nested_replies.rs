@@ -299,6 +299,7 @@ fn render_projected_nested_nodes<'a>(
                     );
 
                 let enable_math_tags = ctx.board_has_math_tags(info.board_code);
+                let nested_op_no = Some(ctx.tab_state.op_no_for_post(quoted_post, info.is_cross));
                 let comment_el = quoted_post.com.as_deref().map(|com| {
                     render_selectable_comment_with_you(
                         ctx,
@@ -307,6 +308,7 @@ fn render_projected_nested_nodes<'a>(
                         info.comment_cache_key,
                         13.0,
                         child_you_map,
+                        nested_op_no,
                         enable_math_tags,
                     )
                 });
@@ -534,8 +536,25 @@ fn render_projected_nested_nodes<'a>(
                 } else {
                     Length::Fill
                 };
+                let mut nested_card_el = card.view();
+                if !for_screenshot
+                    && let Some(ch) = ctx.hover_channel
+                {
+                    let hover_keys = crate::core::quote_hover::chan_nested_hover_target_keys(
+                        info.is_cross,
+                        info.board_code,
+                        info.thread_no,
+                        info.post_key,
+                    );
+                    nested_card_el = scry_iced::quote_hover_target_any(
+                        nested_card_el,
+                        hover_keys,
+                        ch.clone(),
+                        palette,
+                    );
+                }
                 elements.push(universal_card_nested_rail_with_indent(
-                    card.view(),
+                    nested_card_el,
                     24.0,
                     row_len,
                     is_nested_focused,

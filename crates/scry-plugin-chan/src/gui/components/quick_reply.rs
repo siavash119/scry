@@ -930,8 +930,11 @@ impl QuickReplyPanel {
                 }
             }
 
-            let annotated =
-                crate::model::api::post::annotate_you_quotes(&draft.comment, you_posts);
+            let annotated = crate::model::api::post::annotate_quote_references(
+                &draft.comment,
+                you_posts,
+                draft.destination.as_ref().and_then(|d| d.thread_no()),
+            );
             let preview_text_el: Element<'a, ChanIcedEvent> = if annotated.trim().is_empty() {
                 text("(Empty comment)")
                     .size(12)

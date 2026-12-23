@@ -182,6 +182,7 @@ pub fn forum_card_to_stream_card(
         on_middle_click,
         width_mode: spec.width_mode,
         max_width_px: spec.max_width_px,
+        hover_target_key: spec.post_id.map(|id| format!("forum:{id}")),
     }
 }
 

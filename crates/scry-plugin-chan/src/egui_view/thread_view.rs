@@ -874,7 +874,7 @@ pub fn ui_post_stream(
     }
 
     // Floating `QuoteHoverPreview` popup + 150ms debounced cross-thread fetch trigger.
-    let last_key_id = egui::Id::unique(("scry_chan_last_hover_key", tab_id));
+    let last_key_id = crate::egui_view::egui_chan_last_hover_key_slot_id(tab_id);
     let active_hover = if ctx.quote_hover_preview
         && ctx.hint_mode.is_none()
         && !scry_egui::should_dismiss_quote_hover_this_frame(ui.ctx())
@@ -885,16 +885,7 @@ pub fn ui_post_stream(
         None
     };
     let next_key = active_hover.as_ref().map(|(k, _)| k.clone());
-    let prev_key: Option<String> = ui.ctx().data(|d| d.get_temp::<String>(last_key_id));
-    if prev_key != next_key {
-        ui.ctx().data_mut(|d| match &next_key {
-            Some(k) => {
-                d.insert_temp(last_key_id, k.clone());
-            }
-            None => {
-                d.remove_temp::<String>(last_key_id);
-            }
-        });
+    if scry_egui::sync_quote_hover_target_key(ui.ctx(), last_key_id, next_key.clone()) {
         out_messages.push(Message::PostStream(PostStreamMessage::QuoteHoverChanged {
             tab_id,
             key: next_key,

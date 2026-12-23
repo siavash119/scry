@@ -274,17 +274,22 @@ impl ChanTabViewCache {
         if let Some(index) = session.board_data() {
             let mut to_ensure = Vec::new();
             for thread in &index.threads {
+                let thread_op = thread.op().map(|op| op.no);
                 if let Some(op) = thread.op()
                     && let Some(clean) = op.clean_com()
                     && !clean.is_empty()
                 {
-                    to_ensure.push((op.no, session.annotate_clean_com(clean)));
+                    to_ensure.push((op.no, session.annotate_clean_com_for_op(clean, Some(op.no))));
                 }
                 for reply in thread.replies() {
                     if let Some(clean) = reply.clean_com()
                         && !clean.is_empty()
                     {
-                        to_ensure.push((reply.no, session.annotate_clean_com(clean)));
+                        let op_no = thread_op.unwrap_or_else(|| reply.op_no());
+                        to_ensure.push((
+                            reply.no,
+                            session.annotate_clean_com_for_op(clean, Some(op_no)),
+                        ));
                     }
                 }
             }
@@ -402,18 +407,21 @@ impl ChanTabViewCache {
 
             let plan = session.stream().plan(&heights, focused_vis_idx);
 
+            let thread_op_no = session.thread_data().and_then(|t| t.op()).map(|op| op.no);
+
             let mut hydrated: HashMap<usize, (u64, String)> =
                 HashMap::with_capacity(plan.mounted_count());
             for vis_i in plan.hydration_indices() {
                 if let Some(&orig_idx) = vis.visible_indices.get(vis_i)
                     && let Some(item) = stream.get(orig_idx)
                 {
+                    let op_no = Some(session.op_no_for_post(item.post, false));
                     let text = idx_cache
                         .clean_comments
                         .get(&item.post.no)
                         .cloned()
                         .or_else(|| item.post.clean_com())
-                        .map(|c| session.annotate_clean_com(c))
+                        .map(|c| session.annotate_clean_com_for_op(c, op_no))
                         .unwrap_or_default();
                     hydrated.insert(vis_i, (item.post.no, text));
                 }
@@ -423,18 +431,22 @@ impl ChanTabViewCache {
             for (parent_path, quoted_no) in session.nested_quotes() {
                 let mut child_path = parent_path.clone();
                 child_path.push(*quoted_no);
-                if let Some(clean) = idx_cache
+                if crate::model::api::post::is_cross_thread_child_key(*quoted_no) {
+                    let annotated = session.clean_comment_for_post(None, *quoted_no);
+                    if !annotated.is_empty() {
+                        nested.push((child_path, annotated));
+                    }
+                } else if let Some(clean) = idx_cache
                     .clean_comments
                     .get(quoted_no)
                     .cloned()
                     .or_else(|| stream.find_by_no(*quoted_no).and_then(|i| i.post.clean_com()))
-                    .or_else(|| {
-                        crate::model::api::post::is_cross_thread_child_key(*quoted_no).then(|| {
-                            session.clean_comment_for_post(None, *quoted_no)
-                        })
-                    })
                 {
-                    let annotated = session.annotate_clean_com(clean);
+                    let op_no = stream
+                        .find_by_no(*quoted_no)
+                        .map(|i| session.op_no_for_post(i.post, false))
+                        .or(thread_op_no);
+                    let annotated = session.annotate_clean_com_for_op(clean, op_no);
                     if !annotated.is_empty() {
                         nested.push((child_path, annotated));
                     }
@@ -442,12 +454,13 @@ impl ChanTabViewCache {
             }
 
             let focused_extra = stream.get(session.focused_idx()).and_then(|item| {
+                let op_no = Some(session.op_no_for_post(item.post, false));
                 let text = idx_cache
                     .clean_comments
                     .get(&item.post.no)
                     .cloned()
                     .or_else(|| item.post.clean_com())
-                    .map(|c| session.annotate_clean_com(c))?;
+                    .map(|c| session.annotate_clean_com_for_op(c, op_no))?;
                 (!text.is_empty()).then_some((item.post.no, text))
             });
 

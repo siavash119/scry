@@ -1042,6 +1042,16 @@ impl Post {
         self.resto == 0 && self.subnum == 0
     }
 
+    /// Returns the OP post number for this post's thread (`self.no` when `self.resto == 0`,
+    /// otherwise `self.resto`).
+    pub fn op_no(&self) -> u64 {
+        if self.resto == 0 {
+            self.no
+        } else {
+            self.resto
+        }
+    }
+
     /// True if this post is a FoolFuuka `ArchiveSubpost` (`subnum > 0`).
     pub fn is_archive_subpost(&self) -> bool {
         self.subnum > 0
@@ -2765,13 +2775,44 @@ pub enum QuoteTarget {
     Url(String),
 }
 
-/// Annotates local `>>123456` quote references in a cleaned comment string as `>>123456 (You)`
-/// whenever the referenced post number is present in `you_posts`.
-pub fn annotate_you_quotes(
+/// Non-breaking space + `(OP)` suffix appended to local OP quote links (`>>12010084\u{00A0}(OP)`)
+/// so word wrapping never splits `(OP)` onto a new line.
+pub const QUOTE_OP_SUFFIX: &str = "\u{00A0}(OP)";
+
+/// Non-breaking space + `(You)` suffix appended to local `(You)` quote links
+/// (`>>12010084\u{00A0}(You)`) so word wrapping never splits `(You)` onto a new line.
+pub const QUOTE_YOU_SUFFIX: &str = "\u{00A0}(You)";
+
+/// Returns `true` if a tokenized quote link carries a `(You)` suffix (with either a non-breaking
+/// space or an ordinary ASCII space).
+pub fn is_you_quote_text(text: &str) -> bool {
+    text.ends_with(QUOTE_YOU_SUFFIX) || text.ends_with(" (You)")
+}
+
+fn strip_quote_suffix<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
+    if let Some(after) = s.strip_prefix('\u{00A0}').and_then(|r| r.strip_prefix(tag)) {
+        return Some(after);
+    }
+    if let Some(after) = s.strip_prefix(' ').and_then(|r| r.strip_prefix(tag)) {
+        return Some(after);
+    }
+    None
+}
+
+/// Annotates local `>>123456` quote references in a cleaned comment string as:
+/// - `>>123456\u{00A0}(OP)` when the referenced post is the thread OP (`op_no == Some(post_no)`)
+/// - `>>123456\u{00A0}(You)` when the referenced post is present in `you_posts`
+/// - `>>123456\u{00A0}(OP)\u{00A0}(You)` when both apply
+///
+/// Uses non-breaking spaces (`\u{00A0}`) so line wrapping never splits `(OP)` or `(You)` from the
+/// quote number. Idempotent when called on already-annotated text. Cross-thread (`>>>/...`) quotes
+/// are left untouched.
+pub fn annotate_quote_references(
     clean: &str,
     you_posts: &std::collections::HashMap<u64, String>,
+    op_no: Option<u64>,
 ) -> String {
-    if you_posts.is_empty() || !clean.contains(">>") {
+    if (you_posts.is_empty() && op_no.is_none()) || !clean.contains(">>") {
         return clean.to_string();
     }
 
@@ -2793,22 +2834,25 @@ pub fn annotate_you_quotes(
         }
 
         let after_prefix = &after_match_str[2..];
-        let digit_len: usize = after_prefix
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .map(|c| c.len_utf8())
-            .sum();
-
-        if digit_len > 0 {
-            let token_len = 2 + digit_len;
+        if let Some((post_key, consumed)) = parse_post_key_prefix(after_prefix) {
+            let token_len = 2 + consumed;
             let token_str = &after_match_str[..token_len];
+            let is_subpost = after_prefix[..consumed].contains(',');
             out.push_str(token_str);
-            let rest = &after_match_str[token_len..];
-            if let Ok(post_no) = after_prefix[..digit_len].parse::<u64>()
-                && you_posts.contains_key(&post_no)
-                && !rest.starts_with(" (You)")
-            {
-                out.push_str(" (You)");
+            let mut rest = &after_match_str[token_len..];
+            let want_op = !is_subpost && op_no == Some(post_key);
+            let want_you = you_posts.contains_key(&post_key);
+            if let Some(after_op) = strip_quote_suffix(rest, "(OP)") {
+                out.push_str(QUOTE_OP_SUFFIX);
+                rest = after_op;
+            } else if want_op {
+                out.push_str(QUOTE_OP_SUFFIX);
+            }
+            if let Some(after_you) = strip_quote_suffix(rest, "(You)") {
+                out.push_str(QUOTE_YOU_SUFFIX);
+                rest = after_you;
+            } else if want_you {
+                out.push_str(QUOTE_YOU_SUFFIX);
             }
             remainder = rest;
         } else {
@@ -2898,8 +2942,11 @@ pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
             let after_prefix = &match_str[2..];
             if let Some((target_key, consumed)) = parse_post_key_prefix(after_prefix) {
                 let mut token_len = 2 + consumed;
-                if match_str[token_len..].starts_with(" (You)") {
-                    token_len += " (You)".len();
+                if let Some(after_op) = strip_quote_suffix(&match_str[token_len..], "(OP)") {
+                    token_len = match_str.len() - after_op.len();
+                }
+                if let Some(after_you) = strip_quote_suffix(&match_str[token_len..], "(You)") {
+                    token_len = match_str.len() - after_you.len();
                 }
                 let token_end = token_start + token_len;
                 spans.push(CommentSpan {
@@ -3538,7 +3585,7 @@ pub fn build_comment_rich_spans_with_math(
                     }
                     CommentToken::Quote { text, target } => {
                         if !text.is_empty() {
-                            let style = if text.ends_with(" (You)") {
+                            let style = if is_you_quote_text(text) {
                                 RichTextStyle::AccentOrange
                             } else {
                                 RichTextStyle::QuoteLink
@@ -3655,10 +3702,6 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
         None => return None,
     };
 
-    if target_char.is_whitespace() {
-        return None;
-    }
-
     for span in tokenize_comment_spans(line) {
         if span.range.contains(&byte_idx) {
             match span.token {
@@ -3667,6 +3710,10 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
                 CommentToken::Text(_) => break,
             }
         }
+    }
+
+    if target_char.is_whitespace() {
+        return None;
     }
 
     // Fallback to word-boundary check (e.g. clicking outer punctuation around a quote token)
@@ -3743,6 +3790,92 @@ mod tests {
         };
         let cleaned = post.clean_comment();
         assert_eq!(cleaned, "Line 1\nLine 2\nLine 3\nLine 4 >>123456");
+    }
+
+    #[test]
+    fn test_annotate_quote_references_op_and_you_and_tokenization() {
+        let mut you = std::collections::HashMap::new();
+        you.insert(12010099, "pw".to_string());
+
+        let raw = ">>12010084\n>>12010099\n>>12010085\n>>>/g/12010084";
+        let annotated = annotate_quote_references(raw, &you, Some(12010084));
+        assert_eq!(
+            annotated,
+            ">>12010084\u{00A0}(OP)\n>>12010099\u{00A0}(You)\n>>12010085\n>>>/g/12010084"
+        );
+        // Idempotent when called a second time.
+        assert_eq!(
+            annotate_quote_references(&annotated, &you, Some(12010084)),
+            annotated
+        );
+
+        // When OP is also (You), both suffixes appear in canonical `(OP) (You)` order with NBSP.
+        you.insert(12010084, "pw".to_string());
+        let both = annotate_quote_references(">>12010084", &you, Some(12010084));
+        assert_eq!(both, ">>12010084\u{00A0}(OP)\u{00A0}(You)");
+        assert_eq!(
+            annotate_quote_references(&both, &you, Some(12010084)),
+            ">>12010084\u{00A0}(OP)\u{00A0}(You)"
+        );
+
+        // Tokenizer captures both NBSP and ASCII-space `(OP)` / `(OP) (You)` as single Quote tokens.
+        let op_spans = tokenize_comment_spans("See >>12010084\u{00A0}(OP) here");
+        assert!(op_spans.iter().any(|s| {
+            s.token
+                == CommentToken::Quote {
+                    text: ">>12010084\u{00A0}(OP)",
+                    target: QuoteTarget::Local(12010084),
+                }
+        }));
+        let both_spans = tokenize_comment_spans("See >>12010084\u{00A0}(OP)\u{00A0}(You) here");
+        assert!(both_spans.iter().any(|s| {
+            s.token
+                == CommentToken::Quote {
+                    text: ">>12010084\u{00A0}(OP)\u{00A0}(You)",
+                    target: QuoteTarget::Local(12010084),
+                }
+        }));
+
+        // Rich spans color `(OP)` as QuoteLink and `(OP) (You)` as AccentOrange, both underlined.
+        let rich_op = build_comment_rich_spans(">>12010084\u{00A0}(OP)", &[]);
+        assert!(rich_op.iter().any(|s| {
+            s.text == ">>12010084\u{00A0}(OP)"
+                && s.style == scry_core::RichTextStyle::QuoteLink
+                && s.underline
+                && s.link == Some(QuoteTarget::Local(12010084))
+        }));
+        let rich_both = build_comment_rich_spans(">>12010084\u{00A0}(OP)\u{00A0}(You)", &[]);
+        assert!(rich_both.iter().any(|s| {
+            s.text == ">>12010084\u{00A0}(OP)\u{00A0}(You)"
+                && s.style == scry_core::RichTextStyle::AccentOrange
+                && s.underline
+                && s.link == Some(QuoteTarget::Local(12010084))
+        }));
+
+        // FoolFuuka ArchiveSubpost quotes (`>>12010084,1`) must NEVER be mangled into `>>12010084 (OP),1`.
+        assert_eq!(
+            annotate_quote_references("Reply to >>12010084,1 ghost", &you, Some(12010084)),
+            "Reply to >>12010084,1 ghost"
+        );
+
+        // Clicking directly on the NBSP inside `>>12010084\u{00A0}(OP)` or `>>12010084\u{00A0}(OP)\u{00A0}(You)` resolves the quote target.
+        let op_line = "See >>12010084\u{00A0}(OP) here";
+        let op_space_col = op_line.chars().position(|c| c == '\u{00A0}').unwrap();
+        assert_eq!(
+            quote_target_at_col(op_line, op_space_col),
+            Some(QuoteTarget::Local(12010084))
+        );
+        let both_line = "See >>12010084\u{00A0}(OP)\u{00A0}(You) here";
+        let both_space_col = both_line
+            .char_indices()
+            .enumerate()
+            .filter_map(|(ci, (_, ch))| (ch == '\u{00A0}').then_some(ci))
+            .nth(1)
+            .unwrap();
+        assert_eq!(
+            quote_target_at_col(both_line, both_space_col),
+            Some(QuoteTarget::Local(12010084))
+        );
     }
 
     #[test]

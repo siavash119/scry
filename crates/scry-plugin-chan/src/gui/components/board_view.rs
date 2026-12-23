@@ -511,6 +511,7 @@ impl BoardView {
                         replies_count: 0,
                         sample_reply_label: None,
                         clean_comment: None,
+                        you_posts: Some(ctx.tab_state.you_posts()),
                         body_max_collapsed_height: None,
                         is_body_expanded: false,
                         footer_min_width: 0.0,
@@ -733,6 +734,7 @@ impl BoardView {
             replies_count: 0,
             sample_reply_label: None,
             clean_comment: None,
+            you_posts: Some(reply_ctx.tab_state.you_posts()),
             body_max_collapsed_height: None,
             is_body_expanded: false,
             footer_min_width: 0.0,
@@ -800,6 +802,7 @@ impl BoardView {
                 com,
                 &reply_path,
                 reply.no,
+                Some(reply.op_no()),
                 13.0,
                 |path, post_no, event| {
                     ViewEvent::View(ChanViewMessage::BoardCommentBodyEvent {

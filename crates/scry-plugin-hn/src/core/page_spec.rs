@@ -168,6 +168,7 @@ pub fn hn_card_to_stream_card(
         on_middle_click,
         width_mode: spec.width_mode,
         max_width_px: spec.max_width_px,
+        hover_target_key: spec.comment_id.or(spec.story_id).map(|id| format!("hn:{id}")),
     }
 }
 
@@ -632,6 +633,7 @@ mod tests {
             on_middle_click: None,
             width_mode: scry_core::CardWidthMode::Tight,
             max_width_px: 800,
+            hover_target_key: None,
         };
         let body = StreamPageBody::Stream {
             roots: vec![NestedCardNode {

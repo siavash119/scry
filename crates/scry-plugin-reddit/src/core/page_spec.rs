@@ -268,6 +268,18 @@ pub fn reddit_card_to_stream_card(
         on_middle_click: None,
         width_mode: spec.width_mode,
         max_width_px: spec.max_width_px.max(0.0).round() as u32,
+        hover_target_key: if card_key.starts_with("sub:") && raw_depth == 0 {
+            Some("reddit:op".to_string())
+        } else if let Some(id) = card_key.strip_prefix("c:") {
+            Some(format!("reddit:{id}"))
+        } else if let Some(rest) = card_key.strip_prefix("flat_inline:") {
+            rest.rsplit('/')
+                .next()
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("reddit:{id}"))
+        } else {
+            None
+        },
     }
 }
 
@@ -898,6 +910,7 @@ mod tests {
             on_middle_click: None,
             width_mode: scry_core::CardWidthMode::Tight,
             max_width_px: 800,
+            hover_target_key: None,
         };
         let body = StreamPageBody::Stream {
             roots: vec![NestedCardNode {

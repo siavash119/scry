@@ -21,6 +21,7 @@ use crate::theme::AppPalette;
 #[derive(Debug, Default, Clone)]
 pub struct QuoteHoverChannel {
     slot: Arc<Mutex<Option<String>>>,
+    active_key: Arc<Mutex<Option<String>>>,
 }
 
 impl QuoteHoverChannel {
@@ -47,6 +48,30 @@ impl QuoteHoverChannel {
     /// Reads the reported hover key after `child.update(...)` completes.
     pub fn take_hit(&self) -> Option<String> {
         self.slot.lock().ok().and_then(|mut guard| guard.take())
+    }
+
+    /// Updates the currently active quote-hover target key (written by
+    /// [`QuoteHoverPreviewOverlay`] whenever the hovered target changes or dismisses).
+    pub fn set_active_key(&self, key: Option<String>) {
+        if let Ok(mut guard) = self.active_key.lock() {
+            *guard = key;
+        }
+    }
+
+    /// Returns `true` when any key in `keys` matches the currently active hovered quote target.
+    pub fn is_any_active_key(&self, keys: &[String]) -> bool {
+        self.active_key
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.as_deref().is_some_and(|k| keys.iter().any(|cand| cand == k)))
+    }
+
+    /// Returns `true` when `key` matches the currently active hovered quote target.
+    pub fn is_active_key(&self, key: &str) -> bool {
+        self.active_key
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.as_deref() == Some(key))
     }
 }
 
@@ -181,6 +206,178 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             cursor,
             viewport,
         );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
+/// Wraps a rendered post card so that when the enclosing [`QuoteHoverPreviewOverlay`] is
+/// currently hovering a quote/reply targeting `target_key`, a crisp 2px rounded border is drawn
+/// over the visible card bounds with zero layout shift.
+pub fn quote_hover_target<'a, Message: 'a>(
+    child: Element<'a, Message>,
+    target_key: String,
+    channel: QuoteHoverChannel,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    quote_hover_target_any(child, vec![target_key], channel, palette)
+}
+
+/// Like [`quote_hover_target`], matching against any of `target_keys` (e.g. Chan cross-thread
+/// inline replies reachable via either `>>>/board/post` or `>>>/board/thread#ppost`).
+pub fn quote_hover_target_any<'a, Message: 'a>(
+    child: Element<'a, Message>,
+    target_keys: Vec<String>,
+    channel: QuoteHoverChannel,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    QuoteHoverTarget {
+        child,
+        target_keys,
+        channel,
+        border_color: crate::rich_text::rich_quote_link_color(palette),
+    }
+    .boxed()
+}
+
+struct QuoteHoverTarget<'a, Message> {
+    child: Element<'a, Message>,
+    target_keys: Vec<String>,
+    channel: QuoteHoverChannel,
+    border_color: iced::Color,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for QuoteHoverTarget<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for QuoteHoverTarget<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::stateless()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::None
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.child.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.child.update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.child.draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        if self.channel.is_any_active_key(&self.target_keys) {
+            let bounds = layout.bounds();
+            if bounds.intersects(viewport) {
+                use iced::advanced::Renderer as _;
+                renderer.fill_quad(
+                    iced::advanced::renderer::Quad {
+                        bounds,
+                        border: Border {
+                            color: self.border_color,
+                            width: 2.0,
+                            radius: 6.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: true,
+                    },
+                    iced::Background::Color(iced::Color::TRANSPARENT),
+                );
+            }
+        }
     }
 
     fn overlay<'b>(
@@ -465,6 +662,7 @@ impl<'a, Message: 'static> QuoteHoverPreviewOverlay<'a, Message> {
         }
         if reported_changed {
             state.last_reported_key = next_key.clone();
+            self.channel.set_active_key(next_key.clone());
             if let Some(ref cb) = self.on_hover_change {
                 shell.publish(cb(next_key));
             }
@@ -490,6 +688,8 @@ impl<'a, Message: 'static> iced::advanced::Widget<Message, iced::Theme, iced::Re
         if state.last_tab_id != Some(self.tab_id) || !self.enabled {
             state.last_tab_id = Some(self.tab_id);
             state.active = None;
+            state.last_reported_key = None;
+            self.channel.set_active_key(None);
         }
         if tree.children.len() < 2 {
             tree.children
@@ -756,7 +956,7 @@ mod tests {
         );
         let mut el: Element<'static, Option<String>> = QuoteHoverPreviewOverlay::new(
             pill,
-            channel,
+            channel.clone(),
             1,
             true,
             palette,
@@ -835,6 +1035,10 @@ mod tests {
                 .mouse_interaction(iced::mouse::Cursor::Available(inside), &renderer),
             iced::mouse::Interaction::None
         );
+        assert!(
+            channel.is_active_key("chan:local:12345"),
+            "active hover key must be exposed on QuoteHoverChannel so visible target cards highlight"
+        );
         drop(overlays);
 
         // 2. WheelScrolled immediately dismisses the overlay and notifies on_hover_change(None).
@@ -868,5 +1072,30 @@ mod tests {
             viewport.size(),
         );
         assert!(overlays_after.is_empty());
+        drop(overlays_after);
+        assert!(
+            !channel.is_active_key("chan:local:12345"),
+            "dismissing hover must clear QuoteHoverChannel active key"
+        );
+
+        // 3. Switching tabs or disabling overlay in diff() clears channel.active_key immediately.
+        channel.set_active_key(Some("chan:local:12345".to_string()));
+        assert!(channel.is_active_key("chan:local:12345"));
+        let mut switched: Element<'static, Option<String>> = QuoteHoverPreviewOverlay::new(
+            container(text("tab2")).boxed(),
+            channel.clone(),
+            2,
+            true,
+            palette,
+            1.0,
+            None,
+            |_| None,
+        )
+        .boxed();
+        tree.diff(&mut switched);
+        assert!(
+            !channel.is_active_key("chan:local:12345"),
+            "tab switch in QuoteHoverPreviewOverlay::diff must clear QuoteHoverChannel active key"
+        );
     }
 }

@@ -582,6 +582,7 @@ mod tests {
                 modifiers: iced::keyboard::Modifiers::empty(),
                 hint_mode: None,
                 hover_channel: None,
+                quote_hover_preview: false,
             };
             let mut el: Element<'_, ()> = GalleryCard::new(
                 post,

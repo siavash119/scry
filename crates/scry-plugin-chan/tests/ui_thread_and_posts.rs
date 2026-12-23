@@ -2078,8 +2078,8 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
             .unwrap()
             .text();
         assert!(
-            rendered_703.contains(">>702 (You)"),
-            "Comment quoting a (You) post must annotate >>702 (You), got: {}",
+            rendered_703.contains(">>702\u{00A0}(You)"),
+            "Comment quoting a (You) post must annotate >>702 (You) with NBSP, got: {}",
             rendered_703
         );
     }
@@ -2884,7 +2884,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
             .get(&[2200])
             .unwrap()
             .text()
-            .contains(">>2005 (You)"),
+            .contains(">>2005\u{00A0}(You)"),
         "Populated comment buffer must include (You) annotation"
     );
     assert_eq!(
@@ -6186,6 +6186,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         replies_count: 1,
         sample_reply_label: None,
         clean_comment: None,
+        you_posts: None,
         body_max_collapsed_height: None,
         is_body_expanded: false,
         footer_min_width: 0.0,

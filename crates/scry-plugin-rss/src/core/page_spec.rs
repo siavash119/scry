@@ -207,6 +207,7 @@ pub fn project_rss_entry_card_spec(
         on_middle_click: None,
         width_mode: effective_mode,
         max_width_px,
+        hover_target_key: None,
     }
 }
 
@@ -433,6 +434,7 @@ pub fn project_rss_page_spec(
             on_middle_click: None,
             width_mode: CardWidthMode::Expand,
             max_width_px,
+            hover_target_key: None,
         };
         roots.push(NestedCardNode {
             card_idx: 0,

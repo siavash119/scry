@@ -687,6 +687,7 @@ pub struct PostCardSpecParams<'a, 's> {
     pub replies_count: usize,
     pub sample_reply_label: Option<Cow<'a, str>>,
     pub clean_comment: Option<&'a str>,
+    pub you_posts: Option<&'s HashMap<u64, String>>,
     pub body_max_collapsed_height: Option<f32>,
     pub is_body_expanded: bool,
     pub footer_min_width: f32,
@@ -750,14 +751,27 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
     });
 
     let body_text = if post.com.is_some() {
-        match params.clean_comment {
+        let raw_clean = match params.clean_comment {
             Some(c) if !c.is_empty() => Some(Cow::Borrowed(c)),
             Some(_) => Some(Cow::Borrowed(" ")),
             None => post
                 .clean_com()
                 .filter(|c| !c.is_empty())
                 .map(Cow::Owned),
-        }
+        };
+        raw_clean.map(|c| {
+            if c.contains(">>") {
+                let empty = HashMap::new();
+                let you_map = params.you_posts.unwrap_or(&empty);
+                Cow::Owned(crate::model::api::annotate_quote_references(
+                    &c,
+                    you_map,
+                    Some(post.op_no()),
+                ))
+            } else {
+                c
+            }
+        })
     } else {
         None
     };
@@ -1201,6 +1215,7 @@ pub fn build_projected_nested_post_spec<'a>(
         replies_count: node.replies.len(),
         sample_reply_label,
         clean_comment: node.clean_comment,
+        you_posts: node.you_posts,
         body_max_collapsed_height: None,
         is_body_expanded: false,
         footer_min_width: 0.0,
@@ -1471,6 +1486,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
         replies_count: replies.len(),
         sample_reply_label,
         clean_comment,
+        you_posts: Some(session.you_posts()),
         body_max_collapsed_height: None,
         is_body_expanded: false,
         footer_min_width: 0.0,

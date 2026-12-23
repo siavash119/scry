@@ -41,6 +41,10 @@ fn egui_std_hover_preview_slot_id(prefix: &str, tab_id: TabId) -> egui::Id {
     egui::Id::unique(("scry_std_hover_preview", prefix, tab_id))
 }
 
+fn egui_std_last_hover_key_slot_id(prefix: &str, tab_id: TabId) -> egui::Id {
+    egui::Id::unique(("scry_std_last_hover_key", prefix, tab_id))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_hoverable_link_label<M: Clone>(
     ui: &mut egui::Ui,
@@ -545,13 +549,24 @@ impl StandardEguiView {
             }
         }
 
-        if ctx.quote_hover_preview
+        let last_hover_key_id = egui_std_last_hover_key_slot_id(prefix, tab_id);
+        let active_hover = if ctx.quote_hover_preview
             && ctx.hint_mode.is_none()
             && !hover_previews.is_empty()
             && !crate::quote_hover_preview::should_dismiss_quote_hover_this_frame(ui.ctx())
-            && let Some((key, pos)) = ui
-                .ctx()
+        {
+            ui.ctx()
                 .data(|d| d.get_temp::<(String, egui::Pos2)>(hover_slot_id))
+        } else {
+            None
+        };
+        let next_key = active_hover.as_ref().map(|(k, _)| k.clone());
+        crate::quote_hover_preview::sync_quote_hover_target_key(
+            ui.ctx(),
+            last_hover_key_id,
+            next_key,
+        );
+        if let Some((key, pos)) = active_hover
             && let Some(card) = hover_previews.get(&key)
         {
             crate::quote_hover_preview::show_quote_hover_preview(
@@ -1271,6 +1286,17 @@ fn render_egui_standard_nested_node<M: Clone>(
     }
 
     let resp = card.show(ui);
+    if let Some(ref hkey) = spec.hover_target_key {
+        crate::quote_hover_preview::maybe_paint_quote_hover_target_border(
+            ui,
+            resp.card_rect,
+            p,
+            for_screenshot,
+            hint_mode.is_some(),
+            egui_std_last_hover_key_slot_id(prefix, tab_id),
+            std::slice::from_ref(hkey),
+        );
+    }
     for m in pending.into_inner() {
         emit(m);
     }

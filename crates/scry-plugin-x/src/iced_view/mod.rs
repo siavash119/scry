@@ -703,8 +703,10 @@ impl XIcedView {
                         is_focal,
                         is_ancestor,
                     } => {
-                        let hover_ch = (ctx.quote_hover_preview && ctx.hint_mode.is_none())
-                            .then_some(&self.hover_channel);
+                        // Always pass the persistent `hover_channel` so `quote_hover_target` never
+                        // flips card widget tags in `Tree::diff` when toggling `HintMode` or
+                        // `quote_hover_preview`. `QuoteHoverPreviewOverlay::diff` clears
+                        // `channel.active_key` whenever `!overlay_enabled`.
                         let rcx = IcedXCardRenderCtx {
                             tab_id,
                             settings: &core.settings,
@@ -718,7 +720,7 @@ impl XIcedView {
                             scale,
                             palette: &p,
                             for_screenshot: false,
-                            hover_channel: hover_ch,
+                            hover_channel: Some(&self.hover_channel),
                         };
                         render_iced_post_card(
                             &rcx,
@@ -1648,7 +1650,19 @@ fn render_iced_post_card<'a>(
         card = card.push_extra_child(render_iced_nested_nodes(rcx, &nested_nodes, child_avail));
     }
 
-    card.into_element()
+    let el = card.into_element();
+    if !rcx.for_screenshot
+        && let Some(ch) = rcx.hover_channel
+    {
+        scry_iced::quote_hover_target(
+            el,
+            crate::core::nested_replies::x_quote_hover_key(post.status_id),
+            ch.clone(),
+            p,
+        )
+    } else {
+        el
+    }
 }
 
 fn resolve_iced_nested_tree_widths(
@@ -2086,8 +2100,20 @@ fn render_iced_nested_nodes_with_widths<'a>(
             ));
         }
 
+        let nested_el = if !for_screenshot
+            && let Some(ch) = rcx.hover_channel
+        {
+            scry_iced::quote_hover_target(
+                card.into_element(),
+                crate::core::nested_replies::x_quote_hover_key(post.status_id),
+                ch.clone(),
+                p,
+            )
+        } else {
+            card.into_element()
+        };
         cards.push(universal_card_nested_rail(
-            card.into_element(),
+            nested_el,
             rail_w_len,
             is_sub_focused,
             for_screenshot,

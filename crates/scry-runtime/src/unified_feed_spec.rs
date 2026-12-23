@@ -684,6 +684,7 @@ pub fn project_unified_feed_stream_card(
         on_middle_click: None,
         width_mode: card_width_mode,
         max_width_px: max_card_width.max(0.0).round() as u32,
+        hover_target_key: None,
     }
 }
 

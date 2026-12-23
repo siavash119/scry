@@ -1355,6 +1355,13 @@ impl PluginCore for ChanCore {
                             .get(&p.no)
                             .cloned()
                             .or_else(|| p.clean_com())
+                            .map(|c| {
+                                crate::model::api::annotate_quote_references(
+                                    &c,
+                                    tab_state.you_posts(),
+                                    Some(*thread_no),
+                                )
+                            })
                             .unwrap_or_else(|| format!("Post #{}", p.no));
                         FeedItem {
                             id: format!("{}:{}:{}:{}", site_id.as_str(), board_code, thread_no, p.no),

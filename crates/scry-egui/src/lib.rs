@@ -104,7 +104,10 @@ pub use plugin::{
 };
 pub use keybind_help::{render_keybind_cheat_sheet_png, show_keybind_help};
 pub use quick_switcher::show_quick_switcher;
-pub use quote_hover_preview::{show_quote_hover_preview, should_dismiss_quote_hover_this_frame};
+pub use quote_hover_preview::{
+    maybe_paint_quote_hover_target_border, paint_quote_hover_target_border,
+    should_dismiss_quote_hover_this_frame, show_quote_hover_preview, sync_quote_hover_target_key,
+};
 pub use rich_text::{
     CachedRichText, RenderedRichTextInspection, RichTextCache, RichTextCacheKey,
     RichTextInteraction, build_rich_text_layout_job, find_span_screen_rect, hit_test_galley_span,

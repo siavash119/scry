@@ -931,14 +931,20 @@ impl XEguiView {
             emit(m);
         }
 
-        let hover_slot_id = Id::unique(("scry_x_hover_preview", tab_id));
-        if ctx.quote_hover_preview
+        let hover_slot_id = egui_x_hover_preview_slot_id(tab_id);
+        let last_hover_sid_id = egui_x_last_hover_sid_slot_id(tab_id);
+        let active_hover = if ctx.quote_hover_preview
             && ctx.hint_mode.is_none()
             && !scry_egui::should_dismiss_quote_hover_this_frame(ui.ctx())
-            && let Some((sid, pos)) = ui
-                .ctx()
-                .data(|d| d.get_temp::<(u64, egui::Pos2)>(hover_slot_id))
         {
+            ui.ctx()
+                .data(|d| d.get_temp::<(u64, egui::Pos2)>(hover_slot_id))
+        } else {
+            None
+        };
+        let next_sid = active_hover.map(|(sid, _)| sid);
+        scry_egui::sync_quote_hover_target_key(ui.ctx(), last_hover_sid_id, next_sid);
+        if let Some((sid, pos)) = active_hover {
             let card = if let Some(post) = by_id.get(&sid) {
                 let rest_id = post.author.rest_id.trim();
                 let is_you = !rest_id.is_empty() && own_author_ids.contains(rest_id);
@@ -1160,7 +1166,7 @@ fn render_egui_reply_pills_row(
             if btn.hovered()
                 && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
             {
-                let hover_slot_id = Id::unique(("scry_x_hover_preview", tab_id));
+                let hover_slot_id = egui_x_hover_preview_slot_id(tab_id);
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(hover_slot_id, (bl.status_id, pos)));
             }
@@ -1330,6 +1336,14 @@ fn render_egui_trend_card(
         body_rect: resp.body_rect,
         media_rect: resp.media_rect,
     }
+}
+
+fn egui_x_hover_preview_slot_id(tab_id: TabId) -> Id {
+    Id::unique(("scry_x_hover_preview", tab_id))
+}
+
+fn egui_x_last_hover_sid_slot_id(tab_id: TabId) -> Id {
+    Id::unique(("scry_x_last_hover_sid", tab_id))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1767,6 +1781,15 @@ fn render_egui_post_card(
     });
 
     let resp = card.show(ui);
+    scry_egui::maybe_paint_quote_hover_target_border(
+        ui,
+        resp.card_rect,
+        p,
+        for_screenshot,
+        rcx.hint_mode.is_some(),
+        egui_x_last_hover_sid_slot_id(tab_id),
+        &[post.status_id],
+    );
     if !for_screenshot {
         let emitted = row_emits.into_inner();
         let inner_acted = !emitted.is_empty();
@@ -2352,6 +2375,15 @@ fn render_egui_nested_nodes_with_widths(
                         card.show(ui)
                     })
                     .inner;
+                    scry_egui::maybe_paint_quote_hover_target_border(
+                        ui,
+                        resp.card_rect,
+                        p,
+                        for_screenshot,
+                        rcx.hint_mode.is_some(),
+                        egui_x_last_hover_sid_slot_id(tab_id),
+                        &[post.status_id],
+                    );
                     if !for_screenshot {
                         let nested_tile_rects = nested_tile_rects_cell.into_inner();
                         if let Some(slots) = nested_slots_ref {

@@ -48,7 +48,7 @@ pub struct ChanLineHighlighter;
 
 fn interactive_token_highlight(token: &CommentToken) -> Option<BodyHighlight> {
     match token {
-        CommentToken::Quote { text, .. } => Some(if text.ends_with(" (You)") {
+        CommentToken::Quote { text, .. } => Some(if crate::model::api::is_you_quote_text(text) {
             BodyHighlight::AccentOrange
         } else {
             BodyHighlight::QuoteLink
@@ -163,6 +163,7 @@ pub fn render_selectable_comment<'a>(
     post_no: u64,
     base_font_size: f32,
 ) -> Element<'a, ChanIcedEvent> {
+    let op_no = ctx.tab_state.thread_data().and_then(|t| t.op()).map(|op| op.no);
     render_selectable_comment_with_you(
         ctx,
         raw_com,
@@ -170,10 +171,12 @@ pub fn render_selectable_comment<'a>(
         post_no,
         base_font_size,
         ctx.tab_state.you_posts(),
+        op_no,
         ctx.board_has_math_tags(board_code),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_selectable_comment_with_you<'a>(
     ctx: ViewContext<'a, '_>,
     raw_com: &str,
@@ -181,6 +184,7 @@ pub fn render_selectable_comment_with_you<'a>(
     post_no: u64,
     base_font_size: f32,
     you_posts: &std::collections::HashMap<u64, String>,
+    op_no: Option<u64>,
     enable_math_tags: bool,
 ) -> Element<'a, ChanIcedEvent> {
     let index = ctx.tab_state.stream_index();
@@ -190,11 +194,7 @@ pub fn render_selectable_comment_with_you<'a>(
             .get(&post_no)
             .cloned()
             .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
-        if you_posts.is_empty() {
-            clean
-        } else {
-            crate::model::api::annotate_you_quotes(&clean, you_posts)
-        }
+        crate::model::api::annotate_quote_references(&clean, you_posts, op_no)
     };
 
     if ctx.hint_mode.is_some_and(|h| h.active) {
@@ -338,11 +338,7 @@ pub fn render_selectable_comment_with_you<'a>(
             .get(&post_no)
             .cloned()
             .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
-        let annotated = if you_posts.is_empty() {
-            clean
-        } else {
-            crate::model::api::annotate_you_quotes(&clean, you_posts)
-        };
+        let annotated = crate::model::api::annotate_quote_references(&clean, you_posts, op_no);
         render_cleaned_comment_with_clickable_quotes_hover(
             &annotated,
             current_path,
@@ -361,58 +357,72 @@ pub fn render_selectable_comment_with_you<'a>(
     }
 }
 
+fn render_static_rich_spans<'a, Message: 'a>(
+    spans: Vec<scry_core::RichTextSpan<QuoteTarget>>,
+    base_font_size: f32,
+    font_scale: f32,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    let s_body = (base_font_size * font_scale.clamp(0.5, 3.0))
+        .round()
+        .max(8.0);
+    let iced_spans = build_iced_rich_text_spans::<std::convert::Infallible>(
+        &spans
+            .into_iter()
+            .map(|sp| scry_core::RichTextSpan {
+                text: sp.text,
+                style: sp.style,
+                link: None,
+                underline: sp.underline,
+                bold: sp.bold,
+                highlight: sp.highlight,
+                hover_preview_key: None,
+            })
+            .collect::<Vec<_>>(),
+        palette.text_primary,
+        palette,
+        false,
+    );
+    rich_text(iced_spans)
+        .on_link_click(iced::never)
+        .size(s_body)
+        .color(palette.text_primary)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .selectable(true)
+        .boxed()
+}
+
 /// Renders a selectable comment widget for static/preview contexts (e.g. Board Index and Local Archive)
 /// using scry's [`build_selectable_body`] and [`ChanLineHighlighter`].
+#[allow(clippy::too_many_arguments)]
 pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     board_code: &str,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
+    op_no: Option<u64>,
     base_font_size: f32,
     on_event: impl Fn(Vec<u64>, u64, SelectableBodyEvent) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
     let enable_math_tags = ctx.board_has_math_tags(board_code);
-    if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
+    let resolve_annotated = || {
         let clean = crate::model::api::clean_html_comment(raw_com);
-        let spans = build_comment_rich_spans_with_matcher(&clean, Some(matcher), enable_math_tags);
+        crate::model::api::annotate_quote_references(&clean, ctx.tab_state.you_posts(), op_no)
+    };
+    if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
+        let annotated = resolve_annotated();
+        let spans =
+            build_comment_rich_spans_with_matcher(&annotated, Some(matcher), enable_math_tags);
         if spans.iter().any(|s| s.highlight) {
-            let scale = ctx.font_scale.clamp(0.5, 3.0);
-            let s_body = (base_font_size * scale).round().max(8.0);
-            let iced_spans = build_iced_rich_text_spans::<std::convert::Infallible>(
-                &spans
-                    .into_iter()
-                    .map(|sp| scry_core::RichTextSpan {
-                        text: sp.text,
-                        style: sp.style,
-                        link: None,
-                        underline: sp.underline,
-                        bold: sp.bold,
-                        highlight: sp.highlight,
-                        hover_preview_key: None,
-                    })
-                    .collect::<Vec<_>>(),
-                ctx.palette.text_primary,
-                ctx.palette,
-                false,
-            );
-            return rich_text(iced_spans)
-                .on_link_click(iced::never)
-                .size(s_body)
-                .color(ctx.palette.text_primary)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                .selectable(true)
-                .boxed();
+            return render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette);
         }
     }
 
     if enable_math_tags && contains_math_or_eqn_tag(raw_com) {
-        return render_comment_static_with_math(
-            raw_com,
-            ctx.font_scale * (base_font_size / 13.0),
-            ctx.palette,
-            true,
-        );
+        let annotated = resolve_annotated();
+        let spans = build_comment_rich_spans_with_math(&annotated, &[], true);
+        return render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette);
     }
 
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
@@ -425,12 +435,9 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
             move |event| on_event(path_vec.clone(), post_no, event),
         )
     } else {
-        render_comment_static_with_math(
-            raw_com,
-            ctx.font_scale * (base_font_size / 13.0),
-            ctx.palette,
-            enable_math_tags,
-        )
+        let annotated = resolve_annotated();
+        let spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette)
     }
 }
 
@@ -459,6 +466,7 @@ pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
         raw_com,
         current_path,
         post_no,
+        Some(post_no),
         13.0,
         on_event,
     );
@@ -573,7 +581,7 @@ pub fn render_cleaned_comment_with_clickable_quotes_hover<'a, Message: 'a + Clon
                     line_row = line_row.push(txt.boxed());
                 }
                 CommentToken::Quote { text: t, target } => {
-                    let quote_col = if t.ends_with(" (You)") {
+                    let quote_col = if crate::model::api::is_you_quote_text(t) {
                         palette.accent_orange
                     } else {
                         scry_iced::rich_quote_link_color(palette)

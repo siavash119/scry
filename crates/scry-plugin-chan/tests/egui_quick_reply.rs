@@ -308,8 +308,8 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
             .is_some_and(|s| s.draft().preview_mode)
     );
     assert!(
-        contains_rendered_substr(&out_preview, ">>701 (You)"),
-        "Preview mode must annotate >>701 (You)"
+        contains_rendered_substr(&out_preview, ">>701\u{00A0}(You)"),
+        "Preview mode must annotate >>701 (You) with a non-breaking space"
     );
     assert!(
         contains_rendered_substr(&out_preview, "[sage]"),

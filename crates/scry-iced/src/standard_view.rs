@@ -322,10 +322,10 @@ impl StandardIcedView {
         let prev_vp_w = stream.viewport_width;
         let prev_vp_h = stream.viewport_height;
 
-        let hover_channel = (ctx.quote_hover_preview
-            && ctx.hint_mode.is_none()
-            && !page.hover_previews.is_empty())
-        .then(|| self.hover_channel.clone());
+        // Always keep `self.hover_channel` attached to `quote_hover_target` wrappers so toggling
+        // `HintMode` or `quote_hover_preview` never flips post-card widget tags in `Tree::diff`.
+        // `QuoteHoverPreviewOverlay::diff` clears `channel.active_key` whenever `!overlay_enabled`.
+        let hover_channel = Some(self.hover_channel.clone());
         let hover_previews = page.hover_previews;
 
         let body_el: Element<'a, M> = match page.body {
@@ -1251,7 +1251,13 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
             card = card.on_middle_press(msg.clone());
         }
     }
-    let el = card.into_element();
+    let mut el = card.into_element();
+    if !for_screenshot
+        && let Some(ch) = hover_channel
+        && let Some(ref hkey) = node.spec.hover_target_key
+    {
+        el = crate::quote_hover_preview::quote_hover_target(el, hkey.clone(), ch.clone(), p);
+    }
 
     if overflow_children.is_empty() {
         el

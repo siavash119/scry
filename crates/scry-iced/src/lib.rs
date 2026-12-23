@@ -141,7 +141,7 @@ pub use keybind_help::{
 pub use quick_switcher::{quick_switcher_input_id, view_quick_switcher};
 pub use quote_hover_preview::{
     QuoteHoverChannel, QuoteHoverPreviewOverlay, build_quote_hover_preview_card,
-    quote_hover_trigger,
+    quote_hover_target, quote_hover_target_any, quote_hover_trigger,
 };
 pub use rich_text::{
     build_iced_rich_text_spans, link_yielding_click_area, render_rich_text_spans,

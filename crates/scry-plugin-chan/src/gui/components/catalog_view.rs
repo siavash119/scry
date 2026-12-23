@@ -830,6 +830,7 @@ mod tests {
                     modifiers: iced::keyboard::Modifiers::empty(),
                     hint_mode: None,
                     hover_channel: None,
+                    quote_hover_preview: false,
                 };
                 let mut el = CatalogView::card("g", thread, false, matched, &ctx);
                 let mut tree = Tree::empty();
@@ -1011,6 +1012,7 @@ mod tests {
                         modifiers: iced::keyboard::Modifiers::empty(),
                         hint_mode: None,
                         hover_channel: None,
+                        quote_hover_preview: false,
                     };
 
                     let vp = iced::Rectangle::with_size(Size::new(300.0, 480.0));

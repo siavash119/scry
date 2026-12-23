@@ -154,6 +154,7 @@ impl ScreenshotRenderJob {
             modifiers: iced::keyboard::Modifiers::empty(),
             hint_mode: None,
             hover_channel: None,
+            quote_hover_preview: false,
         };
 
         let element = match &self.tab_kind {
@@ -573,6 +574,7 @@ mod tests {
             modifiers: iced::keyboard::Modifiers::empty(),
             hint_mode: None,
             hover_channel: None,
+            quote_hover_preview: false,
         };
 
         let renderer = <iced::Renderer as Headless>::new(

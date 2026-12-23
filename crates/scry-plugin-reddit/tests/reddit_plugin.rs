@@ -5683,6 +5683,7 @@ fn test_stream_card_expanded_media_and_nested_child_width_resolution() {
         on_middle_click: None,
         width_mode: CardWidthMode::Tight,
         max_width_px: 760,
+        hover_target_key: None,
     };
 
     let parent = make_card(1, 0);

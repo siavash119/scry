@@ -14,7 +14,7 @@ use scry_plugin_sdk::CompiledTextMatcher;
 
 use crate::egui_view::state::RichCommentCache;
 pub use crate::model::api::post::{
-    CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle, annotate_you_quotes,
+    CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle, annotate_quote_references,
     build_comment_rich_spans, build_comment_rich_spans_with_matcher,
     build_comment_rich_spans_with_math, clean_html_comment, tokenize_comment_spans,
     tokenize_rich_comment_line, tokenize_rich_line,
@@ -133,6 +133,7 @@ pub fn render_selectable_rich_comment(
     raw_or_clean: &str,
     is_already_clean: bool,
     you_posts: &HashMap<u64, String>,
+    op_no: Option<u64>,
     clear_epoch: u64,
     search_highlight: Option<(&str, &CompiledTextMatcher)>,
     current_path: &[u64],
@@ -150,6 +151,7 @@ pub fn render_selectable_rich_comment(
         raw_or_clean,
         is_already_clean,
         you_posts,
+        op_no,
         clear_epoch,
         search_highlight,
         current_path,
@@ -171,6 +173,7 @@ pub fn render_selectable_rich_comment_hinted(
     raw_or_clean: &str,
     is_already_clean: bool,
     you_posts: &HashMap<u64, String>,
+    op_no: Option<u64>,
     clear_epoch: u64,
     search_highlight: Option<(&str, &CompiledTextMatcher)>,
     current_path: &[u64],
@@ -188,6 +191,7 @@ pub fn render_selectable_rich_comment_hinted(
     });
     let mut sig_h = std::collections::hash_map::DefaultHasher::new();
     you_posts_sig.hash(&mut sig_h);
+    op_no.hash(&mut sig_h);
     clear_epoch.hash(&mut sig_h);
     enable_math_tags.hash(&mut sig_h);
     if let Some((q, _)) = search_highlight {
@@ -230,11 +234,7 @@ pub fn render_selectable_rich_comment_hinted(
             } else {
                 clean_html_comment(raw_or_clean)
             };
-            let annotated = if you_posts.is_empty() {
-                base_clean
-            } else {
-                annotate_you_quotes(&base_clean, you_posts)
-            };
+            let annotated = annotate_quote_references(&base_clean, you_posts, op_no);
             let matcher = search_highlight.map(|(_, m)| m);
             let spans = build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
             if interactive_quotes && hint_mode.is_some_and(|h| h.active) {

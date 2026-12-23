@@ -6,7 +6,8 @@ use scry_core::{
 };
 
 use crate::model::api::post::{
-    CommentToken, Post, QuoteTarget, RichCommentStyle, annotate_you_quotes, clean_html_comment,
+    CommentToken, Post, QuoteTarget, RichCommentStyle, annotate_quote_references,
+    clean_html_comment, is_you_quote_text,
     decode_html_entities, format_post_key_display, tokenize_rich_line,
 };
 use crate::model::repository::ChanRepository;
@@ -37,6 +38,31 @@ pub fn chan_quote_hover_key(target: &QuoteTarget) -> Option<String> {
             Some(format!("chan:cross:{board_code}:{known_tid}:{target_post}"))
         }
         QuoteTarget::CrossBoard(_) | QuoteTarget::Url(_) => None,
+    }
+}
+
+/// Returns all `QuoteHoverPreview` target keys that refer to an inline nested Chan card.
+/// For cross-thread posts, includes both the threadless (`>>>/board/post` → `known_tid = 0`)
+/// and thread-qualified (`>>>/board/thread#ppost` → `known_tid = thread_no`) encodings so
+/// hovering either syntax highlights the visible inline card.
+pub fn chan_nested_hover_target_keys(
+    is_cross: bool,
+    board_code: &str,
+    thread_no: u64,
+    post_key: u64,
+) -> Vec<String> {
+    if !is_cross {
+        return vec![chan_local_quote_hover_key(post_key)];
+    }
+    let clean_board = board_code.trim_matches('/');
+    let threadless = format!("chan:cross:{clean_board}:0:{post_key}");
+    if thread_no != 0 {
+        vec![
+            threadless,
+            format!("chan:cross:{clean_board}:{thread_no}:{post_key}"),
+        ]
+    } else {
+        vec![threadless]
     }
 }
 
@@ -372,11 +398,7 @@ fn build_chan_preview_body_spans(
 ) -> Vec<RichTextSpan<()>> {
     let raw = post.com.as_deref().unwrap_or("");
     let clean = clean_html_comment(raw);
-    let cleaned = if you_posts.is_empty() {
-        clean
-    } else {
-        annotate_you_quotes(&clean, you_posts)
-    };
+    let cleaned = annotate_quote_references(&clean, you_posts, Some(post.op_no()));
     if cleaned.trim().is_empty() {
         return Vec::new();
     }
@@ -386,7 +408,7 @@ fn build_chan_preview_body_spans(
         for tok in tokenize_rich_line(line) {
             let (text, style, underline) = match tok.token {
                 CommentToken::Quote { text, .. } => {
-                    let st = if text.ends_with(" (You)") {
+                    let st = if is_you_quote_text(text) {
                         RichTextStyle::AccentOrange
                     } else {
                         RichTextStyle::QuoteLink
@@ -454,6 +476,23 @@ mod tests {
 
         assert!(chan_quote_hover_key(&QuoteTarget::CrossBoard("a".to_string())).is_none());
         assert!(chan_quote_hover_key(&QuoteTarget::Url("https://example.com".to_string())).is_none());
+
+        // Cross-thread inline target keys match both `>>>/g/999` (known_tid=0) and `>>>/g/500#p999` (known_tid=500).
+        let nested_keys = chan_nested_hover_target_keys(true, "g", 500, 999);
+        let k_short = chan_quote_hover_key(&QuoteTarget::CrossThread {
+            board_code: "g".to_string(),
+            thread_no: 999,
+            post_no: None,
+        })
+        .expect("short cross key");
+        let k_full = chan_quote_hover_key(&QuoteTarget::CrossThread {
+            board_code: "g".to_string(),
+            thread_no: 500,
+            post_no: Some(999),
+        })
+        .expect("full cross key");
+        assert!(nested_keys.contains(&k_short));
+        assert!(nested_keys.contains(&k_full));
     }
 
     #[test]

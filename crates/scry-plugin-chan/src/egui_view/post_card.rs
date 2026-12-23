@@ -454,6 +454,7 @@ pub fn render_stream_post_card(
                 replies_count: replies_to_this.len(),
                 sample_reply_label: None,
                 clean_comment: clean_com_str,
+                you_posts: Some(env.session.you_posts()),
                 body_max_collapsed_height: None,
                 is_body_expanded: false,
                 footer_min_width: 0.0,
@@ -717,6 +718,7 @@ pub fn render_stream_post_card(
                 env.session.active_highlight_matcher()
             };
             let enable_math_tags = env.repo.board_has_math_tags(env.is_private, board_code);
+            let op_no = Some(env.session.op_no_for_post(post, false));
             card = card.body(move |ui| {
                 if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                     ui,
@@ -726,6 +728,7 @@ pub fn render_stream_post_card(
                     com_str,
                     is_clean,
                     env.session.you_posts(),
+                    op_no,
                     env.session.dirty_all_epoch(),
                     search_hl,
                     &path_for_com,
@@ -773,6 +776,20 @@ pub fn render_stream_post_card(
 
         card.show(ui)
     };
+    if let Some(tid) = env.tab_id
+        && let Some(target_key) =
+            crate::core::quote_hover::chan_quote_hover_key(&QuoteTarget::Local(post_key))
+    {
+        scry_egui::maybe_paint_quote_hover_target_border(
+            ui,
+            resp.card_rect,
+            &p,
+            for_screenshot,
+            env.hint_mode.is_some(),
+            crate::egui_view::egui_chan_last_hover_key_slot_id(tid),
+            &[target_key],
+        );
+    }
     let mut resp = resp;
     if let Some(&active_rect) = resp.media_slot_rects.get(active_att_idx) {
         resp.media_rect = Some(active_rect);
@@ -1389,6 +1406,8 @@ fn render_projected_nested_replies(
                             };
                             let enable_math_tags =
                                 env.repo.board_has_math_tags(env.is_private, child_board);
+                            let nested_op_no =
+                                Some(env.session.op_no_for_post(quoted_post, info.is_cross));
                             card = card.body(move |ui| {
                                 if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
                                     ui,
@@ -1398,6 +1417,7 @@ fn render_projected_nested_replies(
                                     com_str,
                                     is_clean,
                                     child_you_map,
+                                    nested_op_no,
                                     env.session.dirty_all_epoch(),
                                     search_hl,
                                     &path_for_com,
@@ -1445,6 +1465,23 @@ fn render_projected_nested_replies(
 
                         card.show(ui)
                     };
+                    if let Some(tid) = env.tab_id {
+                        let target_keys = crate::core::quote_hover::chan_nested_hover_target_keys(
+                            info.is_cross,
+                            info.board_code,
+                            info.thread_no,
+                            info.post_key,
+                        );
+                        scry_egui::maybe_paint_quote_hover_target_border(
+                            ui,
+                            resp.card_rect,
+                            &p,
+                            for_screenshot,
+                            env.hint_mode.is_some(),
+                            crate::egui_view::egui_chan_last_hover_key_slot_id(tid),
+                            &target_keys,
+                        );
+                    }
 
                     nested_slot_sink.extend(slot_cell.into_inner());
                     out_messages.extend(msg_cell.into_inner());

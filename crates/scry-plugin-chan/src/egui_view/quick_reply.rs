@@ -25,7 +25,7 @@ use crate::egui_view::state::{
 use crate::egui_view::{
     egui_plugin_input_id, ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_toggle_button,
 };
-use crate::model::api::post::annotate_you_quotes;
+use crate::model::api::post::annotate_quote_references;
 use crate::model::api::{CaptchaChallenge, ImageTextCaptcha};
 use crate::model::draft::{
     CaptchaPrompt, CaptchaTtlUrgency, DeleteConfirmationState, PostDestination,
@@ -1319,7 +1319,11 @@ fn render_formatted_preview(
     };
 
     let render_comment_text = |ui: &mut Ui| {
-        let annotated = annotate_you_quotes(&draft.comment, you_posts);
+        let annotated = annotate_quote_references(
+            &draft.comment,
+            you_posts,
+            draft.destination.as_ref().and_then(|d| d.thread_no()),
+        );
         if annotated.trim().is_empty() {
             ui.label(RichText::new("(Empty comment)").size(12.0).color(p.text_muted));
         } else {
@@ -2433,7 +2437,7 @@ fn build_egui_quick_reply_editor_layout_job(
             if let Some(seg) = line.get(seg_start..span.range.end) {
                 let color = match &span.token {
                     CommentToken::Quote { text: q, .. } => {
-                        if q.ends_with(" (You)") {
+                        if crate::model::api::is_you_quote_text(q) {
                             p.accent_orange
                         } else {
                             quote_col

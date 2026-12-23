@@ -524,6 +524,7 @@ impl PostStreamView {
         let modifiers = ctx.modifiers;
         let hint_mode_owned = ctx.hint_mode.cloned();
         let hover_channel_owned = ctx.hover_channel.cloned();
+        let quote_hover_preview = ctx.quote_hover_preview;
 
         let body_content: Element<'a, ChanIcedEvent> =
             iced::widget::responsive(move |body_size| {
@@ -554,6 +555,7 @@ impl PostStreamView {
                     modifiers,
                     hint_mode: hint_mode_owned.as_ref(),
                     hover_channel: hover_channel_owned.as_ref(),
+                    quote_hover_preview,
                 };
                 let palette = ctx.palette;
                 let stream = ctx
@@ -850,7 +852,8 @@ impl PostStreamView {
             .boxed();
 
         let page_el = PageLayout::view(toolbar_container, body_with_overlay, palette);
-        let overlay_enabled = ctx.hover_channel.is_some() && stream.is_some();
+        let overlay_enabled =
+            ctx.quote_hover_preview && ctx.hint_mode.is_none() && ctx.hover_channel.is_some() && stream.is_some();
         let channel = ctx.hover_channel.cloned().unwrap_or_default();
         let default_board = variant.default_board().to_string();
         let tab_id = ctx.tab_id;
@@ -1129,6 +1132,7 @@ impl PostStreamView {
         );
 
         let enable_math_tags = ctx.board_has_math_tags(board_code);
+        let op_no = Some(ctx.tab_state.op_no_for_post(post, false));
         let com_element: Option<Element<'a, ChanIcedEvent>> = post.com.as_ref().map(|com| {
             render_selectable_comment_with_you(
                 ctx,
@@ -1137,6 +1141,7 @@ impl PostStreamView {
                 post_key,
                 13.0,
                 ctx.tab_state.you_posts(),
+                op_no,
                 enable_math_tags,
             )
         });
@@ -1276,6 +1281,7 @@ impl PostStreamView {
                             .clean_comments
                             .get(&post_key)
                             .map(String::as_str),
+                        you_posts: Some(ctx.tab_state.you_posts()),
                         body_max_collapsed_height: None,
                         is_body_expanded: false,
                         footer_min_width: 0.0,
@@ -1414,7 +1420,17 @@ impl PostStreamView {
             post_card = post_card.push_extra_child(nested_el);
         }
 
-        (post_card.view(), card_outer_w)
+        let mut card_el = post_card.view();
+        if !for_screenshot
+            && let Some(ch) = ctx.hover_channel
+            && let Some(hover_key) = crate::core::quote_hover::chan_quote_hover_key(
+                &crate::model::api::post::QuoteTarget::Local(post_key),
+            )
+        {
+            card_el = scry_iced::quote_hover_target(card_el, hover_key, ch.clone(), ctx.palette);
+        }
+
+        (card_el, card_outer_w)
     }
 
     fn render_nested_replies<'a>(

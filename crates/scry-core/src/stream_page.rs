@@ -183,6 +183,10 @@ pub struct StreamCardSpec<M> {
     pub on_middle_click: Option<M>,
     pub width_mode: CardWidthMode,
     pub max_width_px: u32,
+    /// Optional `QuoteHoverPreview` key identifying this card (e.g. `"reddit:c1"`, `"hn:200"`,
+    /// `"forum:42"`). When an active quote/reply hover matches this key and the card is visible
+    /// in the viewport, frontends draw a highlight border around the card.
+    pub hover_target_key: Option<String>,
 }
 
 impl<M> StreamCardSpec<M> {
@@ -514,6 +518,7 @@ impl<M> StreamCardSpec<M> {
             on_middle_click: None,
             width_mode: self.width_mode,
             max_width_px: self.max_width_px,
+            hover_target_key: None,
         }
     }
 }
@@ -779,6 +784,7 @@ mod tests {
             on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
+            hover_target_key: None,
         };
         let u = card.to_universal_card_spec(1.0, STANDARD_ROOT_CARD_PADDING, false);
         assert_eq!(u.header_items.len(), 1);
@@ -825,6 +831,7 @@ mod tests {
             on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
+            hover_target_key: None,
         };
         let root_card = StreamCardSpec {
             key: "c:1".to_string(),
@@ -865,6 +872,7 @@ mod tests {
             on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
+            hover_target_key: None,
         };
         let page = StreamPageSpec {
             plugin_prefix: "demo",

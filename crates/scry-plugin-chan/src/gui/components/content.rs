@@ -41,8 +41,8 @@ impl ContentArea {
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
         let hint_mode = plugin_ctx.hint_mode;
-        let hover_channel = (plugin_ctx.quote_hover_preview && hint_mode.is_none())
-            .then_some(view.hover_channel.clone());
+        let quote_hover_preview = plugin_ctx.quote_hover_preview;
+        let hover_channel = view.hover_channel.clone();
         let filters = plugin.compiled_filters.as_slice();
         let route_cloned = route.clone();
         let highlight_on = tab_state.in_page_search_highlight()
@@ -109,7 +109,8 @@ impl ContentArea {
                 scale_factor,
                 modifiers,
                 hint_mode,
-                hover_channel: hover_channel.as_ref(),
+                hover_channel: Some(&hover_channel),
+                quote_hover_preview,
             };
 
             match &route_cloned {
@@ -191,8 +192,8 @@ impl ContentArea {
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
         let hint_mode = plugin_ctx.hint_mode;
-        let hover_channel = (plugin_ctx.quote_hover_preview && hint_mode.is_none())
-            .then_some(view.hover_channel.clone());
+        let quote_hover_preview = plugin_ctx.quote_hover_preview;
+        let hover_channel = view.hover_channel.clone();
         let filters = plugin.compiled_filters.as_slice();
         let highlight_on = tab_state.in_page_search_highlight()
             || plugin_ctx.search.is_some_and(|s| s.highlight_enabled);
@@ -239,7 +240,8 @@ impl ContentArea {
                 scale_factor,
                 modifiers,
                 hint_mode,
-                hover_channel: hover_channel.as_ref(),
+                hover_channel: Some(&hover_channel),
+                quote_hover_preview,
             };
 
             ContainerMergedView::view(container_title, child_thread_count, ctx)

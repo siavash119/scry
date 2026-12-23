@@ -849,16 +849,40 @@ impl TabSession {
         out
     }
 
-    /// Annotates local quotes referencing `(You)` posts in `clean` comment text.
-    pub fn annotate_clean_com(&self, clean: String) -> String {
-        if self.you_map.flat_you_posts.is_empty() {
-            clean
+    /// Resolves the canonical OP post number for `post` within this tab session.
+    /// For cross-thread posts (`is_cross_thread == true`), always uses `post.op_no()` so a
+    /// cross-thread OP (`resto == 0`) never borrows the host thread's OP number.
+    pub fn op_no_for_post(&self, post: &crate::model::api::Post, is_cross_thread: bool) -> u64 {
+        if is_cross_thread || post.resto != 0 {
+            post.op_no()
         } else {
-            crate::model::api::annotate_you_quotes(&clean, &self.you_map.flat_you_posts)
+            self.thread_data()
+                .and_then(|t| t.op())
+                .map(|op| op.no)
+                .unwrap_or(post.no)
         }
     }
 
-    /// Returns the cleaned and `(You)`-annotated comment string for `post_no` across any loaded data in this tab.
+    /// Annotates local quotes referencing the thread OP (`(OP)`) and/or `(You)` posts in `clean` comment text.
+    pub fn annotate_clean_com_for_op(&self, clean: String, op_no: Option<u64>) -> String {
+        if self.you_map.flat_you_posts.is_empty() && op_no.is_none() {
+            clean
+        } else {
+            crate::model::api::annotate_quote_references(
+                &clean,
+                &self.you_map.flat_you_posts,
+                op_no,
+            )
+        }
+    }
+
+    /// Annotates local quotes referencing the active thread OP (`(OP)`) and `(You)` posts in `clean` comment text.
+    pub fn annotate_clean_com(&self, clean: String) -> String {
+        let op_no = self.thread_data().and_then(|t| t.op()).map(|op| op.no);
+        self.annotate_clean_com_for_op(clean, op_no)
+    }
+
+    /// Returns the cleaned and `(OP)`/`(You)`-annotated comment string for `post_no` across any loaded data in this tab.
     pub fn clean_comment_for_post(&self, tab_kind: Option<&TabKind>, post_no: u64) -> String {
         if crate::model::api::post::is_cross_thread_child_key(post_no) {
             let host_board = match tab_kind {
@@ -869,49 +893,55 @@ impl TabSession {
                 .cross_post_by_child_key(post_no)
                 .and_then(|(p, _, b_code)| {
                     let clean = p.clean_com()?;
-                    if let Some(you_map) = self.you_posts_for_board(host_board, b_code)
-                        && !you_map.is_empty()
-                    {
-                        Some(crate::model::api::annotate_you_quotes(&clean, you_map))
-                    } else {
-                        Some(clean)
-                    }
+                    let empty = std::collections::HashMap::new();
+                    let you_map = self
+                        .you_posts_for_board(host_board, b_code)
+                        .unwrap_or(&empty);
+                    Some(crate::model::api::annotate_quote_references(
+                        &clean,
+                        you_map,
+                        Some(p.op_no()),
+                    ))
                 })
                 .unwrap_or_default();
         }
+        let thread_op_no = self.thread_data().and_then(|t| t.op()).map(|op| op.no);
         if let Some(clean) = self.stream_index().clean_comments.get(&post_no) {
-            return self.annotate_clean_com(clean.clone());
+            let op_no = self
+                .merged_posts()
+                .iter()
+                .find(|i| i.post.no == post_no)
+                .map(|i| self.op_no_for_post(&i.post, false))
+                .or(thread_op_no);
+            return self.annotate_clean_com_for_op(clean.clone(), op_no);
         }
         if let Some(kind) = tab_kind
             && let Some((p, _, _)) = self.post_with_context_by_no(kind, post_no)
             && let Some(clean) = p.clean_com()
         {
-            return self.annotate_clean_com(clean);
+            return self.annotate_clean_com_for_op(clean, Some(self.op_no_for_post(&p, false)));
         }
-        if let Some(clean) = self
-            .thread_data()
-            .and_then(|t| t.find_post(post_no))
-            .and_then(|p| p.clean_com())
+        if let Some(p) = self.thread_data().and_then(|t| t.find_post(post_no))
+            && let Some(clean) = p.clean_com()
         {
-            return self.annotate_clean_com(clean);
+            return self.annotate_clean_com_for_op(clean, Some(self.op_no_for_post(p, false)));
         }
-        if let Some(clean) = self
-            .merged_posts()
-            .iter()
-            .find(|i| i.post.no == post_no)
-            .and_then(|i| i.post.clean_com())
+        if let Some(item) = self.merged_posts().iter().find(|i| i.post.no == post_no)
+            && let Some(clean) = item.post.clean_com()
         {
-            return self.annotate_clean_com(clean);
+            return self
+                .annotate_clean_com_for_op(clean, Some(self.op_no_for_post(&item.post, false)));
         }
-        if let Some(clean) = self.board_data().and_then(|index| {
+        if let Some((op_no, clean)) = self.board_data().and_then(|index| {
             index.threads.iter().find_map(|t| {
+                let t_op = t.op().map(|op| op.no);
                 t.posts
                     .iter()
                     .find(|p| p.no == post_no)
-                    .and_then(|p| p.clean_com())
+                    .and_then(|p| p.clean_com().map(|c| (t_op.unwrap_or_else(|| p.op_no()), c)))
             })
         }) {
-            return self.annotate_clean_com(clean);
+            return self.annotate_clean_com_for_op(clean, Some(op_no));
         }
         if let Some(clean) = self.catalog_data().and_then(|catalog| {
             catalog
