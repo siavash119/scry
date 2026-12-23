@@ -480,7 +480,7 @@ pub fn project_unclaimed_url_model(
         url: url.to_string(),
         has_explicit_fallback,
         show_manage_plugins: !is_standalone,
-        heading: "🌐 Unclaimed External Link",
+        heading: "Unclaimed External Link",
         headline: format!("No enabled plugin claims: {url}"),
         hint: "Configure an explicit fallback browser command in Settings to open unclaimed links safely without OS default-browser loops.",
         open_fallback_label: "Open in Fallback Browser",
@@ -569,7 +569,7 @@ pub struct FolderOverviewChildModel {
     pub tab_id: TabId,
     pub depth: usize,
     pub is_container: bool,
-    pub icon: String,
+    pub icon_id: scry_core::IconId,
     pub title: String,
     pub canonical_uri: Option<String>,
     pub badge: Option<SidebarBadgeModel>,
@@ -601,16 +601,15 @@ pub fn project_folder_overview_rows<R: RouteMeta>(
         let Some(node) = tab_tree.nodes.get(&child_id) else {
             continue;
         };
-        let icon = match &node.kind {
-            ShellTabKind::Blank => "📄".to_string(),
-            ShellTabKind::Container => "📁".to_string(),
-            ShellTabKind::View(r) => r.default_icon().to_string(),
+        let icon_id = match &node.kind {
+            ShellTabKind::Container => scry_core::IconId::Folder,
+            ShellTabKind::Blank | ShellTabKind::View(_) => scry_core::IconId::FileLines,
         };
         rows.push(FolderOverviewChildModel {
             tab_id: child_id,
             depth,
             is_container: matches!(node.kind, ShellTabKind::Container),
-            icon,
+            icon_id,
             title: node.title.clone(),
             canonical_uri: node.kind.canonical_uri(),
             badge: project_node_badge_model(&node.badge),

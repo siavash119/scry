@@ -203,11 +203,30 @@ pub fn ui_unclaimed_url_tab(
             .show(ui, |ui| {
                 ui.set_max_width(580.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(model.heading)
-                            .size(20.0)
-                            .color(p.text_primary),
-                    );
+                    ui.horizontal(|ui| {
+                        let text_w = ui
+                            .fonts_mut(|f| {
+                                f.layout_no_wrap(
+                                    model.heading.to_string(),
+                                    egui::FontId::proportional(20.0),
+                                    p.text_primary,
+                                )
+                            })
+                            .size()
+                            .x;
+                        let total_w = 18.0 + 8.0 + text_w;
+                        let pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
+                        if pad > 0.0 {
+                            ui.add_space(pad);
+                        }
+                        crate::icons::egui_icon(ui, scry_core::IconId::Globe, 18.0, p.text_primary);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(model.heading)
+                                .size(20.0)
+                                .color(p.text_primary),
+                        );
+                    });
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(&model.headline)
@@ -1644,7 +1663,12 @@ fn render_folder_overview(
                                         if row_model.depth > 0 {
                                             ui.add_space((row_model.depth as f32) * 16.0);
                                         }
-                                        ui.label(RichText::new(&row_model.icon).size(body_pt));
+                                        crate::icons::egui_icon(
+                                            ui,
+                                            row_model.icon_id,
+                                            body_pt,
+                                            p.text_primary,
+                                        );
                                         if ui
                                             .link(
                                                 RichText::new(&row_model.title)

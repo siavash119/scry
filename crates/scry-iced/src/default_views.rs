@@ -269,7 +269,12 @@ pub fn view_unclaimed_url_tab_from_model<'a>(
 
     let card = container(
         column![
-            text(model.heading).size(20).color(p.text_primary),
+            row![
+                crate::icons::icon(scry_core::IconId::Globe, 18.0, p.text_primary),
+                text(model.heading).size(20).color(p.text_primary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
             text(model.headline.clone()).size(14).color(p.text_secondary),
             text(model.hint).size(12).color(p.text_muted),
             Space::new().height(Length::Fixed(8.0)),
@@ -1412,15 +1417,8 @@ pub fn view_container_overview_from_rows<'a>(
                 );
             }
 
-            let child_icon_el: Element<'a, DefaultViewMessage> = crate::icons::icon(
-                if child.is_container {
-                    scry_core::IconId::Folder
-                } else {
-                    scry_core::IconId::FileLines
-                },
-                13.0,
-                p.text_primary,
-            );
+            let child_icon_el: Element<'a, DefaultViewMessage> =
+                crate::icons::icon(child.icon_id, 13.0, p.text_primary);
             let focus_btn = button(
                 row![
                     child_icon_el,

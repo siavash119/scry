@@ -82,6 +82,11 @@ jobs:
       - name: Clippy (all targets, all features)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+      - name: Feature matrix check (egui & egui-glow)
+        run: |
+          cargo check --locked --no-default-features --features "egui,chan,x,reddit,rss,hn,forum"
+          cargo check --locked --no-default-features --features "egui-glow,chan,x,reddit,rss,hn,forum"
+
       - name: Headless runtime & root tests
         run: cargo test --locked --no-default-features
 

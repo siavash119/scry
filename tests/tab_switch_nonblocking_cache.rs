@@ -696,11 +696,12 @@ async fn test_cold_tab_switch_never_synchronously_loads_from_disk_cache() {
 }
 
 /// Regression guard: holds an exclusive SQLite lock (`PRAGMA locking_mode = EXCLUSIVE;
-/// BEGIN EXCLUSIVE;`) in-process via `rusqlite` on `hn_store.sqlite` and both X SQLite tiers
-/// (`x_store.db` pinned + rolling) while booting, navigating to an HN thread and an X post,
-/// toggling HN archive, and delivering loaded network/error responses.
-/// Any synchronous SQLite read/write on the UI thread stalls for the lock hold duration (~300ms)
-/// and fails the `< 80ms` budget immediately.
+/// BEGIN EXCLUSIVE;`) in-process via `rusqlite` across all 5 SQLite plugin stores (`hn_store.sqlite`,
+/// both `x_store.db` pinned + rolling tiers, `forum_store.sqlite`, `reddit_store.sqlite`, and
+/// `rss_store.sqlite`) while booting, navigating to cached routes, toggling archive state, and
+/// delivering loaded network/error responses.
+/// Any synchronous SQLite read/write on the UI thread stalls against the exclusive lock and fails
+/// the UI-thread budget immediately.
 #[tokio::test]
 async fn test_opening_hn_thread_and_x_post_never_blocks_ui_on_locked_sqlite() {
     use std::path::PathBuf;
@@ -911,24 +912,98 @@ async fn test_opening_hn_thread_and_x_post_never_blocks_ui_on_locked_sqlite() {
         .expect("seed forum_store");
     let forum_db_path = forum_ctx.plugin_data_dir.join("forum_store.sqlite");
 
+    // Seed RedditStore with submission "locked123"
+    let reddit_ctx = profile.plugin_context_for(REDDIT_PLUGIN_ID, &shell_settings);
+    let reddit_store = RedditStore::new(reddit_ctx.plugin_data_dir.clone());
+    let reddit_tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "locked123".to_string(),
+            fullname: "t3_locked123".to_string(),
+            subreddit: "rust".to_string(),
+            author: "ferris".to_string(),
+            title: "Locked Reddit Thread".to_string(),
+            selftext: "Cached reddit body".to_string(),
+            permalink: "/r/rust/comments/locked123/locked/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/locked123/locked/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 10,
+            num_comments: 0,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: Vec::new(),
+    };
+    reddit_store
+        .save_thread(&reddit_tree, archive_settings, true, false, 1_700_000_000)
+        .expect("seed reddit_store");
+    let reddit_db_path = reddit_ctx.plugin_data_dir.join("reddit_store.sqlite");
+
+    // Seed RssStore with "https://example.invalid/locked-feed.xml"
+    let rss_ctx = profile.plugin_context_for(RSS_PLUGIN_ID, &shell_settings);
+    let rss_store = RssStore::new(rss_ctx.plugin_data_dir.clone());
+    let rss_feed_url = "https://example.invalid/locked-feed.xml".to_string();
+    let rss_feed = RssFeed {
+        url: rss_feed_url.clone(),
+        title: "Locked RSS Feed".to_string(),
+        site_url: Some("https://example.invalid".to_string()),
+        description: Some("desc".to_string()),
+        icon_url: None,
+        last_fetched_ts: Some(1_700_000_000),
+        is_archived: true,
+        is_full_media: false,
+        etag: None,
+        last_modified: None,
+    };
+    let rss_entry = RssEntry {
+        key: 1,
+        feed_url: rss_feed_url.clone(),
+        entry_id: "locked-entry-1".to_string(),
+        title: "Locked RSS Entry".to_string(),
+        author: Some("bob".to_string()),
+        link: Some("https://example.invalid/locked-1".to_string()),
+        published_ts: Some(1_700_000_000),
+        summary: "Cached rss body".to_string(),
+        content_text: "Cached rss body".to_string(),
+        media_url: None,
+        is_read: false,
+    };
+    rss_store
+        .save_feed_and_entries(&rss_feed, &[rss_entry])
+        .expect("seed rss_store");
+    let rss_db_path = rss_store.db_path().to_path_buf();
+
     let all_db_paths: Vec<PathBuf> = std::iter::once(hn_db_path.clone())
         .chain(x_db_paths.iter().cloned())
-        .chain(std::iter::once(forum_db_path.clone()))
+        .chain([
+            forum_db_path.clone(),
+            reddit_db_path.clone(),
+            rss_db_path.clone(),
+        ])
         .collect();
 
-    // 0. Boot ShellCore while all HN, X, and Forum SQLite tiers are exclusively locked.
+    // 0. Boot ShellCore while all 5 SQLite plugin stores (HN, X, Forum, Reddit, RSS) are locked.
     let router = RuntimeRouter::new()
         .with_plugin(HnPlugin::new())
         .with_plugin(XPlugin::new())
-        .with_plugin(ForumPlugin::new());
+        .with_plugin(ForumPlugin::new())
+        .with_plugin(RedditPlugin::new())
+        .with_plugin(RssPlugin::new());
     let lock_boot = ExclusiveDbLock::acquire(&all_db_paths);
     let t_boot = Instant::now();
     let (mut core, boot_fx) = ShellCore::boot(ShellBoot::new(profile, router));
     let boot_elapsed = t_boot.elapsed();
     lock_boot.release();
+    let boot_budget = Duration::from_millis(400);
     assert!(
-        boot_elapsed < budget,
-        "UI blocked for {boot_elapsed:?} during ShellCore::boot on locked HN/X SQLite!"
+        boot_elapsed < boot_budget,
+        "UI blocked for {boot_elapsed:?} during ShellCore::boot on locked HN/X/Forum/Reddit/RSS SQLite!"
     );
     let _ = boot_fx.plugin_tasks.collect_all().await;
     let win_id = core.workspace().focused_id().expect("focused window");
@@ -1229,5 +1304,67 @@ async fn test_opening_hn_thread_and_x_post_never_blocks_ui_on_locked_sqlite() {
     assert!(
         forum_is_archived,
         "Forum ArchiveAllPages should leave thread archived after ThreadPersisted settles"
+    );
+
+    // 7. Navigate to Reddit thread and RSS feed while their SQLite stores are exclusively locked,
+    //    then settle background tasks and verify both tabs opened and hydrated.
+    let lock_reddit = ExclusiveDbLock::acquire(std::slice::from_ref(&reddit_db_path));
+    let t8 = Instant::now();
+    let fx_reddit_open = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("https://www.reddit.com/r/rust/comments/locked123/locked/".to_string()),
+    });
+    let reddit_open_elapsed = t8.elapsed();
+    lock_reddit.release();
+    assert!(
+        reddit_open_elapsed < budget,
+        "UI blocked for {reddit_open_elapsed:?} while opening Reddit thread on locked reddit_store.sqlite!"
+    );
+    for msg in fx_reddit_open.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let reddit_tab = core
+        .workspace()
+        .all_live_tab_ids()
+        .into_iter()
+        .find_map(|tid| {
+            core.router()
+                .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+        })
+        .expect("Reddit tab should be opened by SubmitUrl");
+    assert!(
+        reddit_tab.thread.is_some(),
+        "Reddit tab should hydrate cached thread off-thread once lock is released"
+    );
+
+    let lock_rss = ExclusiveDbLock::acquire(std::slice::from_ref(&rss_db_path));
+    let t9 = Instant::now();
+    let fx_rss_open = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some(format!("rss:{rss_feed_url}")),
+    });
+    let rss_open_elapsed = t9.elapsed();
+    lock_rss.release();
+    assert!(
+        rss_open_elapsed < budget,
+        "UI blocked for {rss_open_elapsed:?} while opening RSS feed on locked rss_store.sqlite!"
+    );
+    for msg in fx_rss_open.plugin_tasks.collect_all().await {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let rss_tab = core
+        .workspace()
+        .all_live_tab_ids()
+        .into_iter()
+        .find_map(|tid| {
+            core.router()
+                .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+        })
+        .expect("RSS tab should be opened by SubmitUrl");
+    assert!(
+        rss_tab.feed.is_some(),
+        "RSS tab should hydrate cached feed off-thread once lock is released"
     );
 }

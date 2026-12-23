@@ -1138,3 +1138,110 @@ fn iced_overlays_wrap_draw_in_with_layer() {
     );
 }
 
+#[test]
+fn shell_chrome_zero_raw_ui_emojis_guard() {
+    let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. Private-tab sunglasses emoji (`🕶` U+1F576) is strictly banned in all production code.
+    let mut all_prod_files = Vec::new();
+    collect_rs_files(&ws_root.join("src"), &mut all_prod_files);
+    for entry in std::fs::read_dir(ws_root.join("crates")).expect("read crates dir") {
+        let src_dir = entry.expect("dir entry").path().join("src");
+        if src_dir.is_dir() {
+            collect_rs_files(&src_dir, &mut all_prod_files);
+        }
+    }
+
+    let mut violations = Vec::new();
+    for path in &all_prod_files {
+        let src = strip_cfg_test_module(&std::fs::read_to_string(path).expect("read rs file"));
+        for (idx, line) in src.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if line.contains('\u{1F576}') {
+                violations.push(format!(
+                    "{}:{} contains banned private-tab sunglasses emoji (use IconId::Mask)",
+                    path.display(),
+                    idx + 1
+                ));
+            }
+        }
+    }
+
+    // 2. Shell chrome, sidebar, toolbar, settings, lightbox, and archive-explorer production
+    //    files must use `IconId` vector SVGs rather than raw UI-chrome emojis.
+    const BANNED_CHROME_EMOJIS: &[char] = &[
+        '\u{1F576}', // 🕶
+        '\u{2699}',  // ⚙
+        '\u{1F50D}', // 🔍
+        '\u{1F4CC}', // 📌
+        '\u{1F512}', // 🔒
+        '\u{1F4C1}', // 📁
+        '\u{1F4C2}', // 📂
+        '\u{1F5D1}', // 🗑
+        '\u{1F504}', // 🔄
+        '\u{1F4CB}', // 📋
+        '\u{1F4E5}', // 📥
+        '\u{1F310}', // 🌐
+    ];
+    let chrome_files = [
+        "crates/scry-core/src/workspace.rs",
+        "crates/scry-core/src/icons.rs",
+        "crates/scry-core/src/toolbar.rs",
+        "crates/scry-plugin-sdk/src/settings_spec.rs",
+        "crates/scry-runtime/src/chrome_models.rs",
+        "crates/scry-runtime/src/shell_core/workspace.rs",
+        "crates/scry-iced/src/sidebar.rs",
+        "crates/scry-iced/src/toolbar.rs",
+        "crates/scry-iced/src/archive_explorer.rs",
+        "crates/scry-iced/src/archive_toolbar.rs",
+        "crates/scry-iced/src/default_views.rs",
+        "crates/scry-iced/src/media_lightbox.rs",
+        "crates/scry-iced/src/settings_form.rs",
+        "crates/scry-iced/src/dockable_panel.rs",
+        "crates/scry-iced/src/shell/chrome_view.rs",
+        "crates/scry-egui/src/sidebar.rs",
+        "crates/scry-egui/src/toolbar.rs",
+        "crates/scry-egui/src/archive_explorer.rs",
+        "crates/scry-egui/src/archive_toolbar.rs",
+        "crates/scry-egui/src/default_views.rs",
+        "crates/scry-egui/src/media_lightbox.rs",
+        "crates/scry-egui/src/settings_view.rs",
+        "crates/scry-egui/src/dockable_panel.rs",
+        "crates/scry-egui/src/shell/chrome_view.rs",
+    ];
+
+    for rel in chrome_files {
+        let path = ws_root.join(rel);
+        assert!(
+            path.is_file(),
+            "shell_chrome_zero_raw_ui_emojis_guard: chrome_files entry does not exist: {rel}"
+        );
+        let src = strip_cfg_test_module(&std::fs::read_to_string(&path).expect("read chrome file"));
+        for (idx, line) in src.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for &ch in BANNED_CHROME_EMOJIS {
+                if line.contains(ch) {
+                    violations.push(format!(
+                        "{}:{} contains banned UI-chrome emoji '{}' (use IconId SVG instead)",
+                        rel,
+                        idx + 1,
+                        ch
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Raw UI-chrome emojis found in production code:\n{}",
+        violations.join("\n")
+    );
+}
+

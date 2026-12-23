@@ -5520,14 +5520,16 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         false,
     ));
     // Collapse #992199 first, then re-expand at bottom with smooth_keyboard_scrolling = true!
+    let sim_time = std::cell::Cell::new(ctx.input(|i| i.time));
     let run_timed = |shell: &mut BrowserShell, events: Vec<egui::Event>| {
-        let next_t = ctx.input(|i| i.time) + 0.02;
+        let next_t = ctx.input(|i| i.time).max(sim_time.get()) + 0.02;
+        sim_time.set(next_t);
         shell.run_headless_frame(
             &ctx,
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(next_t),
-                predicted_dt: 0.016,
+                predicted_dt: 0.02,
                 events,
                 ..Default::default()
             },
@@ -5538,11 +5540,15 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         while last_out
             .viewport_output
             .get(&egui::ViewportId::ROOT)
-            .is_some_and(|vp| vp.repaint_delay.is_zero())
-            && n < 40
+            .is_some_and(|vp| vp.repaint_delay <= std::time::Duration::from_millis(100))
+            && n < 60
         {
             last_out = run_timed(shell, Vec::new());
             n += 1;
+        }
+        // Run two extra deterministic frames so smooth-scroll convergence settles cleanly.
+        for _ in 0..2 {
+            let _ = run_timed(shell, Vec::new());
         }
         n
     };

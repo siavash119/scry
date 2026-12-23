@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo check --locked --no-default-features --features "egui,chan,x,reddit,rss,hn,forum"
+cargo check --locked --no-default-features --features "egui-glow,chan,x,reddit,rss,hn,forum"
+cargo test --locked --all-features
