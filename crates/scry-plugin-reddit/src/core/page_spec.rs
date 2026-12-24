@@ -724,102 +724,87 @@ fn build_reddit_hover_previews<M>(
     body: &StreamPageBody<M>,
     timestamp_mode: scry_core::TimestampDisplayMode,
 ) -> std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard> {
-    let mut map = std::collections::HashMap::new();
     let Some(ref tree) = sess.thread else {
-        return map;
+        return std::collections::HashMap::new();
     };
-    let referenced = body.referenced_hover_preview_keys();
-    if referenced.is_empty() {
-        return map;
-    }
-
     let sub = &tree.submission;
     let op_id_key = format!("reddit:{}", sub.id);
-    if referenced.contains("reddit:op") || (!sub.id.is_empty() && referenced.contains(&op_id_key)) {
-        let mut op_meta = vec![format!("{} pts", sub.score)];
-        if sub.created_utc > 0 {
-            let ts = scry_plugin_sdk::format_post_timestamp(sub.created_utc, timestamp_mode, None);
-            if !ts.is_empty() {
-                op_meta.push(ts);
-            }
-        }
-        let op_body: Vec<RichTextSpan<()>> = if sub.selftext.trim().is_empty() {
-            Vec::new()
-        } else {
-            scry_core::parse_markdown_spans::<(), _>(&sub.selftext, |_| None)
-        };
-        let op_card = scry_core::QuoteHoverPreviewCard {
-            author: format!("u/{}", sub.author),
-            header_meta: op_meta,
-            is_you: false,
-            is_op: true,
-            title: (!sub.title.is_empty()).then(|| sub.title.clone()),
-            thumbnail_path: None,
-            thumbnail_url: None,
-            body_spans: op_body,
-            status: scry_core::QuoteHoverPreviewStatus::Ready,
-        };
-        if referenced.contains("reddit:op") {
-            map.insert("reddit:op".to_string(), op_card.clone());
-        }
-        if !sub.id.is_empty() && referenced.contains(&op_id_key) {
-            map.insert(op_id_key, op_card);
-        }
-    }
-
-    fn walk_nodes(
-        nodes: &[crate::model::RedditCommentNode],
-        referenced: &std::collections::HashSet<String>,
-        timestamp_mode: scry_core::TimestampDisplayMode,
-        out: &mut std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard>,
-    ) {
-        for node in nodes {
-            let crate::model::RedditCommentNode::Comment {
-                comment: c,
-                replies,
-            } = node
-            else {
-                continue;
-            };
-            let key = format!("reddit:{}", c.id);
-            if referenced.contains(&key) {
-                let mut meta = vec![format!("{} pts", c.score)];
-                if c.created_utc > 0 {
-                    let ts =
-                        scry_plugin_sdk::format_post_timestamp(c.created_utc, timestamp_mode, None);
-                    if !ts.is_empty() {
-                        meta.push(ts);
-                    }
+    let aliases: Vec<(&str, &str)> = if sub.id.is_empty() {
+        Vec::new()
+    } else {
+        vec![(op_id_key.as_str(), "reddit:op")]
+    };
+    body.derive_quote_hover_previews(&aliases, |key| {
+        let cid = key.strip_prefix("reddit:")?;
+        if key == "reddit:op" || (!sub.id.is_empty() && cid == sub.id) {
+            let mut op_meta = vec![format!("{} pts", sub.score)];
+            if sub.created_utc > 0 {
+                let ts =
+                    scry_plugin_sdk::format_post_timestamp(sub.created_utc, timestamp_mode, None);
+                if !ts.is_empty() {
+                    op_meta.push(ts);
                 }
-                let body_spans: Vec<RichTextSpan<()>> =
-                    scry_core::parse_markdown_spans::<(), _>(&c.body, |_| None);
-                out.insert(
-                    key,
-                    scry_core::QuoteHoverPreviewCard {
-                        author: format!("u/{}", c.author),
-                        header_meta: meta,
-                        is_you: false,
-                        is_op: c.is_submitter,
-                        title: None,
-                        thumbnail_path: None,
-                        thumbnail_url: None,
-                        body_spans,
-                        status: scry_core::QuoteHoverPreviewStatus::Ready,
-                    },
-                );
             }
-            walk_nodes(replies, referenced, timestamp_mode, out);
-        }
-    }
-    walk_nodes(&tree.roots, &referenced, timestamp_mode, &mut map);
-    for key in referenced {
-        if let Some(cid) = key.strip_prefix("reddit:") {
-            map.entry(key.clone()).or_insert_with(|| {
-                scry_core::QuoteHoverPreviewCard::unavailable(format!("Post #{cid} — not loaded"))
+            let op_body: Vec<RichTextSpan<()>> = if sub.selftext.trim().is_empty() {
+                Vec::new()
+            } else {
+                scry_core::parse_markdown_spans::<(), _>(&sub.selftext, |_| None)
+            };
+            return Some(scry_core::QuoteHoverPreviewCard {
+                author: format!("u/{}", sub.author),
+                header_meta: op_meta,
+                is_you: false,
+                is_op: true,
+                title: (!sub.title.is_empty()).then(|| sub.title.clone()),
+                thumbnail_path: None,
+                thumbnail_url: None,
+                body_spans: op_body,
+                status: scry_core::QuoteHoverPreviewStatus::Ready,
             });
         }
-    }
-    map
+        fn find_comment<'a>(
+            nodes: &'a [crate::model::RedditCommentNode],
+            target_id: &str,
+        ) -> Option<&'a crate::model::RedditComment> {
+            for node in nodes {
+                if let crate::model::RedditCommentNode::Comment { comment, replies } = node {
+                    if comment.id == target_id {
+                        return Some(comment);
+                    }
+                    if let Some(found) = find_comment(replies, target_id) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        if let Some(c) = find_comment(&tree.roots, cid) {
+            let mut meta = vec![format!("{} pts", c.score)];
+            if c.created_utc > 0 {
+                let ts =
+                    scry_plugin_sdk::format_post_timestamp(c.created_utc, timestamp_mode, None);
+                if !ts.is_empty() {
+                    meta.push(ts);
+                }
+            }
+            let body_spans: Vec<RichTextSpan<()>> =
+                scry_core::parse_markdown_spans::<(), _>(&c.body, |_| None);
+            return Some(scry_core::QuoteHoverPreviewCard {
+                author: format!("u/{}", c.author),
+                header_meta: meta,
+                is_you: false,
+                is_op: c.is_submitter,
+                title: None,
+                thumbnail_path: None,
+                thumbnail_url: None,
+                body_spans,
+                status: scry_core::QuoteHoverPreviewStatus::Ready,
+            });
+        }
+        Some(scry_core::QuoteHoverPreviewCard::unavailable(format!(
+            "Post #{cid} — not loaded"
+        )))
+    })
 }
 
 fn find_focused_key<M>(node: &NestedCardNode<StreamCardSpec<M>>) -> Option<u64> {

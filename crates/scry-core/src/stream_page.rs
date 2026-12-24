@@ -212,6 +212,59 @@ impl<M> StreamCardSpec<M> {
         })
     }
 
+    /// Projects this card into a read-only [`crate::QuoteHoverPreviewCard`] for `QuoteHoverPreview`.
+    ///
+    /// Convention: the first non-empty, non-`"OP"` entry in `header_chips` is used as `author`,
+    /// remaining entries populate `header_meta`, and an `"OP"` chip (or `self.is_op`) sets `is_op`.
+    pub fn to_quote_hover_preview_card(&self) -> crate::QuoteHoverPreviewCard {
+        let mut author = String::new();
+        let mut header_meta = Vec::new();
+        let mut saw_op_chip = false;
+        for chip in &self.header_chips {
+            let trimmed = chip.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "OP" {
+                saw_op_chip = true;
+                continue;
+            }
+            if author.is_empty() {
+                author = trimmed.to_string();
+            } else {
+                header_meta.push(trimmed.to_string());
+            }
+        }
+        let mut thumbnail_path = None;
+        if let Some(ref grid) = self.media_grid
+            && !grid.sensitive_blurred
+            && let Some(tile) = grid.tiles.first()
+            && let Some(crate::MediaKey::Disk(ref p)) = tile.thumbnail
+        {
+            thumbnail_path = Some(p.clone());
+        }
+        let body_spans = self
+            .body_spans
+            .iter()
+            .map(RichTextSpan::without_link)
+            .collect();
+        crate::QuoteHoverPreviewCard {
+            author,
+            header_meta,
+            is_you: false,
+            is_op: self.is_op || saw_op_chip,
+            title: self
+                .title
+                .as_ref()
+                .map(|(t, _)| t.clone())
+                .filter(|t| !t.is_empty()),
+            thumbnail_path,
+            thumbnail_url: None,
+            body_spans,
+            status: crate::QuoteHoverPreviewStatus::Ready,
+        }
+    }
+
     /// Resolves the effective outer max width cap (`0.0` = full available viewport width).
     /// In interactive [`CardWidthMode::Tight`], when media is expanded (`Fit` / `FullResolution`),
     /// relaxes `max_width_px` so the expanded image can stretch cleanly to fit the viewport while
@@ -615,6 +668,67 @@ impl<M> StreamPageBody<M> {
         }
         out
     }
+
+    /// Derives a `QuoteHoverPreview` map for every referenced `hover_preview_key` in this page
+    /// body by indexing already-projected [`StreamCardSpec`]s (root cards and nested children) by
+    /// `hover_target_key`.
+    ///
+    /// - `aliases` maps secondary keys to a primary `hover_target_key` (for example,
+    ///   `("reddit:<submission_id>", "reddit:op")`).
+    /// - `fallback` resolves any referenced key not present among projected cards (such as
+    ///   collapsed comments, off-page posts, or `"Post #<id> — not loaded"` unavailable cards).
+    pub fn derive_quote_hover_previews<F>(
+        &self,
+        aliases: &[(&str, &str)],
+        mut fallback: F,
+    ) -> std::collections::HashMap<String, crate::QuoteHoverPreviewCard>
+    where
+        F: FnMut(&str) -> Option<crate::QuoteHoverPreviewCard>,
+    {
+        let referenced = self.referenced_hover_preview_keys();
+        if referenced.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        fn index_cards<'a, M>(
+            node: &'a NestedCardNode<StreamCardSpec<M>>,
+            out: &mut std::collections::HashMap<&'a str, &'a StreamCardSpec<M>>,
+        ) {
+            let has_preview_content = !node.spec.is_filtered_stub
+                && (!node.spec.body_spans.is_empty()
+                    || node.spec.title.is_some()
+                    || node.spec.media_grid.is_some());
+            if has_preview_content && let Some(ref k) = node.spec.hover_target_key {
+                out.entry(k.as_str()).or_insert(&node.spec);
+            }
+            for c in &node.children {
+                index_cards(c, out);
+            }
+        }
+        let mut by_key: std::collections::HashMap<&str, &StreamCardSpec<M>> =
+            std::collections::HashMap::new();
+        if let Self::Stream { roots, .. } = self {
+            for r in roots {
+                index_cards(r, &mut by_key);
+            }
+        }
+        let mut previews = std::collections::HashMap::with_capacity(referenced.len());
+        for key in referenced {
+            if let Some(card) = by_key.get(key.as_str()) {
+                previews.insert(key, card.to_quote_hover_preview_card());
+                continue;
+            }
+            if let Some((_, target)) = aliases.iter().find(|(alias, _)| *alias == key.as_str())
+                && let Some(card) = by_key.get(*target)
+            {
+                previews.insert(key, card.to_quote_hover_preview_card());
+                continue;
+            }
+            if let Some(card) = fallback(key.as_str()) {
+                previews.insert(key, card);
+            }
+        }
+        previews
+    }
 }
 
 /// Single primary action button rendered directly inside an empty state (e.g.
@@ -985,6 +1099,189 @@ mod tests {
                 "demo:card:2",
                 "demo:span:2:0",
             ]
+        );
+    }
+
+    #[test]
+    fn derive_quote_hover_previews_indexes_nested_cards_aliases_and_fallbacks() {
+        let root_card = StreamCardSpec::<()> {
+            key: "op".to_string(),
+            item_key: 1,
+            title: Some(("Opening Title".to_string(), None)),
+            header_chips: vec![
+                StreamChipSpec {
+                    text: "Alice".to_string(),
+                    tone: StreamTone::Primary,
+                    bold: true,
+                    on_click: None,
+                },
+                StreamChipSpec {
+                    text: "OP".to_string(),
+                    tone: StreamTone::Accent,
+                    bold: true,
+                    on_click: None,
+                },
+                StreamChipSpec {
+                    text: "#1".to_string(),
+                    tone: StreamTone::Muted,
+                    bold: false,
+                    on_click: None,
+                },
+            ],
+            body_spans: vec![RichTextSpan::plain("Opening body text")],
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: Vec::new(),
+            raw_depth: 0,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: true,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 800,
+            hover_target_key: Some("demo:op".to_string()),
+        };
+        let child_card = StreamCardSpec::<()> {
+            key: "c1".to_string(),
+            item_key: 2,
+            title: None,
+            header_chips: vec![
+                StreamChipSpec {
+                    text: "Bob".to_string(),
+                    tone: StreamTone::Primary,
+                    bold: true,
+                    on_click: None,
+                },
+                StreamChipSpec {
+                    text: "OP".to_string(),
+                    tone: StreamTone::Accent,
+                    bold: true,
+                    on_click: None,
+                },
+            ],
+            body_spans: vec![
+                RichTextSpan::plain(">>OP").with_hover_preview_key("demo:op_alias"),
+                RichTextSpan::plain(">>missing").with_hover_preview_key("demo:999"),
+                RichTextSpan::plain(">>stub").with_hover_preview_key("demo:stub"),
+            ],
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: Vec::new(),
+            raw_depth: 1,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 800,
+            hover_target_key: Some("demo:c1".to_string()),
+        };
+        let stub_card = StreamCardSpec::<()> {
+            key: "stub".to_string(),
+            item_key: 3,
+            title: None,
+            header_chips: vec![StreamChipSpec {
+                text: "[Filtered]".to_string(),
+                tone: StreamTone::Muted,
+                bold: false,
+                on_click: None,
+            }],
+            body_spans: vec![RichTextSpan::plain(">>c1").with_hover_preview_key("demo:c1")],
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: Vec::new(),
+            raw_depth: 1,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            is_filtered_stub: true,
+            filtered_stub_label: Some("Filtered".to_string()),
+            on_reveal_stub: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 800,
+            hover_target_key: Some("demo:stub".to_string()),
+        };
+        let body = StreamPageBody::Stream {
+            roots: vec![NestedCardNode {
+                card_idx: 0,
+                item_key: 1,
+                raw_depth: 0,
+                spec: root_card,
+                children: vec![
+                    NestedCardNode {
+                        card_idx: 1,
+                        item_key: 2,
+                        raw_depth: 1,
+                        spec: child_card,
+                        children: Vec::new(),
+                    },
+                    NestedCardNode {
+                        card_idx: 2,
+                        item_key: 3,
+                        raw_depth: 1,
+                        spec: stub_card,
+                        children: Vec::new(),
+                    },
+                ],
+            }],
+            max_visual_depth: 4,
+            load_more: None,
+            empty_message: String::new(),
+        };
+
+        let map = body.derive_quote_hover_previews(&[("demo:op_alias", "demo:op")], |key| {
+            Some(crate::QuoteHoverPreviewCard::unavailable(format!(
+                "Fallback {key}"
+            )))
+        });
+        let op = map.get("demo:op_alias").expect("resolved via alias");
+        assert_eq!(op.author, "Alice");
+        assert_eq!(op.header_meta, vec!["#1".to_string()]);
+        assert_eq!(op.title.as_deref(), Some("Opening Title"));
+        assert!(op.is_op);
+        assert_eq!(op.status, crate::QuoteHoverPreviewStatus::Ready);
+        let child = map.get("demo:c1").expect("resolved nested child directly");
+        assert_eq!(child.author, "Bob");
+        assert!(child.is_op, "OP chip must set is_op on hover preview");
+        let stub = map
+            .get("demo:stub")
+            .expect("filtered stub must delegate to fallback");
+        assert_eq!(
+            stub.status,
+            crate::QuoteHoverPreviewStatus::Unavailable("Fallback demo:stub".to_string())
+        );
+        let missing = map.get("demo:999").expect("resolved via fallback");
+        assert_eq!(
+            missing.status,
+            crate::QuoteHoverPreviewStatus::Unavailable("Fallback demo:999".to_string())
         );
     }
 }

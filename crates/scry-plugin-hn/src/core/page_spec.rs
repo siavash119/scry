@@ -469,42 +469,36 @@ fn build_hn_hover_previews<M>(
     body: &StreamPageBody<M>,
     timestamp_mode: scry_core::TimestampDisplayMode,
 ) -> std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard> {
-    let mut map = std::collections::HashMap::new();
     let Some(ref tree) = sess.thread else {
-        return map;
+        return std::collections::HashMap::new();
     };
-    let referenced = body.referenced_hover_preview_keys();
-    if referenced.is_empty() {
-        return map;
-    }
-
-    let story = &tree.story;
-    let story_key = format!("hn:{}", story.id);
-    if referenced.contains(&story_key) {
-        let mut op_meta = vec![format!("#{}", story.id), format!("{} pts", story.score)];
-        if story.created_utc > 0 {
-            let ts = scry_plugin_sdk::format_post_timestamp(
-                story.created_utc as i64,
-                timestamp_mode,
-                None,
-            );
-            if !ts.is_empty() {
-                op_meta.push(ts);
+    body.derive_quote_hover_previews(&[], |key| {
+        let cid_str = key.strip_prefix("hn:")?;
+        let cid = cid_str.parse::<u64>().ok()?;
+        if cid == tree.story.id {
+            let story = &tree.story;
+            let mut op_meta = vec![format!("#{}", story.id), format!("{} pts", story.score)];
+            if story.created_utc > 0 {
+                let ts = scry_plugin_sdk::format_post_timestamp(
+                    story.created_utc as i64,
+                    timestamp_mode,
+                    None,
+                );
+                if !ts.is_empty() {
+                    op_meta.push(ts);
+                }
             }
-        }
-        let op_body: Vec<RichTextSpan<()>> = story
-            .text_html
-            .as_deref()
-            .map(|html| {
-                crate::model::html::parse_hn_html(html)
-                    .iter()
-                    .map(RichTextSpan::without_link)
-                    .collect()
-            })
-            .unwrap_or_default();
-        map.insert(
-            story_key,
-            scry_core::QuoteHoverPreviewCard {
+            let op_body: Vec<RichTextSpan<()>> = story
+                .text_html
+                .as_deref()
+                .map(|html| {
+                    crate::model::html::parse_hn_html(html)
+                        .iter()
+                        .map(RichTextSpan::without_link)
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Some(scry_core::QuoteHoverPreviewCard {
                 author: story.author.clone(),
                 header_meta: op_meta,
                 is_you: false,
@@ -514,68 +508,59 @@ fn build_hn_hover_previews<M>(
                 thumbnail_url: None,
                 body_spans: op_body,
                 status: scry_core::QuoteHoverPreviewStatus::Ready,
-            },
-        );
-    }
-
-    fn walk_nodes(
-        nodes: &[crate::model::HnCommentNode],
-        referenced: &std::collections::HashSet<String>,
-        op_author: &str,
-        timestamp_mode: scry_core::TimestampDisplayMode,
-        out: &mut std::collections::HashMap<String, scry_core::QuoteHoverPreviewCard>,
-    ) {
-        for node in nodes {
-            let c = &node.comment;
-            let key = format!("hn:{}", c.id);
-            if referenced.contains(&key) {
-                let mut meta = vec![format!("#{}", c.id)];
-                if c.created_utc > 0 {
-                    let ts = scry_plugin_sdk::format_post_timestamp(
-                        c.created_utc as i64,
-                        timestamp_mode,
-                        None,
-                    );
-                    if !ts.is_empty() {
-                        meta.push(ts);
-                    }
-                }
-                let body_spans: Vec<RichTextSpan<()>> =
-                    crate::model::html::parse_hn_html(&c.text_html)
-                        .iter()
-                        .map(RichTextSpan::without_link)
-                        .collect();
-                out.insert(
-                    key,
-                    scry_core::QuoteHoverPreviewCard {
-                        author: if c.author.is_empty() {
-                            "[deleted]".to_string()
-                        } else {
-                            c.author.clone()
-                        },
-                        header_meta: meta,
-                        is_you: false,
-                        is_op: !op_author.is_empty() && c.author == op_author,
-                        title: None,
-                        thumbnail_path: None,
-                        thumbnail_url: None,
-                        body_spans,
-                        status: scry_core::QuoteHoverPreviewStatus::Ready,
-                    },
-                );
-            }
-            walk_nodes(&node.children, referenced, op_author, timestamp_mode, out);
-        }
-    }
-    walk_nodes(&tree.roots, &referenced, &story.author, timestamp_mode, &mut map);
-    for key in referenced {
-        if let Some(cid) = key.strip_prefix("hn:") {
-            map.entry(key.clone()).or_insert_with(|| {
-                scry_core::QuoteHoverPreviewCard::unavailable(format!("Post #{cid} — not loaded"))
             });
         }
-    }
-    map
+        fn find_comment(
+            nodes: &[crate::model::HnCommentNode],
+            target_id: u64,
+        ) -> Option<&crate::model::HnComment> {
+            for node in nodes {
+                if node.comment.id == target_id {
+                    return Some(&node.comment);
+                }
+                if let Some(found) = find_comment(&node.children, target_id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        if let Some(c) = find_comment(&tree.roots, cid) {
+            let mut meta = vec![format!("#{}", c.id)];
+            if c.created_utc > 0 {
+                let ts = scry_plugin_sdk::format_post_timestamp(
+                    c.created_utc as i64,
+                    timestamp_mode,
+                    None,
+                );
+                if !ts.is_empty() {
+                    meta.push(ts);
+                }
+            }
+            let body_spans: Vec<RichTextSpan<()>> =
+                crate::model::html::parse_hn_html(&c.text_html)
+                    .iter()
+                    .map(RichTextSpan::without_link)
+                    .collect();
+            return Some(scry_core::QuoteHoverPreviewCard {
+                author: if c.author.is_empty() {
+                    "[deleted]".to_string()
+                } else {
+                    c.author.clone()
+                },
+                header_meta: meta,
+                is_you: false,
+                is_op: !tree.story.author.is_empty() && c.author == tree.story.author,
+                title: None,
+                thumbnail_path: None,
+                thumbnail_url: None,
+                body_spans,
+                status: scry_core::QuoteHoverPreviewStatus::Ready,
+            });
+        }
+        Some(scry_core::QuoteHoverPreviewCard::unavailable(format!(
+            "Post #{cid_str} — not loaded"
+        )))
+    })
 }
 
 #[cfg(test)]
