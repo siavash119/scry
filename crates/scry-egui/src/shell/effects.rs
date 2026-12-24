@@ -361,9 +361,11 @@ impl BrowserShell {
             self.apply_host_effects(next_fx);
         }
 
+        if fx.teardown_tray {
+            self.pending_teardown_tray = true;
+        }
         if fx.quit_application {
-            self.quitting = true;
-            self.tray_active = false;
+            self.pending_teardown_tray = true;
             if let Ok(guard) = self.repaint_ctx.lock()
                 && let Some(ref ctx) = guard.ctx
             {
@@ -374,9 +376,6 @@ impl BrowserShell {
         if fx.hide_to_tray {
             self.pending_tray_hide = true;
             self.pending_tray_restore = false;
-            if !self.tray_active {
-                self.tray_session_override = true;
-            }
             if let Ok(guard) = self.repaint_ctx.lock()
                 && let Some(ref ctx) = guard.ctx
             {
@@ -395,18 +394,6 @@ impl BrowserShell {
 
         self.sync_plugin_subscriptions();
         self.request_peer_viewports_repaint();
-    }
-
-    #[cfg(any(feature = "wgpu", feature = "glow"))]
-    pub(crate) fn system_tray_snapshot(&self) -> scry_runtime::SystemTraySnapshot {
-        let profile = self.core.settings().profile();
-        scry_runtime::SystemTraySnapshot {
-            app_id: profile.app_id.clone(),
-            app_name: profile.app_name.clone(),
-            tooltip: self.core.tray_tooltip_summary(),
-            is_hidden: self.core.is_hidden_in_tray(),
-            icon_variant: self.core.settings().shell_settings().app_icon_variant(),
-        }
     }
 
     pub fn send_plugin_message<C: PluginCore>(&mut self, plugin_id: &str, msg: C::Message) {

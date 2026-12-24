@@ -74,7 +74,7 @@ pub use shell_core::{
     OpenTabsSearchAction, OpenTabsSearchState, PanelBounds, PanelFrame, PendingArchiveDelete,
     QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome, SettingsWindowFrame,
     ShellAction, ShellAsyncFuture, ShellBoot, ShellCore, ShellFocusRequest, ShellFrame,
-    ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
+    TrayHideStrategy, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
     apply_settings_tab_section_update, archive_entry_display_title,
     balance_keybind_groups_into_columns, build_keybind_cheat_sheet_groups, fit_contained_rect,
     format_archive_entry_metadata, format_archive_entry_scope, resolve_container_view_mode,

@@ -43,6 +43,9 @@ mod commands;
 mod dockable_panels;
 mod keybind_help;
 mod hint_mode;
+mod tray;
+
+pub use tray::TrayHideStrategy;
 mod media_lightbox;
 mod open_tabs_search;
 mod outcomes;
@@ -314,6 +317,8 @@ pub struct HostEffects {
     pub export_keybind_cheat_sheet_png: Option<RuntimeWindowId>,
     pub hide_to_tray: bool,
     pub restore_from_tray: bool,
+    pub tray_recreate_rids: Vec<RuntimeWindowId>,
+    pub teardown_tray: bool,
     pub quit_application: bool,
 }
 
@@ -377,6 +382,14 @@ impl HostEffects {
         }
         if other.restore_from_tray {
             self.restore_from_tray = true;
+        }
+        for rid in other.tray_recreate_rids {
+            if !self.tray_recreate_rids.contains(&rid) {
+                self.tray_recreate_rids.push(rid);
+            }
+        }
+        if other.teardown_tray {
+            self.teardown_tray = true;
         }
         if other.quit_application {
             self.quit_application = true;
@@ -761,6 +774,9 @@ pub enum ShellAction {
     HideToTray,
     /// Restores browser windows from the host OS `SystemTray`.
     RestoreFromTray,
+    /// Dispatches a host OS `SystemTray` menu/click event (`ToggleVisibility`, `OpenSettings`,
+    /// `QuitApplication`) through `ShellCore`'s canonical tray state machine.
+    SystemTrayEvent(crate::system_tray::SystemTrayEvent),
     /// Explicitly terminates the application: persists non-private session, purges all private
     /// tabs/windows/media/cookies, and emits `HostEffects::quit_application = true`.
     QuitApplication,
@@ -876,7 +892,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     router: R,
     workspace: ShellWorkspace,
     os_focused_window: Option<RuntimeWindowId>,
-    hidden_in_tray: bool,
+    tray: tray::TrayVisibilityState,
     media: MediaStore,
     screenshot_pool: ScreenshotWorkerPool,
     chrome: HashMap<RuntimeWindowId, RuntimeWindowChrome>,
@@ -1002,7 +1018,7 @@ where
             router,
             workspace,
             os_focused_window: None,
-            hidden_in_tray: false,
+            tray: tray::TrayVisibilityState::default(),
             media,
             screenshot_pool: ScreenshotWorkerPool::new_lazy(screenshot_worker_concurrency()),
             chrome,
@@ -2193,6 +2209,7 @@ where
             }
             ShellAction::HideToTray => self.hide_to_tray_internal(),
             ShellAction::RestoreFromTray => self.restore_from_tray_internal(),
+            ShellAction::SystemTrayEvent(ev) => self.handle_system_tray_event_internal(ev),
             ShellAction::QuitApplication => self.quit_application_internal(),
             ShellAction::ResizeWindow {
                 window_id,

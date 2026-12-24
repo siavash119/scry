@@ -159,8 +159,7 @@ impl BrowserShell {
             })
             .collect();
         let can_detach = self.can_detach_panels();
-        let tray_hidden_wayland =
-            self.tray_hide_closes_os_windows && self.core.is_hidden_in_tray();
+        let tray_hidden_wayland = self.core.suppress_os_window_creation_while_hidden();
         let Some(st) = self.panel_ui.get_mut(panel_id) else {
             return Task::none();
         };

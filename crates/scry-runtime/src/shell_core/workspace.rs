@@ -1043,17 +1043,6 @@ where
         fx
     }
 
-    /// Returns `true` when browser windows are currently hidden in the host OS `SystemTray`.
-    pub fn is_hidden_in_tray(&self) -> bool {
-        self.hidden_in_tray
-    }
-
-    /// Updates the `hidden_in_tray` flag directly (used by hosts to roll back a hide request
-    /// when no host OS `SystemTray` service is available).
-    pub fn set_hidden_in_tray(&mut self, hidden: bool) {
-        self.hidden_in_tray = hidden;
-    }
-
     /// Computes the host-OS `SystemTray` tooltip summary (e.g. `"scry"`, `"scry — 3 unread"`, or
     /// `"scry — 3 unread (1 (You))"`), strictly excluding all `PrivateTab`s and `PrivateWindow`s.
     pub fn tray_tooltip_summary(&self) -> String {
@@ -1107,33 +1096,10 @@ where
         }
     }
 
-    pub(super) fn hide_to_tray_internal(&mut self) -> HostEffects {
-        self.hidden_in_tray = true;
-        // Clear OS window focus so active WatchedTab / (You) desktop notifications fire while hidden.
-        self.os_focused_window = None;
-        let mut fx = HostEffects::none();
-        fx.hide_to_tray = true;
-        fx
-    }
-
-    pub(super) fn restore_from_tray_internal(&mut self) -> HostEffects {
-        self.hidden_in_tray = false;
-        let mut fx = HostEffects::none();
-        fx.restore_from_tray = true;
-        if let Some(wid) = self
-            .workspace
-            .focused_id()
-            .or_else(|| self.workspace.window_ids().first().copied())
-        {
-            fx.focused_window = Some(wid);
-        }
-        fx
-    }
-
     pub(super) fn quit_application_internal(&mut self) -> HostEffects {
-        self.hidden_in_tray = false;
         self.os_focused_window = None;
         let mut fx = HostEffects::none();
+        self.reset_tray_on_quit(&mut fx);
 
         // Persist non-private session state before tearing down private contexts.
         if let Some(json) = self.workspace.to_session_json() {
@@ -1185,10 +1151,9 @@ where
         let mut ws_fx = WorkspaceEffects::default();
         let geom = self.default_window_geometry();
         let focus = !req.background;
-        let should_restore_tray = self.hidden_in_tray && !req.start_minimized && !req.background;
+        let should_restore_tray = self.tray.hidden && !req.start_minimized && !req.background;
         if should_restore_tray {
-            self.hidden_in_tray = false;
-            fx.restore_from_tray = true;
+            fx.merge(self.restore_from_tray_internal());
         }
 
         if self.capabilities.multi_window && (req.private_window || req.new_window) {
@@ -1383,9 +1348,8 @@ where
                 let mut fx = HostEffects::none();
                 let mut ws_fx = WorkspaceEffects::default();
                 let focus = !background;
-                if self.hidden_in_tray && focus {
-                    self.hidden_in_tray = false;
-                    fx.restore_from_tray = true;
+                if self.tray.hidden && focus {
+                    fx.merge(self.restore_from_tray_internal());
                 }
                 let target_wid = self
                     .workspace

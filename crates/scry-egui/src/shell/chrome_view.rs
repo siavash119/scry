@@ -87,7 +87,8 @@ impl BrowserShell {
         has_pending_x11: bool,
         restoring_from_tray: bool,
     ) -> egui::ViewportBuilder {
-        let hide_in_tray = self.core.is_hidden_in_tray() && self.tray_active;
+        let hide_in_tray =
+            self.core.is_hidden_in_tray() && self.core.is_system_tray_available();
         if is_initial {
             if has_pending_x11 || hide_in_tray {
                 builder = builder.with_visible(false);
@@ -112,22 +113,13 @@ impl BrowserShell {
         let ctx = ui.ctx().clone();
 
         if ctx.input(|i| i.viewport().close_requested())
-            && self.core.workspace().len() <= 1
-            && self.core.settings().shell_settings().close_to_tray
-            && self.tray_active
-            && !self.quitting
-            && !self.is_wayland
+            && self.core.should_intercept_window_close_to_tray()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let _ = self.dispatch_shell(ShellAction::HideToTray);
         }
 
-        if self.core.settings().shell_settings().minimize_to_tray
-            && self.tray_active
-            && !self.core.is_hidden_in_tray()
-            && !self.quitting
-            && self.core.workspace().len() <= 1
-            && !self.is_wayland
+        if self.core.should_intercept_minimize_to_tray()
             && ctx.input(|i| i.viewport().minimized) == Some(true)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -135,21 +127,23 @@ impl BrowserShell {
         }
 
         let mut restoring_from_tray = false;
-        if self.quitting {
+        if self.core.is_quitting_application() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if std::mem::take(&mut self.pending_tray_hide) {
-            if self.tray_active && !self.is_wayland {
+            let hide_unsupported =
+                self.core.tray_hide_strategy() == scry_runtime::TrayHideStrategy::Unsupported;
+            if self.core.is_system_tray_available() && !hide_unsupported {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             } else {
-                if self.is_wayland {
+                if hide_unsupported {
                     tracing::warn!(
                         "egui/eframe cannot hide root viewport on Wayland (set_visible(false) is a no-op); use the iced frontend or WINIT_UNIX_BACKEND=x11 for hide-to-tray"
                     );
+                    self.core.set_hidden_in_tray(false);
                 } else {
                     tracing::warn!("cannot hide to system tray: no host tray service available");
+                    let _ = self.core.report_tray_spawn_result(false);
                 }
-                self.tray_session_override = false;
-                self.core.set_hidden_in_tray(false);
             }
         } else if std::mem::take(&mut self.pending_tray_restore) {
             restoring_from_tray = true;
