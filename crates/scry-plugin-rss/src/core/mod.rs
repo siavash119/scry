@@ -444,7 +444,10 @@ pub enum RssMessage {
         url: String,
         persisted_path: Option<PathBuf>,
     },
-    StoreStatsLoaded(RssStoreStats),
+    StoreStatsLoaded {
+        stats_gen: u64,
+        stats: RssStoreStats,
+    },
     PruneRollingCache,
     // Settings messages
     SetStorageDirText(String),
@@ -470,7 +473,7 @@ pub enum RssMessage {
 /// Toolkit-independent headless core for `scry-plugin-rss`.
 pub struct RssCore {
     pub settings: RssSettings,
-    pub store: RssStore,
+    pub store_coord: scry_plugin_sdk::StoreCoordinator<RssStore>,
     pub client: RssClient,
     pub global_archive: ArchiveSettings,
     pub global_card_layout: scry_core::CardLayoutSettings,
@@ -503,7 +506,7 @@ impl RssCore {
         let client = RssClient::new(settings.request_min_interval_ms, false);
         Self {
             settings,
-            store: RssStore::new(default_dir.clone()),
+            store_coord: scry_plugin_sdk::StoreCoordinator::new(RssStore::new(default_dir.clone())),
             client,
             global_archive,
             global_card_layout: scry_core::CardLayoutSettings::default(),
@@ -544,23 +547,28 @@ impl RssCore {
         self.settings.rolling_cache_max_mb = eff.rolling_max_size_mib;
     }
 
+    pub fn store(&self) -> &RssStore {
+        self.store_coord.store()
+    }
+
     fn refresh_store_path(&mut self) {
         let root = self
             .settings
             .storage_directory
             .clone()
             .unwrap_or_else(|| self.default_data_dir.clone());
-        self.store = RssStore::new_with_rolling_dir(root, self.rolling_cache_dir.clone());
+        self.store_coord
+            .replace_store(RssStore::new_with_rolling_dir(
+                root,
+                self.rolling_cache_dir.clone(),
+            ));
     }
 
-    fn spawn_refresh_store_stats(&self) -> PluginTask<RssMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || store.stats())
-                .await
-                .unwrap_or_default();
-            RssMessage::StoreStatsLoaded(stats)
-        })
+    fn spawn_refresh_store_stats(&mut self) -> PluginTask<RssMessage> {
+        self.store_coord.spawn_stats(
+            |store| store.stats(),
+            |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
     fn spawn_fetch_feed(&self, tab_id: TabId, route: RssRoute, feed_url: String) -> PluginTask<RssMessage> {
@@ -577,7 +585,7 @@ impl RssCore {
     }
 
     fn spawn_load_subscriptions(&self, tab_id: TabId, unread_only: bool) -> PluginTask<RssMessage> {
-        let store = self.store.clone();
+        let store = self.store().clone();
         PluginTask::future(async move {
             let (subscriptions, entries, downloaded_media, archived_media_urls) =
                 tokio::task::spawn_blocking(move || {
@@ -618,8 +626,8 @@ impl RssCore {
         scry_plugin_sdk::media_hydration::seed_persisted_disk_media_urls(
             is_private,
             entries.iter().filter_map(|e| e.media_url.as_deref()),
-            |u| self.store.media_path_for_url(u),
-            |u| self.store.rolling_media_path_for_url(u),
+            |u| self.store().media_path_for_url(u),
+            |u| self.store().rolling_media_path_for_url(u),
             &mut sess.downloaded_media,
             &mut sess.archived_media_urls,
         );
@@ -632,7 +640,7 @@ impl RssCore {
         feed_url: String,
         entry_id_filter: Option<String>,
     ) -> PluginTask<RssMessage> {
-        let store = self.store.clone();
+        let store = self.store().clone();
         PluginTask::future(async move {
             let (cached, downloaded_media, archived_media_urls) =
                 tokio::task::spawn_blocking(move || {
@@ -797,7 +805,7 @@ impl RssCore {
         if is_private {
             return None;
         }
-        Some(self.store.root_dir().to_path_buf())
+        Some(self.store().root_dir().to_path_buf())
     }
 
     fn spawn_full_media_archive_downloads(
@@ -813,10 +821,10 @@ impl RssCore {
                 && seen.insert(url.clone())
                 && !sess.archived_media_urls.contains(url)
             {
-                if self.store.has_persisted_media(url) {
+                if self.store().has_persisted_media(url) {
                     sess.archived_media_urls.insert(url.clone());
                     sess.downloaded_media
-                        .insert(url.clone(), MediaKey::disk(self.store.media_path_for_url(url)));
+                        .insert(url.clone(), MediaKey::disk(self.store().media_path_for_url(url)));
                 } else {
                     urls.push(url.clone());
                 }
@@ -831,7 +839,7 @@ impl RssCore {
         for url in urls {
             sess.full_media_inflight = sess.full_media_inflight.saturating_add(1);
             let client = self.client.clone();
-            let store = self.store.clone();
+            let store = self.store().clone();
             let ua_clone = ua.clone();
             tasks.push(PluginTask::future(async move {
                 let persisted_path = match client.fetch_media_bytes(&url, &ua_clone).await {
@@ -943,10 +951,14 @@ impl PluginCore for RssCore {
         settings: Self::Settings,
         _tabs: &mut PluginTabStore<Self::TabState>,
     ) {
+        let data_dir_changed = self.settings.storage_directory != settings.storage_directory;
         self.settings = settings;
         self.max_card_width_draft = self.settings.max_card_width.to_string();
         self.sync_archive_drafts();
-        self.refresh_store_path();
+        if data_dir_changed {
+            self.refresh_store_path();
+            self.cached_store_stats = RssStoreStats::default();
+        }
         self.client
             .set_min_interval_ms(self.settings.request_min_interval_ms);
     }
@@ -1186,9 +1198,8 @@ impl PluginCore for RssCore {
                                     to_save.is_archived = true;
                                     sess.archive_state.is_archived = true;
                                 }
-                                let store = self.store.clone();
-                                out.tasks = PluginTask::future(async move {
-                                    let stats = tokio::task::spawn_blocking(move || {
+                                out.tasks = self.store_coord.spawn_stats(
+                                    move |store| {
                                         if let Err(e) =
                                             store.save_feed_and_entries(&to_save, &entries)
                                         {
@@ -1199,11 +1210,12 @@ impl PluginCore for RssCore {
                                         }
                                         let _ = store.prune_rolling_cache(effective_archive, now);
                                         store.stats()
-                                    })
-                                    .await
-                                    .unwrap_or_default();
-                                    RssMessage::StoreStatsLoaded(stats)
-                                });
+                                    },
+                                    |stats_gen, stats| RssMessage::StoreStatsLoaded {
+                                        stats_gen,
+                                        stats,
+                                    },
+                                );
                             }
                         }
 
@@ -1249,16 +1261,13 @@ impl PluginCore for RssCore {
                     entry.is_read = !entry.is_read;
                     let new_read = entry.is_read;
                     if !is_priv {
-                        let store = self.store.clone();
-                        out.tasks = PluginTask::future(async move {
-                            let stats = tokio::task::spawn_blocking(move || {
+                        out.tasks = self.store_coord.spawn_stats(
+                            move |store| {
                                 let _ = store.set_entry_read(&feed_url, &entry_id, new_read);
                                 store.stats()
-                            })
-                            .await
-                            .unwrap_or_default();
-                            RssMessage::StoreStatsLoaded(stats)
-                        });
+                            },
+                            |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+                        );
                     }
                 }
             }
@@ -1280,18 +1289,15 @@ impl PluginCore for RssCore {
                         entry.is_read = true;
                     }
                     if !is_priv && !feed_urls.is_empty() {
-                        let store = self.store.clone();
-                        out.tasks = PluginTask::future(async move {
-                            let stats = tokio::task::spawn_blocking(move || {
+                        out.tasks = self.store_coord.spawn_stats(
+                            move |store| {
                                 for url in &feed_urls {
                                     let _ = store.mark_feed_all_read(url);
                                 }
                                 store.stats()
-                            })
-                            .await
-                            .unwrap_or_default();
-                            RssMessage::StoreStatsLoaded(stats)
-                        });
+                            },
+                            |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+                        );
                     }
                 }
             }
@@ -1323,16 +1329,13 @@ impl PluginCore for RssCore {
                         etag: feed.etag,
                         last_modified: feed.last_modified,
                     };
-                    let store = self.store.clone();
-                    out.tasks = PluginTask::future(async move {
-                        let stats = tokio::task::spawn_blocking(move || {
+                    out.tasks = self.store_coord.spawn_stats(
+                        move |store| {
                             let _ = store.upsert_subscription(&sub);
                             store.stats()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        RssMessage::StoreStatsLoaded(stats)
-                    });
+                        },
+                        |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+                    );
                 }
             }
             RssMessage::UnsubscribeFeed { tab_id, feed_url } => {
@@ -1341,16 +1344,13 @@ impl PluginCore for RssCore {
                     if let Some(sess) = state.tab_mut(tab_id) {
                         sess.subscriptions.retain(|s| s.feed_url != feed_url);
                     }
-                    let store = self.store.clone();
-                    out.tasks = PluginTask::future(async move {
-                        let stats = tokio::task::spawn_blocking(move || {
+                    out.tasks = self.store_coord.spawn_stats(
+                        move |store| {
                             let _ = store.remove_subscription(&feed_url);
                             store.stats()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        RssMessage::StoreStatsLoaded(stats)
-                    });
+                        },
+                        |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+                    );
                 }
             }
             RssMessage::OpenArticle {
@@ -1521,7 +1521,6 @@ impl PluginCore for RssCore {
                     && let Some(effect) = sess.archive_state.toggle_archive(is_priv, effective)
                 {
                     let entries = sess.entries.clone();
-                    let store = self.store.clone();
                     let toast = match effect {
                         ArchiveToggleEffect::Archive {
                             download_full_media: true,
@@ -1542,8 +1541,13 @@ impl PluginCore for RssCore {
                             let mut archived_feed = feed;
                             archived_feed.is_archived = true;
                             archived_feed.is_full_media = download_full_media;
-                            let save_task = PluginTask::future(async move {
-                                let stats = tokio::task::spawn_blocking(move || {
+                            let media_task = if download_full_media {
+                                self.spawn_full_media_archive_downloads(tab_id, sess)
+                            } else {
+                                PluginTask::none()
+                            };
+                            let save_task = self.store_coord.spawn_stats(
+                                move |store| {
                                     let _ =
                                         store.save_feed_and_entries(&archived_feed, &entries);
                                     let _ = store.set_feed_archive_flags(
@@ -1552,45 +1556,43 @@ impl PluginCore for RssCore {
                                         download_full_media,
                                     );
                                     store.stats()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                RssMessage::StoreStatsLoaded(stats)
-                            });
-                            let media_task = if download_full_media {
-                                self.spawn_full_media_archive_downloads(tab_id, sess)
-                            } else {
-                                PluginTask::none()
-                            };
+                                },
+                                |stats_gen, stats| RssMessage::StoreStatsLoaded {
+                                    stats_gen,
+                                    stats,
+                                },
+                            );
                             out.tasks = PluginTask::batch(vec![save_task, media_task]);
                         }
                         ArchiveToggleEffect::DemoteToRolling => {
                             sess.archived_media_urls.clear();
                             sess.full_media_inflight = 0;
                             let url = feed.url;
-                            out.tasks = PluginTask::future(async move {
-                                let stats = tokio::task::spawn_blocking(move || {
+                            out.tasks = self.store_coord.spawn_stats(
+                                move |store| {
                                     let _ = store.set_feed_archive_flags(&url, false, false);
                                     store.stats()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                RssMessage::StoreStatsLoaded(stats)
-                            });
+                                },
+                                |stats_gen, stats| RssMessage::StoreStatsLoaded {
+                                    stats_gen,
+                                    stats,
+                                },
+                            );
                         }
                         ArchiveToggleEffect::RemoveFromArchive => {
                             sess.archived_media_urls.clear();
                             sess.full_media_inflight = 0;
                             let url = feed.url;
-                            out.tasks = PluginTask::future(async move {
-                                let stats = tokio::task::spawn_blocking(move || {
+                            out.tasks = self.store_coord.spawn_stats(
+                                move |store| {
                                     let _ = store.delete_feed_archive(&url);
                                     store.stats()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                RssMessage::StoreStatsLoaded(stats)
-                            });
+                                },
+                                |stats_gen, stats| RssMessage::StoreStatsLoaded {
+                                    stats_gen,
+                                    stats,
+                                },
+                            );
                         }
                     }
                 }
@@ -1604,18 +1606,15 @@ impl PluginCore for RssCore {
                     feed.is_archived = true;
                     feed.is_full_media = true;
                     let entries = sess.entries.clone();
-                    let store = self.store.clone();
-                    let save_task = PluginTask::future(async move {
-                        let stats = tokio::task::spawn_blocking(move || {
+                    let media_task = self.spawn_full_media_archive_downloads(tab_id, sess);
+                    let save_task = self.store_coord.spawn_stats(
+                        move |store| {
                             let _ = store.save_feed_and_entries(&feed, &entries);
                             let _ = store.set_feed_archive_flags(&feed.url, true, true);
                             store.stats()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        RssMessage::StoreStatsLoaded(stats)
-                    });
-                    let media_task = self.spawn_full_media_archive_downloads(tab_id, sess);
+                        },
+                        |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+                    );
                     out.tasks = PluginTask::batch(vec![save_task, media_task]);
                     out.push_tab_toast(
                         tab_id,
@@ -1650,8 +1649,9 @@ impl PluginCore for RssCore {
                     }
                 }
             }
-            RssMessage::StoreStatsLoaded(stats) => {
-                self.cached_store_stats = stats;
+            RssMessage::StoreStatsLoaded { stats_gen, stats } => {
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 let media_ref = state.media.shallow_static_clone();
                 let mut dead_keys = Vec::new();
                 for (_, sess) in state.tabs.iter_live_mut() {
@@ -1671,18 +1671,15 @@ impl PluginCore for RssCore {
                 }
             }
             RssMessage::PruneRollingCache => {
-                let store = self.store.clone();
                 let archive = self.effective_archive();
                 let now = chrono::Utc::now().timestamp();
-                out.tasks = PluginTask::future(async move {
-                    let stats = tokio::task::spawn_blocking(move || {
+                out.tasks = self.store_coord.spawn_stats(
+                    move |store| {
                         let _ = store.prune_rolling_cache(archive, now);
                         store.stats()
-                    })
-                    .await
-                    .unwrap_or_default();
-                    RssMessage::StoreStatsLoaded(stats)
-                });
+                    },
+                    |stats_gen, stats| RssMessage::StoreStatsLoaded { stats_gen, stats },
+                );
             }
             // Settings updates
             RssMessage::SetStorageDirText(raw) => {
@@ -1801,7 +1798,7 @@ impl PluginCore for RssCore {
                 }
             }
             RssMessage::ImportOpmlFromPath(Some(path)) => {
-                let store = self.store.clone();
+                let store = self.store().clone();
                 out.tasks = PluginTask::perform(
                     async move {
                         let job = move || -> Result<(usize, usize), String> {
@@ -1865,7 +1862,7 @@ impl PluginCore for RssCore {
                 out.settings_status = Some(SettingsStatus::Error(e));
             }
             RssMessage::ExportOpmlToPath(Some(path)) => {
-                let store = self.store.clone();
+                let store = self.store().clone();
                 out.tasks = PluginTask::perform(
                     async move {
                         let job = move || -> Result<(usize, PathBuf), String> {
@@ -2205,7 +2202,7 @@ impl PluginCore for RssCore {
         );
 
         let archive_screenshots_dir = if !is_private && sess.archive_state.is_archived {
-            Some(self.store.screenshots_dir())
+            Some(self.store().screenshots_dir())
         } else {
             None
         };
@@ -2440,7 +2437,7 @@ impl PluginCore for RssCore {
             RssRoute::Article { feed_url, .. } => feed_url.clone(),
             RssRoute::Subscriptions => return None,
         };
-        let store = self.store.clone();
+        let store = self.store().clone();
         Some(Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let Ok(Some((_feed, entries))) = store.load_feed_and_entries(&feed_url) else {

@@ -26,6 +26,7 @@ pub mod route;
 pub mod settings_spec;
 pub mod shell_settings_msg;
 pub mod sqlite;
+pub mod store_coordinator;
 pub mod stream_nav;
 pub mod text_matcher;
 pub mod timestamp;
@@ -163,6 +164,9 @@ pub use shell_settings_msg::{
     KeybindDraftKey, KeybindScopeFilter, KeybindTarget, RecordingTarget, ShellSettingsMessage,
 };
 pub use sqlite::{RetentionPolicy, open_sqlite_rw};
+pub use store_coordinator::{
+    ArchiveMutationState, ArchiveMutationToken, ArchiveReconcileOutcome, StoreCoordinator,
+};
 pub use stream_nav::{
     CatalogNavContext, CatalogNavOutcome, LinearNavContext, StreamNavOutcome,
     compute_live_catalog_columns, dispatch_catalog_action, dispatch_linear_stream_action,

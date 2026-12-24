@@ -55,7 +55,7 @@ impl RssCore {
         if action_id == "toggle_subscribe" {
             if let Some(RssRoute::Feed { url }) = state.tab(tab_id).map(|s| s.route.clone()) {
                 let is_sub = self
-                    .store
+                    .store()
                     .list_subscriptions()
                     .unwrap_or_default()
                     .iter()

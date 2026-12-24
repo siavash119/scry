@@ -3140,7 +3140,7 @@ fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
     );
     assert!(tabs.get(tab_id).expect("tab").archive_state.is_archived);
     drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
-    assert!(core.store.load_thread("arch1").expect("load").expect("row").archived);
+    assert!(core.store().load_thread("arch1").expect("load").expect("row").archived);
     assert_eq!(core.cached_store_stats.archived_threads, 1);
 
     let state = PluginStateRef {
@@ -3156,7 +3156,7 @@ fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
     assert!(!tabs.get(tab_id).expect("tab").archive_state.is_archived);
     drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     let demoted = core
-        .store
+        .store()
         .load_thread("arch1")
         .expect("load")
         .expect("demoted row remains in rolling cache");
@@ -3178,7 +3178,7 @@ fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
     );
     assert!(tabs.get(tab_id).expect("tab").archive_state.is_archived);
     drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
-    assert!(core.store.load_thread("arch1").expect("load").is_some());
+    assert!(core.store().load_thread("arch1").expect("load").is_some());
 
     let state = PluginStateRef {
         tabs: &mut tabs,
@@ -3197,7 +3197,7 @@ fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
         "open tab must remain in RAM after unarchive under ArchivedOnly"
     );
     assert!(
-        core.store.load_thread("arch1").expect("load").is_none(),
+        core.store().load_thread("arch1").expect("load").is_none(),
         "ArchivedOnly unarchive must delete row from reddit_threads"
     );
 
@@ -3230,7 +3230,7 @@ fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
     assert!(!tabs.get(tab_id).expect("tab").archive_state.is_archived);
     assert!(tabs.get(tab_id).expect("tab").archive_state.explicitly_unarchived);
     drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
-    assert!(core.store.load_thread("arch1").expect("load").is_none());
+    assert!(core.store().load_thread("arch1").expect("load").is_none());
 
     // Live refresh (ThreadFetched) must respect explicitly_unarchived and NOT immediately re-archive
     let state = PluginStateRef {
@@ -3252,7 +3252,7 @@ fn test_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
         !tabs.get(tab_id).expect("tab").archive_state.is_archived,
         "refresh must not re-archive explicitly_unarchived tab under ArchiveEverything"
     );
-    assert!(core.store.load_thread("arch1").expect("load").is_none());
+    assert!(core.store().load_thread("arch1").expect("load").is_none());
 }
 
 #[test]
@@ -3416,18 +3416,18 @@ fn test_archive_full_media_downloads_submission_and_comment_media_and_live_refre
     }
 
     assert!(
-        core.store
+        core.store()
             .load_thread("full1")
             .expect("load")
             .expect("saved")
             .full_media_archived
     );
     assert!(
-        core.store.has_persisted_media(&sub_img_url),
+        core.store().has_persisted_media(&sub_img_url),
         "submission image must be persisted locally on Archive Full"
     );
     assert!(
-        core.store.has_persisted_media(&c1_img_url),
+        core.store().has_persisted_media(&c1_img_url),
         "inline comment image must be persisted locally on Archive Full"
     );
     assert_eq!(tabs.get(tab_id).expect("tab").full_media_inflight, 0);
@@ -3477,7 +3477,7 @@ fn test_archive_full_media_downloads_submission_and_comment_media_and_live_refre
         core.update(ctx, state, msg);
     }
     assert!(
-        core.store.has_persisted_media(&c2_img_url),
+        core.store().has_persisted_media(&c2_img_url),
         "newly arriving comment media must be automatically downloaded on FullMediaArchive refresh"
     );
 
@@ -3722,8 +3722,8 @@ fn test_saved_media_quick_save_collision_gallery_and_private_tab() {
     assert_eq!(
         req0.disk_candidates,
         vec![
-            core.store.media_path_for_url(&url0),
-            core.store.rolling_media_path_for_url(&url0),
+            core.store().media_path_for_url(&url0),
+            core.store().rolling_media_path_for_url(&url0),
         ]
     );
     assert!(req0.remote_fetcher.is_some());
@@ -3979,29 +3979,29 @@ fn test_open_file_explorer_target_resolution() {
     assert!(!data_dir.exists(), "Resolving target must not create empty folders");
 
     // 3. Thread in RollingCache -> root_dir if rolling_media_dir doesn't exist, else rolling_media_dir
-    core.store
+    core.store()
         .save_thread(&tree, ArchiveSettings::default(), false, false, 1_700_000_000)
         .expect("save rolling");
     assert_eq!(
         core.resolve_file_explorer_target(Some(&sess), false),
-        Some(core.store.root_dir().to_path_buf())
+        Some(core.store().root_dir().to_path_buf())
     );
-    std::fs::create_dir_all(core.store.rolling_media_dir()).expect("mkdir rolling_media");
+    std::fs::create_dir_all(core.store().rolling_media_dir()).expect("mkdir rolling_media");
     assert_eq!(
         core.resolve_file_explorer_target(Some(&sess), false),
-        Some(core.store.rolling_media_dir().to_path_buf())
+        Some(core.store().rolling_media_dir().to_path_buf())
     );
 
     // 4. Permanently archived thread -> root_dir if media_dir doesn't exist, else media_dir
     sess.archive_state.is_archived = true;
     assert_eq!(
         core.resolve_file_explorer_target(Some(&sess), false),
-        Some(core.store.root_dir().to_path_buf())
+        Some(core.store().root_dir().to_path_buf())
     );
-    std::fs::create_dir_all(core.store.media_dir()).expect("mkdir media");
+    std::fs::create_dir_all(core.store().media_dir()).expect("mkdir media");
     assert_eq!(
         core.resolve_file_explorer_target(Some(&sess), false),
-        Some(core.store.media_dir().to_path_buf())
+        Some(core.store().media_dir().to_path_buf())
     );
 
     // 5. KeybindAction dispatch in sandboxed mode never panics or spawns OS explorer

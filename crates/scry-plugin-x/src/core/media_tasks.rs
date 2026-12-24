@@ -189,7 +189,7 @@ impl XCore {
             let media_id = att.media_id.clone();
             let thumb_url = att.thumb_url.clone();
             let store_opt = (!is_private && persist_to_disk)
-                .then(|| self.store.clone())
+                .then(|| self.store().cloned())
                 .flatten();
 
             tasks.push(PluginTask::future(async move {
@@ -272,7 +272,7 @@ impl XCore {
         let client = self.client.clone();
         let media_id = att.media_id.clone();
         let store_opt = (!is_private && persist_to_disk)
-            .then(|| self.store.clone())
+            .then(|| self.store().cloned())
             .flatten();
 
         if !att.full_urls.is_empty() {
@@ -457,7 +457,7 @@ impl XCore {
         existing_origs: &HashMap<String, MediaKey>,
         priority: RequestPriority,
     ) -> (usize, PluginTask<XMessage>) {
-        let Some(ref store_ref) = self.store else {
+        let Some(store_ref) = self.store() else {
             return (0, PluginTask::none());
         };
         let mut tasks = Vec::new();

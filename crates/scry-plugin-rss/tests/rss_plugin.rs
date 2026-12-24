@@ -536,14 +536,14 @@ fn test_two_tier_archiving_agent_ops_and_private_tab_zero_disk_write() {
         PluginEvent::KeybindAction(STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
     assert!(
-        !core.store.db_path().exists(),
+        !core.store().db_path().exists(),
         "PrivateTab must never create or write rss_store.sqlite on disk"
     );
 
     // 2. Regular tab: persist + archive + verify RssAgentOps end-to-end
     let pub_url = "https://public.example.test/feed.xml";
     let (pub_feed, pub_entries) = sample_entries(pub_url);
-    core.store
+    core.store()
         .save_feed_and_entries(&pub_feed, &pub_entries)
         .expect("save public feed");
 

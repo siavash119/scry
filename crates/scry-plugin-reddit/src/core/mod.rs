@@ -1607,7 +1607,10 @@ pub enum RedditMessage {
     SetMaxCardWidthPx(u32),
     ArchiveSettings(ArchiveSettingsAction),
     PruneRollingCache,
-    StoreStatsLoaded(RedditStoreStats),
+    StoreStatsLoaded {
+        stats_gen: u64,
+        stats: RedditStoreStats,
+    },
     SetCustomDataDirText(String),
     ResetCustomDataDir,
     SetUserAgent(String),
@@ -1710,7 +1713,7 @@ pub struct RedditCore {
     last_content_size: Option<(f32, f32)>,
     pub cookies: SharedCookieStore,
     pub client: RedditClient,
-    pub store: RedditStore,
+    pub store_coord: scry_plugin_sdk::StoreCoordinator<RedditStore>,
     pub cached_store_stats: RedditStoreStats,
     pub max_card_width_draft: String,
     pub archive_drafts: ArchiveSettingsDrafts,
@@ -1764,7 +1767,7 @@ impl RedditCore {
             last_content_size: None,
             cookies,
             client,
-            store,
+            store_coord: scry_plugin_sdk::StoreCoordinator::new(store),
             cached_store_stats: RedditStoreStats::default(),
             max_card_width_draft: crate::model::settings::DEFAULT_REDDIT_MAX_CARD_WIDTH_PX
                 .to_string(),
@@ -1787,8 +1790,11 @@ impl RedditCore {
         core.rolling_cache_dir = data_dir.join("rolling_media");
         core.saved_media_dir = data_dir.join("saved_media");
         core.default_saved_media_dir = core.saved_media_dir.clone();
-        core.store =
-            RedditStore::new_with_rolling_dir(data_dir, core.rolling_cache_dir.clone());
+        core.store_coord
+            .replace_store(RedditStore::new_with_rolling_dir(
+                data_dir,
+                core.rolling_cache_dir.clone(),
+            ));
         core.client = RedditClient::with_base_url(
             base_url,
             core.cookies.clone(),
@@ -1816,55 +1822,53 @@ impl RedditCore {
             .unwrap_or_else(|| self.default_data_dir.clone())
     }
 
+    pub fn store(&self) -> &RedditStore {
+        self.store_coord.store()
+    }
+
     fn refresh_store_path(&mut self) {
-        self.store = RedditStore::new_with_rolling_dir(
+        let next = RedditStore::new_with_rolling_dir(
             self.effective_data_dir(),
             self.rolling_cache_dir.clone(),
         );
+        self.store_coord.replace_store(next);
     }
 
-    fn spawn_refresh_store_stats(&self) -> PluginTask<RedditMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || store.stats())
-                .await
-                .unwrap_or_default();
-            RedditMessage::StoreStatsLoaded(stats)
-        })
+    fn spawn_refresh_store_stats(&mut self) -> PluginTask<RedditMessage> {
+        self.store_coord.spawn_stats(
+            |store| store.stats(),
+            |stats_gen, stats| RedditMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
     fn spawn_save_listing(
-        &self,
+        &mut self,
         cache_key: String,
         page: RedditListingPage,
         archive: ArchiveSettings,
         now_unix: i64,
     ) -> PluginTask<RedditMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || {
+        self.store_coord.spawn_stats(
+            move |store| {
                 if let Err(e) = store.save_listing(&cache_key, &page, archive, now_unix) {
                     tracing::warn!(target: "scry::reddit", "Failed to cache Reddit listing: {e}");
                 }
                 store.stats()
-            })
-            .await
-            .unwrap_or_default();
-            RedditMessage::StoreStatsLoaded(stats)
-        })
+            },
+            |stats_gen, stats| RedditMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
     fn spawn_save_thread(
-        &self,
+        &mut self,
         tree: RedditCommentTree,
         archive: ArchiveSettings,
         explicit_archive: bool,
         full_media_archived: bool,
         now_unix: i64,
     ) -> PluginTask<RedditMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || {
+        self.store_coord.spawn_stats(
+            move |store| {
                 if let Err(e) = store.save_thread(
                     &tree,
                     archive,
@@ -1875,60 +1879,53 @@ impl RedditCore {
                     tracing::warn!(target: "scry::reddit", "Failed to save Reddit thread: {e}");
                 }
                 store.stats()
-            })
-            .await
-            .unwrap_or_default();
-            RedditMessage::StoreStatsLoaded(stats)
-        })
+            },
+            |stats_gen, stats| RedditMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
     fn spawn_set_thread_archived(
-        &self,
+        &mut self,
         submission_id: String,
         archived: bool,
     ) -> PluginTask<RedditMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || {
+        self.store_coord.spawn_stats(
+            move |store| {
                 if let Err(e) = store.set_thread_archived(&submission_id, archived) {
                     tracing::warn!(target: "scry::reddit", "Failed to update thread archived flag: {e}");
                 }
                 store.stats()
-            })
-            .await
-            .unwrap_or_default();
-            RedditMessage::StoreStatsLoaded(stats)
-        })
+            },
+            |stats_gen, stats| RedditMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
-    fn spawn_delete_thread(&self, submission_id: String) -> PluginTask<RedditMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || {
+    fn spawn_delete_thread(&mut self, submission_id: String) -> PluginTask<RedditMessage> {
+        self.store_coord.spawn_stats(
+            move |store| {
                 if let Err(e) = store.delete_thread(&submission_id) {
                     tracing::warn!(target: "scry::reddit", "Failed to delete Reddit thread: {e}");
                 }
                 store.stats()
-            })
-            .await
-            .unwrap_or_default();
-            RedditMessage::StoreStatsLoaded(stats)
-        })
+            },
+            |stats_gen, stats| RedditMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
-    fn spawn_prune_rolling_cache(&self, archive: ArchiveSettings, now_unix: i64) -> PluginTask<RedditMessage> {
-        let store = self.store.clone();
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || {
+    fn spawn_prune_rolling_cache(
+        &mut self,
+        archive: ArchiveSettings,
+        now_unix: i64,
+    ) -> PluginTask<RedditMessage> {
+        self.store_coord.spawn_stats(
+            move |store| {
                 if let Err(e) = store.prune_rolling_cache(archive, now_unix) {
                     tracing::warn!(target: "scry::reddit", "Failed to prune Reddit rolling cache: {e}");
                 }
                 store.stats()
-            })
-            .await
-            .unwrap_or_default();
-            RedditMessage::StoreStatsLoaded(stats)
-        })
+            },
+            |stats_gen, stats| RedditMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
     pub(crate) fn prune_evicted_downloaded_media(
@@ -1987,7 +1984,7 @@ impl RedditCore {
             return;
         }
         Self::seed_persisted_disk_media_for_thread(
-            &self.store,
+            self.store(),
             tree,
             &mut sess.downloaded_media,
             &mut sess.archived_media_urls,
@@ -2085,7 +2082,7 @@ impl RedditCore {
         if disk_entries.is_empty() && missing_urls.is_empty() {
             return PluginTask::none();
         }
-        let store = self.store.clone();
+        let store = self.store().clone();
         let route = sess.route.clone();
         PluginTask::future(async move {
             let (evicted_urls, downloaded_media, archived_media_urls) =
@@ -2151,23 +2148,23 @@ impl RedditCore {
             && let Some(tree) = &sess.thread
         {
             if sess.archive_state.is_archived {
-                return Some(if self.store.media_dir().is_dir() {
-                    self.store.media_dir().to_path_buf()
+                return Some(if self.store().media_dir().is_dir() {
+                    self.store().media_dir().to_path_buf()
                 } else {
-                    self.store.root_dir().to_path_buf()
+                    self.store().root_dir().to_path_buf()
                 });
             }
             if self
-                .store
+                .store()
                 .load_thread_archive_flags(&tree.submission.id)
                 .ok()
                 .flatten()
                 .is_some()
             {
-                return Some(if self.store.rolling_media_dir().is_dir() {
-                    self.store.rolling_media_dir().to_path_buf()
+                return Some(if self.store().rolling_media_dir().is_dir() {
+                    self.store().rolling_media_dir().to_path_buf()
                 } else {
-                    self.store.root_dir().to_path_buf()
+                    self.store().root_dir().to_path_buf()
                 });
             }
         }
@@ -2255,7 +2252,7 @@ impl RedditCore {
         );
         if !force_remote && !is_private && !is_uncached_thread_variant {
             session.loading = true;
-            let store = self.store.clone();
+            let store = self.store().clone();
             let cache_route = route.clone();
             return Some(PluginTask::future(async move {
                 let r_for_blocking = cache_route.clone();
@@ -2474,15 +2471,15 @@ impl RedditCore {
             if sess.archived_media_urls.contains(&url) {
                 continue;
             }
-            if self.store.has_persisted_media(&url) {
+            if self.store().has_persisted_media(&url) {
                 sess.archived_media_urls.insert(url.clone());
                 sess.downloaded_media
-                    .insert(url.clone(), MediaKey::Disk(self.store.media_path_for_url(&url)));
+                    .insert(url.clone(), MediaKey::Disk(self.store().media_path_for_url(&url)));
                 continue;
             }
             sess.full_media_inflight = sess.full_media_inflight.saturating_add(1);
             let client = self.client.clone();
-            let store = self.store.clone();
+            let store = self.store().clone();
             let ua_clone = ua.clone();
             let sub_id_clone = submission_id.clone();
             tasks.push(PluginTask::future(async move {
@@ -2608,10 +2605,14 @@ impl PluginCore for RedditCore {
         settings: Self::Settings,
         _tabs: &mut PluginTabStore<Self::TabState>,
     ) {
+        let data_dir_changed = self.settings.custom_data_dir != settings.custom_data_dir;
         self.settings = settings;
         self.max_card_width_draft = self.settings.max_card_width_px.to_string();
         self.sync_archive_drafts();
-        self.refresh_store_path();
+        if data_dir_changed {
+            self.refresh_store_path();
+            self.cached_store_stats = RedditStoreStats::default();
+        }
         self.client.set_rate_limit_config(
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
@@ -3578,8 +3579,8 @@ impl PluginCore for RedditCore {
                     Vec::new()
                 } else {
                     vec![
-                        self.store.media_path_for_url(&url),
-                        self.store.rolling_media_path_for_url(&url),
+                        self.store().media_path_for_url(&url),
+                        self.store().rolling_media_path_for_url(&url),
                     ]
                 };
                 let client = self.client.clone();
@@ -3731,7 +3732,7 @@ impl PluginCore for RedditCore {
 
                         let (stored_archived, stored_full_media) = if !is_priv {
                             self.seed_persisted_media_urls(is_priv, sess, &tree);
-                            self.store
+                            self.store()
                                 .load_thread_archive_flags(&tree.submission.id)
                                 .ok()
                                 .flatten()
@@ -3945,8 +3946,9 @@ impl PluginCore for RedditCore {
                 let now = chrono::Utc::now().timestamp();
                 out.tasks = self.spawn_prune_rolling_cache(effective, now);
             }
-            RedditMessage::StoreStatsLoaded(stats) => {
-                self.cached_store_stats = stats;
+            RedditMessage::StoreStatsLoaded { stats_gen, stats } => {
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 // Prune any disk media keys removed by delete_thread / rolling cache prune and
                 // invalidate them in `MediaStore` so open tabs never stay stuck on `Loading...`.
                 let media_ref = state.media.shallow_static_clone();
@@ -4396,9 +4398,9 @@ impl PluginCore for RedditCore {
                 .tab(tab_id)
                 .is_some_and(|s| s.archive_state.is_archived);
             if tab_archived {
-                return Some(self.store.thread_screenshots_dir(submission_id));
+                return Some(self.store().thread_screenshots_dir(submission_id));
             }
-            return self.store.archived_thread_screenshots_dir(submission_id);
+            return self.store().archived_thread_screenshots_dir(submission_id);
         }
         None
     }
@@ -4486,9 +4488,9 @@ impl PluginCore for RedditCore {
             && let RedditRoute::Thread { submission_id, .. } = &route
         {
             if sess.archive_state.is_archived {
-                Some(self.store.thread_screenshots_dir(submission_id))
+                Some(self.store().thread_screenshots_dir(submission_id))
             } else {
-                self.store.archived_thread_screenshots_dir(submission_id)
+                self.store().archived_thread_screenshots_dir(submission_id)
             }
         } else {
             None
@@ -4619,7 +4621,7 @@ impl PluginCore for RedditCore {
         let RedditRoute::Thread { submission_id, .. } = route else {
             return None;
         };
-        let store = self.store.clone();
+        let store = self.store().clone();
         let submission_id = submission_id.clone();
         Some(Box::pin(async move {
             tokio::task::spawn_blocking(move || {

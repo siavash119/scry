@@ -921,7 +921,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             .expect("tab 800");
         let store = shell
             .plugin::<XPlugin>(X_PLUGIN_ID)
-            .and_then(|c| c.store.clone())
+            .and_then(|c| c.store().cloned())
             .expect("store");
         assert!(
             store.load_thread(800).expect("q").is_none(),
@@ -1097,7 +1097,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             .expect("auto_tid");
         let auto_store = shell
             .plugin::<XPlugin>(X_PLUGIN_ID)
-            .and_then(|c| c.store.clone())
+            .and_then(|c| c.store().cloned())
             .expect("auto_store");
         assert!(
             !auto_store.is_thread_pinned(800).expect("q"),
@@ -1357,7 +1357,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
 
         let store = shell
             .plugin::<XPlugin>(X_PLUGIN_ID)
-            .and_then(|c| c.store.clone())
+            .and_then(|c| c.store().cloned())
             .expect("store");
         let stats = store.stats().expect("stats");
         assert!(
@@ -1852,11 +1852,11 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
         Some(custom_roll.as_path())
     );
     assert_eq!(
-        core.store.as_ref().map(|s| s.pinned_archive_dir()),
+        core.store().map(|s| s.pinned_archive_dir()),
         Some(custom_pin.as_path())
     );
     assert_eq!(
-        core.store.as_ref().map(|s| s.rolling_cache_dir()),
+        core.store().map(|s| s.rolling_cache_dir()),
         Some(custom_roll.as_path())
     );
 
@@ -1914,7 +1914,7 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
 
     // Verify store immediately reflects saved templates
     let sample_th = sample_thread(5500, 5501, "Templated archive check", 1_794_700_800);
-    let store = core.store.as_ref().expect("store");
+    let store = core.store().expect("store");
     let _ = store
         .ingest_thread(&sample_th, RetentionPolicy::ArchiveEverything, true, 1_794_700_800)
         .expect("ingest 5500");
@@ -2017,7 +2017,7 @@ async fn unified_archive_inheritance_shared_keybinds_and_unarchive_semantics() {
         screenshot_copy_to_clipboard: false,
     };
     let init_task = core.init(&ctx, XSettings::default(), &mut tabs);
-    let store = core.store.clone().expect("store");
+    let store = core.store().cloned().expect("store");
     assert_eq!(
         store.rolling_cache_dir(),
         shared_rolling_dir.as_path(),
@@ -2383,7 +2383,7 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
     let _init_task = core.init(&pctx, XSettings::default(), &mut tabs);
     assert_eq!(core.effective_saved_media_dir(), default_saved_dir);
 
-    let store = core.store.clone().expect("store");
+    let store = core.store().cloned().expect("store");
     let valid_png: Vec<u8> = vec![
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
         b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,

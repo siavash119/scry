@@ -289,8 +289,14 @@ pub enum XMessage {
     },
     ArchiveSettings(ArchiveSettingsAction),
     SettingsPruneRollingCacheNow,
-    StoreStatsLoaded(XStoreStats),
-    RollingCachePruned(Result<XStoreStats, String>),
+    StoreStatsLoaded {
+        stats_gen: u64,
+        stats: XStoreStats,
+    },
+    RollingCachePruned {
+        stats_gen: u64,
+        result: Result<XStoreStats, String>,
+    },
     ConversationPersisted {
         tab_id: TabId,
         status_id: u64,
@@ -300,12 +306,14 @@ pub enum XMessage {
         pinned_post_ids: HashSet<u64>,
         is_archived: bool,
         is_full_media_archived: bool,
+        stats_gen: u64,
         stats: XStoreStats,
     },
     PinnedThreadMarkedDeleted {
         tab_id: TabId,
         status_id: u64,
         preserved: Box<Option<crate::model::store::CachedThreadRecord>>,
+        stats_gen: u64,
         stats: XStoreStats,
     },
     TimelinePersisted {
@@ -316,6 +324,7 @@ pub enum XMessage {
         cached_thumbs: HashMap<String, MediaKey>,
         cached_origs: HashMap<String, MediaKey>,
         pinned_post_ids: HashSet<u64>,
+        stats_gen: u64,
         stats: XStoreStats,
     },
     FullMediaItemFailed {
@@ -572,7 +581,7 @@ pub struct XCore {
     pub ops_registry: GraphQlOpsRegistry,
     pub rate_limiter: EndpointRateLimiter,
     pub client: XClient,
-    pub store: Option<XStore>,
+    pub store_coord: scry_plugin_sdk::StoreCoordinator<Option<XStore>>,
     pub cached_store_stats: XStoreStats,
     pub media_store: Option<scry_plugin_sdk::MediaStore>,
     pub data_dir: Option<PathBuf>,
@@ -676,7 +685,7 @@ impl XCore {
             ops_registry,
             rate_limiter,
             client,
-            store: None,
+            store_coord: scry_plugin_sdk::StoreCoordinator::new(None),
             cached_store_stats: XStoreStats::default(),
             media_store: None,
             data_dir: None,
@@ -710,8 +719,12 @@ impl XCore {
         }
     }
 
+    pub fn store(&self) -> Option<&XStore> {
+        self.store_coord.as_ref()
+    }
+
     pub(crate) fn spawn_timeline_persist_task(
-        &self,
+        &mut self,
         tab_id: TabId,
         cur_route: XRoute,
         profile: Option<crate::XUserProfile>,
@@ -719,12 +732,11 @@ impl XCore {
         is_append: bool,
         avatar_media_id: Option<String>,
     ) -> Option<PluginTask<XMessage>> {
-        let store = self.store.clone()?;
         let eff_archive = self.effective_archive_settings();
         let now = now_unix_secs();
         let feed_key = feed_cache_key_for_route(&cur_route);
-        Some(PluginTask::future(async move {
-            let (hydrated_page, ct, co, pins, stats) = tokio::task::spawn_blocking(move || {
+        self.store_coord.spawn_with_stats_if_some(
+            move |store| {
                 let hydrated = if let Some(fk) = feed_key {
                     store
                         .ingest_feed_view(
@@ -757,20 +769,22 @@ impl XCore {
                     .unwrap_or_default();
                 let stats = store.stats().unwrap_or_default();
                 (hydrated, ct, co, pins, stats)
-            })
-            .await
-            .unwrap_or_default();
-            XMessage::TimelinePersisted {
-                tab_id,
-                expected_route: cur_route,
-                append_cursor: is_append,
-                hydrated_page: Box::new(hydrated_page),
-                cached_thumbs: ct,
-                cached_origs: co,
-                pinned_post_ids: pins,
-                stats,
-            }
-        }))
+            },
+            move |stats_gen, res| {
+                let (hydrated_page, ct, co, pins, stats) = res.unwrap_or_default();
+                XMessage::TimelinePersisted {
+                    tab_id,
+                    expected_route: cur_route,
+                    append_cursor: is_append,
+                    hydrated_page: Box::new(hydrated_page),
+                    cached_thumbs: ct,
+                    cached_origs: co,
+                    pinned_post_ids: pins,
+                    stats_gen,
+                    stats,
+                }
+            },
+        )
     }
 
     pub fn default_pinned_archive_dir(&self) -> PathBuf {
@@ -822,18 +836,17 @@ impl XCore {
     ) -> PathBuf {
         if let Some(XRoute::ConversationThread { status_id, .. }) = route {
             let store_pinned = self
-                .store
-                .as_ref()
+                .store()
                 .is_some_and(|s| s.is_thread_pinned(*status_id).unwrap_or(false));
             if tab_is_archived || store_pinned {
-                if let Some(ref store) = self.store
+                if let Some(store) = self.store()
                     && let Some(dir) = store.pinned_thread_archive_dir(*status_id)
                 {
                     return dir;
                 }
                 return self.effective_pinned_archive_dir();
             }
-            if let Some(ref store) = self.store
+            if let Some(store) = self.store()
                 && store.has_rolling_thread(*status_id)
             {
                 return store.rolling_cache_dir().to_path_buf();
@@ -944,22 +957,31 @@ impl XCore {
 
     pub(crate) fn rebuild_store(&mut self) {
         let default_rolling = self.default_rolling_cache_dir();
-        self.store = self
+        let next = self
             .data_dir
             .as_ref()
             .map(|d| XStore::from_settings_with_rolling_dir(d, &default_rolling, &self.settings));
+        self.store_coord.replace_store(next);
     }
 
-    pub(crate) fn spawn_store_stats_refresh(&self) -> PluginTask<XMessage> {
-        let Some(store) = self.store.clone() else {
-            return PluginTask::none();
-        };
-        PluginTask::future(async move {
-            let stats = tokio::task::spawn_blocking(move || store.stats().unwrap_or_default())
-                .await
-                .unwrap_or_default();
-            XMessage::StoreStatsLoaded(stats)
-        })
+    pub(crate) fn spawn_store_stats_refresh(&mut self) -> PluginTask<XMessage> {
+        self.store_coord.spawn_stats_if_some(
+            |store| store.stats().unwrap_or_default(),
+            |stats_gen, stats| XMessage::StoreStatsLoaded { stats_gen, stats },
+        )
+    }
+
+    pub(crate) fn spawn_store_write_and_stats<F>(&mut self, f: F) -> PluginTask<XMessage>
+    where
+        F: FnOnce(&XStore) + Send + 'static,
+    {
+        self.store_coord.spawn_stats_if_some(
+            move |store| {
+                f(&store);
+                store.stats().unwrap_or_default()
+            },
+            |stats_gen, stats| XMessage::StoreStatsLoaded { stats_gen, stats },
+        )
     }
 
     pub fn projected_items_for_tab(&self, tab: &XTabSession) -> Arc<[XStreamItem]> {
@@ -1041,7 +1063,7 @@ impl XCore {
         tab: &mut XTabSession,
     ) -> PluginTask<XMessage> {
         // Offline-first hydration from isolated SQLite WAL store (`x_store.db`) off the UI thread.
-        if !is_private && let Some(ref store) = self.store {
+        if !is_private && let Some(store) = self.store() {
             let need_thread =
                 matches!(route, XRoute::ConversationThread { .. }) && tab.thread.is_none();
             let feed_key = if !need_thread && tab.timeline().is_none() {
@@ -1687,7 +1709,7 @@ impl XCore {
         let data_dir = self.data_dir.clone();
         let sandboxed = self.is_sandboxed;
         let client = self.client.clone();
-        let store_opt = self.store.clone();
+        let store_opt = self.store().cloned();
         let retention = self.effective_archive_settings().retention_policy;
         let media_id = chosen_att
             .as_ref()
@@ -2732,7 +2754,7 @@ mod tests {
             .expect("ingest cached feed");
 
         let mut core = XCore::new();
-        core.store = Some(store);
+        core.store_coord.replace_store(Some(store));
         core.is_sandboxed = true;
         core.settings.auto_refresh_stale_pages_mins = 0;
 

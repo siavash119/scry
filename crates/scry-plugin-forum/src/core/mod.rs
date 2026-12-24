@@ -25,10 +25,11 @@ use scry_plugin_sdk::plugin::{
 };
 use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
 use scry_plugin_sdk::{
-    ArchiveSettingsAction, ArchiveSettingsDrafts, CardLayoutSettingsAction,
-    CompiledTextMatcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginRouteMeta,
-    PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
-    SettingsSectionSpec, SharedCookieStore, StreamScreenshotIntent, StreamScrollerKind,
+    ArchiveMutationState, ArchiveMutationToken, ArchiveSettingsAction, ArchiveSettingsDrafts,
+    CardLayoutSettingsAction, CompiledTextMatcher, MediaLightboxItem, MediaLightboxRequest,
+    PluginContext, PluginRouteMeta, PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp,
+    ScrollSlot, SettingsSectionSpec, SharedCookieStore, StoreCoordinator, StreamScreenshotIntent,
+    StreamScrollerKind,
 };
 
 use crate::engine::{ForumClient, ForumFetchError, ProbedForumSite};
@@ -97,7 +98,7 @@ pub struct ForumTabSession {
     pub error: Option<String>,
     pub auth_recovery: Option<AuthRecoveryState>,
     pub is_archived: bool,
-    pub archive_mutation_gen: u64,
+    pub archive_mutation: ArchiveMutationState,
     pub listing_view_mode_override: Option<ListingViewMode>,
     pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     pub load_more_focused: bool,
@@ -144,7 +145,7 @@ impl ForumTabSession {
             error: None,
             auth_recovery: None,
             is_archived: false,
-            archive_mutation_gen: 0,
+            archive_mutation: ArchiveMutationState::default(),
             listing_view_mode_override: None,
             catalog_navigation_mode_override: None,
             load_more_focused: false,
@@ -574,8 +575,7 @@ pub enum ForumMessage {
         tab_id: TabId,
         site_id: String,
         thread_id: u64,
-        archive_gen: u64,
-        rollback_archived: Option<bool>,
+        token: ArchiveMutationToken,
         result: Result<bool, String>,
         stats_gen: u64,
         stats: ForumStoreStats,
@@ -799,7 +799,7 @@ pub struct ForumCore {
     pub rate_limiter: Arc<EndpointRateLimiter>,
     pub cookies: SharedCookieStore,
     pub client: ForumClient,
-    pub store: ForumStore,
+    pub store_coord: StoreCoordinator<ForumStore>,
     pub cached_store_stats: ForumStoreStats,
     pub new_site_name: String,
     pub new_site_url: String,
@@ -807,7 +807,6 @@ pub struct ForumCore {
     pub site_form_status: Option<String>,
     pub max_card_width_draft: String,
     pub archive_drafts: ArchiveSettingsDrafts,
-    store_stats_gen: u64,
 }
 
 impl Default for ForumCore {
@@ -833,7 +832,7 @@ impl ForumCore {
             rate_limiter,
             cookies,
             client,
-            store,
+            store_coord: StoreCoordinator::new(store),
             cached_store_stats: ForumStoreStats::default(),
             new_site_name: String::new(),
             new_site_url: String::new(),
@@ -841,7 +840,6 @@ impl ForumCore {
             site_form_status: None,
             max_card_width_draft: CardLayoutSettings::default().max_card_width.to_string(),
             archive_drafts: ArchiveSettingsDrafts::from_settings(ArchiveSettings::default()),
-            store_stats_gen: 0,
         }
     }
 
@@ -850,23 +848,11 @@ impl ForumCore {
         *tasks = PluginTask::batch([prev, task]);
     }
 
-    fn next_store_stats_gen(&mut self) -> u64 {
-        self.store_stats_gen = self.store_stats_gen.wrapping_add(1);
-        self.store_stats_gen
-    }
-
     fn spawn_store_stats_refresh(&mut self) -> PluginTask<ForumMessage> {
-        let store = self.store.clone();
-        let stats_gen = self.next_store_stats_gen();
-        PluginTask::perform(
-            async move {
-                let stats = tokio::task::spawn_blocking(move || store.stats())
-                    .await
-                    .unwrap_or_default();
+        self.store_coord
+            .spawn_stats(|store| store.stats(), |stats_gen, stats| {
                 ForumMessage::StoreStatsLoaded { stats_gen, stats }
-            },
-            std::convert::identity,
-        )
+            })
     }
 
     fn spawn_save_thread(
@@ -875,34 +861,25 @@ impl ForumCore {
         thread: ForumThreadState,
         canonical: String,
         explicit_archive: bool,
-        archive_gen: u64,
-        rollback_archived: Option<bool>,
+        token: ArchiveMutationToken,
     ) -> PluginTask<ForumMessage> {
-        let store = self.store.clone();
         let arch = self.effective_archive_settings();
-        let stats_gen = self.next_store_stats_gen();
         let site_id = thread.site_id.clone();
         let thread_id = thread.thread_id;
-        PluginTask::perform(
-            async move {
-                let (res, stats) = tokio::task::spawn_blocking(move || {
-                    let r = store.save_thread(&thread, &canonical, explicit_archive, &arch);
-                    (r, store.stats())
-                })
-                .await
-                .unwrap_or_else(|e| (Err(e.to_string()), ForumStoreStats::default()));
-                ForumMessage::ThreadPersisted {
-                    tab_id,
-                    site_id,
-                    thread_id,
-                    archive_gen,
-                    rollback_archived,
-                    result: res,
-                    stats_gen,
-                    stats,
-                }
+        self.store_coord.spawn_write_and_stats(
+            move |store| {
+                let r = store.save_thread(&thread, &canonical, explicit_archive, &arch);
+                (r, store.stats())
             },
-            std::convert::identity,
+            move |stats_gen, result, stats| ForumMessage::ThreadPersisted {
+                tab_id,
+                site_id,
+                thread_id,
+                token,
+                result,
+                stats_gen,
+                stats,
+            },
         )
     }
 
@@ -917,11 +894,12 @@ impl ForumCore {
     }
 
     pub fn store(&self) -> &ForumStore {
-        &self.store
+        self.store_coord.store()
     }
 
     pub fn rebuild_store(&mut self) {
-        self.store = ForumStore::new(&self.effective_data_dir());
+        let dir = self.effective_data_dir();
+        self.store_coord.replace_store(ForumStore::new(&dir));
     }
 
     pub fn sync_settings_drafts(&mut self) {
@@ -1402,9 +1380,8 @@ impl PluginCore for ForumCore {
         let data_dir_changed = self.settings.custom_data_dir != settings.custom_data_dir;
         self.settings = settings;
         self.settings.site_registry.ensure_builtins();
-        self.rebuild_store();
         if data_dir_changed {
-            self.next_store_stats_gen();
+            self.rebuild_store();
             self.cached_store_stats = ForumStoreStats::default();
         }
         self.sync_settings_drafts();
@@ -1580,24 +1557,15 @@ impl PluginCore for ForumCore {
                     }
                 }
                 if let Some((sid, page_bg)) = persist_page {
-                    let store = self.store.clone();
                     let arch = self.effective_archive_settings();
-                    let stats_gen = self.next_store_stats_gen();
-                    Self::push_task(
-                        &mut outcome.tasks,
-                        PluginTask::perform(
-                            async move {
-                                let stats = tokio::task::spawn_blocking(move || {
-                                    let _ = store.save_site_index(&sid, &page_bg, &arch);
-                                    store.stats()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                ForumMessage::StoreStatsLoaded { stats_gen, stats }
-                            },
-                            std::convert::identity,
-                        ),
+                    let task = self.store_coord.spawn_stats(
+                        move |store| {
+                            let _ = store.save_site_index(&sid, &page_bg, &arch);
+                            store.stats()
+                        },
+                        |stats_gen, stats| ForumMessage::StoreStatsLoaded { stats_gen, stats },
                     );
+                    Self::push_task(&mut outcome.tasks, task);
                 }
             }
             ForumMessage::ListingFetched {
@@ -1660,29 +1628,20 @@ impl PluginCore for ForumCore {
                     }
                 }
                 if let Some((cache_key, page_bg)) = persist_listing {
-                    let store = self.store.clone();
                     let arch = self.effective_archive_settings();
-                    let stats_gen = self.next_store_stats_gen();
-                    Self::push_task(
-                        &mut outcome.tasks,
-                        PluginTask::perform(
-                            async move {
-                                let stats = tokio::task::spawn_blocking(move || {
-                                    let _ = store.save_listing(
-                                        &cache_key,
-                                        &page_bg.site_id,
-                                        &page_bg,
-                                        &arch,
-                                    );
-                                    store.stats()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                ForumMessage::StoreStatsLoaded { stats_gen, stats }
-                            },
-                            std::convert::identity,
-                        ),
+                    let task = self.store_coord.spawn_stats(
+                        move |store| {
+                            let _ = store.save_listing(
+                                &cache_key,
+                                &page_bg.site_id,
+                                &page_bg,
+                                &arch,
+                            );
+                            store.stats()
+                        },
+                        |stats_gen, stats| ForumMessage::StoreStatsLoaded { stats_gen, stats },
                     );
+                    Self::push_task(&mut outcome.tasks, task);
                 }
             }
             ForumMessage::ThreadPageFetched {
@@ -1696,7 +1655,8 @@ impl PluginCore for ForumCore {
                     ForumRoute::Thread { focus_post_id, .. } => *focus_post_id,
                     _ => None,
                 };
-                let mut persist_thread: Option<(ForumThreadState, String, bool, u64)> = None;
+                let mut persist_thread: Option<(ForumThreadState, String, bool, ArchiveMutationToken)> =
+                    None;
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
                     sess.is_loading = false;
                     sess.is_loading_more = false;
@@ -1716,7 +1676,7 @@ impl PluginCore for ForumCore {
                                     st.clone(),
                                     canonical,
                                     sess.is_archived,
-                                    sess.archive_mutation_gen,
+                                    sess.archive_mutation.begin_background_persist(),
                                 ));
                             }
                             if !sess.search_query.is_empty() {
@@ -1732,15 +1692,9 @@ impl PluginCore for ForumCore {
                         Err(e) => self.apply_fetch_error(sess, e),
                     }
                 }
-                if let Some((st, canonical, archived_flag, archive_gen)) = persist_thread {
-                    let task = self.spawn_save_thread(
-                        tab_id,
-                        st,
-                        canonical,
-                        archived_flag,
-                        archive_gen,
-                        None,
-                    );
+                if let Some((st, canonical, archived_flag, token)) = persist_thread {
+                    let task =
+                        self.spawn_save_thread(tab_id, st, canonical, archived_flag, token);
                     Self::push_task(&mut outcome.tasks, task);
                 }
             }
@@ -1748,44 +1702,33 @@ impl PluginCore for ForumCore {
                 tab_id,
                 site_id,
                 thread_id,
-                archive_gen,
-                rollback_archived,
+                token,
                 result,
                 stats_gen,
                 stats,
             } => {
-                if stats_gen == self.store_stats_gen {
-                    self.cached_store_stats = stats;
-                }
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 if let Some(sess) = state.tabs.get_mut(tab_id)
-                    && sess.archive_mutation_gen == archive_gen
                     && sess.thread.as_ref().is_some_and(|t| {
                         t.site_id == site_id && t.thread_id == thread_id
                     })
                 {
-                    match result {
-                        Ok(archived) => {
-                            sess.is_archived = archived;
-                        }
-                        Err(err) => {
-                            if let Some(prior) = rollback_archived {
-                                sess.is_archived = prior;
-                                outcome.push_tab_toast(
-                                    tab_id,
-                                    scry_core::TabToast::error(format!(
-                                        "Failed to update archive: {err}"
-                                    )),
-                                    Some(std::time::Duration::from_secs(3)),
-                                );
-                            }
-                        }
+                    let res = sess
+                        .archive_mutation
+                        .reconcile(token, result, &mut sess.is_archived);
+                    if let Some(toast) = res.error_toast {
+                        outcome.push_tab_toast(
+                            tab_id,
+                            toast,
+                            Some(std::time::Duration::from_secs(3)),
+                        );
                     }
                 }
             }
             ForumMessage::StoreStatsLoaded { stats_gen, stats } => {
-                if stats_gen == self.store_stats_gen {
-                    self.cached_store_stats = stats;
-                }
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
             }
             ForumMessage::MemberFetched { tab_id, result } => {
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
@@ -2028,75 +1971,51 @@ impl PluginCore for ForumCore {
                 if let Some(sess) = state.tabs.get_mut(tab_id)
                     && let Some(ref thread) = sess.thread
                 {
-                    let prior_archived = sess.is_archived;
-                    let new_archived = !prior_archived;
-                    sess.is_archived = new_archived;
+                    let (token, new_archived, toast) =
+                        sess.archive_mutation.begin_optimistic_toggle(&mut sess.is_archived);
                     if !new_archived {
                         sess.archive_all_progress = None;
                     }
-                    sess.archive_mutation_gen = sess.archive_mutation_gen.wrapping_add(1);
-                    let archive_gen = sess.archive_mutation_gen;
                     let canonical = sess.route.canonical_url(&self.settings.site_registry);
                     let thread_bg = thread.clone();
                     let site_id = thread.site_id.clone();
                     let thread_id = thread.thread_id;
-                    let store = self.store.clone();
                     let arch = self.effective_archive_settings();
-                    let stats_gen = self.next_store_stats_gen();
-                    if new_archived {
-                        outcome.push_tab_toast(
+                    outcome.push_tab_toast(tab_id, toast, Some(std::time::Duration::from_secs(2)));
+                    let task = self.store_coord.spawn_write_and_stats(
+                        move |store| {
+                            let r = if new_archived {
+                                store
+                                    .save_thread(&thread_bg, &canonical, true, &arch)
+                                    .map(|_| true)
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                store
+                                    .set_thread_archived(&thread_bg.site_id, thread_id, false)
+                                    .map(|_| false)
+                                    .map_err(|e| e.to_string())
+                            };
+                            (r, store.stats())
+                        },
+                        move |stats_gen, result, stats| ForumMessage::ThreadPersisted {
                             tab_id,
-                            scry_core::TabToast::success("Archived thread"),
-                            Some(std::time::Duration::from_secs(2)),
-                        );
-                    } else {
-                        outcome.push_tab_toast(
-                            tab_id,
-                            scry_core::TabToast::info("Unarchived thread"),
-                            Some(std::time::Duration::from_secs(2)),
-                        );
-                    }
-                    Self::push_task(
-                        &mut outcome.tasks,
-                        PluginTask::perform(
-                            async move {
-                                let (res, stats) = tokio::task::spawn_blocking(move || {
-                                    let r = if new_archived {
-                                        store
-                                            .save_thread(&thread_bg, &canonical, true, &arch)
-                                            .map(|_| true)
-                                            .map_err(|e| e.to_string())
-                                    } else {
-                                        store
-                                            .set_thread_archived(&thread_bg.site_id, thread_id, false)
-                                            .map(|_| false)
-                                            .map_err(|e| e.to_string())
-                                    };
-                                    (r, store.stats())
-                                })
-                                .await
-                                .unwrap_or_else(|e| (Err(e.to_string()), ForumStoreStats::default()));
-                                ForumMessage::ThreadPersisted {
-                                    tab_id,
-                                    site_id,
-                                    thread_id,
-                                    archive_gen,
-                                    rollback_archived: Some(prior_archived),
-                                    result: res,
-                                    stats_gen,
-                                    stats,
-                                }
-                            },
-                            std::convert::identity,
-                        ),
+                            site_id,
+                            thread_id,
+                            token,
+                            result,
+                            stats_gen,
+                            stats,
+                        },
                     );
+                    Self::push_task(&mut outcome.tasks, task);
                 }
             }
             ForumMessage::ArchiveAllPages(tab_id) => {
                 if state.topology.is_tab_private(tab_id) {
                     return outcome;
                 }
-                let mut persist_req: Option<(ForumThreadState, String, u64, bool)> = None;
+                let mut persist_req: Option<(ForumThreadState, String, ArchiveMutationToken)> =
+                    None;
                 if let Some(sess) = state.tabs.get_mut(tab_id)
                     && sess.archive_all_progress.is_none()
                     && let Some(ref thread) = sess.thread
@@ -2104,15 +2023,10 @@ impl PluginCore for ForumCore {
                     let cap = self.settings.max_archive_all_pages.max(1);
                     let target_max = thread.total_pages.min(cap);
                     let canonical = sess.route.canonical_url(&self.settings.site_registry);
-                    let prior_archived = sess.is_archived;
-                    sess.is_archived = true;
-                    sess.archive_mutation_gen = sess.archive_mutation_gen.wrapping_add(1);
-                    persist_req = Some((
-                        thread.clone(),
-                        canonical,
-                        sess.archive_mutation_gen,
-                        prior_archived,
-                    ));
+                    let token = sess
+                        .archive_mutation
+                        .begin_optimistic_archive(&mut sess.is_archived);
+                    persist_req = Some((thread.clone(), canonical, token));
 
                     // Find first unloaded page in 1..=target_max
                     if let Some(next_page) = (1..=target_max).find(|p| !thread.pages.contains_key(p))
@@ -2152,15 +2066,9 @@ impl PluginCore for ForumCore {
                         );
                     }
                 }
-                if let Some((thread_bg, canonical, archive_gen, prior_archived)) = persist_req {
-                    let task = self.spawn_save_thread(
-                        tab_id,
-                        thread_bg,
-                        canonical,
-                        true,
-                        archive_gen,
-                        Some(prior_archived),
-                    );
+                if let Some((thread_bg, canonical, token)) = persist_req {
+                    let task =
+                        self.spawn_save_thread(tab_id, thread_bg, canonical, true, token);
                     Self::push_task(&mut outcome.tasks, task);
                 }
             }
@@ -2176,7 +2084,8 @@ impl PluginCore for ForumCore {
                 if state.topology.is_tab_private(tab_id) {
                     return outcome;
                 }
-                let mut persist_req: Option<(ForumThreadState, String, u64)> = None;
+                let mut persist_req: Option<(ForumThreadState, String, ArchiveMutationToken)> =
+                    None;
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
                     if !sess.is_archived || sess.archive_all_progress.is_none() {
                         sess.archive_all_progress = None;
@@ -2190,8 +2099,11 @@ impl PluginCore for ForumCore {
                                 && thread.thread_id == thread_id
                             {
                                 thread.merge_page(tp);
-                                persist_req =
-                                    Some((thread.clone(), canonical, sess.archive_mutation_gen));
+                                persist_req = Some((
+                                    thread.clone(),
+                                    canonical,
+                                    sess.archive_mutation.begin_background_persist(),
+                                ));
                                 let loaded = thread.pages.len() as u32;
                                 let eff_max = thread.total_pages.min(target_max_page);
                                 if let Some(next_p) =
@@ -2242,15 +2154,9 @@ impl PluginCore for ForumCore {
                         }
                     }
                 }
-                if let Some((thread_bg, canonical, archive_gen)) = persist_req {
-                    let task = self.spawn_save_thread(
-                        tab_id,
-                        thread_bg,
-                        canonical,
-                        true,
-                        archive_gen,
-                        None,
-                    );
+                if let Some((thread_bg, canonical, token)) = persist_req {
+                    let task =
+                        self.spawn_save_thread(tab_id, thread_bg, canonical, true, token);
                     Self::push_task(&mut outcome.tasks, task);
                 }
             }
@@ -2574,23 +2480,14 @@ impl PluginCore for ForumCore {
                 );
             }
             ForumMessage::ClearRollingCache => {
-                let store = self.store.clone();
-                let stats_gen = self.next_store_stats_gen();
-                Self::push_task(
-                    &mut outcome.tasks,
-                    PluginTask::perform(
-                        async move {
-                            let stats = tokio::task::spawn_blocking(move || {
-                                let _ = store.clear_rolling_cache();
-                                store.stats()
-                            })
-                            .await
-                            .unwrap_or_default();
-                            ForumMessage::StoreStatsLoaded { stats_gen, stats }
-                        },
-                        std::convert::identity,
-                    ),
+                let task = self.store_coord.spawn_stats(
+                    |store| {
+                        let _ = store.clear_rolling_cache();
+                        store.stats()
+                    },
+                    |stats_gen, stats| ForumMessage::StoreStatsLoaded { stats_gen, stats },
                 );
+                Self::push_task(&mut outcome.tasks, task);
             }
             ForumMessage::SetCustomDataDir(dir) => {
                 let trimmed = dir.trim();

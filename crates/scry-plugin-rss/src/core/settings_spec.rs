@@ -103,8 +103,8 @@ impl RssCore {
                     description: Some(
                         "Location of rss_store.sqlite and archived feed media.".to_string(),
                     ),
-                    draft_value: self.store.root_dir().to_string_lossy().into_owned(),
-                    active_value: self.store.root_dir().to_string_lossy().into_owned(),
+                    draft_value: self.store().root_dir().to_string_lossy().into_owned(),
+                    active_value: self.store().root_dir().to_string_lossy().into_owned(),
                     show_active_caption: false,
                     always_enable_save: false,
                     placeholder: "Default plugin data directory".to_string(),
@@ -114,7 +114,7 @@ impl RssCore {
                     browse_dialog: (!self.is_sandboxed).then(|| {
                         FileDialogRequest::pick_directory(
                             "Select RSS Storage Directory",
-                            Some(self.store.root_dir().to_path_buf()),
+                            Some(self.store().root_dir().to_path_buf()),
                             |picked| match picked {
                                 Some(p) => RssMessage::SetStorageDirText(
                                     p.to_string_lossy().into_owned(),
@@ -174,7 +174,7 @@ impl RssCore {
             },
             SettingsControlSpec::InfoCallout {
                 id: Some("rss_rolling_prune_callout".to_string()),
-                text: format!("RSS database: {}", self.store.db_path().display()),
+                text: format!("RSS database: {}", self.store().db_path().display()),
                 tone: SettingsTone::Muted,
                 trailing_button: Some(SettingsButtonSpec::chip(
                     "Prune Rolling Cache",

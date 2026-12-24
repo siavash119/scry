@@ -496,7 +496,7 @@ async fn private_tab_never_writes_sqlite_and_archived_only_skips_rolling_cache()
         },
     );
     assert!(
-        !core.store.db_path().exists(),
+        !core.store().db_path().exists(),
         "PrivateTab must never write hn_store.sqlite to disk"
     );
 

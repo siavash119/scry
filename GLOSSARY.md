@@ -382,6 +382,10 @@ _Avoid_: KeybindRouter, GridNavHelper, StreamKeyDispatch
 A reusable two-tier local persistence engine instantiated inside each plugin's isolated data directory that enforces `RetentionPolicy` write guards, no-file-on-read invariants, throttled `RollingCache` age and size eviction, eviction-exempt `ThreadArchive` preservation, and local full-text search.
 _Avoid_: GlobalDb, SharedPluginStore, GenericCache
 
+**StoreCoordinator**:
+A non-blocking persistence coordinator owned by a `PluginCore` that coordinates off-thread local store reads, writes, and statistics refreshes with monotonic generation tokens to reject stale completions and roll back optimistic archive-state updates with a `TabToast` on failure.
+_Avoid_: AsyncDbWrapper, PersistenceManager, StoreRunner
+
 **StreamPageSpec**:
 A toolkit-free declarative page projection combining a `ToolbarSpec`, optional `AuthRecoveryBanner` and error callouts, and either a `CatalogGrid` or a virtualized flat or recursively nested `UniversalCard` stream emitted once by a plugin and rendered identically across frontends.
 _Avoid_: PageViewModel, PluginRenderTree, ScreenDto

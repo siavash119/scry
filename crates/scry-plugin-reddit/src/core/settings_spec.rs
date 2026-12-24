@@ -283,7 +283,7 @@ impl RedditCore {
                 id: Some("reddit_rolling_prune_callout".to_string()),
                 text: format!(
                     "Rolling media directory: {}",
-                    self.store.rolling_media_dir().display()
+                    self.store().rolling_media_dir().display()
                 ),
                 tone: SettingsTone::Muted,
                 trailing_button: Some(SettingsButtonSpec::chip(
@@ -296,8 +296,8 @@ impl RedditCore {
                 description: Some(
                     "Location of reddit_store.sqlite and archived media files.".to_string(),
                 ),
-                draft_value: self.store.root_dir().to_string_lossy().into_owned(),
-                active_value: self.store.root_dir().to_string_lossy().into_owned(),
+                draft_value: self.store().root_dir().to_string_lossy().into_owned(),
+                active_value: self.store().root_dir().to_string_lossy().into_owned(),
                 show_active_caption: false,
                 always_enable_save: false,
                 placeholder: "Default plugin data directory".to_string(),
@@ -307,7 +307,7 @@ impl RedditCore {
                 browse_dialog: (!self.is_sandboxed).then(|| {
                     scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Reddit Data Directory",
-                        Some(self.store.root_dir().to_path_buf()),
+                        Some(self.store().root_dir().to_path_buf()),
                         |picked| match picked {
                             Some(p) => RedditMessage::SetCustomDataDirText(
                                 p.to_string_lossy().into_owned(),

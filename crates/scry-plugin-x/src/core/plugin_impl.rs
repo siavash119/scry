@@ -65,13 +65,22 @@ impl PluginCore for XCore {
         settings: Self::Settings,
         _tabs: &mut PluginTabStore<Self::TabState>,
     ) {
+        let store_dirs_changed = self.settings.pinned_archive_dir != settings.pinned_archive_dir
+            || self.settings.rolling_cache_dir != settings.rolling_cache_dir;
+        let store_changed =
+            store_dirs_changed || self.settings.archive_naming != settings.archive_naming;
         self.rate_limiter
             .set_enforce_rate_limits(settings.enforce_rate_limits);
         precompile_filter_rules(&settings.filter_rules);
         self.settings = settings;
         self.sync_filter_rules_text();
         self.sync_storage_and_stepper_drafts();
-        self.rebuild_store();
+        if store_changed {
+            self.rebuild_store();
+        }
+        if store_dirs_changed {
+            self.cached_store_stats = XStoreStats::default();
+        }
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -547,100 +556,105 @@ impl PluginCore for XCore {
                         let items = tab.projected_items_with_settings(&self.settings);
 
                         let mut tasks = Vec::new();
-                        if !is_priv && let Some(store) = self.store.clone() {
+                        if !is_priv {
                             let thread_for_bg = effective_thread.clone();
-                            tasks.push(PluginTask::future(async move {
-                                let (merged, ct, co, pins, final_pin, final_fm, stats) =
-                                    tokio::task::spawn_blocking(move || {
-                                        let db_archived = !explicitly_unarchived
-                                            && store.is_thread_pinned(status_id).unwrap_or(false);
-                                        let db_full_media = db_archived
-                                            && store
-                                                .is_thread_full_media_archived(status_id)
-                                                .unwrap_or(false);
-                                        let final_pin = effective_pin || db_archived;
-                                        let final_fm = effective_full_media || db_full_media;
-                                        let should_persist = persist_to_disk || final_pin;
-                                        let merged = if should_persist {
-                                            let m = store
-                                                .ingest_thread(
-                                                    &thread_for_bg,
-                                                    eff_archive.retention_policy,
-                                                    final_pin,
-                                                    now,
-                                                )
-                                                .unwrap_or(thread_for_bg);
-                                            if final_pin && final_fm {
-                                                let _ = store.set_thread_full_media_archived(
-                                                    status_id, true,
-                                                );
-                                            }
-                                            if effect.persist_rolling {
-                                                let _ = store.prune_rolling_cache_throttled(
-                                                    now,
-                                                    eff_archive.rolling_max_age_days,
-                                                    eff_archive.rolling_max_size_mib,
-                                                );
-                                            }
-                                            m
-                                        } else {
-                                            thread_for_bg
-                                        };
-                                        let (ct, co) = store
-                                            .load_thread(status_id)
-                                            .ok()
-                                            .flatten()
-                                            .map(|r| (r.media_thumbs, r.media_origs))
-                                            .unwrap_or_default();
-                                        let pins = if final_pin {
-                                            HashSet::new()
-                                        } else {
-                                            let all_posts: Vec<XPost> = merged
-                                                .ancestors
-                                                .iter()
-                                                .chain(merged.focal_post.iter())
-                                                .chain(merged.replies.iter().map(|(r, _)| r))
-                                                .cloned()
-                                                .collect();
-                                            store
-                                                .collect_media_and_pins_for_posts(&all_posts, None)
-                                                .map(|(_, _, p)| p)
-                                                .unwrap_or_default()
-                                        };
-                                        let stats = store.stats().unwrap_or_default();
-                                        (merged, ct, co, pins, final_pin, final_fm, stats)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        (
-                                            ConversationThreadData {
-                                                focal_status_id: status_id,
-                                                ancestors: Vec::new(),
-                                                focal_post: None,
-                                                replies: Vec::new(),
-                                                reply_cursors: Vec::new(),
-                                                bottom_cursor: None,
-                                            },
-                                            HashMap::new(),
-                                            HashMap::new(),
-                                            HashSet::new(),
-                                            effective_pin,
-                                            effective_full_media,
-                                            XStoreStats::default(),
-                                        )
-                                    });
-                                XMessage::ConversationPersisted {
-                                    tab_id,
-                                    status_id,
-                                    merged_thread: Box::new(merged),
-                                    cached_thumbs: ct,
-                                    cached_origs: co,
-                                    pinned_post_ids: pins,
-                                    is_archived: final_pin,
-                                    is_full_media_archived: final_fm,
-                                    stats,
-                                }
-                            }));
+                            let persist_rolling = effect.persist_rolling;
+                            if let Some(task) = self.store_coord.spawn_with_stats_if_some(
+                                move |store| {
+                                    let db_archived = !explicitly_unarchived
+                                        && store.is_thread_pinned(status_id).unwrap_or(false);
+                                    let db_full_media = db_archived
+                                        && store
+                                            .is_thread_full_media_archived(status_id)
+                                            .unwrap_or(false);
+                                    let final_pin = effective_pin || db_archived;
+                                    let final_fm = effective_full_media || db_full_media;
+                                    let should_persist = persist_to_disk || final_pin;
+                                    let merged = if should_persist {
+                                        let m = store
+                                            .ingest_thread(
+                                                &thread_for_bg,
+                                                eff_archive.retention_policy,
+                                                final_pin,
+                                                now,
+                                            )
+                                            .unwrap_or(thread_for_bg);
+                                        if final_pin && final_fm {
+                                            let _ = store.set_thread_full_media_archived(
+                                                status_id, true,
+                                            );
+                                        }
+                                        if persist_rolling {
+                                            let _ = store.prune_rolling_cache_throttled(
+                                                now,
+                                                eff_archive.rolling_max_age_days,
+                                                eff_archive.rolling_max_size_mib,
+                                            );
+                                        }
+                                        m
+                                    } else {
+                                        thread_for_bg
+                                    };
+                                    let (ct, co) = store
+                                        .load_thread(status_id)
+                                        .ok()
+                                        .flatten()
+                                        .map(|r| (r.media_thumbs, r.media_origs))
+                                        .unwrap_or_default();
+                                    let pins = if final_pin {
+                                        HashSet::new()
+                                    } else {
+                                        let all_posts: Vec<XPost> = merged
+                                            .ancestors
+                                            .iter()
+                                            .chain(merged.focal_post.iter())
+                                            .chain(merged.replies.iter().map(|(r, _)| r))
+                                            .cloned()
+                                            .collect();
+                                        store
+                                            .collect_media_and_pins_for_posts(&all_posts, None)
+                                            .map(|(_, _, p)| p)
+                                            .unwrap_or_default()
+                                    };
+                                    let stats = store.stats().unwrap_or_default();
+                                    (merged, ct, co, pins, final_pin, final_fm, stats)
+                                },
+                                move |stats_gen, res| {
+                                    let (merged, ct, co, pins, final_pin, final_fm, stats) =
+                                        res.unwrap_or_else(|_| {
+                                            (
+                                                ConversationThreadData {
+                                                    focal_status_id: status_id,
+                                                    ancestors: Vec::new(),
+                                                    focal_post: None,
+                                                    replies: Vec::new(),
+                                                    reply_cursors: Vec::new(),
+                                                    bottom_cursor: None,
+                                                },
+                                                HashMap::new(),
+                                                HashMap::new(),
+                                                HashSet::new(),
+                                                effective_pin,
+                                                effective_full_media,
+                                                XStoreStats::default(),
+                                            )
+                                        });
+                                    XMessage::ConversationPersisted {
+                                        tab_id,
+                                        status_id,
+                                        merged_thread: Box::new(merged),
+                                        cached_thumbs: ct,
+                                        cached_origs: co,
+                                        pinned_post_ids: pins,
+                                        is_archived: final_pin,
+                                        is_full_media_archived: final_fm,
+                                        stats_gen,
+                                        stats,
+                                    }
+                                },
+                            ) {
+                                tasks.push(task);
+                            }
                         }
 
                         let media_task = if effect.download_missing_full_media {
@@ -724,29 +738,30 @@ impl PluginCore for XCore {
                             author_hint: author_hint.clone(),
                         }
                         .canonical_url();
-                        let mark_deleted_task = if !is_priv
-                            && matches!(err, XClientError::NotFound)
-                            && let Some(store) = self.store.clone()
+                        let mark_deleted_task = if !is_priv && matches!(err, XClientError::NotFound)
                         {
                             let now = now_unix_secs();
-                            Some(PluginTask::future(async move {
-                                let (preserved, stats) = tokio::task::spawn_blocking(move || {
+                            self.store_coord.spawn_with_stats_if_some(
+                                move |store| {
                                     let p = store
                                         .mark_pinned_thread_remotely_deleted(status_id, now)
                                         .ok()
                                         .flatten();
                                     let s = store.stats().unwrap_or_default();
                                     (p, s)
-                                })
-                                .await
-                                .unwrap_or_else(|_| (None, XStoreStats::default()));
-                                XMessage::PinnedThreadMarkedDeleted {
-                                    tab_id,
-                                    status_id,
-                                    preserved: Box::new(preserved),
-                                    stats,
-                                }
-                            }))
+                                },
+                                move |stats_gen, res| {
+                                    let (preserved, stats) =
+                                        res.unwrap_or_else(|_| (None, XStoreStats::default()));
+                                    XMessage::PinnedThreadMarkedDeleted {
+                                        tab_id,
+                                        status_id,
+                                        preserved: Box::new(preserved),
+                                        stats_gen,
+                                        stats,
+                                    }
+                                },
+                            )
                         } else {
                             None
                         };
@@ -1392,29 +1407,24 @@ impl PluginCore for XCore {
                             let pinned = effect.persist_permanent;
                             let persist = effect.persist_permanent || effect.persist_rolling;
                             if let Some(thread) = tab.thread().cloned() {
-                                if persist && !is_priv && let Some(store) = self.store.clone() {
+                                if persist && !is_priv {
                                     let now = now_unix_secs();
                                     let thread_bg = thread.clone();
-                                    tasks.push(PluginTask::future(async move {
-                                        let stats = tokio::task::spawn_blocking(move || {
-                                            let _ = store.ingest_thread(
-                                                &thread_bg,
-                                                eff_archive.retention_policy,
-                                                pinned,
+                                    let persist_rolling = effect.persist_rolling;
+                                    tasks.push(self.spawn_store_write_and_stats(move |store| {
+                                        let _ = store.ingest_thread(
+                                            &thread_bg,
+                                            eff_archive.retention_policy,
+                                            pinned,
+                                            now,
+                                        );
+                                        if persist_rolling {
+                                            let _ = store.prune_rolling_cache_throttled(
                                                 now,
+                                                eff_archive.rolling_max_age_days,
+                                                eff_archive.rolling_max_size_mib,
                                             );
-                                            if effect.persist_rolling {
-                                                let _ = store.prune_rolling_cache_throttled(
-                                                    now,
-                                                    eff_archive.rolling_max_age_days,
-                                                    eff_archive.rolling_max_size_mib,
-                                                );
-                                            }
-                                            store.stats().unwrap_or_default()
-                                        })
-                                        .await
-                                        .unwrap_or_default();
-                                        XMessage::StoreStatsLoaded(stats)
+                                        }
                                     }));
                                 }
                                 if effect.download_missing_full_media {
@@ -1847,29 +1857,21 @@ impl PluginCore for XCore {
                                 tab.pinned_post_ids.insert(p.status_id);
                             }
                         }
-                        if let Some(store) = self.store.clone() {
-                            let thread_bg = thread.clone();
-                            tasks.push(PluginTask::future(async move {
-                                let stats = tokio::task::spawn_blocking(move || {
-                                    let _ = store.set_thread_pinned(
-                                        thread_bg.focal_status_id,
-                                        true,
-                                        Some(&thread_bg),
-                                        now,
-                                    );
-                                    if download_full_media {
-                                        let _ = store.set_thread_full_media_archived(
-                                            thread_bg.focal_status_id,
-                                            true,
-                                        );
-                                    }
-                                    store.stats().unwrap_or_default()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                XMessage::StoreStatsLoaded(stats)
-                            }));
-                        }
+                        let thread_bg = thread.clone();
+                        tasks.push(self.spawn_store_write_and_stats(move |store| {
+                            let _ = store.set_thread_pinned(
+                                thread_bg.focal_status_id,
+                                true,
+                                Some(&thread_bg),
+                                now,
+                            );
+                            if download_full_media {
+                                let _ = store.set_thread_full_media_archived(
+                                    thread_bg.focal_status_id,
+                                    true,
+                                );
+                            }
+                        }));
                         if download_full_media {
                             let (orig_count, dl_task) = self.spawn_pin_archive_media_downloads(
                                 tab_id,
@@ -1904,23 +1906,15 @@ impl PluginCore for XCore {
                             tab.pinned_post_ids.clear();
                             tab.pending_full_media_downloads = 0;
                         }
-                        if let Some(store) = self.store.clone() {
-                            let thread_bg = thread.clone();
-                            tasks.push(PluginTask::future(async move {
-                                let stats = tokio::task::spawn_blocking(move || {
-                                    let _ = store.unarchive_thread(
-                                        thread_bg.focal_status_id,
-                                        eff_archive.retention_policy,
-                                        Some(&thread_bg),
-                                        now,
-                                    );
-                                    store.stats().unwrap_or_default()
-                                })
-                                .await
-                                .unwrap_or_default();
-                                XMessage::StoreStatsLoaded(stats)
-                            }));
-                        }
+                        let thread_bg = thread.clone();
+                        tasks.push(self.spawn_store_write_and_stats(move |store| {
+                            let _ = store.unarchive_thread(
+                                thread_bg.focal_status_id,
+                                eff_archive.retention_policy,
+                                Some(&thread_bg),
+                                now,
+                            );
+                        }));
                     }
                 }
                 let toast = match effect {
@@ -1978,25 +1972,17 @@ impl PluginCore for XCore {
                         tab.pinned_post_ids.insert(p.status_id);
                     }
                 }
-                if let Some(store) = self.store.clone() {
-                    let thread_bg = thread.clone();
-                    tasks.push(PluginTask::future(async move {
-                        let stats = tokio::task::spawn_blocking(move || {
-                            let _ = store.set_thread_pinned(
-                                thread_bg.focal_status_id,
-                                true,
-                                Some(&thread_bg),
-                                now,
-                            );
-                            let _ = store
-                                .set_thread_full_media_archived(thread_bg.focal_status_id, true);
-                            store.stats().unwrap_or_default()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        XMessage::StoreStatsLoaded(stats)
-                    }));
-                }
+                let thread_bg = thread.clone();
+                tasks.push(self.spawn_store_write_and_stats(move |store| {
+                    let _ = store.set_thread_pinned(
+                        thread_bg.focal_status_id,
+                        true,
+                        Some(&thread_bg),
+                        now,
+                    );
+                    let _ = store
+                        .set_thread_full_media_archived(thread_bg.focal_status_id, true);
+                }));
                 let (orig_count, dl_task) = self.spawn_pin_archive_media_downloads(
                     tab_id,
                     &thread,
@@ -2046,19 +2032,11 @@ impl PluginCore for XCore {
                     }
                 }
                 let mut tasks = Vec::new();
-                if let Some(store) = self.store.clone() {
-                    let post_bg = post.clone();
-                    let now = now_unix_secs();
-                    tasks.push(PluginTask::future(async move {
-                        let stats = tokio::task::spawn_blocking(move || {
-                            let _ = store.set_post_pinned(&post_bg, target_pin, now);
-                            store.stats().unwrap_or_default()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        XMessage::StoreStatsLoaded(stats)
-                    }));
-                }
+                let post_bg = post.clone();
+                let now = now_unix_secs();
+                tasks.push(self.spawn_store_write_and_stats(move |store| {
+                    let _ = store.set_post_pinned(&post_bg, target_pin, now);
+                }));
                 if target_pin {
                     tasks.push(self.spawn_pin_post_media_downloads(
                         tab_id,
@@ -2082,27 +2060,31 @@ impl PluginCore for XCore {
             }
             XMessage::SettingsPruneRollingCacheNow => {
                 let eff_archive = self.effective_archive_settings();
-                if let Some(store) = self.store.clone() {
-                    let now = now_unix_secs();
-                    PluginOutcome::from_task(PluginTask::future(async move {
-                        let res = tokio::task::spawn_blocking(move || {
-                            store.prune_rolling_cache(
-                                now,
-                                eff_archive.rolling_max_age_days,
-                                eff_archive.rolling_max_size_mib,
-                            )?;
-                            Ok(store.stats().unwrap_or_default())
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("Prune task failed: {e}")));
-                        XMessage::RollingCachePruned(res)
-                    }))
+                let now = now_unix_secs();
+                if let Some(task) = self.store_coord.spawn_with_stats_if_some(
+                    move |store| {
+                        match store.prune_rolling_cache(
+                            now,
+                            eff_archive.rolling_max_age_days,
+                            eff_archive.rolling_max_size_mib,
+                        ) {
+                            Ok(_) => Ok(store.stats().unwrap_or_default()),
+                            Err(e) => Err(e),
+                        }
+                    },
+                    |stats_gen, res| XMessage::RollingCachePruned {
+                        stats_gen,
+                        result: res.and_then(|r| r),
+                    },
+                ) {
+                    PluginOutcome::from_task(task)
                 } else {
                     PluginOutcome::none()
                 }
             }
-            XMessage::StoreStatsLoaded(stats) => {
-                self.cached_store_stats = stats;
+            XMessage::StoreStatsLoaded { stats_gen, stats } => {
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 let media_ref = state.media.shallow_static_clone();
                 let mut dead_keys = Vec::new();
                 for (_, tab) in state.tabs.iter_live_mut() {
@@ -2124,9 +2106,10 @@ impl PluginCore for XCore {
                 }
                 PluginOutcome::none()
             }
-            XMessage::RollingCachePruned(res) => match res {
+            XMessage::RollingCachePruned { stats_gen, result } => match result {
                 Ok(stats) => {
-                    self.cached_store_stats = stats;
+                    self.store_coord
+                        .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                     let media_ref = state.media.shallow_static_clone();
                     let mut dead_keys = Vec::new();
                     for (_, tab) in state.tabs.iter_live_mut() {
@@ -2164,9 +2147,11 @@ impl PluginCore for XCore {
                 pinned_post_ids,
                 is_archived,
                 is_full_media_archived,
+                stats_gen,
                 stats,
             } => {
-                self.cached_store_stats = stats;
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 let still_matching = matches!(
                     state.route(tab_id),
                     Some(XRoute::ConversationThread { status_id: cur, .. }) if *cur == status_id
@@ -2258,9 +2243,11 @@ impl PluginCore for XCore {
                 tab_id,
                 status_id,
                 preserved,
+                stats_gen,
                 stats,
             } => {
-                self.cached_store_stats = stats;
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 let still_matching = matches!(
                     state.route(tab_id),
                     Some(XRoute::ConversationThread { status_id: cur, .. }) if *cur == status_id
@@ -2292,9 +2279,11 @@ impl PluginCore for XCore {
                 cached_thumbs,
                 cached_origs,
                 pinned_post_ids,
+                stats_gen,
                 stats,
             } => {
-                self.cached_store_stats = stats;
+                self.store_coord
+                    .accept_stats(stats_gen, stats, &mut self.cached_store_stats);
                 if state.route(tab_id) == Some(&expected_route)
                     && let Some(tab) = state.tab_mut(tab_id)
                 {
@@ -2488,7 +2477,7 @@ impl PluginCore for XCore {
                 self.settings.archive_naming = normalized.clone();
                 self.archive_naming_draft = normalized;
                 self.rebuild_store();
-                PluginOutcome::none()
+                PluginOutcome::from_task(self.spawn_store_stats_refresh())
                     .with_save_settings()
                     .with_settings_status(SettingsStatus::Success(
                         "Saved X archive naming templates.".to_string(),
@@ -2499,7 +2488,7 @@ impl PluginCore for XCore {
                 self.settings.archive_naming = defaults.clone();
                 self.archive_naming_draft = defaults;
                 self.rebuild_store();
-                PluginOutcome::none()
+                PluginOutcome::from_task(self.spawn_store_stats_refresh())
                     .with_save_settings()
                     .with_settings_status(SettingsStatus::Success(
                         "Reset X archive naming templates to defaults.".to_string(),
@@ -3232,7 +3221,7 @@ impl PluginCore for XCore {
                     ext_override,
                 );
 
-                let store_opt = (!is_private).then(|| self.store.clone()).flatten();
+                let store_opt = (!is_private).then(|| self.store().cloned()).flatten();
                 let has_remote = store_opt.is_some()
                     || (matches!(att.kind, XMediaKind::Video | XMediaKind::Gif)
                         && (att.video_mp4_url.is_some() || !att.full_urls.is_empty()))
@@ -3390,6 +3379,7 @@ impl PluginCore for XCore {
                 self.default_saved_media_dir = Some(pctx.saved_media_dir.clone());
                 self.sync_storage_and_stepper_drafts();
                 self.rebuild_store();
+                self.cached_store_stats = XStoreStats::default();
                 self.is_sandboxed = pctx.is_sandboxed;
                 self.external_player_command = pctx.external_player_command.clone();
                 self.yt_dlp_command = pctx.yt_dlp_command.clone();
@@ -3409,7 +3399,7 @@ impl PluginCore for XCore {
                 self.rebuild_client();
                 self.client.set_sandboxed(pctx.is_sandboxed);
                 self.on_proxy_policy_changed(&pctx.proxy_policy);
-                PluginOutcome::none()
+                PluginOutcome::from_task(self.spawn_store_stats_refresh())
             }
             PluginEvent::SessionTreeLoaded(tabs) => {
                 let default_mode = self.settings.default_conversation_mode;
@@ -3920,7 +3910,7 @@ impl PluginCore for XCore {
         }
         if let XRoute::ConversationThread { status_id, .. } = route {
             let tab_pinned = snap.tab(tab_id).is_some_and(|t| t.is_archived());
-            if let Some(ref store) = self.store {
+            if let Some(store) = self.store() {
                 if tab_pinned {
                     return Some(store.thread_screenshots_dir(*status_id));
                 }
@@ -4107,7 +4097,7 @@ impl PluginCore for XCore {
             && let Some(XRoute::ConversationThread { status_id, .. }) = &route_opt
         {
             let tab_pinned = tab.is_archived();
-            if let Some(ref store) = self.store {
+            if let Some(store) = self.store() {
                 if tab_pinned {
                     Some(store.thread_screenshots_dir(*status_id))
                 } else {
@@ -4281,7 +4271,7 @@ impl PluginCore for XCore {
         let XRoute::ConversationThread { status_id, .. } = route else {
             return None;
         };
-        let store = self.store.clone()?;
+        let store = self.store().cloned()?;
         let status_id = *status_id;
         Some(Box::pin(async move {
             tokio::task::spawn_blocking(move || {

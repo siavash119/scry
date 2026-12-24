@@ -283,7 +283,7 @@ impl HnCore {
             },
             SettingsControlSpec::InfoCallout {
                 id: Some("hn_clear_rolling_callout".to_string()),
-                text: format!("SQLite database: {}", self.store.db_path().display()),
+                text: format!("SQLite database: {}", self.store().db_path().display()),
                 tone: SettingsTone::Muted,
                 trailing_button: Some(SettingsButtonSpec::chip(
                     "Clear Rolling Cache",
@@ -295,8 +295,8 @@ impl HnCore {
                 description: Some(
                     "Location of hn_store.sqlite and saved thread screenshots.".to_string(),
                 ),
-                draft_value: self.store.root_dir().to_string_lossy().into_owned(),
-                active_value: self.store.root_dir().to_string_lossy().into_owned(),
+                draft_value: self.store().root_dir().to_string_lossy().into_owned(),
+                active_value: self.store().root_dir().to_string_lossy().into_owned(),
                 show_active_caption: false,
                 always_enable_save: false,
                 placeholder: "Default plugin data directory".to_string(),
@@ -306,7 +306,7 @@ impl HnCore {
                 browse_dialog: (!self.is_sandboxed).then(|| {
                     scry_plugin_sdk::FileDialogRequest::pick_directory(
                         "Select Hacker News Data Directory",
-                        Some(self.store.root_dir().to_path_buf()),
+                        Some(self.store().root_dir().to_path_buf()),
                         |picked| match picked {
                             Some(p) => {
                                 HnMessage::SetCustomDataDirText(p.to_string_lossy().into_owned())
