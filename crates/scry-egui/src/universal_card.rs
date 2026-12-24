@@ -1113,10 +1113,13 @@ impl<'a> UniversalCard<'a> {
                         |ui: &mut Ui, left_fn: Option<UiSlot<'_>>, min_row_h: f32| {
                             ui.spacing_mut().interact_size =
                                 Vec2::new(0.0, min_row_h.max(base_row_h));
+                            let row_w = ui.available_width();
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing =
                                     egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                if row_w >= 200.0 {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                }
                                 if let Some(is_sel) = selectable_state
                                     && universal_card_select_checkbox_toggled(
                                         ui,
@@ -1212,6 +1215,7 @@ impl<'a> UniversalCard<'a> {
                                     .layout(Layout::top_down(Align::Min)),
                             );
                             left_ui.set_max_width(left_w);
+                            left_ui.shrink_clip_rect(left_max_rect);
                             left_ui.spacing_mut().item_spacing.y = 0.0;
                             render_left_and_match(&mut left_ui, header_left_fn, min_row_h);
                             let combined = if right_has_items {
@@ -1985,11 +1989,14 @@ mod tests {
                         let mut card = UniversalCard::new(1, &p)
                             .outer_width(Some(outer_w))
                             .header_left(|ui| {
-                                let r = ui.label(
-                                    egui::RichText::new(
-                                        "↳ /sci/#17122986 — Not found on remote site or external archives",
+                                let r = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(
+                                            "↳ /sci/#17122986 — Not found on remote site or external archives",
+                                        )
+                                        .size(11.0),
                                     )
-                                    .size(11.0),
+                                    .wrap(),
                                 );
                                 label_rect = r.rect;
                             })

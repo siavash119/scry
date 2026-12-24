@@ -454,6 +454,11 @@ pub struct CatalogTileSpec {
     pub flair: Option<String>,
     /// Plain-text teaser snippet (clamped to ~4 lines with thumbnail or ~10 lines on text-only tiles).
     pub teaser: String,
+    /// Optional pre-tokenized rich-text spans for `teaser` (e.g. Chan inline quote-links `>>12345`,
+    /// `>greentext`, `<pinktext`, `[code]`, `[spoiler]`, `[math]`). When non-empty, frontends
+    /// render these styled spans truncated to the tile's teaser character limit, falling back to
+    /// plain `teaser` when empty.
+    pub teaser_spans: Vec<crate::RichTextSpan<()>>,
     /// When `true`, renders `teaser` in the theme's URL/link accent color (`palette.accent`)
     /// instead of `text_secondary` (used when `teaser` displays an external link domain).
     pub teaser_is_link: bool,

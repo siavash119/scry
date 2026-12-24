@@ -1062,7 +1062,10 @@ fn render_projected_nested_replies(
                         }
                         let fg = if is_not_found { p.text_muted } else { p.accent };
                         card = card.header_left(move |ui| {
-                            ui.label(RichText::new(status_text).size(s_body).color(fg));
+                            ui.add(
+                                egui::Label::new(RichText::new(status_text).size(s_body).color(fg))
+                                    .wrap(),
+                            );
                         });
                         if !for_screenshot {
                             let unnest_parent = parent_path.to_vec();

@@ -312,6 +312,44 @@ pub fn split_spans_with_match_ranges<Link: Clone>(
     out
 }
 
+/// Truncates a slice of [`RichTextSpan`]s to at most `max_chars` Unicode scalar values, preserving
+/// each kept span's style and appending a plain `'…'` span when truncation occurs.
+pub fn truncate_rich_spans_chars<Link: Clone>(
+    spans: &[RichTextSpan<Link>],
+    max_chars: usize,
+) -> Vec<RichTextSpan<Link>> {
+    if max_chars == 0 || spans.is_empty() {
+        return Vec::new();
+    }
+    let total_chars: usize = spans.iter().map(|s| s.text.chars().count()).sum();
+    if total_chars <= max_chars {
+        return spans.to_vec();
+    }
+    let mut remaining = max_chars.saturating_sub(1);
+    let mut out = Vec::with_capacity(spans.len().min(8) + 1);
+    for span in spans {
+        if remaining == 0 {
+            break;
+        }
+        if span.text.is_empty() {
+            continue;
+        }
+        let span_chars = span.text.chars().count();
+        if span_chars <= remaining {
+            out.push(span.clone());
+            remaining -= span_chars;
+        } else {
+            let truncated: String = span.text.chars().take(remaining).collect();
+            if !truncated.is_empty() {
+                out.push(span.sub_span(&truncated, false));
+            }
+            break;
+        }
+    }
+    out.push(RichTextSpan::plain("…"));
+    out
+}
+
 /// Controls which entity classes [`tokenize_entities`] extracts from plain text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntityTokenizeOptions {
@@ -1460,5 +1498,26 @@ mod tests {
         );
         let joined: String = spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(joined, "See Rust and [note] then docs.");
+    }
+
+    #[test]
+    fn truncate_rich_spans_chars_preserves_styles_and_unicode_boundaries() {
+        let spans = vec![
+            RichTextSpan::<()>::plain("Check "),
+            RichTextSpan::styled(">>999999", RichTextStyle::QuoteLink),
+            RichTextSpan::plain(" café teaser"),
+        ];
+
+        assert!(truncate_rich_spans_chars(&spans, 0).is_empty());
+        assert_eq!(truncate_rich_spans_chars(&spans, 100), spans);
+
+        let cut = truncate_rich_spans_chars(&spans, 12);
+        let text: String = cut.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "Check >>999…");
+        assert_eq!(cut[1].style, RichTextStyle::QuoteLink);
+        assert_eq!(cut[1].text, ">>999");
+
+        let single = truncate_rich_spans_chars(&spans, 1);
+        assert_eq!(single, vec![RichTextSpan::plain("…")]);
     }
 }

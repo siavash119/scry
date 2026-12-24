@@ -197,7 +197,7 @@ pub use rich_text::{
     EntityTokenizeOptions, MarkdownLinkTarget, RawEntitySpan, RawEntityToken, RichTextSpan,
     RichTextStyle, decode_html_entities, normalize_match_ranges, parse_markdown_spans,
     scan_url_ranges, split_spans_with_match_ranges, tokenize_entities, tokenize_entity_spans,
-    trim_url_candidate,
+    trim_url_candidate, truncate_rich_spans_chars,
 };
 pub use profile::{
     ArchiveSettings, CardLayoutSettings, DEFAULT_EXTERNAL_PLAYER_COMMAND,

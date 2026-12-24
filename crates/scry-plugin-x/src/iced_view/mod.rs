@@ -835,7 +835,8 @@ impl XIcedView {
         core.settings.blur_sensitive_media.hash(&mut h);
         tab.stream.layout_geometry_hash().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
-        tab.media_thumbs.len().hash(&mut h);
+        // NOTE: Do NOT hash `tab.media_thumbs.len()` here — incoming thumbnails must never wipe
+        // `MeasuredLayoutCache` during `j`/`k` scrolling (catalog tiles hash `t.thumbnail` per row).
         tab.user_profile.is_some().hash(&mut h);
         tab.trend_locations.len().hash(&mut h);
         tab.pending_repost_confirm.hash(&mut h);

@@ -456,6 +456,20 @@ pub fn project_chan_catalog_tile(
     let clean_sub = thread.clean_sub();
     let title = (!clean_sub.is_empty()).then(|| clean_sub.to_string());
     let teaser = thread.clean_com().to_string();
+    let teaser_trimmed = teaser.trim();
+    let enable_math_tags = repo.board_has_math_tags(is_private, eff_board);
+    let teaser_spans: Vec<scry_core::RichTextSpan<()>> = if !teaser_trimmed.is_empty() {
+        crate::model::api::build_comment_rich_spans_with_math(
+            teaser_trimmed,
+            &[],
+            enable_math_tags,
+        )
+        .into_iter()
+        .map(|s| s.without_link())
+        .collect()
+    } else {
+        Vec::new()
+    };
     let replies = thread.replies.unwrap_or(0);
     let images = thread.images.unwrap_or(0);
     let stats_line = format!("R: {replies} / I: {images}");
@@ -473,6 +487,7 @@ pub fn project_chan_catalog_tile(
         title_accent: true,
         flair: None,
         teaser,
+        teaser_spans,
         teaser_is_link: false,
         stats_line,
         is_focused,
@@ -739,6 +754,58 @@ mod tests {
         t0.origin_board = Some("v".to_string());
         let multi = project_chan_catalog_tile("g+v", &t0, false, false, &repo, false);
         assert_eq!(multi.header_eyebrow.as_deref(), Some("/v/"));
+    }
+
+    #[test]
+    fn chan_catalog_tile_projects_rich_teaser_spans_and_sci_math() {
+        let sb = scry_core::TestSandbox::new("chan_page_spec_rich_teaser");
+        let client = crate::model::api::ChanClient::new(crate::model::api::ChanSite::default());
+        let archive = crate::model::archive_store::ArchiveStore::new(sb.root());
+        let repo = ChanRepository::new(client, archive);
+
+        let thread = CatalogThread {
+            no: 780101,
+            com: Some(
+                "&gt;greentext<br>Check &gt;&gt;999999 and [math]x^2[/math]".to_string(),
+            ),
+            ..Default::default()
+        };
+
+        let g_tile = project_chan_catalog_tile("g", &thread, false, false, &repo, false);
+        assert!(
+            g_tile
+                .teaser_spans
+                .iter()
+                .any(|s| s.style == scry_core::RichTextStyle::Quote && s.text.contains(">greentext")),
+            "expected Quote span in /g/ catalog teaser: {:?}",
+            g_tile.teaser_spans
+        );
+        assert!(
+            g_tile
+                .teaser_spans
+                .iter()
+                .any(|s| s.style == scry_core::RichTextStyle::QuoteLink && s.text == ">>999999"),
+            "expected QuoteLink span in /g/ catalog teaser: {:?}",
+            g_tile.teaser_spans
+        );
+        assert!(
+            !g_tile
+                .teaser_spans
+                .iter()
+                .any(|s| s.style == scry_core::RichTextStyle::MathInline),
+            "/g/ catalog teaser must not parse [math] tags: {:?}",
+            g_tile.teaser_spans
+        );
+
+        let sci_tile = project_chan_catalog_tile("sci", &thread, false, false, &repo, false);
+        assert!(
+            sci_tile
+                .teaser_spans
+                .iter()
+                .any(|s| s.style == scry_core::RichTextStyle::MathInline),
+            "/sci/ catalog teaser must parse [math] tags: {:?}",
+            sci_tile.teaser_spans
+        );
     }
 
     #[test]

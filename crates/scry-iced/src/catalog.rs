@@ -270,12 +270,27 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
         }
         text_col = text_col.push(title_widget.boxed());
     }
-    if !spec.teaser.trim().is_empty() {
-        let teaser_color = if spec.teaser_is_link {
-            p.accent
-        } else {
-            p.text_secondary
-        };
+    let teaser_color = if spec.teaser_is_link {
+        p.accent
+    } else {
+        p.text_secondary
+    };
+    if !spec.teaser_spans.is_empty() {
+        let truncated = scry_core::truncate_rich_spans_chars(&spec.teaser_spans, teaser_max_chars);
+        let spans = crate::rich_text::build_iced_rich_text_spans(
+            &truncated,
+            teaser_color,
+            &p,
+            false,
+        );
+        text_col = text_col.push(
+            iced::widget::rich_text(spans)
+                .size(metrics.teaser_font_pt)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .boxed(),
+        );
+    } else if !spec.teaser.trim().is_empty() {
         text_col = text_col.push(
             text(truncate_chars(&spec.teaser, teaser_max_chars))
                 .size(metrics.teaser_font_pt)
@@ -497,6 +512,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                 t.title_normal_weight.hash(&mut h);
                 t.title_accent.hash(&mut h);
                 t.teaser.hash(&mut h);
+                t.teaser_spans.hash(&mut h);
                 t.teaser_is_link.hash(&mut h);
                 t.stats_line.hash(&mut h);
                 t.header_eyebrow.hash(&mut h);

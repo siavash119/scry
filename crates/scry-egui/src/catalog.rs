@@ -348,12 +348,23 @@ pub fn ui_catalog_tile(
                 }
                 text_ui.label(job);
             }
-            if !spec.teaser.trim().is_empty() {
-                let teaser_color = if spec.teaser_is_link {
-                    p.accent
-                } else {
-                    p.text_secondary
-                };
+            let teaser_color = if spec.teaser_is_link {
+                p.accent
+            } else {
+                p.text_secondary
+            };
+            if !spec.teaser_spans.is_empty() {
+                let truncated =
+                    scry_core::truncate_rich_spans_chars(&spec.teaser_spans, teaser_max_chars);
+                let (job, _links) = crate::rich_text::build_rich_text_layout_job(
+                    &truncated,
+                    metrics.inner_width,
+                    metrics.teaser_font_pt,
+                    teaser_color,
+                    p,
+                );
+                text_ui.label(job);
+            } else if !spec.teaser.trim().is_empty() {
                 text_ui.add(
                     egui::Label::new(
                         RichText::new(truncate_chars(&spec.teaser, teaser_max_chars))
