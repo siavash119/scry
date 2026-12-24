@@ -2,6 +2,25 @@
 
 All notable changes to **scry** are documented in this file.
 
+## [2026.12.3] — 2026-12-24
+
+### Highlights
+- **Anti-Aliased `Lanczos3` Image Scaling & Multi-Size Tiled Residency:**
+  - Upgraded `ImageScalingMode::TiledCpu` to `FilterType::Lanczos3` and unified anti-aliased scaling across `iced` and `egui` (`CardMedia`, `CardMediaGrid`, `MediaLightbox`, and oversized >2× static thumbnails).
+  - Tracked active tiled sizes per surface (`surface_tiled_keys`) and post-surface `iced` draw phase (`viewport_tiled_this_frame`), keyed `WorkerQueue::tiled_jobs` by `(MediaKey, width, height)`, and pinned expanded images even when `full_key == thumbnail_key` — eliminating 60fps thumbnail ↔ full-res oscillation and worker livelock when an image renders at multiple sizes simultaneously or under heavy memory pressure.
+- **UI, Rich Comment, Hint Mode & Screenshot Fixes:**
+  - Annotated `(OP)` quotes with non-breaking space (`\u{00A0}(OP)`) and highlighted visible `QuoteHoverPreview` target cards across `iced` and `egui`.
+  - Stripped synthetic `[code]`/`[/code]`, `[spoiler]`/`[/spoiler]`, `**`, and `==` wrapper delimiters from rendered Chan comments (while preserving raw markup for `y` copy and `ChanLineHighlighter`), handled URLs/cross-thread quotes adjacent to closing tags, normalized multi-line LynxChan `<br>` spoilers/redText, and delegated quote-hover preview spans to `build_comment_rich_spans`.
+  - Fixed Chan offscreen post screenshots rendering `"Loading..."` for thumbnails by enabling `.without_progressive_async()` across Chan (`iced`/`egui`) and `scry-egui` offscreen captures plus `for_screenshot` sync guards.
+  - Fixed `scry-iced` catalog thumbnails rendering at stale `18×18` placeholder bounds until `j`/`k` focus changes, hardened `KeyedVirtualColumn` / `view_virtual_grid` / `UnifiedFeed` layout cache invalidation without `measured_cache` ping-pong, and wrapped long `scry-egui` `UniversalCard` header labels (plus `Length::Fill` in `scry-iced` nested status headers) so nested reply `[x]` close buttons are never covered or starved.
+  - Replaced private-tab emoji with `IconId::Mask`, aligned catalog/gallery borders, sticky tints, empty-state actions, and centered fixed-width toolbar buttons, and fixed `HintMode` collection for `quoted_card`/crosspost and Reddit external footer-pill links.
+- **Performance & Non-Blocking UI Thread:**
+  - Moved tab-switch cache hydration, disk stat checks, and `hn`/`x`/`forum` SQLite reads & writes off the UI thread via `spawn_blocking`, backed by architectural SQLite/emoji guardrails and a tracked pre-commit hook.
+- **Architecture Deepening (ADR-0025):**
+  - Deepened `StoreCoordinator` & `ArchiveMutationState` across all 5 SQLite plugins, derived `QuoteHoverPreview` maps from `StreamPageSpec` in `scry-core`, migrated `UnifiedFeed`, `XPlugin` (container toolbars, trends, screenshots, hover previews), and `ChanPlugin` Phase 1 (route toolbars & catalog view) onto `StreamPageSpec`/`StandardPluginView`, and centralized `SystemTray` lifecycle state in `ShellCore`.
+- **Dependencies:**
+  - Updated Cargo workspace dependencies (`thiserror 2.0.24`, `uuid 1.30.0`, `zstd 0.14.6`, `zune-jpeg 0.5.19`, `clipboard-win 5.5.1`, and transitive crates); `iced` verified at latest `master` (`1778a675`).
+
 ## [2026.12.2] — 2026-12-22
 
 ### Highlights

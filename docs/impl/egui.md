@@ -37,5 +37,6 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 ## 4. Headless `wgpu` Offscreen Screenshots (`render_egui_offscreen_with_options`)
 
 - Available when `scry-egui` is built with the default `wgpu` feature (returns a clean capability diagnostic when built with `glow`-only or when no `wgpu` adapter is present).
+- Constructs its offscreen `MediaStore` via `MediaStore::with_shared_private_bytes(...).without_progressive_async()` so local and private images decode synchronously into `ephemeral_capture_scope` without rendering `"Loading..."` placeholders or mutating live caches.
 - Serialized globally via `HEADLESS_WGPU_LOCK` to prevent Mesa EGL multi-thread race conditions on Linux.
 - Vertically tiles tall captures across the GPU's `max_texture_dimension_2d` limit and stitches them into a single PNG.
