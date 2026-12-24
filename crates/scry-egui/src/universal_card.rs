@@ -1113,13 +1113,10 @@ impl<'a> UniversalCard<'a> {
                         |ui: &mut Ui, left_fn: Option<UiSlot<'_>>, min_row_h: f32| {
                             ui.spacing_mut().interact_size =
                                 Vec2::new(0.0, min_row_h.max(base_row_h));
-                            let row_w = ui.available_width();
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing =
                                     egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
-                                if row_w >= 200.0 {
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                }
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                                 if let Some(is_sel) = selectable_state
                                     && universal_card_select_checkbox_toggled(
                                         ui,
@@ -1961,5 +1958,71 @@ mod tests {
         let res = nested_card_surface(&translucent, false).to_srgba_unmultiplied();
         assert_eq!(res[3], 0x80);
         assert!(res[0] >= 0xe6 && res[0] <= 0xf0, "Expected warm peach light branch, got {res:?}");
+    }
+
+    #[test]
+    fn header_left_long_label_never_overlaps_header_right_close_button() {
+        let ctx = egui::Context::default();
+        let p = AppPalette::default();
+
+        for (outer_w, selectable) in [
+            (360.0_f32, None),
+            (360.0_f32, Some(false)),
+            (280.0_f32, None),
+            (130.0_f32, None),
+        ] {
+            let mut label_rect = Rect::NOTHING;
+            let mut btn_rect = Rect::NOTHING;
+
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+                    predicted_dt: 1.0 / 60.0,
+                    ..Default::default()
+                },
+                |root_ui| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        let mut card = UniversalCard::new(1, &p)
+                            .outer_width(Some(outer_w))
+                            .header_left(|ui| {
+                                let r = ui.label(
+                                    egui::RichText::new(
+                                        "↳ /sci/#17122986 — Not found on remote site or external archives",
+                                    )
+                                    .size(11.0),
+                                );
+                                label_rect = r.rect;
+                            })
+                            .header_right(|ui| {
+                                let r = ui.button("x");
+                                btn_rect = r.rect;
+                            });
+                        if let Some(sel) = selectable {
+                            card = card.selectable(sel);
+                        }
+                        let _ = card.show(ui);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+
+            assert!(
+                !label_rect.intersects(btn_rect),
+                "outer_w={outer_w} selectable={selectable:?}: header_left label ({label_rect:?}) must not overlap header_right close button ({btn_rect:?})"
+            );
+            if outer_w >= 200.0 {
+                assert!(
+                    label_rect.max.x <= btn_rect.min.x + 0.5,
+                    "outer_w={outer_w} selectable={selectable:?}: header_left label right edge ({:.1}) must stay left of header_right close button ({:.1})",
+                    label_rect.max.x,
+                    btn_rect.min.x
+                );
+            } else {
+                assert!(
+                    label_rect.min.y >= btn_rect.max.y - 0.5,
+                    "outer_w={outer_w}: narrow header_left label ({label_rect:?}) must stack below header_right close button ({btn_rect:?})"
+                );
+            }
+        }
     }
 }

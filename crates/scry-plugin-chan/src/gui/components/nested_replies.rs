@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, container, mouse_area, row, text};
+use iced::widget::{button, container, mouse_area, row, text};
 use iced::{Element, Length, Widget};
 use scry_iced::universal_card_nested_rail_with_indent;
 
@@ -105,9 +105,15 @@ fn render_projected_nested_nodes<'a>(
                 let status_outer_w = avail_nested_outer_w.min(760.0);
                 max_row_width = max_row_width.max(status_outer_w + 24.0);
 
-                let mut hdr_row = row![text(quote_header.clone()).size(s_body).color(p.accent)]
-                    .spacing(8)
-                    .align_y(iced::Alignment::Center);
+                let mut hdr_row = row![
+                    text(quote_header.clone())
+                        .size(s_body)
+                        .color(p.accent)
+                        .width(Length::Fill)
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .align_y(iced::Alignment::Center);
                 if !for_screenshot {
                     let unnest_btn = chan_unnest_close_button(
                         parent_path.to_vec(),
@@ -116,9 +122,7 @@ fn render_projected_nested_nodes<'a>(
                         badge_h_pad,
                         p,
                     );
-                    hdr_row = hdr_row
-                        .push(Space::new().width(Length::Fill).boxed())
-                        .push(unnest_btn);
+                    hdr_row = hdr_row.push(unnest_btn);
                 }
 
                 let body_el: Element<'a, ChanIcedEvent> = if !for_screenshot {
@@ -182,9 +186,15 @@ fn render_projected_nested_nodes<'a>(
                 };
                 max_row_width = max_row_width.max(status_outer_w + 24.0);
 
-                let mut hdr_row = row![text(status_label.clone()).size(s_body).color(fg)]
-                    .spacing(8)
-                    .align_y(iced::Alignment::Center);
+                let mut hdr_row = row![
+                    text(status_label.clone())
+                        .size(s_body)
+                        .color(fg)
+                        .width(Length::Fill)
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .align_y(iced::Alignment::Center);
                 if !for_screenshot {
                     let unnest_btn = chan_unnest_close_button(
                         parent_path.to_vec(),
@@ -193,9 +203,7 @@ fn render_projected_nested_nodes<'a>(
                         badge_h_pad,
                         p,
                     );
-                    hdr_row = hdr_row
-                        .push(Space::new().width(Length::Fill).boxed())
-                        .push(unnest_btn);
+                    hdr_row = hdr_row.push(unnest_btn);
                 }
 
                 let inner_card = container(hdr_row)
@@ -555,4 +563,219 @@ fn chan_unnest_close_button<'a>(
     })
     .boxed();
     scry_iced::icons::with_tooltip(btn, "Close", &p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::app::state::{ChanTabViewCache, TabSession};
+    use crate::model::api::ChanSite;
+    use crate::model::repository::ChanRepository;
+    use crate::model::settings::{GalleryLayoutMode, TestSandbox};
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+
+    struct HdrRowBounds {
+        row: Rectangle,
+        text: Rectangle,
+        close_btn: Rectangle,
+    }
+
+    fn find_hdr_row_bounds(tree: &Tree, origin: iced::Point) -> Option<HdrRowBounds> {
+        let abs_x = origin.x + tree.translation.x;
+        let abs_y = origin.y + tree.translation.y;
+        let rect = Rectangle {
+            x: abs_x,
+            y: abs_y,
+            width: tree.size.width,
+            height: tree.size.height,
+        };
+        if tree.children.len() == 2 {
+            let c0 = &tree.children[0];
+            let c1 = &tree.children[1];
+            if c0.size.width > 100.0 && c1.size.width > 8.0 && c1.size.width < 60.0 {
+                let r0 = Rectangle {
+                    x: abs_x + c0.translation.x,
+                    y: abs_y + c0.translation.y,
+                    width: c0.size.width,
+                    height: c0.size.height,
+                };
+                let r1 = Rectangle {
+                    x: abs_x + c1.translation.x,
+                    y: abs_y + c1.translation.y,
+                    width: c1.size.width,
+                    height: c1.size.height,
+                };
+                return Some(HdrRowBounds {
+                    row: rect,
+                    text: r0,
+                    close_btn: r1,
+                });
+            }
+        }
+        let next_origin = iced::Point::new(abs_x, abs_y);
+        for child in &tree.children {
+            if let Some(found) = find_hdr_row_bounds(child, next_origin) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn test_nested_status_not_found_close_button_does_not_overlap_text() {
+        let sandbox = TestSandbox::new("nested_status_close_overlap");
+        let repo = ChanRepository::from_site(ChanSite::four_chan(), sandbox.path());
+        let session = TabSession::with_default_viewport(false, 900.0, 700.0);
+        let view_cache = ChanTabViewCache::new();
+        let media = scry_iced::MediaCache::new();
+        let palette = scry_iced::DARK_PALETTE;
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("vello-cpu"),
+        )
+        .await
+        .expect("headless renderer");
+
+        let mut cases: Vec<(PostCardWidthMode, f32, f32)> = vec![
+            (PostCardWidthMode::Tight, 900.0, 1.0),
+            (PostCardWidthMode::Tight, 900.0, 1.3),
+            (PostCardWidthMode::Fixed, 900.0, 1.3),
+        ];
+        // Sweep across the squeeze band where single-line text width is near the row width
+        for w in (260..=480).step_by(10) {
+            cases.push((PostCardWidthMode::Expand, w as f32, 1.0));
+        }
+
+        for (mode, viewport_width, font_scale) in cases {
+            let ctx = ViewContext {
+                tab_id: 1,
+                tab_state: &session,
+                view_cache: &view_cache,
+                repo: &repo,
+                is_private: false,
+                media: &media,
+                viewport_width,
+                viewport_height: 700.0,
+                max_thumbnail_size: 200.0,
+                highlight_matches: None,
+                font_scale,
+                op_comment_max_height: 0.0,
+                post_card_width_mode: mode,
+                post_card_max_width: 440.0,
+                gallery_layout_mode: GalleryLayoutMode::Tight,
+                show_flag_names: false,
+                palette: &palette,
+                filters: &[],
+                is_refreshing: false,
+                image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
+                timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+                smooth_wheel_scrolling: false,
+                scale_factor: 1.0,
+                modifiers: iced::keyboard::Modifiers::empty(),
+                hint_mode: None,
+                hover_channel: None,
+                quote_hover_preview: false,
+            };
+
+            let status_str =
+                "↳ /sci/#17122986 — Not found on remote site or external archives";
+            let node = ProjectedNestedReply {
+                child_idx: 0,
+                quoted_no: 17122986,
+                path: vec![17122988, 17122986],
+                is_cross: false,
+                is_focused: false,
+                kind: ProjectedNestedKind::Status {
+                    kind: NestedStatusKind::NotFound,
+                    board_code: "sci",
+                    post_key: 17122986,
+                    quote_header: "↳ /sci/#17122986".to_string(),
+                    status_label: status_str.to_string(),
+                },
+            };
+
+            let (mut els, _max_w) =
+                render_projected_nested_nodes(&[17122988], &[node], false, ctx);
+            let mut root = els.pop().expect("status card element");
+            let mut tree = Tree::empty();
+            tree.diff(&mut root);
+            root.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(viewport_width, 700.0)),
+            );
+
+            // Also confirm via Operation::text that the exact status text bounds don't overlap the close button
+            struct TextBoundsOp {
+                needle: &'static str,
+                bounds: Option<Rectangle>,
+            }
+            impl Operation<Option<Rectangle>> for TextBoundsOp {
+                fn traverse(
+                    &mut self,
+                    operate: &mut dyn FnMut(&mut dyn Operation<Option<Rectangle>>),
+                ) {
+                    operate(self);
+                }
+                fn text(
+                    &mut self,
+                    _id: Option<&iced::widget::Id>,
+                    bounds: Rectangle,
+                    text: &mut dyn iced::advanced::widget::operation::Text,
+                ) {
+                    if text.text().contains(self.needle) {
+                        self.bounds = Some(bounds);
+                    }
+                }
+                fn finish(&self) -> Outcome<Option<Rectangle>> {
+                    Outcome::Some(self.bounds)
+                }
+            }
+            let vp = Rectangle::with_size(Size::new(viewport_width, 700.0));
+            let mut op = TextBoundsOp {
+                needle: "Not found on remote site",
+                bounds: None,
+            };
+            let tree_size = tree.size;
+            root.operate(
+                &mut tree,
+                Layout::new(tree_size),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            let text_op_bounds = match op.finish() {
+                Outcome::Some(Some(b)) => b,
+                _ => panic!("status text must be present in layout"),
+            };
+
+            let hdr = find_hdr_row_bounds(&tree, iced::Point::ORIGIN)
+                .expect("hdr_row with [text(Fill), close_btn] should exist");
+            assert!(
+                hdr.close_btn.width >= 14.0,
+                "mode={mode:?} vp={viewport_width} font_scale={font_scale}: close button was starved ({:?})",
+                hdr.close_btn
+            );
+            assert!(
+                hdr.text.x + hdr.text.width <= hdr.close_btn.x + 0.5
+                    && text_op_bounds.x + text_op_bounds.width <= hdr.close_btn.x + 0.5,
+                "mode={mode:?} vp={viewport_width} font_scale={font_scale}: status text ({:?}, op={text_op_bounds:?}) overlaps close button ({:?}) inside row ({:?})",
+                hdr.text,
+                hdr.close_btn,
+                hdr.row
+            );
+            assert!(
+                hdr.close_btn.x + hdr.close_btn.width <= hdr.row.x + hdr.row.width + 0.5,
+                "mode={mode:?} vp={viewport_width} font_scale={font_scale}: close button ({:?}) overflows row ({:?})",
+                hdr.close_btn,
+                hdr.row
+            );
+        }
+    }
 }
