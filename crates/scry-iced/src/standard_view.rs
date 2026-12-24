@@ -441,8 +441,19 @@ impl StandardIcedView {
                 } else if tiles.is_empty() && !has_top_chrome {
                     centered_empty_state(empty_message, empty_action, font_scale, &p)
                 } else {
-                    let tile_specs: Vec<scry_core::CatalogTileSpec> =
-                        tiles.iter().map(|t| t.spec.clone()).collect();
+                    let tile_specs: Vec<scry_core::CatalogTileSpec> = tiles
+                        .iter()
+                        .map(|t| {
+                            let mut spec = t.spec.clone();
+                            if spec.thumbnail_dims.is_none()
+                                && let Some(ref key) = spec.thumbnail
+                            {
+                                spec.thumbnail_dims =
+                                    media_cache.resolve_full_dimensions(key.clone());
+                            }
+                            spec
+                        })
+                        .collect();
                     let click_msgs: Vec<M> = tiles.iter().map(|t| t.on_click.clone()).collect();
                     let mid_msgs: Vec<Option<M>> =
                         tiles.iter().map(|t| t.on_middle_click.clone()).collect();

@@ -281,18 +281,29 @@ where
         self.collect_sorted_unified_feed_items(tree, container_id)
     }
 
+    pub fn collect_sorted_unified_feed_items_with_stubs_for_tree(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> (Vec<FeedItem>, HashMap<u64, String>) {
+        let (mut items, mut stubs) =
+            self.collect_unfiltered_sorted_unified_feed_items_with_stubs(tree, container_id);
+        if let Some(uf) = self.unified_feeds.get(container_id)
+            && uf.is_selected_only()
+        {
+            items.retain(|it| uf.is_card_selected(it.stable_u64_key()));
+            stubs.retain(|k, _| uf.is_card_selected(*k));
+        }
+        (items, stubs)
+    }
+
     pub(super) fn collect_sorted_unified_feed_items(
         &self,
         tree: &TabTree<PluginRoute>,
         container_id: TabId,
     ) -> Vec<FeedItem> {
-        let mut items = self.collect_unfiltered_sorted_unified_feed_items(tree, container_id);
-        if let Some(uf) = self.unified_feeds.get(container_id)
-            && uf.is_selected_only()
-        {
-            items.retain(|it| uf.is_card_selected(it.stable_u64_key()));
-        }
-        items
+        self.collect_sorted_unified_feed_items_with_stubs_for_tree(tree, container_id)
+            .0
     }
 
     pub(super) fn collect_unfiltered_sorted_unified_feed_items(

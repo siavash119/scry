@@ -400,11 +400,14 @@ where
                 self.apply_unified_feed_filters_and_stubs(&mut feed_items, container_id);
             if media_only {
                 feed_items.retain(FeedItem::has_media);
+                collapsed_stub_reasons
+                    .retain(|k, _| feed_items.iter().any(|it| it.stable_u64_key() == *k));
             }
             if selected_only
                 && let Some(uf) = self.unified_feeds.get(container_id)
             {
                 feed_items.retain(|it| uf.is_card_selected(it.stable_u64_key()));
+                collapsed_stub_reasons.retain(|k, _| uf.is_card_selected(*k));
             }
             if !feed_items.is_empty() {
                 sort_feed_items_chronologically(&mut feed_items, newest_first);

@@ -118,16 +118,21 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     if let Some(ref thumb_key) = spec.thumbnail {
         let thumb_box = metrics.thumb_box;
         let thumb_widget: Element<'a, Message> = if spec.sensitive_blurred {
+            let (slot_w, slot_h) = scry_core::compute_catalog_thumb_slot_size(
+                thumb_box,
+                spec.thumbnail_dims,
+                layout_mode,
+            );
             let blur_fg = contrast_text_on_color(&p, p.bg_input);
             container(
                 text("Sensitive")
                     .size(metrics.stats_font_pt)
                     .color(blur_fg),
             )
-            .width(Length::Fixed(thumb_box))
-            .height(Length::Fixed(thumb_box))
-            .center_x(Length::Fixed(thumb_box))
-            .center_y(Length::Fixed(thumb_box))
+            .width(Length::Fixed(slot_w))
+            .height(Length::Fixed(slot_h))
+            .center_x(Length::Fixed(slot_w))
+            .center_y(Length::Fixed(slot_h))
             .style(move |_| container::Style {
                 background: Some(p.bg_input.into()),
                 border: iced::Border {
@@ -480,6 +485,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
             let mut h = std::collections::hash_map::DefaultHasher::new();
             hint_hash.hash(&mut h);
             if let Some(t) = tiles.get(idx) {
+                t.item_key.hash(&mut h);
                 t.is_focused.hash(&mut h);
                 t.is_matched.hash(&mut h);
                 t.is_selected.hash(&mut h);
@@ -487,13 +493,23 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                 t.is_sticky.hash(&mut h);
                 t.is_closed.hash(&mut h);
                 t.placeholder_thumbnail.hash(&mut h);
-                t.media_badge.is_some().hash(&mut h);
+                t.title.hash(&mut h);
+                t.title_normal_weight.hash(&mut h);
+                t.title_accent.hash(&mut h);
+                t.teaser.hash(&mut h);
+                t.teaser_is_link.hash(&mut h);
+                t.stats_line.hash(&mut h);
+                t.header_eyebrow.hash(&mut h);
+                t.flair.hash(&mut h);
+                t.media_badge.hash(&mut h);
                 t.thumbnail.is_some().hash(&mut h);
                 let resolved_dims = if let Some(ref key) = t.thumbnail {
                     key.hash(&mut h);
                     t.thumbnail_dims.or_else(|| {
-                        let handle = media.resolve_handle_nonblocking(key);
-                        crate::media::handle_pixel_dimensions(&handle)
+                        media.resolve_full_dimensions(key.clone()).or_else(|| {
+                            let handle = media.resolve_handle_nonblocking(key);
+                            crate::media::handle_pixel_dimensions(&handle)
+                        })
                     })
                 } else {
                     t.thumbnail_dims
@@ -502,6 +518,7 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
             } else if idx == tiles.len()
                 && let Some(lm) = load_more.as_ref()
             {
+                lm.label.hash(&mut h);
                 lm.loading.hash(&mut h);
                 lm.is_focused.hash(&mut h);
             }
@@ -829,6 +846,46 @@ mod tests {
         assert_eq!(
             leaves_frame2, leaves_frame3,
             "Thumbnails must not change size when pressing j/k to focus another tile"
+        );
+
+        // Frame 4: sensitive_blurred landscape tile in Tight mode must use fitted 150x84 slot
+        // matching compute_catalog_tile_height (never hardcoded 150x150).
+        tiles[1].sensitive_blurred = true;
+        tiles[1].is_focused = false;
+        tiles[0].is_focused = true;
+        let leaves_frame4 = {
+            let mut el = make_grid(&tiles, 0);
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            let mut leaves = Vec::new();
+            collect_leaf_sizes(&tree, &mut leaves);
+            leaves
+        };
+        assert!(
+            !leaves_frame4
+                .iter()
+                .any(|&(w, h)| (w - 150.0).abs() < 0.5 && (h - 150.0).abs() < 0.5),
+            "Landscape sensitive_blurred tile in Tight mode must not inflate to 150x150"
+        );
+
+        // Frame 5: live refresh mutates stats_line & title on col 1 while col 0 stays pinned
+        // (same total_count, same geometry_key) -> row_key must invalidate and re-layout text!
+        tiles[1].sensitive_blurred = false;
+        tiles[1].title = Some(
+            "Updated Long Title After Live Refresh That Wraps Across Two Visual Lines".to_string(),
+        );
+        tiles[1].stats_line = "R: 350 / I: 99".to_string();
+        let leaves_frame5 = {
+            let mut el = make_grid(&tiles, 0);
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            let mut leaves = Vec::new();
+            collect_leaf_sizes(&tree, &mut leaves);
+            leaves
+        };
+        assert_ne!(
+            leaves_frame2, leaves_frame5,
+            "Live catalog refresh updating title/stats_line must re-layout row without focus change"
         );
     }
 }

@@ -17,8 +17,8 @@ use scry_runtime::{
 use iced::{Subscription, Task};
 
 use crate::default_views::{
-    DefaultViewMessage, estimate_unified_feed_item_heights_with_config, unified_feed_card_id,
-    unified_feed_scroller_id,
+    DefaultViewMessage, estimate_unified_feed_item_heights_with_extra_hash, unified_feed_card_id,
+    unified_feed_extra_state_hash, unified_feed_scroller_id,
 };
 use crate::dockable_panel::{DockablePanelAction, DockablePanelId, DockablePanelState};
 use crate::input_capture::{focus_and_select_all, key_press_input_from_iced};
@@ -2364,17 +2364,37 @@ impl BrowserShell {
                 let tree = win.tab_tree();
                 let is_priv = tree.is_private_window
                     || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
-                let feed_items = self.collect_sorted_unified_feed_items(tree, container_id);
+                let (feed_items, collapsed_stub_reasons) = self
+                    .core
+                    .collect_sorted_unified_feed_items_with_stubs_for_tree(tree, container_id);
                 let newest_first = self.core.settings().unified_feed_newest_first;
                 let media_only = self.core.settings().unified_feed_media_only;
                 let (card_width_mode, max_card_width) = self
                     .core
                     .effective_unified_feed_card_width_for_tree(tree, container_id);
                 let search_state = self.core.search_state(container_id).cloned();
+                let post_font_size = self.core.settings().post_font_size;
+                let font_scale = scry_core::post_font_scale(post_font_size);
+                let scale_factor = self
+                    .to_iced_wid(wid)
+                    .map_or(1.0, |iwid| self.window_scale_factor(iwid));
+                let hint_hash = self
+                    .core
+                    .hint_mode_for_window(wid)
+                    .map_or(0u64, scry_core::HintModeState::state_hash);
+                let extra_state_hash = unified_feed_extra_state_hash(
+                    &collapsed_stub_reasons,
+                    self.core.unified_feed_filter_query(container_id),
+                    post_font_size,
+                    self.core.settings().timestamp_display_mode,
+                    self.core.settings().image_scaling_mode,
+                    scale_factor,
+                    hint_hash,
+                );
                 let est_heights = {
                     let ctrl = self.feed_ui.entry_or_default(container_id, is_priv);
                     ctrl.stream.clamp_focus_index(feed_items.len());
-                    estimate_unified_feed_item_heights_with_config(
+                    estimate_unified_feed_item_heights_with_extra_hash(
                         &feed_items,
                         ctrl,
                         newest_first,
@@ -2383,6 +2403,9 @@ impl BrowserShell {
                         max_card_width,
                         search_state.as_ref(),
                         Some(&self.media_cache),
+                        Some(&collapsed_stub_reasons),
+                        font_scale,
+                        extra_state_hash,
                     )
                 };
                 let scroll_prefs = self.core.settings().scroll_prefs();

@@ -440,10 +440,59 @@ pub fn estimate_unified_feed_item_heights_with_search(
     )
 }
 
-/// Computes per-item heights for a `Container` `UnifiedFeed` with explicit [`CardWidthMode`],
-/// `max_card_width`, `media_only`, search highlight state, and optional [`MediaCache`].
+/// Computes the extra view-layer state hash mixed into `unified_feed_state_hash` so both
+/// `view_container_unified_feed` and `estimate_unified_feed_item_heights_with_extra_hash`
+/// produce identical `VirtualStreamConfig::state_hash` keys (preventing `measured_cache`
+/// invalidation ping-pong on every `FocusItem` step).
+///
+/// Returns `0` when all inputs are at their defaults so callers that omit extra view context
+/// (e.g. unit tests calling `estimate_unified_feed_item_heights_with_config`) still match the
+/// default `view_container_unified_feed` cache key.
 #[allow(clippy::too_many_arguments)]
-pub fn estimate_unified_feed_item_heights_with_config(
+pub fn unified_feed_extra_state_hash(
+    collapsed_stub_reasons: &std::collections::HashMap<u64, String>,
+    filter_query: &str,
+    post_font_size: u16,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
+    image_scaling_mode: ImageScalingMode,
+    scale_factor: f32,
+    hint_hash: u64,
+) -> u64 {
+    if collapsed_stub_reasons.is_empty()
+        && filter_query.is_empty()
+        && post_font_size == scry_core::DEFAULT_POST_FONT_SIZE_PT
+        && timestamp_display_mode == scry_core::TimestampDisplayMode::default()
+        && image_scaling_mode == ImageScalingMode::default()
+        && (scale_factor - 1.0).abs() < f32::EPSILON
+        && hint_hash == 0
+    {
+        return 0;
+    }
+    let mut stub_hasher = std::collections::hash_map::DefaultHasher::new();
+    collapsed_stub_reasons.len().hash(&mut stub_hasher);
+    let mut stub_xor: u64 = 0;
+    for (k, reason) in collapsed_stub_reasons {
+        let mut kh = std::collections::hash_map::DefaultHasher::new();
+        k.hash(&mut kh);
+        reason.hash(&mut kh);
+        stub_xor ^= kh.finish();
+    }
+    stub_xor.hash(&mut stub_hasher);
+    filter_query.hash(&mut stub_hasher);
+    post_font_size.hash(&mut stub_hasher);
+    timestamp_display_mode.hash(&mut stub_hasher);
+    image_scaling_mode.hash(&mut stub_hasher);
+    scale_factor.to_bits().hash(&mut stub_hasher);
+    hint_hash.hash(&mut stub_hasher);
+    stub_hasher.finish()
+}
+
+/// Computes per-item heights for a `Container` `UnifiedFeed` with explicit [`CardWidthMode`],
+/// `max_card_width`, `media_only`, search highlight state, optional [`MediaCache`], and view-layer
+/// state hash / stub reasons so `update()` and `view()` share the exact same
+/// `VirtualStreamConfig::state_hash`.
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_unified_feed_item_heights_with_extra_hash(
     items: &[FeedItem],
     stream_ctrl: &VirtualStreamController<u8>,
     newest_first: bool,
@@ -452,6 +501,9 @@ pub fn estimate_unified_feed_item_heights_with_config(
     max_card_width: f32,
     search: Option<&TabSearchState>,
     media_cache: Option<&MediaCache>,
+    collapsed_stub_reasons: Option<&std::collections::HashMap<u64, String>>,
+    font_scale: f32,
+    extra_state_hash: u64,
 ) -> Vec<f32> {
     let highlight_query = search
         .filter(|s| s.highlight_enabled && !s.query.trim().is_empty())
@@ -477,7 +529,7 @@ pub fn estimate_unified_feed_item_heights_with_config(
         media_only,
         items,
         highlight_query,
-        stream_ctrl.stream.expansion_state_hash(),
+        stream_ctrl.stream.expansion_state_hash() ^ extra_state_hash,
         stream_ctrl.stream.sub_focus,
     );
     stream_ctrl.estimate_card_heights_with_keys(
@@ -485,17 +537,51 @@ pub fn estimate_unified_feed_item_heights_with_config(
         &cfg,
         |idx| items[idx].stable_u64_key(),
         |idx| {
+            let item = &items[idx];
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
-            unified_feed_card_spec(
-                &items[idx],
-                None,
+            let stub_reason = collapsed_stub_reasons
+                .and_then(|map| map.get(&item.stable_u64_key()))
+                .map(String::as_str);
+            let mut spec = unified_feed_card_spec(
+                item,
+                stub_reason,
                 is_matched,
                 stream_ctrl,
                 media_cache,
                 est_inner_w,
                 max_exp_h,
-            )
+            );
+            spec.font_scale = font_scale;
+            spec
         },
+    )
+}
+
+/// Computes per-item heights for a `Container` `UnifiedFeed` with explicit [`CardWidthMode`],
+/// `max_card_width`, `media_only`, search highlight state, and optional [`MediaCache`].
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_unified_feed_item_heights_with_config(
+    items: &[FeedItem],
+    stream_ctrl: &VirtualStreamController<u8>,
+    newest_first: bool,
+    media_only: bool,
+    card_width_mode: CardWidthMode,
+    max_card_width: f32,
+    search: Option<&TabSearchState>,
+    media_cache: Option<&MediaCache>,
+) -> Vec<f32> {
+    estimate_unified_feed_item_heights_with_extra_hash(
+        items,
+        stream_ctrl,
+        newest_first,
+        media_only,
+        card_width_mode,
+        max_card_width,
+        search,
+        media_cache,
+        None,
+        1.0,
+        0,
     )
 }
 
@@ -850,20 +936,15 @@ pub fn view_container_unified_feed<'a>(
         let hint_hash = ctx
             .hint_mode
             .map_or(0u64, scry_core::HintModeState::state_hash);
-        let extra_stub_hash = if collapsed_stub_reasons.is_empty()
-            && filter_query.is_empty()
-            && ctx.post_font_size == scry_core::DEFAULT_POST_FONT_SIZE_PT
-            && hint_hash == 0
-        {
-            0
-        } else {
-            let mut stub_hasher = std::collections::hash_map::DefaultHasher::new();
-            collapsed_stub_reasons.len().hash(&mut stub_hasher);
-            filter_query.hash(&mut stub_hasher);
-            ctx.post_font_size.hash(&mut stub_hasher);
-            hint_hash.hash(&mut stub_hasher);
-            stub_hasher.finish()
-        };
+        let extra_stub_hash = unified_feed_extra_state_hash(
+            &collapsed_stub_reasons,
+            filter_query,
+            ctx.post_font_size,
+            timestamp_display_mode,
+            image_scaling_mode,
+            scale_factor,
+            hint_hash,
+        );
         cfg.state_hash = unified_feed_state_hash(
             newest_first,
             media_only,

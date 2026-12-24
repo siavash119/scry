@@ -779,6 +779,11 @@ pub struct VirtualGridSpec<'s, 'a, Message, SubKey = ()> {
     pub padding: f32,
     pub focused_item_idx: Option<usize>,
     pub unvirtualized_row_threshold: usize,
+    /// When `true`, `KeyedVirtualColumn` caches laid-out row `Node` trees keyed by `(row_key, geometry_key)`.
+    /// Callers MUST include every field that can alter widget layout, shaped text, or media readiness
+    /// (thumbnail presence/identity, decoded dimensions, text content, badges, focus/selection) in
+    /// `item_state_bits` or `geometry_key`, because `diff_child_tree` cannot detect stateless-to-stateless
+    /// swaps (`Svg`↔`Image`) or same-tag `Text` string updates.
     pub cache_row_layouts: bool,
     pub center_rows: bool,
     pub smooth_wheel_scrolling: bool,
@@ -886,9 +891,9 @@ pub fn compute_virtual_grid_plan(
 /// [`crate::scroll_ops::autoscroll_scrollable`].
 ///
 /// Only rows intersecting the active viewport (plus `overscan_px` and the focused row) are built
-/// and laid out. Each row's cache key mixes the first item's key, `cols`, row index, and per-item
-/// `item_state_bits` so focus, search-match, or expansion changes automatically invalidate that
-/// row's cached layout when `cache_row_layouts` is enabled.
+/// and laid out. Each row's cache key mixes every item's key in the row, `cols`, row index, and
+/// per-item `item_state_bits` so focus, search-match, content, or media changes automatically
+/// invalidate that row's cached layout when `cache_row_layouts` is enabled.
 #[allow(clippy::too_many_arguments)]
 pub fn view_virtual_grid<'s, 'a, Message: 'a, SubKey>(
     spec: VirtualGridSpec<'s, 'a, Message, SubKey>,
@@ -922,22 +927,13 @@ pub fn view_virtual_grid<'s, 'a, Message: 'a, SubKey>(
     let center_rows = spec.center_rows;
     push_virtual_plan_items(&mut col, &plan, |row_i| {
         let range = layout.row_item_range(row_i);
-        let first_key = if range.start < range.end {
-            item_key(range.start)
-        } else {
-            0
-        };
-        let mut state_hash: u64 = 0;
+        let mut row_key: u64 = ((cols as u64) << 48) ^ ((row_i as u64) << 32);
         for (offset, idx) in range.clone().enumerate() {
+            let rot = ((offset * 11) % 64) as u32;
+            let k = item_key(idx).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let bits = item_state_bits(idx);
-            if bits != 0 {
-                state_hash ^= bits.rotate_left(((offset * 7) % 64) as u32);
-            }
+            row_key ^= k.rotate_left(rot) ^ bits.rotate_left((rot + 17) % 64);
         }
-        let row_key = first_key
-            ^ ((cols as u64) << 48)
-            ^ ((row_i as u64) << 32)
-            ^ state_hash.rotate_left(17);
 
         let mut row_cards: Vec<Element<'a, Message>> = Vec::with_capacity(range.len());
         for idx in range {

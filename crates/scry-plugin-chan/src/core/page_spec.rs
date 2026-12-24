@@ -549,6 +549,7 @@ pub fn project_catalog_page(
     session.search_filter().hash(&mut hasher);
     core.settings.gallery_layout_mode.hash(&mut hasher);
     total_count.hash(&mut hasher);
+    session.last_refreshed_unix().hash(&mut hasher);
     let state_hash = hasher.finish();
 
     let cookie_store = core.repo.cookie_store();

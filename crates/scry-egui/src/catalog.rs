@@ -178,15 +178,11 @@ pub fn ui_catalog_tile(
             let has_thumb = spec.thumbnail.is_some() || spec.placeholder_thumbnail;
             if let Some(ref thumb_key) = spec.thumbnail {
                 let thumb_box = metrics.thumb_box;
-                let (slot_w, slot_h) = if spec.sensitive_blurred {
-                    (thumb_box, thumb_box)
-                } else {
-                    scry_core::compute_catalog_thumb_slot_size(
-                        thumb_box,
-                        spec.thumbnail_dims,
-                        layout_mode,
-                    )
-                };
+                let (slot_w, slot_h) = scry_core::compute_catalog_thumb_slot_size(
+                    thumb_box,
+                    spec.thumbnail_dims,
+                    layout_mode,
+                );
                 let (slot_rect, _) = ui.allocate_exact_size(
                     Vec2::new(metrics.inner_width, slot_h),
                     Sense::empty(),

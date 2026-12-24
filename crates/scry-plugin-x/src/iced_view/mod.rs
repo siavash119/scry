@@ -835,6 +835,7 @@ impl XIcedView {
         core.settings.blur_sensitive_media.hash(&mut h);
         tab.stream.layout_geometry_hash().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
+        tab.media_thumbs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
         tab.trend_locations.len().hash(&mut h);
         tab.pending_repost_confirm.hash(&mut h);

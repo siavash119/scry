@@ -393,8 +393,19 @@ impl StandardEguiView {
                     return emitted;
                 }
 
-                let tile_specs: Vec<scry_core::CatalogTileSpec> =
-                    tiles.iter().map(|t| t.spec.clone()).collect();
+                let tile_specs: Vec<scry_core::CatalogTileSpec> = tiles
+                    .iter()
+                    .map(|t| {
+                        let mut spec = t.spec.clone();
+                        if spec.thumbnail_dims.is_none()
+                            && let Some(ref key) = spec.thumbnail
+                            && let Some(store) = media
+                        {
+                            spec.thumbnail_dims = store.resolve_full_dimensions(key.clone());
+                        }
+                        spec
+                    })
+                    .collect();
                 let metrics = compute_catalog_card_metrics(font_scale);
                 let layout_mode = layout_settings.gallery_layout_mode;
                 let pad_i8 = scry_core::GRID_VIEWPORT_PADDING.round() as i8;

@@ -144,25 +144,42 @@ pub fn unified_feed_state_hash(
     highlight_query.hash(&mut hasher);
     expansion_hash.hash(&mut hasher);
     sub_focus.hash(&mut hasher);
-    let mut content_mix: u64 = 0;
-    for (i, it) in items.iter().enumerate() {
-        let media_ready_bits: u64 = it
-            .media
-            .iter()
-            .enumerate()
-            .fold(0u64, |acc, (mi, m)| {
-                let t_bit = u64::from(m.thumbnail.is_some()) << ((mi * 2) & 62);
-                let f_bit = u64::from(m.full_media.is_some()) << (((mi * 2) + 1) & 62);
-                acc ^ t_bit ^ f_bit
-            });
-        let len_sig = (it.body_summary.len() as u64)
-            ^ ((it.title.as_deref().map_or(0, str::len) as u64) << 16)
-            ^ ((u64::from(it.thumbnail_path.is_some())) << 32)
-            ^ ((it.media.len() as u64) << 36)
-            ^ media_ready_bits.rotate_left(7);
-        content_mix = content_mix.wrapping_add(len_sig.rotate_left((i & 63) as u32));
+    for it in items {
+        it.stable_u64_key().hash(&mut hasher);
+        it.plugin_badge.hash(&mut hasher);
+        it.source_label.hash(&mut hasher);
+        it.author.hash(&mut hasher);
+        it.handle_or_subtitle.hash(&mut hasher);
+        it.timestamp_unix.hash(&mut hasher);
+        it.timestamp_display.hash(&mut hasher);
+        it.header_badges.hash(&mut hasher);
+        it.sub_headers.hash(&mut hasher);
+        it.footer_badges.hash(&mut hasher);
+        it.is_unread.hash(&mut hasher);
+        it.is_highlighted.hash(&mut hasher);
+        it.title.hash(&mut hasher);
+        it.body_summary.hash(&mut hasher);
+        it.thumbnail_path.hash(&mut hasher);
+        (it.media_layout as u8).hash(&mut hasher);
+        if let Some(ref q) = it.quoted_card {
+            true.hash(&mut hasher);
+            q.author_label.hash(&mut hasher);
+            q.body_text.hash(&mut hasher);
+            q.target_url.hash(&mut hasher);
+        } else {
+            false.hash(&mut hasher);
+        }
+        it.media.len().hash(&mut hasher);
+        for m in &it.media {
+            m.thumbnail.hash(&mut hasher);
+            m.full_media.hash(&mut hasher);
+            (m.kind as u8).hash(&mut hasher);
+            m.thumb_dims.hash(&mut hasher);
+            m.natural_dims.hash(&mut hasher);
+            m.file_info.hash(&mut hasher);
+            m.sensitive_blurred.hash(&mut hasher);
+        }
     }
-    content_mix.hash(&mut hasher);
     hasher.finish()
 }
 

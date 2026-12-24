@@ -806,20 +806,34 @@ fn render_unified_feed(
         false,
     );
 
+    let collapsed_stubs_digest = {
+        let mut sh = std::collections::hash_map::DefaultHasher::new();
+        collapsed_stub_reasons.len().hash(&mut sh);
+        let mut xor_acc: u64 = 0;
+        for (k, reason) in collapsed_stub_reasons {
+            let mut kh = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut kh);
+            reason.hash(&mut kh);
+            xor_acc ^= kh.finish();
+        }
+        xor_acc.hash(&mut sh);
+        sh.finish()
+    };
+
     let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
     width_geom_key.hash(&mut filter_hasher);
     newest_first.hash(&mut filter_hasher);
     media_only.hash(&mut filter_hasher);
     selected_only.hash(&mut filter_hasher);
     surface_vm.filter_query.hash(&mut filter_hasher);
-    collapsed_stub_reasons.len().hash(&mut filter_hasher);
+    collapsed_stubs_digest.hash(&mut filter_hasher);
     let filter_geom_key = filter_hasher.finish();
     uf_state.ensure_geometry_keys(width_geom_key, filter_geom_key);
 
     let mut est_cfg_hasher = std::collections::hash_map::DefaultHasher::new();
     width_geom_key.hash(&mut est_cfg_hasher);
     highlight_query.hash(&mut est_cfg_hasher);
-    collapsed_stub_reasons.len().hash(&mut est_cfg_hasher);
+    collapsed_stubs_digest.hash(&mut est_cfg_hasher);
     uf_state
         .stream
         .expansion_state_hash()
@@ -831,7 +845,7 @@ fn render_unified_feed(
         media_only,
         feed_items,
         highlight_query,
-        uf_state.stream.expansion_state_hash() ^ (collapsed_stub_reasons.len() as u64),
+        uf_state.stream.expansion_state_hash() ^ collapsed_stubs_digest,
         uf_state.stream.sub_focus,
     );
 
