@@ -723,7 +723,7 @@ mod tests {
         let caller_tid = std::thread::current().id();
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
-        let mut inline_fut = Box::pin(run_blocking_query("Inline test task", move || {
+        let mut inline_fut = std::pin::pin!(run_blocking_query("Inline test task", move || {
             Ok::<_, String>(std::thread::current().id())
         }));
         match inline_fut.as_mut().poll(&mut cx) {
