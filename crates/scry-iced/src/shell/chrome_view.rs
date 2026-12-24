@@ -857,6 +857,7 @@ impl BrowserShell {
                         child_tab_count: surface.child_tab_count,
                         refresh_wave: self.core.unified_feed_refresh_wave(container_id),
                         modifiers: view_ctx.modifiers,
+                        is_private: view_ctx.is_private,
                         hint_mode: view_ctx.hint_mode,
                         palette: p,
                     },

@@ -51,6 +51,7 @@ pub fn forum_card_to_stream_card(
                 background: false,
                 force_external: false,
             }),
+            ..Default::default()
         })
         .collect();
 
@@ -128,7 +129,7 @@ pub fn forum_card_to_stream_card(
                 background: false,
                 force_external: false,
             }),
-            hint_id: None,
+            ..Default::default()
         })
         .collect();
 
@@ -156,11 +157,8 @@ pub fn forum_card_to_stream_card(
     StreamCardSpec {
         key: spec.key.clone(),
         item_key: spec.stream_key,
-        title: None,
         header_chips,
         body_spans,
-        media_grid: None,
-        quoted_card: None,
         media_pills,
         embeds,
         footer_pills,
@@ -171,7 +169,6 @@ pub fn forum_card_to_stream_card(
         is_op: spec.is_op,
         is_sticky: spec.is_sticky,
         is_category_header: spec.is_category_header,
-        dimmed: false,
         is_filtered_stub: spec.is_filtered_stub,
         filtered_stub_label: Some("Click to reveal filtered item".to_string()),
         on_reveal_stub: Some(ForumMessage::RevealStub {
@@ -183,6 +180,7 @@ pub fn forum_card_to_stream_card(
         width_mode: spec.width_mode,
         max_width_px: spec.max_width_px,
         hover_target_key: spec.post_id.map(|id| format!("forum:{id}")),
+        ..Default::default()
     }
 }
 

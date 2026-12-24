@@ -91,16 +91,56 @@ pub struct StreamChipSpec<M> {
     pub text: String,
     pub tone: StreamTone,
     pub bold: bool,
+    /// When `true`, renders with pill chrome (surface fill + border) instead of bare inline text.
+    pub is_pill: bool,
+    /// Optional byte ranges within `text` to highlight as active search matches.
+    pub highlight_ranges: Vec<std::ops::Range<usize>>,
     pub on_click: Option<M>,
 }
 
-/// Interactive or static footer action pill inside a [`StreamCardSpec`].
+impl<M> Default for StreamChipSpec<M> {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            tone: StreamTone::Primary,
+            bold: false,
+            is_pill: false,
+            highlight_ranges: Vec::new(),
+            on_click: None,
+        }
+    }
+}
+
+/// Interactive or static action/metadata pill inside a [`StreamCardSpec`] (footer or right header).
 #[derive(Debug, Clone)]
 pub struct StreamFooterPillSpec<M> {
     pub label: String,
     pub tone: StreamTone,
     pub on_click: Option<M>,
+    pub on_middle_click: Option<M>,
     pub hint_id: Option<String>,
+}
+
+impl<M> Default for StreamFooterPillSpec<M> {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            tone: StreamTone::Secondary,
+            on_click: None,
+            on_middle_click: None,
+            hint_id: None,
+        }
+    }
+}
+
+/// Layout policy for a [`StreamMediaGridSpec`] inside a [`StreamCardSpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum StreamMediaLayout {
+    /// Post-body 1-to-4 tile [`CardMediaGrid`](crate) block (default for standard plugins).
+    #[default]
+    PostBodyGrid,
+    /// Side-by-side thumbnail rail (`CardMedia` items) with per-tile push-down expansion.
+    SideBySideThumbs { max_thumbnail_box: f32 },
 }
 
 /// Single media tile inside a [`StreamMediaGridSpec`].
@@ -111,6 +151,8 @@ pub struct StreamMediaTileSpec<M> {
     pub attachment_idx: usize,
     pub thumbnail: Option<MediaKey>,
     pub full_media: Option<MediaKey>,
+    /// Optional explicit thumbnail dimensions for pre-load aspect ratio sizing.
+    pub thumbnail_dims: Option<(u32, u32)>,
     pub natural_dims: Option<(u32, u32)>,
     pub kind: CardMediaTileKind,
     pub badge_label: Option<String>,
@@ -119,18 +161,57 @@ pub struct StreamMediaTileSpec<M> {
     pub expansion_mode: Option<MediaExpansionMode>,
     /// Draws a subtle accent sub-focus ring around this tile when `{`/`}` selects it.
     pub is_sub_focused: bool,
+    /// Optional per-tile sensitive-media blur flag (OR'd with [`StreamMediaGridSpec::sensitive_blurred`]).
+    pub sensitive_blurred: bool,
+    /// Optional click-to-sub-focus action for multi-attachment side-by-side media slots.
+    pub on_select: Option<M>,
     pub on_press: Option<M>,
     pub on_toggle_zoom: Option<M>,
     pub on_reveal_sensitive: Option<M>,
 }
 
-/// Declarative 1-to-4 tile [`CardMediaGrid`](crate) attachment block inside a [`StreamCardSpec`].
+impl<M> Default for StreamMediaTileSpec<M> {
+    fn default() -> Self {
+        Self {
+            attachment_idx: 0,
+            thumbnail: None,
+            full_media: None,
+            thumbnail_dims: None,
+            natural_dims: None,
+            kind: CardMediaTileKind::Image,
+            badge_label: None,
+            expansion_mode: None,
+            is_sub_focused: false,
+            sensitive_blurred: false,
+            on_select: None,
+            on_press: None,
+            on_toggle_zoom: None,
+            on_reveal_sensitive: None,
+        }
+    }
+}
+
+/// Declarative 1-to-4 tile [`CardMediaGrid`](crate) or side-by-side attachment block inside a
+/// [`StreamCardSpec`].
 #[derive(Debug, Clone)]
 pub struct StreamMediaGridSpec<M> {
     pub tiles: Vec<StreamMediaTileSpec<M>>,
     pub expansion_mode: MediaExpansionMode,
     pub sensitive_blurred: bool,
     pub max_expanded_height: f32,
+    pub layout: StreamMediaLayout,
+}
+
+impl<M> Default for StreamMediaGridSpec<M> {
+    fn default() -> Self {
+        Self {
+            tiles: Vec::new(),
+            expansion_mode: MediaExpansionMode::Thumbnail,
+            sensitive_blurred: false,
+            max_expanded_height: crate::DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+            layout: StreamMediaLayout::PostBodyGrid,
+        }
+    }
 }
 
 impl<M> StreamMediaGridSpec<M> {
@@ -138,6 +219,11 @@ impl<M> StreamMediaGridSpec<M> {
     /// over the grid-level fallback.
     pub fn tile_expansion_mode(&self, tile: &StreamMediaTileSpec<M>) -> MediaExpansionMode {
         tile.expansion_mode.unwrap_or(self.expansion_mode)
+    }
+
+    /// Resolves whether `tile` should render with a sensitive-media blur veil.
+    pub fn tile_sensitive_blurred(&self, tile: &StreamMediaTileSpec<M>) -> bool {
+        self.sensitive_blurred || tile.sensitive_blurred
     }
 }
 
@@ -174,6 +260,10 @@ pub struct StreamCardSpec<M> {
     pub item_key: u64,
     pub title: Option<(String, Option<M>)>,
     pub header_chips: Vec<StreamChipSpec<M>>,
+    /// Right-aligned interactive header action pills (e.g. `"Open →"`). Omitted in screenshots.
+    pub right_header_pills: Vec<StreamFooterPillSpec<M>>,
+    /// Optional secondary metadata lines rendered directly below the card header.
+    pub sub_headers: Vec<String>,
     pub body_spans: Vec<RichTextSpan<M>>,
     pub media_grid: Option<StreamMediaGridSpec<M>>,
     pub quoted_card: Option<Box<StreamQuotedCardSpec<M>>>,
@@ -188,9 +278,17 @@ pub struct StreamCardSpec<M> {
     pub is_sticky: bool,
     pub is_category_header: bool,
     pub dimmed: bool,
+    /// Optional semantic border override `(tone, width_px)` (e.g. highlight/unread accent).
+    pub border_tone: Option<(StreamTone, f32)>,
     pub is_filtered_stub: bool,
     pub filtered_stub_label: Option<String>,
+    /// Optional filter reason badge displayed alongside [`Self::filtered_stub_label`].
+    pub filtered_stub_reason: Option<String>,
     pub on_reveal_stub: Option<M>,
+    /// Optional action to re-collapse an expanded filter stub (when `is_filtered_stub == false`).
+    pub on_collapse_stub: Option<M>,
+    /// Optional selection checkbox toggle in the card header.
+    pub on_toggle_select: Option<M>,
     pub on_click: Option<M>,
     pub on_middle_click: Option<M>,
     pub width_mode: CardWidthMode,
@@ -199,6 +297,45 @@ pub struct StreamCardSpec<M> {
     /// `"forum:42"`). When an active quote/reply hover matches this key and the card is visible
     /// in the viewport, frontends draw a highlight border around the card.
     pub hover_target_key: Option<String>,
+}
+
+impl<M> Default for StreamCardSpec<M> {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            item_key: 0,
+            title: None,
+            header_chips: Vec::new(),
+            right_header_pills: Vec::new(),
+            sub_headers: Vec::new(),
+            body_spans: Vec::new(),
+            media_grid: None,
+            quoted_card: None,
+            media_pills: Vec::new(),
+            embeds: Vec::new(),
+            footer_pills: Vec::new(),
+            raw_depth: 0,
+            is_focused: false,
+            is_selected: false,
+            is_matched: false,
+            is_op: false,
+            is_sticky: false,
+            is_category_header: false,
+            dimmed: false,
+            border_tone: None,
+            is_filtered_stub: false,
+            filtered_stub_label: None,
+            filtered_stub_reason: None,
+            on_reveal_stub: None,
+            on_collapse_stub: None,
+            on_toggle_select: None,
+            on_click: None,
+            on_middle_click: None,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 0,
+            hover_target_key: None,
+        }
+    }
 }
 
 impl<M> StreamCardSpec<M> {
@@ -237,8 +374,8 @@ impl<M> StreamCardSpec<M> {
         }
         let mut thumbnail_path = None;
         if let Some(ref grid) = self.media_grid
-            && !grid.sensitive_blurred
             && let Some(tile) = grid.tiles.first()
+            && !grid.tile_sensitive_blurred(tile)
             && let Some(crate::MediaKey::Disk(ref p)) = tile.thumbnail
         {
             thumbnail_path = Some(p.clone());
@@ -330,22 +467,63 @@ impl<M> StreamCardSpec<M> {
         resolve_dims: impl Fn(&StreamMediaTileSpec<M>) -> Option<(u32, u32)>,
     ) -> UniversalCardSpec<'static> {
         let scale = font_scale.clamp(0.5, 3.0);
+        if self.is_filtered_stub && self.filtered_stub_reason.is_some() {
+            let stub = crate::CollapsedCardStubSpec::new(
+                self.filtered_stub_label
+                    .as_deref()
+                    .unwrap_or("Filtered item"),
+                self.filtered_stub_reason.as_deref().map(Cow::Borrowed),
+            );
+            return UniversalCardSpec::from_collapsed_stub(
+                &stub,
+                scale,
+                padding,
+                self.is_matched && !for_screenshot,
+            );
+        }
+
         let header_pt = (12.0 * scale).round().max(8.0);
         let footer_pt = (11.5 * scale).round().max(8.0);
         let body_pt = (13.0 * scale).round();
 
-        let header_items: Vec<HeaderItemSpec<'static>> = self
-            .header_chips
-            .iter()
-            .map(|chip| HeaderItemSpec {
-                label: Cow::Owned(chip.text.clone()),
+        let mut header_items: Vec<HeaderItemSpec<'static>> =
+            Vec::with_capacity(self.header_chips.len() + usize::from(!for_screenshot && self.on_toggle_select.is_some()));
+        if !for_screenshot && self.on_toggle_select.is_some() {
+            header_items.push(HeaderItemSpec {
+                label: Cow::Borrowed("☐"),
                 font_size: header_pt,
-                horizontal_padding: if chip.on_click.is_some() && !for_screenshot {
-                    8.0
-                } else {
-                    0.0
-                },
-            })
+                horizontal_padding: 8.0,
+            });
+        }
+        header_items.extend(self.header_chips.iter().map(|chip| HeaderItemSpec {
+            label: Cow::Owned(chip.text.clone()),
+            font_size: header_pt,
+            horizontal_padding: if chip.is_pill {
+                16.0
+            } else if chip.on_click.is_some() && !for_screenshot {
+                8.0
+            } else {
+                0.0
+            },
+        }));
+
+        let right_header_items: Vec<HeaderItemSpec<'static>> = if for_screenshot {
+            Vec::new()
+        } else {
+            self.right_header_pills
+                .iter()
+                .map(|pill| HeaderItemSpec {
+                    label: Cow::Owned(pill.label.clone()),
+                    font_size: header_pt,
+                    horizontal_padding: 16.0,
+                })
+                .collect()
+        };
+
+        let sub_header_texts: Vec<Cow<'static, str>> = self
+            .sub_headers
+            .iter()
+            .map(|line| Cow::Owned(line.clone()))
             .collect();
 
         let mut mono_max_line_w = 0.0_f32;
@@ -402,9 +580,14 @@ impl<M> StreamCardSpec<M> {
         };
 
         let mut footer_min_width = 0.0_f32;
-        if !self.footer_pills.is_empty() && !for_screenshot {
+        let visible_footer_pills: Vec<&StreamFooterPillSpec<M>> = self
+            .footer_pills
+            .iter()
+            .filter(|pill| !for_screenshot || pill.on_click.is_none())
+            .collect();
+        if !visible_footer_pills.is_empty() {
             let mut w = 0.0_f32;
-            for (i, pill) in self.footer_pills.iter().enumerate() {
+            for (i, pill) in visible_footer_pills.iter().enumerate() {
                 if i > 0 {
                     w += 6.0;
                 }
@@ -417,6 +600,7 @@ impl<M> StreamCardSpec<M> {
         }
         if let Some(ref grid) = self.media_grid
             && !grid.tiles.is_empty()
+            && matches!(grid.layout, StreamMediaLayout::PostBodyGrid)
         {
             let media_floor = if grid.tiles.len() >= 2 { 340.0 } else { 260.0 };
             footer_min_width = footer_min_width.max(media_floor);
@@ -434,43 +618,95 @@ impl<M> StreamCardSpec<M> {
             .filter(|(t, _)| !t.is_empty())
             .map(|(t, _)| Cow::Owned(t.clone()));
 
-        let media = if let Some(ref grid) = self.media_grid
+        let media_items = if let Some(ref grid) = self.media_grid
             && !grid.tiles.is_empty()
         {
-            let tile_specs: Vec<crate::CardMediaTileSpec> = grid
-                .tiles
-                .iter()
-                .take(crate::MAX_CARD_MEDIA_GRID_TILES)
-                .map(|tile| {
-                    let dims = resolve_dims(tile);
-                    crate::CardMediaTileSpec {
-                        kind: tile.kind,
-                        thumb_dims: dims,
-                        natural_dims: dims,
-                        expansion_mode: grid.tile_expansion_mode(tile),
-                        full_ready: tile.full_media.is_some(),
-                        sensitive_blurred: grid.sensitive_blurred,
-                    }
-                })
-                .collect();
             let eff_max_exp_h = self.effective_max_expanded_height(viewport_height, for_screenshot);
-            crate::CardMediaSpec::Grid(
-                crate::CardMediaGridSpec::from_slice(&tile_specs)
-                    .with_max_expanded_height(eff_max_exp_h)
-                    .with_after_body(true),
-            )
+            match grid.layout {
+                StreamMediaLayout::PostBodyGrid => {
+                    let tile_specs: Vec<crate::CardMediaTileSpec> = grid
+                        .tiles
+                        .iter()
+                        .take(crate::MAX_CARD_MEDIA_GRID_TILES)
+                        .map(|tile| {
+                            let dims = resolve_dims(tile);
+                            crate::CardMediaTileSpec {
+                                kind: tile.kind,
+                                thumb_dims: tile.thumbnail_dims.or(dims),
+                                natural_dims: dims,
+                                expansion_mode: grid.tile_expansion_mode(tile),
+                                full_ready: tile.full_media.is_some(),
+                                sensitive_blurred: grid.tile_sensitive_blurred(tile),
+                            }
+                        })
+                        .collect();
+                    UniversalCardSpec::media_items_from_single(crate::CardMediaSpec::Grid(
+                        crate::CardMediaGridSpec::from_slice(&tile_specs)
+                            .with_max_expanded_height(eff_max_exp_h)
+                            .with_after_body(true),
+                    ))
+                }
+                StreamMediaLayout::SideBySideThumbs { max_thumbnail_box } => grid
+                    .tiles
+                    .iter()
+                    .map(|tile| {
+                        let dims = resolve_dims(tile);
+                        let (tn_w, tn_h) = tile
+                            .thumbnail_dims
+                            .or(dims)
+                            .map_or((None, None), |(w, h)| (Some(w), Some(h)));
+                        let (orig_w, orig_h) =
+                            dims.map_or((None, None), |(w, h)| (Some(w), Some(h)));
+                        let mode = if tile.kind == CardMediaTileKind::Video {
+                            MediaExpansionMode::Thumbnail
+                        } else {
+                            grid.tile_expansion_mode(tile)
+                        };
+                        match mode {
+                            MediaExpansionMode::Thumbnail => crate::CardMediaSpec::Thumbnail {
+                                tn_w,
+                                tn_h,
+                                orig_w,
+                                orig_h,
+                                max_box: max_thumbnail_box,
+                                extra_height: 0.0,
+                            },
+                            MediaExpansionMode::Fit => {
+                                let (w, h) = dims.unwrap_or((800, 600));
+                                crate::CardMediaSpec::ExpandedImage {
+                                    orig_w: w,
+                                    orig_h: h,
+                                    max_expanded_height: eff_max_exp_h,
+                                }
+                            }
+                            MediaExpansionMode::FullResolution => {
+                                let (w, h) = dims.unwrap_or((800, 600));
+                                crate::CardMediaSpec::FullResImage {
+                                    orig_w: w,
+                                    orig_h: h,
+                                    scrollbar_allowance:
+                                        crate::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+                                }
+                            }
+                        }
+                    })
+                    .collect(),
+            }
         } else {
-            crate::CardMediaSpec::None
+            Vec::new()
         };
 
         UniversalCardSpec {
             font_scale: scale,
             is_compact: false,
+            is_matched: self.is_matched && !for_screenshot,
             padding,
             header_items,
+            right_header_items,
+            sub_header_texts,
             heading_text,
             body_text,
-            media_items: UniversalCardSpec::media_items_from_single(media),
+            media_items,
             footer_min_width,
             min_inner_width: 240.0,
             ..UniversalCardSpec::default()
@@ -490,9 +726,13 @@ impl<M> StreamCardSpec<M> {
                     text: c.text,
                     tone: c.tone,
                     bold: c.bold,
+                    is_pill: c.is_pill,
+                    highlight_ranges: Vec::new(),
                     on_click: None,
                 })
                 .collect(),
+            right_header_pills: Vec::new(),
+            sub_headers: self.sub_headers,
             body_spans: self
                 .body_spans
                 .into_iter()
@@ -514,11 +754,14 @@ impl<M> StreamCardSpec<M> {
                         attachment_idx: t.attachment_idx,
                         thumbnail: t.thumbnail,
                         full_media: t.full_media,
+                        thumbnail_dims: t.thumbnail_dims,
                         natural_dims: t.natural_dims,
                         kind: t.kind,
                         badge_label: t.badge_label,
                         expansion_mode: t.expansion_mode,
                         is_sub_focused: false,
+                        sensitive_blurred: t.sensitive_blurred,
+                        on_select: None,
                         on_press: None,
                         on_toggle_zoom: None,
                         on_reveal_sensitive: None,
@@ -527,6 +770,7 @@ impl<M> StreamCardSpec<M> {
                 expansion_mode: g.expansion_mode,
                 sensitive_blurred: g.sensitive_blurred,
                 max_expanded_height: g.max_expanded_height,
+                layout: g.layout,
             }),
             quoted_card: self.quoted_card.map(|q| {
                 Box::new(StreamQuotedCardSpec {
@@ -567,7 +811,18 @@ impl<M> StreamCardSpec<M> {
                     on_click: None,
                 })
                 .collect(),
-            footer_pills: Vec::new(),
+            footer_pills: self
+                .footer_pills
+                .into_iter()
+                .filter(|p| p.on_click.is_none())
+                .map(|p| StreamFooterPillSpec {
+                    label: p.label,
+                    tone: p.tone,
+                    on_click: None,
+                    on_middle_click: None,
+                    hint_id: None,
+                })
+                .collect(),
             raw_depth: self.raw_depth,
             is_focused: false,
             is_selected: false,
@@ -576,9 +831,13 @@ impl<M> StreamCardSpec<M> {
             is_sticky: self.is_sticky,
             is_category_header: self.is_category_header,
             dimmed: self.dimmed,
+            border_tone: self.border_tone,
             is_filtered_stub: self.is_filtered_stub,
             filtered_stub_label: self.filtered_stub_label,
+            filtered_stub_reason: self.filtered_stub_reason,
             on_reveal_stub: None,
+            on_collapse_stub: None,
+            on_toggle_select: None,
             on_click: None,
             on_middle_click: None,
             width_mode: self.width_mode,
@@ -886,6 +1145,13 @@ fn collect_node_hints<M>(
             }
         }
     }
+    for pill in &node.spec.right_header_pills {
+        if let (Some(hid), Some(msg)) = (&pill.hint_id, &pill.on_click)
+            && let Some(cand) = map_message(msg, hid.clone(), item_key)
+        {
+            out.push(cand);
+        }
+    }
     for pill in &node.spec.footer_pills {
         if let (Some(hid), Some(msg)) = (&pill.hint_id, &pill.on_click)
             && let Some(cand) = map_message(msg, hid.clone(), item_key)
@@ -913,6 +1179,7 @@ mod tests {
                 tone: StreamTone::Accent,
                 bold: true,
                 on_click: Some(()),
+                ..Default::default()
             }],
             body_spans: vec![RichTextSpan {
                 text: "let x = 42;".to_string(),
@@ -923,32 +1190,15 @@ mod tests {
                 link: None,
                 hover_preview_key: None,
             }],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
             footer_pills: vec![StreamFooterPillSpec {
                 label: "Reply".to_string(),
                 tone: StreamTone::Muted,
                 on_click: Some(()),
-                hint_id: None,
+                ..Default::default()
             }],
-            raw_depth: 0,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
-            hover_target_key: None,
+            ..Default::default()
         };
         let u = card.to_universal_card_spec(1.0, STANDARD_ROOT_CARD_PADDING, false);
         assert_eq!(u.header_items.len(), 1);
@@ -978,27 +1228,10 @@ mod tests {
                 link: Some("https://example.com/nested".to_string()),
                 hover_preview_key: None,
             }],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
-            footer_pills: Vec::new(),
             raw_depth: 1,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
-            hover_target_key: None,
+            ..Default::default()
         };
         let root_card = StreamCardSpec {
             key: "c:1".to_string(),
@@ -1035,23 +1268,13 @@ mod tests {
                 tone: StreamTone::Primary,
                 on_click: Some("https://example.com/read".to_string()),
                 hint_id: Some("demo:read:1".to_string()),
+                ..Default::default()
             }],
-            raw_depth: 0,
             is_focused: true,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
             on_click: Some("https://example.com/root-card".to_string()),
-            on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
-            hover_target_key: None,
+            ..Default::default()
         };
         let page = StreamPageSpec {
             plugin_prefix: "demo",
@@ -1113,60 +1336,42 @@ mod tests {
                     text: "Alice".to_string(),
                     tone: StreamTone::Primary,
                     bold: true,
-                    on_click: None,
+                    ..Default::default()
                 },
                 StreamChipSpec {
                     text: "OP".to_string(),
                     tone: StreamTone::Accent,
                     bold: true,
-                    on_click: None,
+                    ..Default::default()
                 },
                 StreamChipSpec {
                     text: "#1".to_string(),
                     tone: StreamTone::Muted,
-                    bold: false,
-                    on_click: None,
+                    ..Default::default()
                 },
             ],
             body_spans: vec![RichTextSpan::plain("Opening body text")],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
-            footer_pills: Vec::new(),
-            raw_depth: 0,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
             is_op: true,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
             hover_target_key: Some("demo:op".to_string()),
+            ..Default::default()
         };
         let child_card = StreamCardSpec::<()> {
             key: "c1".to_string(),
             item_key: 2,
-            title: None,
             header_chips: vec![
                 StreamChipSpec {
                     text: "Bob".to_string(),
                     tone: StreamTone::Primary,
                     bold: true,
-                    on_click: None,
+                    ..Default::default()
                 },
                 StreamChipSpec {
                     text: "OP".to_string(),
                     tone: StreamTone::Accent,
                     bold: true,
-                    on_click: None,
+                    ..Default::default()
                 },
             ],
             body_spans: vec![
@@ -1174,60 +1379,28 @@ mod tests {
                 RichTextSpan::plain(">>missing").with_hover_preview_key("demo:999"),
                 RichTextSpan::plain(">>stub").with_hover_preview_key("demo:stub"),
             ],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
-            footer_pills: Vec::new(),
             raw_depth: 1,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
             hover_target_key: Some("demo:c1".to_string()),
+            ..Default::default()
         };
         let stub_card = StreamCardSpec::<()> {
             key: "stub".to_string(),
             item_key: 3,
-            title: None,
             header_chips: vec![StreamChipSpec {
                 text: "[Filtered]".to_string(),
                 tone: StreamTone::Muted,
-                bold: false,
-                on_click: None,
+                ..Default::default()
             }],
             body_spans: vec![RichTextSpan::plain(">>c1").with_hover_preview_key("demo:c1")],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
-            footer_pills: Vec::new(),
             raw_depth: 1,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
             is_filtered_stub: true,
             filtered_stub_label: Some("Filtered".to_string()),
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: CardWidthMode::Tight,
             max_width_px: 800,
             hover_target_key: Some("demo:stub".to_string()),
+            ..Default::default()
         };
         let body = StreamPageBody::Stream {
             roots: vec![NestedCardNode {

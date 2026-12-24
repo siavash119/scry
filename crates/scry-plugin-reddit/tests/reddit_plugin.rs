@@ -5668,51 +5668,24 @@ fn test_stream_card_expanded_media_and_nested_child_width_resolution() {
     let make_card = |item_key: u64, raw_depth: u16| StreamCardSpec::<()> {
         key: format!("c:{item_key}"),
         item_key,
-        title: None,
-        header_chips: Vec::new(),
-        body_spans: Vec::new(),
-        media_grid: None,
-        quoted_card: None,
-        media_pills: Vec::new(),
-        embeds: Vec::new(),
-        footer_pills: Vec::new(),
         raw_depth,
-        is_focused: false,
-        is_selected: false,
-        is_matched: false,
         is_op: raw_depth == 0,
-        is_sticky: false,
-        is_category_header: false,
-        dimmed: false,
-        is_filtered_stub: false,
-        filtered_stub_label: None,
-        on_reveal_stub: None,
-        on_click: None,
-        on_middle_click: None,
         width_mode: CardWidthMode::Tight,
         max_width_px: 760,
-        hover_target_key: None,
+        ..Default::default()
     };
 
     let parent = make_card(1, 0);
     let mut child = make_card(2, 1);
     child.media_grid = Some(StreamMediaGridSpec {
         tiles: vec![StreamMediaTileSpec {
-            attachment_idx: 0,
-            thumbnail: None,
-            full_media: None,
             natural_dims: Some((1200, 900)),
             kind: CardMediaTileKind::Image,
-            badge_label: None,
-            expansion_mode: None,
-            is_sub_focused: false,
-            on_press: None,
-            on_toggle_zoom: None,
-            on_reveal_sensitive: None,
+            ..Default::default()
         }],
         expansion_mode: MediaExpansionMode::Fit,
-        sensitive_blurred: false,
         max_expanded_height: 520.0,
+        ..Default::default()
     });
 
     let root = NestedCardNode {

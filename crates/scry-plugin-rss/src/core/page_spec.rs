@@ -49,21 +49,20 @@ pub fn project_rss_entry_card_spec(
             feed_url: entry.feed_url.clone(),
             entry_id: entry.entry_id.clone(),
         }),
+        ..Default::default()
     });
     if let Some(author) = model.author {
         header_chips.push(StreamChipSpec {
             text: author,
             tone: StreamTone::Secondary,
-            bold: false,
-            on_click: None,
+            ..Default::default()
         });
     }
     if let Some(ts) = model.timestamp_label {
         header_chips.push(StreamChipSpec {
             text: ts,
             tone: StreamTone::Muted,
-            bold: false,
-            on_click: None,
+            ..Default::default()
         });
     }
 
@@ -90,14 +89,9 @@ pub fn project_rss_entry_card_spec(
             let kind = rss_media_tile_kind(media_url);
             StreamMediaGridSpec {
                 tiles: vec![StreamMediaTileSpec {
-                    attachment_idx: 0,
                     thumbnail: Some(mk.clone()),
                     full_media: Some(mk),
-                    natural_dims: None,
                     kind,
-                    badge_label: None,
-                    expansion_mode: None,
-                    is_sub_focused: false,
                     on_press: (!for_screenshot).then_some(RssMessage::ToggleMediaExpand {
                         tab_id,
                         entry_key: entry.key,
@@ -106,11 +100,11 @@ pub fn project_rss_entry_card_spec(
                         tab_id,
                         entry_key: entry.key,
                     }),
-                    on_reveal_sensitive: None,
+                    ..Default::default()
                 }],
                 expansion_mode: exp,
-                sensitive_blurred: false,
                 max_expanded_height: 380.0,
+                ..Default::default()
             }
         });
 
@@ -126,6 +120,7 @@ pub fn project_rss_entry_card_spec(
                     entry_id: entry.entry_id.clone(),
                 }),
                 hint_id: Some(format!("rss:read:{}", entry.key)),
+                ..Default::default()
             });
         } else {
             footer_pills.push(StreamFooterPillSpec {
@@ -135,7 +130,7 @@ pub fn project_rss_entry_card_spec(
                     tab_id,
                     url: entry.feed_url.clone(),
                 }),
-                hint_id: None,
+                ..Default::default()
             });
         }
         if let Some(ref link) = entry.link
@@ -153,6 +148,7 @@ pub fn project_rss_entry_card_spec(
                     url: link.clone(),
                 }),
                 hint_id: Some(format!("rss:link:{}", entry.key)),
+                ..Default::default()
             });
         }
         footer_pills.push(StreamFooterPillSpec {
@@ -167,7 +163,7 @@ pub fn project_rss_entry_card_spec(
                 feed_url: entry.feed_url.clone(),
                 entry_id: entry.entry_id.clone(),
             }),
-            hint_id: None,
+            ..Default::default()
         });
     }
 
@@ -185,29 +181,18 @@ pub fn project_rss_entry_card_spec(
         header_chips,
         body_spans,
         media_grid,
-        quoted_card: None,
-        media_pills: Vec::new(),
-        embeds: Vec::new(),
         footer_pills,
-        raw_depth: 0,
         is_focused: is_focused && !full_article,
         is_selected,
         is_matched: is_matched && !full_article,
-        is_op: false,
-        is_sticky: false,
-        is_category_header: false,
         dimmed: model.is_dimmed,
-        is_filtered_stub: false,
-        filtered_stub_label: None,
-        on_reveal_stub: None,
         on_click: (!for_screenshot && !full_article).then_some(RssMessage::FocusEntry {
             tab_id,
             index: vis_idx,
         }),
-        on_middle_click: None,
         width_mode: effective_mode,
         max_width_px,
-        hover_target_key: None,
+        ..Default::default()
     }
 }
 
@@ -389,7 +374,7 @@ pub fn project_rss_page_spec(
                     tab_id,
                     url: sub.feed_url.clone(),
                 }),
-                hint_id: None,
+                ..Default::default()
             });
             if !is_private {
                 sub_pills.push(StreamFooterPillSpec {
@@ -399,42 +384,24 @@ pub fn project_rss_page_spec(
                         tab_id,
                         feed_url: sub.feed_url.clone(),
                     }),
-                    hint_id: None,
+                    ..Default::default()
                 });
             }
         }
         let subs_card = StreamCardSpec {
             key: "rss:subscriptions_strip".to_string(),
             item_key: u64::MAX - 10,
-            title: None,
             header_chips: vec![StreamChipSpec {
                 text: format!("Subscriptions ({})", sess.subscriptions.len()),
                 tone: StreamTone::Secondary,
                 bold: true,
-                on_click: None,
+                ..Default::default()
             }],
-            body_spans: Vec::new(),
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
             footer_pills: sub_pills,
-            raw_depth: 0,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
             is_category_header: true,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: CardWidthMode::Expand,
             max_width_px,
-            hover_target_key: None,
+            ..Default::default()
         };
         roots.push(NestedCardNode {
             card_idx: 0,
@@ -532,36 +499,19 @@ pub fn project_rss_page_spec(
                     label: "Refresh".to_string(),
                     tone: StreamTone::Accent,
                     on_click: Some(RssMessage::RefreshTab(tab_id)),
-                    hint_id: None,
+                    ..Default::default()
                 }]
             };
             let notice_card = StreamCardSpec {
                 key: "rss:empty_entries_notice".to_string(),
                 item_key: scry_core::VIRTUAL_STREAM_SENTINEL_START - 11,
-                title: None,
-                header_chips: Vec::new(),
                 body_spans: vec![scry_core::RichTextSpan::plain(notice_text)],
-                media_grid: None,
-                quoted_card: None,
-                media_pills: Vec::new(),
-                embeds: Vec::new(),
                 footer_pills,
-                raw_depth: 0,
-                is_focused: false,
-                is_selected: false,
-                is_matched: false,
-                is_op: false,
-                is_sticky: false,
                 is_category_header: true,
                 dimmed: true,
-                is_filtered_stub: false,
-                filtered_stub_label: None,
-                on_reveal_stub: None,
-                on_click: None,
-                on_middle_click: None,
                 width_mode: CardWidthMode::Expand,
                 max_width_px,
-                hover_target_key: None,
+                ..Default::default()
             };
             roots.push(NestedCardNode {
                 card_idx: roots.len(),

@@ -51,6 +51,7 @@ pub fn hn_card_to_stream_card(
                 background: false,
                 force_external: false,
             }),
+            ..Default::default()
         })
         .collect();
 
@@ -111,7 +112,7 @@ pub fn hn_card_to_stream_card(
                 background: false,
                 force_external: false,
             }),
-            hint_id: None,
+            ..Default::default()
         })
         .collect();
 
@@ -145,19 +146,12 @@ pub fn hn_card_to_stream_card(
         title,
         header_chips,
         body_spans,
-        media_grid: None,
-        quoted_card: None,
-        media_pills: Vec::new(),
-        embeds: Vec::new(),
         footer_pills,
         raw_depth: spec.raw_depth,
         is_focused,
         is_selected,
         is_matched,
         is_op: spec.is_op,
-        is_sticky: false,
-        is_category_header: false,
-        dimmed: false,
         is_filtered_stub: spec.is_filtered_stub,
         filtered_stub_label: Some("Click to reveal filtered item".to_string()),
         on_reveal_stub: Some(HnMessage::RevealStub {
@@ -169,6 +163,7 @@ pub fn hn_card_to_stream_card(
         width_mode: spec.width_mode,
         max_width_px: spec.max_width_px,
         hover_target_key: spec.comment_id.or(spec.story_id).map(|id| format!("hn:{id}")),
+        ..Default::default()
     }
 }
 
@@ -607,34 +602,15 @@ mod tests {
         let dummy_card = StreamCardSpec::<()> {
             key: "hn:300".to_string(),
             item_key: 300,
-            title: None,
-            header_chips: Vec::new(),
             body_spans: vec![
                 RichTextSpan::plain("^^ root").with_hover_preview_key("hn:100"),
                 RichTextSpan::plain("^ alice").with_hover_preview_key("hn:200"),
                 RichTextSpan::plain("^ missing").with_hover_preview_key("hn:999"),
             ],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
-            footer_pills: Vec::new(),
             raw_depth: 1,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: scry_core::CardWidthMode::Tight,
             max_width_px: 800,
-            hover_target_key: None,
+            ..Default::default()
         };
         let body = StreamPageBody::Stream {
             roots: vec![NestedCardNode {

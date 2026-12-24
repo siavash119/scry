@@ -362,6 +362,16 @@ impl<Message> CardMediaGrid<Message> {
         self
     }
 
+    pub fn smooth_wheel_scrolling(mut self, smooth: bool) -> Self {
+        self.smooth_wheel_scrolling = smooth;
+        self
+    }
+
+    pub fn modifiers(mut self, modifiers: iced::keyboard::Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
     pub fn view_context(mut self, ctx: &crate::plugin::PluginViewContext<'_>) -> Self {
         self.image_scaling_mode = ctx.image_scaling_mode;
         self.scale_factor = scry_core::clamp_display_scale_factor(ctx.scale_factor);

@@ -88,13 +88,13 @@ pub fn reddit_card_to_stream_card(
                 text: label.clone(),
                 tone: map_tone(*tone),
                 bold: true,
-                on_click: None,
+                ..Default::default()
             },
             RedditHeaderItem::Text { text, tone, bold } => StreamChipSpec {
                 text: text.clone(),
                 tone: map_tone(*tone),
                 bold: *bold,
-                on_click: None,
+                ..Default::default()
             },
         })
         .collect();
@@ -186,6 +186,7 @@ pub fn reddit_card_to_stream_card(
                             submission_id: sub_id.clone(),
                         }
                     }),
+                    ..Default::default()
                 }
             })
             .collect();
@@ -194,6 +195,7 @@ pub fn reddit_card_to_stream_card(
             expansion_mode: grid.expansion_mode,
             sensitive_blurred: grid.sensitive_blurred,
             max_expanded_height: 520.0,
+            ..Default::default()
         }
     });
 
@@ -228,6 +230,7 @@ pub fn reddit_card_to_stream_card(
                         target: target.clone(),
                     }),
                     hint_id,
+                    ..Default::default()
                 }
             })
             .collect()
@@ -252,13 +255,10 @@ pub fn reddit_card_to_stream_card(
     StreamCardSpec {
         key: card_key.to_string(),
         item_key,
-        title: None,
         header_chips,
         body_spans,
         media_grid,
         quoted_card,
-        media_pills: Vec::new(),
-        embeds: Vec::new(),
         footer_pills,
         raw_depth,
         is_focused: spec.is_focused && !for_screenshot,
@@ -266,15 +266,11 @@ pub fn reddit_card_to_stream_card(
         is_matched: is_matched && !for_screenshot,
         is_op: card_key.starts_with("sub:") && raw_depth == 0,
         is_sticky,
-        is_category_header: false,
-        dimmed: false,
         is_filtered_stub: spec.is_stub,
         filtered_stub_label: spec
             .is_stub
             .then(|| "Filtered item — click to reveal".to_string()),
         on_reveal_stub,
-        on_click: None,
-        on_middle_click: None,
         width_mode: spec.width_mode,
         max_width_px: spec.max_width_px.max(0.0).round() as u32,
         hover_target_key: if card_key.starts_with("sub:") && raw_depth == 0 {
@@ -289,6 +285,7 @@ pub fn reddit_card_to_stream_card(
         } else {
             None
         },
+        ..Default::default()
     }
 }
 
@@ -903,34 +900,15 @@ mod tests {
         let dummy_card = StreamCardSpec::<()> {
             key: "reddit:c2".to_string(),
             item_key: 2,
-            title: None,
-            header_chips: Vec::new(),
             body_spans: vec![
                 RichTextSpan::plain("↳ >>OP").with_hover_preview_key("reddit:op"),
                 RichTextSpan::plain("↳ >>u/commenter").with_hover_preview_key("reddit:c1"),
                 RichTextSpan::plain("↳ >>u/missing").with_hover_preview_key("reddit:missing99"),
             ],
-            media_grid: None,
-            quoted_card: None,
-            media_pills: Vec::new(),
-            embeds: Vec::new(),
-            footer_pills: Vec::new(),
             raw_depth: 1,
-            is_focused: false,
-            is_selected: false,
-            is_matched: false,
-            is_op: false,
-            is_sticky: false,
-            is_category_header: false,
-            dimmed: false,
-            is_filtered_stub: false,
-            filtered_stub_label: None,
-            on_reveal_stub: None,
-            on_click: None,
-            on_middle_click: None,
             width_mode: scry_core::CardWidthMode::Tight,
             max_width_px: 800,
-            hover_target_key: None,
+            ..Default::default()
         };
         let body = StreamPageBody::Stream {
             roots: vec![NestedCardNode {

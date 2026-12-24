@@ -85,14 +85,15 @@ pub use system_tray::{
     rgba_to_sni_argb32, toggle_visibility_menu_label,
 };
 pub use unified_feed_spec::{
-    UnifiedFeedMediaClickAction, UnifiedFeedMediaKind, format_unified_feed_source_badge,
-    project_unified_feed_card_spec, project_unified_feed_card_spec_with_mode,
-    project_unified_feed_screenshot_job, project_unified_feed_stream_card,
-    unified_feed_active_tile, unified_feed_grid_page_start,
-    resolve_feed_media_click_action, resolve_feed_quoted_card_url,
-    unified_feed_attachment_media_kind, unified_feed_est_inner_width, unified_feed_header_text,
-    unified_feed_state_hash, unified_feed_stub_subject, unified_feed_sub_header_lines,
-    unified_feed_tile_sub_key, unified_feed_timestamp_display,
+    UnifiedFeedCardAction, UnifiedFeedMediaClickAction, UnifiedFeedMediaKind,
+    UnifiedFeedStreamCardCtx, format_unified_feed_source_badge, project_unified_feed_card_spec,
+    project_unified_feed_card_spec_with_mode, project_unified_feed_screenshot_job,
+    project_unified_feed_stream_card, project_unified_feed_stream_card_live,
+    resolve_feed_media_click_action, resolve_feed_quoted_card_url, unified_feed_active_tile,
+    unified_feed_attachment_media_kind, unified_feed_est_inner_width,
+    unified_feed_grid_page_start, unified_feed_header_text, unified_feed_state_hash,
+    unified_feed_stub_subject, unified_feed_sub_header_lines, unified_feed_tile_sub_key,
+    unified_feed_timestamp_display,
 };
 
 /// Declarative standalone binary launcher dispatching `--toolkit iced|egui` to the compiled

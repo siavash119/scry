@@ -10,12 +10,13 @@ use scry_core::{
     CardWidthMode, CollapsedCardStubSpec, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem,
     FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec,
     MAX_CARD_MEDIA_GRID_TILES, MediaExpansionMode, RichTextSpan, RichTextStyle,
-    StandardScreenshotJob, StreamCardSpec, StreamChipSpec, StreamMediaGridSpec,
-    StreamMediaTileSpec, StreamQuotedCardSpec, StreamTone, TimestampDisplayMode,
-    UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VirtualStream,
+    StandardScreenshotJob, StreamCardSpec, StreamChipSpec, StreamFooterPillSpec,
+    StreamMediaGridSpec, StreamMediaLayout, StreamMediaTileSpec, StreamQuotedCardSpec, StreamTone,
+    TabId, TimestampDisplayMode, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VirtualStream,
 };
 
 use crate::media::MediaStore;
+use crate::text_matcher::CompiledTextMatcher;
 use crate::timestamp::format_post_timestamp;
 
 /// Formats a [`FeedItem`]'s timestamp using [`TimestampDisplayMode`] when `timestamp_unix > 0`,
@@ -521,108 +522,261 @@ pub fn project_unified_feed_card_spec_with_mode<'a>(
     }
 }
 
-/// Projects a [`FeedItem`] into a toolkit-free [`StreamCardSpec<()>`] suitable for
-/// `StandardPluginView` rendering and [`StandardScreenshotJob`] offscreen capture.
-pub fn project_unified_feed_stream_card(
+/// Toolkit-free semantic user actions emitted by a projected `UnifiedFeed` [`StreamCardSpec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnifiedFeedCardAction {
+    FocusCard,
+    FocusMediaTile {
+        tile_idx: u8,
+    },
+    OpenUrl {
+        background: bool,
+    },
+    FocusSourceTab(TabId),
+    ToggleSelect,
+    ToggleStub,
+    OpenQuotedUrl(String),
+    ActivateMedia {
+        tile_idx: u8,
+        external: Option<(String, bool)>,
+    },
+    ZoomMedia {
+        tile_idx: u8,
+    },
+    RevealSensitiveMedia {
+        tile_idx: u8,
+    },
+}
+
+/// Projection parameters for [`project_unified_feed_stream_card_live`].
+pub struct UnifiedFeedStreamCardCtx<'a> {
+    pub stub_reason: Option<&'a str>,
+    pub stream: &'a VirtualStream<u8>,
+    pub card_width_mode: CardWidthMode,
+    pub max_card_width: f32,
+    pub max_expanded_height: f32,
+    pub timestamp_mode: TimestampDisplayMode,
+    pub is_focused: bool,
+    pub is_matched: bool,
+    pub highlight_matcher: Option<&'a CompiledTextMatcher>,
+    pub for_screenshot: bool,
+}
+
+fn build_highlighted_body_spans<M: Clone>(
+    body: &str,
+    matcher: Option<&CompiledTextMatcher>,
+) -> Vec<RichTextSpan<M>> {
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let base = vec![RichTextSpan::plain(body.to_string())];
+    let Some(m) = matcher.filter(|m| !m.is_empty()) else {
+        return base;
+    };
+    let ranges = m.find_ranges(body);
+    if ranges.is_empty() {
+        base
+    } else {
+        scry_core::split_spans_with_match_ranges(base, &ranges)
+    }
+}
+
+/// Projects a [`FeedItem`] into a live interactive [`StreamCardSpec<UnifiedFeedCardAction>`]
+/// shared by both `scry-iced` and `scry-egui` `UnifiedFeed` views and offscreen screenshots.
+pub fn project_unified_feed_stream_card_live(
     item: &FeedItem,
-    stub_reason: Option<&str>,
-    stream: &VirtualStream<u8>,
-    card_width_mode: CardWidthMode,
-    max_card_width: f32,
-    timestamp_mode: TimestampDisplayMode,
-    for_screenshot: bool,
-) -> StreamCardSpec<()> {
+    ctx: &UnifiedFeedStreamCardCtx<'_>,
+) -> StreamCardSpec<UnifiedFeedCardAction> {
     let item_key = item.stable_u64_key();
     let is_collapsed_stub =
-        stub_reason.is_some() && !stream.is_filter_stub_expanded(item_key);
+        ctx.stub_reason.is_some() && !ctx.stream.is_filter_stub_expanded(item_key);
+    let for_screenshot = ctx.for_screenshot;
 
-    let mut header_chips = Vec::with_capacity(3);
+    let active_matcher = (!for_screenshot && ctx.is_matched)
+        .then_some(ctx.highlight_matcher)
+        .flatten()
+        .filter(|m| !m.is_empty());
+
+    let mut header_chips = Vec::with_capacity(4 + item.header_badges.len());
     header_chips.push(StreamChipSpec {
         text: format_unified_feed_source_badge(item),
         tone: StreamTone::Accent,
         bold: true,
-        on_click: None,
+        is_pill: true,
+        highlight_ranges: Vec::new(),
+        on_click: (!for_screenshot).then_some(UnifiedFeedCardAction::FocusSourceTab(
+            item.source_tab_id,
+        )),
     });
-    if let Some(ref author) = item.author
-        && !author.trim().is_empty()
-    {
-        header_chips.push(StreamChipSpec {
-            text: author.clone(),
-            tone: StreamTone::Secondary,
-            bold: false,
-            on_click: None,
-        });
+    if let Some(ref handle) = item.handle_or_subtitle {
+        if let Some(ref author) = item.author
+            && !author.trim().is_empty()
+        {
+            header_chips.push(StreamChipSpec {
+                text: author.clone(),
+                tone: StreamTone::Primary,
+                bold: true,
+                ..Default::default()
+            });
+        }
+        if !handle.trim().is_empty() {
+            header_chips.push(StreamChipSpec {
+                text: handle.clone(),
+                tone: StreamTone::Secondary,
+                ..Default::default()
+            });
+        }
+        if let Some(ref title) = item.title
+            && !title.trim().is_empty()
+        {
+            let highlight_ranges = active_matcher
+                .map(|m| m.find_ranges(title))
+                .unwrap_or_default();
+            header_chips.push(StreamChipSpec {
+                text: title.clone(),
+                tone: StreamTone::Accent,
+                bold: true,
+                highlight_ranges,
+                ..Default::default()
+            });
+        }
+    } else {
+        let header_str = unified_feed_header_text(item);
+        if !header_str.trim().is_empty() {
+            let highlight_ranges = active_matcher
+                .map(|m| m.find_ranges(&header_str))
+                .unwrap_or_default();
+            header_chips.push(StreamChipSpec {
+                text: header_str,
+                tone: StreamTone::Accent,
+                bold: true,
+                highlight_ranges,
+                ..Default::default()
+            });
+        }
     }
-    let ts = unified_feed_timestamp_display(item, timestamp_mode);
+    let ts = unified_feed_timestamp_display(item, ctx.timestamp_mode);
     if !ts.trim().is_empty() {
         header_chips.push(StreamChipSpec {
             text: ts,
             tone: StreamTone::Muted,
-            bold: false,
-            on_click: None,
+            ..Default::default()
+        });
+    }
+    for hb in &item.header_badges {
+        header_chips.push(StreamChipSpec {
+            text: hb.clone(),
+            tone: StreamTone::Secondary,
+            is_pill: true,
+            ..Default::default()
         });
     }
 
-    let body_spans = if is_collapsed_stub || item.body_summary.trim().is_empty() {
+    let right_header_pills = if for_screenshot || is_collapsed_stub {
         Vec::new()
     } else {
-        vec![RichTextSpan {
-            text: item.body_summary.clone(),
-            style: RichTextStyle::Plain,
-            bold: false,
-            underline: false,
-            highlight: false,
-            link: None,
-            hover_preview_key: None,
+        vec![StreamFooterPillSpec {
+            label: "Open →".to_string(),
+            tone: StreamTone::Accent,
+            on_click: Some(UnifiedFeedCardAction::OpenUrl { background: false }),
+            on_middle_click: Some(UnifiedFeedCardAction::OpenUrl { background: true }),
+            hint_id: Some(format!("uf:target:{item_key}")),
         }]
+    };
+
+    let sub_headers = if is_collapsed_stub {
+        Vec::new()
+    } else {
+        unified_feed_sub_header_lines(item)
+    };
+
+    let body_spans = if is_collapsed_stub || item.body_summary.is_empty() {
+        Vec::new()
+    } else {
+        build_highlighted_body_spans(&item.body_summary, active_matcher)
     };
 
     let eff_media = item.effective_media();
     let media_grid = (!is_collapsed_stub && !eff_media.is_empty()).then(|| {
         let total_tiles = eff_media.len();
-        let active_tile = unified_feed_active_tile(stream, item_key, total_tiles);
-        let page_start = unified_feed_grid_page_start(total_tiles, active_tile);
-        let mut any_blurred = false;
+        let active_tile = unified_feed_active_tile(ctx.stream, item_key, total_tiles);
+        let is_post_body_grid = item.media_layout == FeedMediaLayout::PostBodyGrid;
+        let page_start = if is_post_body_grid {
+            unified_feed_grid_page_start(total_tiles, active_tile)
+        } else {
+            0
+        };
+        let take_count = if is_post_body_grid {
+            MAX_CARD_MEDIA_GRID_TILES
+        } else {
+            total_tiles
+        };
         let mut grid_exp = MediaExpansionMode::Thumbnail;
-        let tiles = eff_media
+        let tiles: Vec<_> = eff_media
             .iter()
             .enumerate()
             .skip(page_start)
-            .take(MAX_CARD_MEDIA_GRID_TILES)
+            .take(take_count)
             .map(|(idx, att)| {
                 let ti = idx.min(u8::MAX as usize) as u8;
-                let exp = stream.media_expansion_mode(item_key, unified_feed_tile_sub_key(ti).as_ref());
+                let exp = ctx
+                    .stream
+                    .media_expansion_mode(item_key, unified_feed_tile_sub_key(ti).as_ref());
                 if exp != MediaExpansionMode::Thumbnail && grid_exp == MediaExpansionMode::Thumbnail {
                     grid_exp = exp;
                 }
-                if att.sensitive_blurred && !stream.is_sensitive_revealed(item_key, Some(&ti)) {
-                    any_blurred = true;
-                }
+                let tile_blurred =
+                    att.sensitive_blurred && !ctx.stream.is_sensitive_revealed(item_key, Some(&ti));
                 let badge = match unified_feed_attachment_media_kind(att) {
                     UnifiedFeedMediaKind::StaticImage => None,
                     UnifiedFeedMediaKind::AnimatedGif => Some("GIF".to_string()),
                     UnifiedFeedMediaKind::Video { badge_label } => Some(badge_label),
                 };
+                let external = match resolve_feed_media_click_action(att, item) {
+                    UnifiedFeedMediaClickAction::PlayExternal { target, is_file } => {
+                        Some((target, is_file))
+                    }
+                    UnifiedFeedMediaClickAction::ToggleInline => None,
+                };
+                let is_sub_focused =
+                    !for_screenshot && ctx.is_focused && total_tiles > 1 && idx == active_tile;
                 StreamMediaTileSpec {
                     attachment_idx: idx,
                     thumbnail: att.thumbnail.clone(),
                     full_media: att.full_media.clone().or_else(|| att.thumbnail.clone()),
+                    thumbnail_dims: att.thumb_dims,
                     natural_dims: att.natural_dims,
                     kind: att.kind,
                     badge_label: badge,
                     expansion_mode: Some(exp),
-                    is_sub_focused: false,
-                    on_press: None,
-                    on_toggle_zoom: None,
-                    on_reveal_sensitive: None,
+                    is_sub_focused,
+                    sensitive_blurred: tile_blurred,
+                    on_select: (!for_screenshot && !is_post_body_grid && total_tiles > 1)
+                        .then_some(UnifiedFeedCardAction::FocusMediaTile { tile_idx: ti }),
+                    on_press: (!for_screenshot).then_some(UnifiedFeedCardAction::ActivateMedia {
+                        tile_idx: ti,
+                        external,
+                    }),
+                    on_toggle_zoom: (!for_screenshot)
+                        .then_some(UnifiedFeedCardAction::ZoomMedia { tile_idx: ti }),
+                    on_reveal_sensitive: (!for_screenshot && tile_blurred)
+                        .then_some(UnifiedFeedCardAction::RevealSensitiveMedia { tile_idx: ti }),
                 }
             })
             .collect();
+        let all_tiles_blurred = !tiles.is_empty() && tiles.iter().all(|t| t.sensitive_blurred);
         StreamMediaGridSpec {
             tiles,
             expansion_mode: grid_exp,
-            sensitive_blurred: any_blurred,
-            max_expanded_height: DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+            sensitive_blurred: all_tiles_blurred,
+            max_expanded_height: ctx.max_expanded_height.max(200.0),
+            layout: if is_post_body_grid {
+                StreamMediaLayout::PostBodyGrid
+            } else {
+                StreamMediaLayout::SideBySideThumbs {
+                    max_thumbnail_box: UNIFIED_FEED_THUMB_MAX_BOX,
+                }
+            },
         }
     });
 
@@ -630,6 +784,7 @@ pub fn project_unified_feed_stream_card(
         .then_some(item.quoted_card.as_ref())
         .flatten()
         .map(|q| {
+            let target_url = resolve_feed_quoted_card_url(q, item).to_string();
             Box::new(StreamQuotedCardSpec {
                 author_label: q.author_label.clone(),
                 timestamp_label: String::new(),
@@ -647,45 +802,96 @@ pub fn project_unified_feed_stream_card(
                     }]
                 },
                 meta_label: None,
-                on_click: None,
+                on_click: (!for_screenshot)
+                    .then_some(UnifiedFeedCardAction::OpenQuotedUrl(target_url)),
             })
         });
+
+    let footer_pills = if is_collapsed_stub {
+        Vec::new()
+    } else {
+        item.footer_badges
+            .iter()
+            .map(|fb| StreamFooterPillSpec {
+                label: fb.clone(),
+                tone: StreamTone::Secondary,
+                ..Default::default()
+            })
+            .collect()
+    };
+
+    let border_tone = if is_collapsed_stub {
+        None
+    } else if item.is_highlighted {
+        Some((StreamTone::Warning, 2.0))
+    } else if !for_screenshot && item.is_unread {
+        Some((StreamTone::Accent, 1.5))
+    } else {
+        None
+    };
 
     StreamCardSpec {
         key: format!("uf:{item_key}"),
         item_key,
-        title: (!is_collapsed_stub)
-            .then(|| {
-                item.title
-                    .as_ref()
-                    .filter(|t| !t.trim().is_empty())
-                    .map(|t| (t.clone(), None))
-            })
-            .flatten(),
+        title: None,
         header_chips,
+        right_header_pills,
+        sub_headers,
         body_spans,
         media_grid,
         quoted_card,
-        media_pills: Vec::new(),
-        embeds: Vec::new(),
-        footer_pills: Vec::new(),
-        raw_depth: 0,
-        is_focused: false,
-        is_selected: !for_screenshot && stream.is_card_selected(item_key),
-        is_matched: false,
-        is_op: false,
-        is_sticky: false,
-        is_category_header: false,
-        dimmed: false,
+        footer_pills,
+        is_focused: !for_screenshot && ctx.is_focused,
+        is_selected: !for_screenshot && ctx.stream.is_card_selected(item_key),
+        is_matched: !for_screenshot && ctx.is_matched,
+        border_tone,
         is_filtered_stub: is_collapsed_stub,
         filtered_stub_label: is_collapsed_stub.then(|| unified_feed_stub_subject(item)),
-        on_reveal_stub: None,
-        on_click: None,
-        on_middle_click: None,
-        width_mode: card_width_mode,
-        max_width_px: max_card_width.max(0.0).round() as u32,
-        hover_target_key: None,
+        filtered_stub_reason: is_collapsed_stub
+            .then(|| ctx.stub_reason.map(str::to_string))
+            .flatten(),
+        on_reveal_stub: (!for_screenshot && is_collapsed_stub)
+            .then_some(UnifiedFeedCardAction::ToggleStub),
+        on_collapse_stub: (!for_screenshot && !is_collapsed_stub && ctx.stub_reason.is_some())
+            .then_some(UnifiedFeedCardAction::ToggleStub),
+        on_toggle_select: (!for_screenshot && !is_collapsed_stub)
+            .then_some(UnifiedFeedCardAction::ToggleSelect),
+        on_click: (!for_screenshot).then_some(UnifiedFeedCardAction::FocusCard),
+        on_middle_click: (!for_screenshot && !is_collapsed_stub)
+            .then_some(UnifiedFeedCardAction::OpenUrl { background: true }),
+        width_mode: ctx.card_width_mode,
+        max_width_px: ctx.max_card_width.max(0.0).round() as u32,
+        ..Default::default()
     }
+}
+
+/// Projects a [`FeedItem`] into a toolkit-free [`StreamCardSpec<()>`] suitable for
+/// `StandardPluginView` rendering and [`StandardScreenshotJob`] offscreen capture.
+pub fn project_unified_feed_stream_card(
+    item: &FeedItem,
+    stub_reason: Option<&str>,
+    stream: &VirtualStream<u8>,
+    card_width_mode: CardWidthMode,
+    max_card_width: f32,
+    timestamp_mode: TimestampDisplayMode,
+    for_screenshot: bool,
+) -> StreamCardSpec<()> {
+    project_unified_feed_stream_card_live(
+        item,
+        &UnifiedFeedStreamCardCtx {
+            stub_reason,
+            stream,
+            card_width_mode,
+            max_card_width,
+            max_expanded_height: DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+            timestamp_mode,
+            is_focused: false,
+            is_matched: false,
+            highlight_matcher: None,
+            for_screenshot,
+        },
+    )
+    .into_unit()
 }
 
 /// Converts a [`crate::UnifiedFeedScreenshotJob`] into a canonical [`StandardScreenshotJob`]
@@ -867,7 +1073,8 @@ mod tests {
         assert_eq!(sgrid.tiles[0].attachment_idx, 4);
         assert_eq!(sgrid.tile_expansion_mode(&sgrid.tiles[0]), MediaExpansionMode::Fit);
         assert_eq!(sgrid.tile_expansion_mode(&sgrid.tiles[1]), MediaExpansionMode::Thumbnail);
-        assert!(sgrid.sensitive_blurred);
+        assert!(sgrid.tile_sensitive_blurred(&sgrid.tiles[0]));
+        assert!(!sgrid.tile_sensitive_blurred(&sgrid.tiles[1]));
         assert!(!sgrid.tiles[0].is_sub_focused);
         assert!(scard.quoted_card.is_some());
     }
