@@ -2367,7 +2367,15 @@ fn rewrite_span_with_class(
 }
 
 fn wrap_non_empty_lines_with_tags(inner: &str, open: &str, close: &str) -> String {
-    inner
+    let normalized = inner
+        .replace("<br />", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br>", "\n")
+        .replace("<BR />", "\n")
+        .replace("<BR/>", "\n")
+        .replace("<BR>", "\n")
+        .replace("\r\n", "\n");
+    normalized
         .split('\n')
         .map(|ln| {
             if ln.is_empty() {
@@ -2541,17 +2549,17 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
         wrap_non_empty_lines_with_code_tags(inner)
     });
     current = rewrite_span_with_class(&current, "redText", |_open_tag, inner| {
-        if inner.starts_with("==") && inner.ends_with("==") {
+        if inner.starts_with("==") && inner.ends_with("==") && !inner.contains('\n') && !inner.contains("<br") && !inner.contains("<BR") {
             inner.to_string()
         } else {
-            format!("=={inner}==")
+            wrap_non_empty_lines_with_tags(inner, "==", "==")
         }
     });
     current = rewrite_span_with_class(&current, "spoiler", |_open_tag, inner| {
-        if inner.starts_with("[spoiler]") {
+        if inner.starts_with("[spoiler]") && !inner.contains('\n') && !inner.contains("<br") && !inner.contains("<BR") {
             inner.to_string()
         } else {
-            format!("[spoiler]{inner}[/spoiler]")
+            wrap_non_empty_lines_with_tags(inner, "[spoiler]", "[/spoiler]")
         }
     });
     current = rewrite_span_with_class(&current, "diceRoll", |open_tag, inner| {
@@ -2963,7 +2971,14 @@ pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
             let end_len: usize = match_str
                 .chars()
                 .take_while(|c| {
-                    !c.is_whitespace() && *c != ')' && *c != ']' && *c != '"' && *c != '\''
+                    !c.is_whitespace()
+                        && *c != ')'
+                        && *c != '['
+                        && *c != ']'
+                        && *c != '*'
+                        && *c != '='
+                        && *c != '"'
+                        && *c != '\''
                 })
                 .map(|c| c.len_utf8())
                 .sum();
@@ -2986,7 +3001,21 @@ pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
                 .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
                 .map(|c| c.len_utf8())
                 .sum();
-            let raw_url = &match_str[..end_len];
+            let mut raw_url = &match_str[..end_len];
+            // Stop before inline closing BBCode/Markdown delimiters (`[/code]`, `[/spoiler]`,
+            // trailing `**`, trailing `==`) while preserving IPv6 hosts (`http://[::1]/`) and
+            // mid-URL `**`/`==` query strings (`https://example.com/a**b?x==y`).
+            for close_tag in ["[/code]", "[/spoiler]"] {
+                if let Some(pos) = find_ascii_ci(raw_url, close_tag) {
+                    raw_url = &raw_url[..pos];
+                }
+            }
+            while let Some(stripped) = raw_url
+                .strip_suffix("**")
+                .or_else(|| raw_url.strip_suffix("=="))
+            {
+                raw_url = stripped;
+            }
             let clean_url = raw_url.trim_end_matches(['.', ',', ')', ']', ';', '"', '\'']);
             let clean_len = clean_url.len();
             if clean_len > 0 {
@@ -3061,13 +3090,19 @@ fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
     None
 }
 
+struct RichInterval {
+    full: std::ops::Range<usize>,
+    content: std::ops::Range<usize>,
+    style: RichCommentStyle,
+}
+
 fn scan_inline_rich_intervals(
     line: &str,
     start_from: usize,
     url_ranges: &[std::ops::Range<usize>],
     in_multiline_code: &mut bool,
-) -> Vec<(std::ops::Range<usize>, RichCommentStyle)> {
-    let mut intervals = Vec::new();
+) -> Vec<RichInterval> {
+    let mut intervals: Vec<RichInterval> = Vec::new();
     let mut i = start_from;
     let len = line.len();
     let dice_prefix = "🎲 [";
@@ -3092,12 +3127,22 @@ fn scan_inline_rich_intervals(
             && let Some(body_rem) = rem.get(6..)
         {
             if let Some(rel_close) = find_ascii_ci(body_rem, "[/code]") {
-                let end = i + 6 + rel_close + 7;
-                intervals.push((i..end, RichCommentStyle::Code));
+                let content_start = i + 6;
+                let content_end = content_start + rel_close;
+                let end = content_end + 7;
+                intervals.push(RichInterval {
+                    full: i..end,
+                    content: content_start..content_end,
+                    style: RichCommentStyle::Code,
+                });
                 i = end;
                 continue;
             }
-            intervals.push((i..len, RichCommentStyle::Code));
+            intervals.push(RichInterval {
+                full: i..len,
+                content: (i + 6)..len,
+                style: RichCommentStyle::Code,
+            });
             *in_multiline_code = true;
             break;
         }
@@ -3110,8 +3155,14 @@ fn scan_inline_rich_intervals(
             && let Some(rel_close) = find_ascii_ci(body_rem, "[/spoiler]")
             && rel_close > 0
         {
-            let end = i + 9 + rel_close + 10;
-            intervals.push((i..end, RichCommentStyle::Spoiler));
+            let content_start = i + 9;
+            let content_end = content_start + rel_close;
+            let end = content_end + 10;
+            intervals.push(RichInterval {
+                full: i..end,
+                content: content_start..content_end,
+                style: RichCommentStyle::Spoiler,
+            });
             i = end;
             continue;
         }
@@ -3124,7 +3175,12 @@ fn scan_inline_rich_intervals(
             if let Some(end) =
                 find_symmetric_delimiter_end(rem, i, delim, first_ch, url_ranges)
             {
-                intervals.push((i..end, style));
+                let dlen = delim.len();
+                intervals.push(RichInterval {
+                    full: i..end,
+                    content: (i + dlen)..(end - dlen),
+                    style,
+                });
                 i = end;
                 continue 'scan;
             }
@@ -3136,7 +3192,11 @@ fn scan_inline_rich_intervals(
             && close_rel > 0
         {
             let end = i + dice_prefix.len() + close_rel + 1;
-            intervals.push((i..end, RichCommentStyle::DiceRoll));
+            intervals.push(RichInterval {
+                full: i..end,
+                content: i..end,
+                style: RichCommentStyle::DiceRoll,
+            });
             i = end;
             continue;
         }
@@ -3149,7 +3209,11 @@ fn scan_inline_rich_intervals(
             && close_rel > 0
         {
             let end = i + 6 + close_rel + 1;
-            intervals.push((i..end, RichCommentStyle::DiceRoll));
+            intervals.push(RichInterval {
+                full: i..end,
+                content: i..end,
+                style: RichCommentStyle::DiceRoll,
+            });
             i = end;
             continue;
         }
@@ -3194,6 +3258,23 @@ pub fn tokenize_rich_comment_line<'a>(
     line: &'a str,
     in_multiline_code: &mut bool,
 ) -> Vec<RichCommentSpan<'a>> {
+    tokenize_rich_comment_line_inner(line, in_multiline_code, false)
+}
+
+/// Like [`tokenize_rich_comment_line`], but strips synthetic inline markup wrapper delimiters
+/// (`[code]`/`[/code]`, `[spoiler]`/`[/spoiler]`, `**`, `==`) for display rendering.
+pub fn tokenize_rich_comment_line_stripped<'a>(
+    line: &'a str,
+    in_multiline_code: &mut bool,
+) -> Vec<RichCommentSpan<'a>> {
+    tokenize_rich_comment_line_inner(line, in_multiline_code, true)
+}
+
+fn tokenize_rich_comment_line_inner<'a>(
+    line: &'a str,
+    in_multiline_code: &mut bool,
+    strip_delimiters: bool,
+) -> Vec<RichCommentSpan<'a>> {
     if line.is_empty() {
         return Vec::new();
     }
@@ -3204,11 +3285,12 @@ pub fn tokenize_rich_comment_line<'a>(
     if *in_multiline_code {
         if let Some(rel_close) = find_ascii_ci(line, "[/code]") {
             let close_end = rel_close + 7;
-            if let Some(prefix) = line.get(..close_end)
+            let visible_end = if strip_delimiters { rel_close } else { close_end };
+            if let Some(prefix) = line.get(..visible_end)
                 && !prefix.is_empty()
             {
                 out.push(RichCommentSpan {
-                    range: 0..close_end,
+                    range: 0..visible_end,
                     style: RichCommentStyle::Code,
                     token: CommentToken::Text(prefix),
                 });
@@ -3260,6 +3342,22 @@ pub fn tokenize_rich_comment_line<'a>(
 
     for span in base_spans {
         match span.token {
+            CommentToken::Quote { text, .. } | CommentToken::Url { text, .. }
+                if strip_delimiters
+                    && rich_intervals.iter().any(|iv| {
+                        iv.style == RichCommentStyle::Spoiler
+                            && iv.content.start <= span.range.start
+                            && span.range.end <= iv.content.end
+                    }) =>
+            {
+                if !text.is_empty() {
+                    out.push(RichCommentSpan {
+                        range: span.range,
+                        style: RichCommentStyle::Spoiler,
+                        token: CommentToken::Text(text),
+                    });
+                }
+            }
             CommentToken::Quote { .. } | CommentToken::Url { .. } => {
                 out.push(RichCommentSpan {
                     range: span.range,
@@ -3271,16 +3369,23 @@ pub fn tokenize_rich_comment_line<'a>(
                 let mut cur = span.range.start;
                 let end = span.range.end;
                 while cur < end {
-                    if let Some((iv_range, iv_style)) =
-                        rich_intervals.iter().find(|(r, _)| r.start <= cur && cur < r.end)
+                    if let Some(iv) = rich_intervals
+                        .iter()
+                        .find(|iv| iv.full.start <= cur && cur < iv.full.end)
                     {
-                        let seg_end = iv_range.end.min(end);
-                        if let Some(sub) = line.get(cur..seg_end)
+                        let seg_end = iv.full.end.min(end);
+                        let (vis_start, vis_end) = if strip_delimiters {
+                            (cur.max(iv.content.start), seg_end.min(iv.content.end))
+                        } else {
+                            (cur, seg_end)
+                        };
+                        if vis_start < vis_end
+                            && let Some(sub) = line.get(vis_start..vis_end)
                             && !sub.is_empty()
                         {
                             out.push(RichCommentSpan {
-                                range: cur..seg_end,
-                                style: *iv_style,
+                                range: vis_start..vis_end,
+                                style: iv.style,
                                 token: CommentToken::Text(sub),
                             });
                         }
@@ -3288,8 +3393,8 @@ pub fn tokenize_rich_comment_line<'a>(
                     } else {
                         let next_iv_start = rich_intervals
                             .iter()
-                            .filter(|(r, _)| r.start > cur && r.start < end)
-                            .map(|(r, _)| r.start)
+                            .filter(|iv| iv.full.start > cur && iv.full.start < end)
+                            .map(|iv| iv.full.start)
                             .min()
                             .unwrap_or(end);
                         if let Some(sub) = line.get(cur..next_iv_start)
@@ -3347,6 +3452,35 @@ pub fn board_has_math_tags(board_code: &str, boards: &[crate::model::api::Board]
 /// Fast check for whether `text` contains a `[math]` or `[eqn]` opening tag (ASCII case-insensitive).
 pub fn contains_math_or_eqn_tag(text: &str) -> bool {
     find_ascii_ci(text, "[math]").is_some() || find_ascii_ci(text, "[eqn]").is_some()
+}
+
+/// Fast check for whether a raw HTML or cleaned comment may contain rich inline markup whose
+/// wrapper delimiters should be stripped/styled (`<s>`/`[spoiler]`/`**`, `<pre>`/`[code]`,
+/// `==redtext==`, or LynxChan rich classes). Avoids false-matching `<span ...>` on `<s`.
+pub fn contains_rich_inline_markup(raw_or_clean: &str) -> bool {
+    if raw_or_clean.contains("**")
+        || raw_or_clean.contains("==")
+        || raw_or_clean.contains("redText")
+        || raw_or_clean.contains("inlineCode")
+        || raw_or_clean.contains("blockCode")
+        || find_ascii_ci(raw_or_clean, "[code]").is_some()
+        || find_ascii_ci(raw_or_clean, "[spoiler]").is_some()
+        || find_ascii_ci(raw_or_clean, "<pre").is_some()
+        || find_ascii_ci(raw_or_clean, "spoiler").is_some()
+    {
+        return true;
+    }
+    let bytes = raw_or_clean.as_bytes();
+    for (idx, w) in bytes.windows(3).enumerate() {
+        if w[0] == b'<'
+            && w[1].eq_ignore_ascii_case(&b's')
+            && (w[2] == b'>' || w[2].is_ascii_whitespace())
+        {
+            let _ = idx;
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3522,7 +3656,7 @@ pub fn build_comment_rich_spans_with_math(
             if line.is_empty() {
                 continue;
             }
-            for rspan in tokenize_rich_comment_line(line, in_code) {
+            for rspan in tokenize_rich_comment_line_inner(line, in_code, true) {
                 match rspan.token {
                     CommentToken::Text(txt) => {
                         if txt.is_empty() {
@@ -4361,5 +4495,113 @@ mod tests {
             searched.iter().any(|s| s.highlight && s.text == "∃!"),
             "expected rendered '∃!' to be highlighted: {searched:?}"
         );
+    }
+
+    #[test]
+    fn build_comment_rich_spans_strips_code_spoiler_and_redtext_delimiters() {
+        let raw_html = concat!(
+            "here&#039;s one of the questions<br>",
+            "<pre class=\"prettyprint\">{<br>",
+            "  &quot;id&quot;: &quot;DJMB-0142&quot;,<br>",
+            "  &quot;url&quot;: &quot;https://vgmdb.net/album/87273&quot;<br>",
+            "}</pre><br>",
+            "Spoiler: <s>hidden secret<br>line two secret</s><br>",
+            "Lynx: **md secret** and ==red alert==<br>",
+            "<span class=\"spoiler\">lynx sp1<br>lynx sp2</span><br>",
+            "<span class=\"redText\">lynx red1<br>lynx red2</span>"
+        );
+        let clean = clean_html_comment(raw_html);
+        let spans = build_comment_rich_spans(&clean, &[]);
+        let rendered: String = spans.iter().map(|s| s.text.as_str()).collect();
+
+        for tag in ["[code]", "[/code]", "[spoiler]", "[/spoiler]", "**", "=="] {
+            assert!(
+                !rendered.contains(tag),
+                "Rendered rich comment must not display raw markup tag {tag:?}; got:\n{rendered}"
+            );
+        }
+        assert!(
+            spans.iter().any(|s| {
+                s.style == scry_core::RichTextStyle::InlineCode && s.text.contains("\"DJMB-0142\"")
+            }),
+            "Code line must retain InlineCode style: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| {
+                s.style == scry_core::RichTextStyle::Spoiler { revealed: false }
+                    && s.text == "hidden secret"
+            }),
+            "4chan <s> spoiler must retain Spoiler style without [spoiler] tags: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| {
+                s.style == scry_core::RichTextStyle::Spoiler { revealed: false }
+                    && s.text == "lynx sp2"
+            }),
+            "Multi-line LynxChan spoiler must retain Spoiler style without tags: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| {
+                s.style == scry_core::RichTextStyle::Danger && s.text == "lynx red2"
+            }),
+            "Multi-line LynxChan redText must retain Danger style without == delimiters: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| {
+                s.style == scry_core::RichTextStyle::Spoiler { revealed: false }
+                    && s.text == "md secret"
+            }),
+            "**spoiler** must retain Spoiler style without ** delimiters: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| {
+                s.style == scry_core::RichTextStyle::Danger && s.text == "red alert"
+            }),
+            "==redtext== must retain Danger style without == delimiters: {spans:?}"
+        );
+
+        // Edge cases: URLs & cross-thread quotes directly adjacent to closing tags + empty [code][/code]
+        let edge_cases = concat!(
+            "[code]https://example.com[/code]\n",
+            "[spoiler]https://secret.example.com[/spoiler]\n",
+            "**https://star.example.com** ==https://red.example.com==\n",
+            "[code]>>>/g/12345[/code]\n",
+            "[code][/code]"
+        );
+        let edge_spans = build_comment_rich_spans(edge_cases, &[]);
+        let edge_rendered: String = edge_spans.iter().map(|s| s.text.as_str()).collect();
+        for tag in ["[code]", "[/code]", "[spoiler]", "[/spoiler]", "**", "=="] {
+            assert!(
+                !edge_rendered.contains(tag),
+                "Edge-case rendered text must not leak {tag:?}; got:\n{edge_rendered}"
+            );
+        }
+        assert!(
+            edge_spans.iter().any(|s| {
+                s.text == "https://example.com"
+                    && matches!(s.link, Some(QuoteTarget::Url(ref u)) if u == "https://example.com")
+            }),
+            "URL inside [code] must stay cleanly clickable without [/code]: {edge_spans:?}"
+        );
+        assert!(
+            edge_spans.iter().any(|s| {
+                s.text == "https://secret.example.com"
+                    && s.style == scry_core::RichTextStyle::Spoiler { revealed: false }
+                    && s.link.is_none()
+            }),
+            "URL inside [spoiler] must stay hidden as Spoiler: {edge_spans:?}"
+        );
+        assert!(
+            edge_spans.iter().any(|s| {
+                s.text == ">>>/g/12345"
+                    && matches!(s.link, Some(QuoteTarget::CrossThread { ref board_code, thread_no: 12345, .. }) if board_code == "g")
+            }),
+            "Cross-thread quote before [/code] must parse cleanly: {edge_spans:?}"
+        );
+
+        // `contains_rich_inline_markup` must match <s> but NOT <span class="quote">
+        assert!(!contains_rich_inline_markup("<span class=\"quote\">&gt;greentext</span>"));
+        assert!(contains_rich_inline_markup("<s>spoiler</s>"));
+        assert!(contains_rich_inline_markup("<pre class=\"prettyprint\">x</pre>"));
     }
 }

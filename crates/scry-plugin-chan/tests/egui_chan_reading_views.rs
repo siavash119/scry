@@ -9177,14 +9177,21 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
         section_for(">greentext line").format.color,
         DARK_PALETTE.accent_green
     );
+    for raw_tag in ["==", "[spoiler]", "[/spoiler]", "**", "[code]", "[/code]"] {
+        assert!(
+            !job.text.contains(raw_tag),
+            "Rendered LayoutJob must strip raw markup delimiter {raw_tag:?}, got '{}'",
+            job.text
+        );
+    }
     assert_eq!(
-        section_for("==critical==").format.color,
+        section_for("critical").format.color,
         DARK_PALETTE.danger
     );
-    let spoiler_sec = section_for("[spoiler]spoilered[/spoiler]");
+    let spoiler_sec = section_for("spoilered");
     assert_eq!(spoiler_sec.format.color, DARK_PALETTE.border_color);
     assert_eq!(spoiler_sec.format.background, DARK_PALETTE.border_color);
-    let star_sec = section_for("**stars**");
+    let star_sec = section_for("stars");
     assert_eq!(star_sec.format.color, DARK_PALETTE.border_color);
     let code_sec = section_for("fn calc() -> u32");
     assert_eq!(code_sec.format.font_id.family, egui::FontFamily::Monospace);

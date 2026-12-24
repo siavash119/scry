@@ -15,8 +15,9 @@ use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, post_stream_event};
 pub use crate::model::api::post::{
     CommentSpan, CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle,
     build_comment_rich_spans, build_comment_rich_spans_with_matcher,
-    build_comment_rich_spans_with_math, contains_math_or_eqn_tag, parse_quote_target,
-    tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
+    build_comment_rich_spans_with_math, contains_math_or_eqn_tag, contains_rich_inline_markup,
+    parse_quote_target, tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line,
+    tokenize_rich_comment_line_stripped, tokenize_rich_line,
 };
 
 /// Derives the `<pinktext` color from semantic [`AppPalette`] tokens (`danger`, `accent`, `text_primary`).
@@ -271,29 +272,33 @@ pub fn render_selectable_comment_with_you<'a>(
         }
     }
 
-    // Comments with `[spoiler]` / `**spoiler**` or board-enabled `[math]`/`[eqn]` TeX tags route
-    // through `render_rich_text_spans` so spoilers reveal on hover and math renders formatted.
-    let maybe_spoiler = raw_com.contains("**")
-        || raw_com
-            .as_bytes()
-            .windows(7)
-            .any(|w| w.eq_ignore_ascii_case(b"spoiler"));
-    let maybe_math = enable_math_tags && contains_math_or_eqn_tag(raw_com);
-    if maybe_spoiler || maybe_math {
+    // Comments with rich inline markup (`[spoiler]`/`<s>`/`**spoiler**`, `[code]`/`<pre>`,
+    // `==redtext==`/`redText`, or board-enabled `[math]`/`[eqn]`) route through
+    // `render_rich_text_spans` so wrapper delimiters are stripped, spoilers reveal on hover,
+    // code blocks render in monospace, and math renders formatted.
+    let maybe_rich = contains_rich_inline_markup(raw_com)
+        || (enable_math_tags && contains_math_or_eqn_tag(raw_com));
+    if maybe_rich {
         let annotated = resolve_annotated();
         let spans = attach_hover_keys(build_comment_rich_spans_with_math(
             &annotated,
             &[],
             enable_math_tags,
         ));
-        if spans.iter().any(|s| {
-            matches!(
-                s.style,
-                scry_core::RichTextStyle::Spoiler { .. }
-                    | scry_core::RichTextStyle::MathInline
-                    | scry_core::RichTextStyle::MathBlock { .. }
-            )
-        }) {
+        let rendered_changed = spans.iter().map(|s| s.text.len()).sum::<usize>() != annotated.len();
+        if rendered_changed
+            || spans.iter().any(|s| {
+                matches!(
+                    s.style,
+                    scry_core::RichTextStyle::Spoiler { .. }
+                        | scry_core::RichTextStyle::InlineCode
+                        | scry_core::RichTextStyle::BlockCode
+                        | scry_core::RichTextStyle::Danger
+                        | scry_core::RichTextStyle::MathInline
+                        | scry_core::RichTextStyle::MathBlock { .. }
+                )
+            })
+        {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
             let path_vec = current_path.to_vec();
@@ -419,10 +424,26 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
         }
     }
 
-    if enable_math_tags && contains_math_or_eqn_tag(raw_com) {
+    if contains_rich_inline_markup(raw_com) || (enable_math_tags && contains_math_or_eqn_tag(raw_com))
+    {
         let annotated = resolve_annotated();
-        let spans = build_comment_rich_spans_with_math(&annotated, &[], true);
-        return render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette);
+        let spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        let rendered_changed = spans.iter().map(|s| s.text.len()).sum::<usize>() != annotated.len();
+        if rendered_changed
+            || spans.iter().any(|s| {
+                matches!(
+                    s.style,
+                    scry_core::RichTextStyle::Spoiler { .. }
+                        | scry_core::RichTextStyle::InlineCode
+                        | scry_core::RichTextStyle::BlockCode
+                        | scry_core::RichTextStyle::Danger
+                        | scry_core::RichTextStyle::MathInline
+                        | scry_core::RichTextStyle::MathBlock { .. }
+                )
+            })
+        {
+            return render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette);
+        }
     }
 
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
@@ -559,7 +580,7 @@ pub fn render_cleaned_comment_with_clickable_quotes_hover<'a, Message: 'a + Clon
         let pink_col = iced_pinktext_color(palette);
         let code_col = iced_code_text_color(palette);
 
-        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
+        for rspan in tokenize_rich_comment_line_stripped(line, &mut in_multiline_code) {
             match rspan.token {
                 CommentToken::Text(t) => {
                     let seg_color = match rspan.style {

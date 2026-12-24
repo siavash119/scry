@@ -1,14 +1,12 @@
 //! Toolkit-free `QuoteHoverPreview` key encoding, parsing, and card projection for `ChanPlugin`.
 
 use scry_core::{
-    MediaKey, QuoteHoverPreviewCard, QuoteHoverPreviewStatus, RichTextSpan, RichTextStyle,
-    TimestampDisplayMode,
+    MediaKey, QuoteHoverPreviewCard, QuoteHoverPreviewStatus, RichTextSpan, TimestampDisplayMode,
 };
 
 use crate::model::api::post::{
-    CommentToken, Post, QuoteTarget, RichCommentStyle, annotate_quote_references,
-    clean_html_comment, is_you_quote_text,
-    decode_html_entities, format_post_key_display, tokenize_rich_line,
+    Post, QuoteTarget, annotate_quote_references, build_comment_rich_spans, clean_html_comment,
+    decode_html_entities, format_post_key_display,
 };
 use crate::model::repository::ChanRepository;
 use crate::model::session::TabSession;
@@ -402,55 +400,24 @@ fn build_chan_preview_body_spans(
     if cleaned.trim().is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut lines = cleaned.lines().peekable();
-    while let Some(line) = lines.next() {
-        for tok in tokenize_rich_line(line) {
-            let (text, style, underline) = match tok.token {
-                CommentToken::Quote { text, .. } => {
-                    let st = if is_you_quote_text(text) {
-                        RichTextStyle::AccentOrange
-                    } else {
-                        RichTextStyle::QuoteLink
-                    };
-                    (text, st, true)
-                }
-                CommentToken::Url { text, .. } => (text, RichTextStyle::Accent, true),
-                CommentToken::Text(text) => {
-                    let st = match tok.style {
-                        RichCommentStyle::Normal => RichTextStyle::Plain,
-                        RichCommentStyle::Greentext => RichTextStyle::Quote,
-                        RichCommentStyle::Pinktext => RichTextStyle::PinkQuote,
-                        RichCommentStyle::Redtext => RichTextStyle::Danger,
-                        RichCommentStyle::Spoiler => RichTextStyle::Spoiler { revealed: false },
-                        RichCommentStyle::Code => RichTextStyle::InlineCode,
-                        RichCommentStyle::DiceRoll => RichTextStyle::Callout,
-                    };
-                    (text, st, false)
-                }
-            };
-            if !text.is_empty() {
-                out.push(RichTextSpan {
-                    text: text.to_string(),
-                    style,
-                    link: None,
-                    underline,
-                    bold: false,
-                    highlight: false,
-                    hover_preview_key: None,
-                });
-            }
-        }
-        if lines.peek().is_some() {
-            out.push(RichTextSpan::plain("\n"));
-        }
-    }
-    out
+    build_comment_rich_spans(&cleaned, &[])
+        .into_iter()
+        .map(|s| RichTextSpan {
+            text: s.text,
+            style: s.style,
+            link: None,
+            underline: s.underline,
+            bold: s.bold,
+            highlight: false,
+            hover_preview_key: None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scry_core::RichTextStyle;
 
     #[test]
     fn chan_quote_hover_key_roundtrips_local_and_cross_thread_targets() {
@@ -579,5 +546,39 @@ mod tests {
         assert_eq!(card.status, QuoteHoverPreviewStatus::Ready);
         assert_eq!(card.author, "Ghost");
         assert!(card.header_meta.iter().any(|m| m == "No.12345,1"));
+    }
+
+    #[test]
+    fn quote_hover_preview_body_strips_code_spoiler_and_redtext_delimiters() {
+        let post = Post {
+            no: 110688145,
+            resto: 110687970,
+            name: "Anonymous".to_string(),
+            com: Some(
+                concat!(
+                    "<pre class=\"prettyprint\">{<br>  &quot;id&quot;: 1<br>}</pre><br>",
+                    "<s>secret</s> **stars** ==red=="
+                )
+                .to_string(),
+            ),
+            ..Post::default()
+        };
+        let spans = build_chan_preview_body_spans(&post, &std::collections::HashMap::new());
+        let rendered: String = spans.iter().map(|s| s.text.as_str()).collect();
+        for tag in ["[code]", "[/code]", "[spoiler]", "[/spoiler]", "**", "=="] {
+            assert!(
+                !rendered.contains(tag),
+                "Quote hover preview must not leak {tag:?}; got:\n{rendered}"
+            );
+        }
+        assert!(spans.iter().any(|s| {
+            s.style == scry_core::RichTextStyle::InlineCode && s.text.contains("\"id\": 1")
+        }));
+        assert!(spans.iter().any(|s| {
+            s.style == scry_core::RichTextStyle::Spoiler { revealed: false } && s.text == "secret"
+        }));
+        assert!(spans.iter().any(|s| {
+            s.style == scry_core::RichTextStyle::Danger && s.text == "red"
+        }));
     }
 }
