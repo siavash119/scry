@@ -476,23 +476,36 @@ pub fn view_catalog_grid<'s, 'a, Message: 'a + Clone, SubKey>(
                 .unwrap_or(scry_core::CATALOG_LOAD_MORE_ITEM_KEY)
         },
         |idx| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hint_hash.hash(&mut h);
             if let Some(t) = tiles.get(idx) {
-                let dims_bits = t
-                    .thumbnail_dims
-                    .map_or(0u64, |(w, h)| (u64::from(w) << 32) ^ u64::from(h));
-                (u64::from(t.is_focused)
-                    | (u64::from(t.is_matched) << 1)
-                    | (u64::from(t.is_selected) << 2)
-                    | (u64::from(t.sensitive_blurred) << 3)
-                    | (dims_bits.rotate_left(8) & !0x3F))
-                    ^ hint_hash
-            } else if idx == tiles.len() {
-                load_more.as_ref().map_or(0, |lm| {
-                    ((u64::from(lm.loading) << 4) | (u64::from(lm.is_focused) << 5)) ^ hint_hash
-                })
-            } else {
-                0
+                t.is_focused.hash(&mut h);
+                t.is_matched.hash(&mut h);
+                t.is_selected.hash(&mut h);
+                t.sensitive_blurred.hash(&mut h);
+                t.is_sticky.hash(&mut h);
+                t.is_closed.hash(&mut h);
+                t.placeholder_thumbnail.hash(&mut h);
+                t.media_badge.is_some().hash(&mut h);
+                t.thumbnail.is_some().hash(&mut h);
+                let resolved_dims = if let Some(ref key) = t.thumbnail {
+                    key.hash(&mut h);
+                    t.thumbnail_dims.or_else(|| {
+                        let handle = media.resolve_handle_nonblocking(key);
+                        crate::media::handle_pixel_dimensions(&handle)
+                    })
+                } else {
+                    t.thumbnail_dims
+                };
+                resolved_dims.hash(&mut h);
+            } else if idx == tiles.len()
+                && let Some(lm) = load_more.as_ref()
+            {
+                lm.loading.hash(&mut h);
+                lm.is_focused.hash(&mut h);
             }
+            h.finish()
         },
         |idx| {
             if let Some(tile) = tiles.get(idx) {
@@ -665,5 +678,157 @@ mod tests {
         assert_eq!(catalog_tile_border(&tile, &pal), (pal.match_highlight, 2.0));
         tile.is_focused = true;
         assert_eq!(catalog_tile_border(&tile, &pal), (pal.accent, 2.0));
+    }
+
+    #[test]
+    fn catalog_grid_relayouts_when_thumbnail_replaces_placeholder_or_decodes_without_focus_change() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+        use iced::Size;
+
+        fn collect_leaf_sizes(node: &Tree, out: &mut Vec<(f32, f32)>) {
+            if node.children.is_empty() {
+                out.push((node.size.width, node.size.height));
+            } else {
+                for child in &node.children {
+                    collect_leaf_sizes(child, out);
+                }
+            }
+        }
+
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            None,
+        ))
+        .expect("headless iced renderer");
+        let pal = crate::theme::DARK_PALETTE;
+        let metrics = compute_catalog_card_metrics(1.0);
+        let cache = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
+        let stream: VirtualStream<()> = VirtualStream::default();
+
+        let key2 = scry_core::MediaKey::ephemeral("repro_thumb_2");
+        // Build 40 tiles (> unvirtualized_row_threshold = 8 rows at 4 cols) so KeyedVirtualColumn
+        // runs with `cache_row_layouts: true`, matching real Chan catalogs (150+ threads).
+        let mut tiles: Vec<CatalogTileSpec> = (0..40u64)
+            .map(|i| CatalogTileSpec {
+                item_key: 1000 + i,
+                thumbnail: (i == 2).then(|| key2.clone()),
+                placeholder_thumbnail: i != 2,
+                thumbnail_dims: (i != 2).then_some((250, 140)),
+                title: Some(format!("Thread #{i}")),
+                teaser: "Some catalog body teaser text".to_string(),
+                stats_line: "R: 12 / I: 4".to_string(),
+                is_focused: i == 0,
+                ..Default::default()
+            })
+            .collect();
+
+        let media = MediaCache::new();
+        let make_grid = |tiles: &[CatalogTileSpec], focused_idx: usize| -> Element<'_, u64> {
+            let layout = UniformGridLayout::from_item_heights(
+                tiles.len(),
+                800.0,
+                metrics.outer_width,
+                scry_core::GRID_CARD_GAP,
+                scry_core::GRID_CARD_GAP,
+                |idx| compute_catalog_tile_height(&tiles[idx], metrics, GalleryLayoutMode::Tight),
+            );
+            view_catalog_grid(
+                CatalogGridViewSpec {
+                    layout: &layout,
+                    metrics,
+                    layout_mode: GalleryLayoutMode::Tight,
+                    stream: &stream,
+                    cache: &cache,
+                    geometry_key: 42,
+                    scroller_id: iced::widget::Id::new("repro_cat_scroller"),
+                    autoscroll_scope_key: 1,
+                    viewport_height: 900.0,
+                    focused_item_idx: Some(focused_idx),
+                    smooth_wheel_scrolling: false,
+                    header: None,
+                    footer: None,
+                    load_more: None,
+                    hint_mode: None,
+                },
+                tiles,
+                &media,
+                &pal,
+                |_, k| iced::widget::Id::from(format!("tile_{k}")),
+                |_, k| k,
+                |_, _| None,
+                |_| 0u64,
+            )
+        };
+
+        let limits = Limits::new(Size::ZERO, Size::new(832.0, 900.0));
+        let mut tree = Tree::empty();
+
+        // Frame 1: tile 1 has placeholder_thumbnail = true (18x18 icon leaf);
+        // tile 2 has thumbnail = Some(key2) with thumbnail_dims = None and no decoded bytes yet.
+        {
+            let mut el = make_grid(&tiles, 0);
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+        }
+
+        // Now both thumbnails finish downloading and decode to 250x140 (slot 150x84).
+        let png_bytes = {
+            let img = ::image::RgbaImage::from_pixel(250, 140, ::image::Rgba([200, 50, 50, 255]));
+            let mut buf = Vec::new();
+            ::image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), ::image::ImageFormat::Png)
+                .expect("encode png");
+            buf
+        };
+        let key1 = scry_core::MediaKey::ephemeral("repro_thumb_1");
+        if let Ok(mut guard) = media.store().private_bytes().write() {
+            guard.insert("repro_thumb_1".to_string(), Arc::from(png_bytes.clone()));
+            guard.insert("repro_thumb_2".to_string(), Arc::from(png_bytes));
+        }
+        media.invalidate_handle(key2.clone());
+        let _ = media.resolve_handle(&key1);
+        let _ = media.resolve_handle(&key2);
+        tiles[1].thumbnail = Some(key1);
+        tiles[1].placeholder_thumbnail = false;
+
+        // Frame 2: thumbnails arrived, focus has NOT moved yet (still on tile 0).
+        let leaves_frame2 = {
+            let mut el = make_grid(&tiles, 0);
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            let mut leaves = Vec::new();
+            collect_leaf_sizes(&tree, &mut leaves);
+            leaves
+        };
+
+        // Both tile 1 and tile 2 MUST already have their full 150x84 thumbnail layout on Frame 2!
+        let full_thumb_count = leaves_frame2
+            .iter()
+            .filter(|&&(w, h)| (w - 150.0).abs() < 0.5 && (h - 84.0).abs() < 1.0)
+            .count();
+        assert_eq!(
+            full_thumb_count, 2,
+            "Both tile 1 (placeholder->thumb) and tile 2 (decoded dims) must immediately lay out at 150x84 before j/k focus change"
+        );
+
+        // Frame 3: press `j` -> focus moves from tile 0 to tile 1; no thumbnail may change size!
+        tiles[0].is_focused = false;
+        tiles[1].is_focused = true;
+        let leaves_frame3 = {
+            let mut el = make_grid(&tiles, 1);
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            let mut leaves = Vec::new();
+            collect_leaf_sizes(&tree, &mut leaves);
+            leaves
+        };
+
+        assert_eq!(
+            leaves_frame2, leaves_frame3,
+            "Thumbnails must not change size when pressing j/k to focus another tile"
+        );
     }
 }
