@@ -243,7 +243,6 @@ pub(crate) fn build_expanded_media<'a, Message: Clone + 'a>(
     let pal = *palette;
     if !params.for_screenshot
         && let Some(ref fk) = params.full_key
-        && Some(fk) != params.thumbnail_key.as_ref()
     {
         cache
             .store()

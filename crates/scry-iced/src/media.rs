@@ -1082,6 +1082,7 @@ impl MediaCache {
             && let Some((ep, existing)) = guard.get(&cache_key)
             && self.store.is_epoch_valid(&key, *ep)
         {
+            self.store.note_tiled_size_visible(&key, phys_w, phys_h);
             return Some(Arc::clone(existing));
         }
 
@@ -1093,7 +1094,11 @@ impl MediaCache {
             && self.store.is_epoch_valid(&key, epoch)
             && let Ok(mut guard) = self.gpu.tiled_renders.write()
         {
-            guard.retain(|(k, w, h), _| k != &key || (*w == phys_w && *h == phys_h));
+            guard.retain(|(k, w, h), _| {
+                k != &key
+                    || (*w == phys_w && *h == phys_h)
+                    || self.store.is_tiled_size_active(k, *w, *h)
+            });
             if guard.len() >= MAX_CACHED_TILED_RENDERS {
                 guard.clear();
             }
@@ -1179,6 +1184,7 @@ impl MediaCache {
             && let Some((ep, existing)) = guard.get(&cache_key)
             && self.store.is_epoch_valid(&key, *ep)
         {
+            self.store.note_tiled_size_visible(&key, phys_w, phys_h);
             return Some(Arc::clone(existing));
         }
 
@@ -1190,7 +1196,11 @@ impl MediaCache {
             && self.store.is_epoch_valid(&key, epoch)
             && let Ok(mut guard) = self.gpu.tiled_renders.write()
         {
-            guard.retain(|(k, w, h), _| k != &key || (*w == phys_w && *h == phys_h));
+            guard.retain(|(k, w, h), _| {
+                k != &key
+                    || (*w == phys_w && *h == phys_h)
+                    || self.store.is_tiled_size_active(k, *w, *h)
+            });
             if guard.len() >= MAX_CACHED_TILED_RENDERS {
                 guard.clear();
             }

@@ -916,8 +916,11 @@ struct ResidencyState {
     frame_tracking_active: bool,
     active_surface_id: Option<u64>,
     surface_visible_keys: HashMap<u64, HashSet<MediaKey>>,
+    surface_tiled_keys: HashMap<u64, HashSet<TiledRenderKey>>,
     viewport_visible_this_frame: HashSet<MediaKey>,
+    viewport_tiled_this_frame: HashSet<TiledRenderKey>,
     pinned_keys: HashSet<MediaKey>,
+    pinned_tiled_keys: HashSet<TiledRenderKey>,
     tab_expanded_keys: HashMap<TabId, HashSet<MediaKey>>,
     active_tabs: HashSet<TabId>,
     evicted_keys: HashSet<MediaKey>,
@@ -983,16 +986,145 @@ impl ResidencyState {
         )
     }
 
-    fn insert_tiled_render(&mut self, key: MediaKey, phys_w: u32, phys_h: u32, tiled: Arc<TiledRgbaImage>) {
-        // Immediately drop any superseded `(key, old_w, old_h)` render for the same MediaKey.
+    fn is_tiled_key_active(&self, cache_key: &TiledRenderKey) -> bool {
+        self.pinned_tiled_keys.contains(cache_key)
+            || self.viewport_tiled_this_frame.contains(cache_key)
+            || self
+                .surface_tiled_keys
+                .values()
+                .any(|set| set.contains(cache_key))
+    }
+
+    fn active_tiled_sizes_for(&self, key: &MediaKey) -> HashSet<(u32, u32)> {
+        let mut sizes = HashSet::new();
+        for (k, w, h) in &self.pinned_tiled_keys {
+            if k == key {
+                sizes.insert((*w, *h));
+            }
+        }
+        for (k, w, h) in &self.viewport_tiled_this_frame {
+            if k == key {
+                sizes.insert((*w, *h));
+            }
+        }
+        for surf_set in self.surface_tiled_keys.values() {
+            for (k, w, h) in surf_set {
+                if k == key {
+                    sizes.insert((*w, *h));
+                }
+            }
+        }
+        sizes
+    }
+
+    fn note_tiled_key_in_active_surface(&mut self, cache_key: TiledRenderKey) {
+        if !self.frame_tracking_active {
+            return;
+        }
+        if let Some(sid) = self.active_surface_id {
+            self.surface_tiled_keys
+                .entry(sid)
+                .or_default()
+                .insert(cache_key.clone());
+        } else {
+            self.viewport_tiled_this_frame.insert(cache_key.clone());
+        }
+        self.pinned_tiled_keys.insert(cache_key);
+    }
+
+    fn remove_tiled_pins_for_key(&mut self, key: &MediaKey) {
+        self.pinned_tiled_keys.retain(|(k, _, _)| k != key);
+        self.viewport_tiled_this_frame.retain(|(k, _, _)| k != key);
+        for surf_set in self.surface_tiled_keys.values_mut() {
+            surf_set.retain(|(k, _, _)| k != key);
+        }
+    }
+
+    fn tiled_bytes_for(&self, key: &MediaKey) -> usize {
         self.tiled_renders
-            .retain(|(k, w, h), _| k != &key || (*w == phys_w && *h == phys_h));
-        let bytes = tiled.byte_len();
+            .iter()
+            .filter(|((k, _, _), _)| k == key)
+            .fold(0usize, |acc, (_, t)| acc.saturating_add(t.byte_len()))
+    }
+
+    fn refresh_pinned_tiled_keys(&mut self, consume_viewport_tiled: bool) {
+        let mut union_tiled = if consume_viewport_tiled {
+            std::mem::take(&mut self.viewport_tiled_this_frame)
+        } else {
+            self.viewport_tiled_this_frame.clone()
+        };
+        for surf_set in self.surface_tiled_keys.values() {
+            union_tiled.extend(surf_set.iter().cloned());
+        }
+        self.pinned_tiled_keys = union_tiled;
+        self.prune_superseded_tiled_renders();
+    }
+
+    fn insert_tiled_render(&mut self, key: MediaKey, phys_w: u32, phys_h: u32, tiled: Arc<TiledRgbaImage>) {
+        // Drop any superseded `(key, old_w, old_h)` render for the same MediaKey unless that
+        // `(key, old_w, old_h)` size is also actively rendered in a live surface pass (e.g.
+        // main post + nested quote reply or multi-window at different widths).
+        let active_sizes = self.active_tiled_sizes_for(&key);
+        self.tiled_renders.retain(|(k, w, h), _| {
+            k != &key || (*w == phys_w && *h == phys_h) || active_sizes.contains(&(*w, *h))
+        });
         self.tiled_renders
             .insert((key.clone(), phys_w, phys_h), tiled);
+        let total_bytes = self.tiled_bytes_for(&key);
         let rec = self.touch_record(&key);
         rec.tiled_size = Some((phys_w, phys_h));
-        rec.tiled_bytes = bytes;
+        rec.tiled_bytes = total_bytes;
+    }
+
+    fn prune_superseded_tiled_renders(&mut self) {
+        let mut counts: HashMap<MediaKey, usize> = HashMap::new();
+        for (k, _, _) in self.tiled_renders.keys() {
+            *counts.entry(k.clone()).or_insert(0) += 1;
+        }
+        let multi_keys: HashSet<MediaKey> = counts
+            .into_iter()
+            .filter_map(|(k, n)| (n > 1).then_some(k))
+            .collect();
+        if multi_keys.is_empty() {
+            return;
+        }
+        let active_sizes = &self.pinned_tiled_keys;
+        let records = &self.records;
+        self.tiled_renders.retain(|(k, w, h), _| {
+            if !multi_keys.contains(k) {
+                return true;
+            }
+            let probe = (k.clone(), *w, *h);
+            if active_sizes.contains(&probe) {
+                return true;
+            }
+            // Keep at least the most recently recorded size if none are currently pinned.
+            let any_active_for_k = active_sizes.iter().any(|(ak, _, _)| ak == k);
+            if any_active_for_k {
+                false
+            } else {
+                records
+                    .get(k)
+                    .and_then(|r| r.tiled_size)
+                    .is_some_and(|(rw, rh)| rw == *w && rh == *h)
+            }
+        });
+        for k in multi_keys {
+            let total_bytes = self.tiled_bytes_for(&k);
+            let retained_size = self
+                .tiled_renders
+                .keys()
+                .find(|(tk, _, _)| tk == &k)
+                .map(|(_, w, h)| (*w, *h));
+            if let Some(rec) = self.records.get_mut(&k) {
+                rec.tiled_bytes = total_bytes;
+                if let Some(cur_sz) = rec.tiled_size
+                    && !self.tiled_renders.contains_key(&(k.clone(), cur_sz.0, cur_sz.1))
+                {
+                    rec.tiled_size = retained_size;
+                }
+            }
+        }
     }
 
     fn insert_transient_source(
@@ -1048,6 +1180,7 @@ impl ResidencyState {
             | self.private_gif_keys.remove(key)
             | self.gif_streams.remove(key).is_some();
         self.pinned_keys.remove(key);
+        self.remove_tiled_pins_for_key(key);
         self.viewport_visible_this_frame.remove(key);
         let mut kept_compressed_only = false;
         let mut had_decoded_payload = removed_tiled || removed_transient || removed_gif;
@@ -1187,8 +1320,8 @@ enum WorkerJob {
 
 #[derive(Default)]
 struct WorkerQueue {
-    tiled_order: VecDeque<MediaKey>,
-    tiled_jobs: HashMap<MediaKey, PendingTiledJob>,
+    tiled_order: VecDeque<TiledRenderKey>,
+    tiled_jobs: HashMap<TiledRenderKey, PendingTiledJob>,
     direct_gpu_order: VecDeque<MediaKey>,
     direct_gpu_jobs: HashMap<MediaKey, MediaCacheEpoch>,
     preview_order: VecDeque<MediaKey>,
@@ -1243,26 +1376,39 @@ impl WorkerQueue {
         phys_h: u32,
         epoch: MediaCacheEpoch,
         has_prior_tiled: bool,
+        active_sizes_for_key: &HashSet<(u32, u32)>,
     ) {
         let now = Instant::now();
-        if let Some(existing) = self.tiled_jobs.get_mut(&key) {
-            if existing.phys_w == phys_w && existing.phys_h == phys_h && existing.epoch == epoch {
+        let cache_key = (key.clone(), phys_w, phys_h);
+        if let Some(existing) = self.tiled_jobs.get_mut(&cache_key) {
+            if existing.epoch == epoch {
                 return;
             }
-            existing.phys_w = phys_w;
-            existing.phys_h = phys_h;
             existing.epoch = epoch;
-            existing.ready_at = now + RESIZE_SETTLE_DEBOUNCE;
+            existing.ready_at = now;
             return;
         }
-        let was_resize = has_prior_tiled || self.active_tiled_keys.contains(&key);
+        // Coalesce superseded resize jobs for the same key (sizes no longer active in the
+        // current frame), while keeping distinct simultaneous active sizes (e.g. main post +
+        // nested quote reply) queued independently without livelock.
+        let prev_len = self.tiled_jobs.len();
+        self.tiled_jobs.retain(|(k, w, h), _| {
+            k != &key || (*w == phys_w && *h == phys_h) || active_sizes_for_key.contains(&(*w, *h))
+        });
+        let replaced_resize = self.tiled_jobs.len() != prev_len;
+        if replaced_resize {
+            self.tiled_order.retain(|ck| self.tiled_jobs.contains_key(ck));
+        }
+        let is_multi_size = active_sizes_for_key.len() > 1;
+        let was_resize = replaced_resize
+            || (!is_multi_size && (has_prior_tiled || self.active_tiled_keys.contains(&key)));
         let ready_at = if was_resize {
             now + RESIZE_SETTLE_DEBOUNCE
         } else {
             now
         };
         self.tiled_jobs.insert(
-            key.clone(),
+            cache_key.clone(),
             PendingTiledJob {
                 phys_w,
                 phys_h,
@@ -1270,12 +1416,12 @@ impl WorkerQueue {
                 ready_at,
             },
         );
-        self.tiled_order.push_back(key);
+        self.tiled_order.push_back(cache_key);
     }
 
     fn remove_key(&mut self, key: &MediaKey) {
-        self.tiled_jobs.remove(key);
-        self.tiled_order.retain(|k| k != key);
+        self.tiled_jobs.retain(|(k, _, _), _| k != key);
+        self.tiled_order.retain(|(k, _, _)| k != key);
         self.direct_gpu_jobs.remove(key);
         self.direct_gpu_order.retain(|k| k != key);
         self.preview_jobs.remove(key);
@@ -1286,9 +1432,9 @@ impl WorkerQueue {
 
     fn purge_private(&mut self, purged_keys: &HashSet<MediaKey>) {
         self.tiled_jobs
-            .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
+            .retain(|(k, _, _), _| !k.is_ephemeral() && !purged_keys.contains(k));
         self.tiled_order
-            .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
+            .retain(|(k, _, _)| !k.is_ephemeral() && !purged_keys.contains(k));
         self.direct_gpu_jobs
             .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
         self.direct_gpu_order
@@ -1345,17 +1491,17 @@ impl WorkerQueue {
         }
         let len = self.tiled_order.len();
         for _ in 0..len {
-            let key = self.tiled_order.pop_front()?;
-            let Some(job) = self.tiled_jobs.remove(&key) else {
+            let cache_key = self.tiled_order.pop_front()?;
+            let Some(job) = self.tiled_jobs.remove(&cache_key) else {
                 continue;
             };
-            if job.ready_at <= now && !self.active_tiled_keys.contains(&key) {
+            if job.ready_at <= now && !self.active_tiled_keys.contains(&cache_key.0) {
                 self.active_jobs = self.active_jobs.saturating_add(1);
-                self.active_tiled_keys.insert(key.clone());
-                return Some(WorkerJob::Tiled(key, job));
+                self.active_tiled_keys.insert(cache_key.0.clone());
+                return Some(WorkerJob::Tiled(cache_key.0, job));
             }
-            self.tiled_jobs.insert(key.clone(), job);
-            self.tiled_order.push_back(key);
+            self.tiled_jobs.insert(cache_key.clone(), job);
+            self.tiled_order.push_back(cache_key);
         }
         None
     }
@@ -1370,7 +1516,7 @@ impl WorkerQueue {
         }
         self.tiled_jobs
             .iter()
-            .filter(|(k, _)| !self.active_tiled_keys.contains(*k))
+            .filter(|((k, _, _), _)| !self.active_tiled_keys.contains(k))
             .map(|(_, j)| j.ready_at.saturating_duration_since(now))
             .min()
     }
@@ -2381,6 +2527,7 @@ impl MediaStore {
                 for old_key in prev_keys {
                     if !expanded_keys.contains(&old_key) {
                         res.pinned_keys.remove(&old_key);
+                        res.remove_tiled_pins_for_key(&old_key);
                         res.viewport_visible_this_frame.remove(&old_key);
                         for surf_set in res.surface_visible_keys.values_mut() {
                             surf_set.remove(&old_key);
@@ -2415,6 +2562,7 @@ impl MediaStore {
     pub fn notify_media_collapsed(&self, tab_id: Option<TabId>, key: &MediaKey) {
         let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
             res.pinned_keys.remove(key);
+            res.remove_tiled_pins_for_key(key);
             res.viewport_visible_this_frame.remove(key);
             for surf_set in res.surface_visible_keys.values_mut() {
                 surf_set.remove(key);
@@ -2461,6 +2609,7 @@ impl MediaStore {
             res.frame_tracking_active = true;
             res.active_surface_id = Some(surface_id);
             res.surface_visible_keys.insert(surface_id, HashSet::new());
+            res.surface_tiled_keys.insert(surface_id, HashSet::new());
         }
     }
 
@@ -2484,6 +2633,7 @@ impl MediaStore {
                 union_visible.extend(surf_set.iter().cloned());
             }
             res.pinned_keys = union_visible;
+            res.refresh_pinned_tiled_keys(true);
             let origs = res.enforce_budgets();
             res.trim_transient_sources_after_frame();
             origs
@@ -2505,12 +2655,14 @@ impl MediaStore {
             if res.active_surface_id == Some(surface_id) {
                 res.active_surface_id = None;
             }
-            if res.surface_visible_keys.remove(&surface_id).is_some() {
+            let removed_tiled = res.surface_tiled_keys.remove(&surface_id).is_some();
+            if res.surface_visible_keys.remove(&surface_id).is_some() || removed_tiled {
                 let mut union_visible = res.viewport_visible_this_frame.clone();
                 for surf_set in res.surface_visible_keys.values() {
                     union_visible.extend(surf_set.iter().cloned());
                 }
                 res.pinned_keys = union_visible;
+                res.refresh_pinned_tiled_keys(false);
                 res.enforce_budgets()
             } else {
                 Vec::new()
@@ -2588,7 +2740,10 @@ impl MediaStore {
             res.records.clear();
             res.order.clear();
             res.pinned_keys.clear();
+            res.pinned_tiled_keys.clear();
+            res.surface_tiled_keys.clear();
             res.viewport_visible_this_frame.clear();
+            res.viewport_tiled_this_frame.clear();
             for (k, orig_bytes) in retained_active_origs {
                 res.pinned_keys.insert(k.clone());
                 let rec = res.touch_record(&k);
@@ -3131,13 +3286,16 @@ impl MediaStore {
                 return None;
             }
             let snap = ep.snapshot(key);
-            if let Ok(mut res) = s.residency.lock()
-                && let Some(existing) = res.tiled_renders.get(&cache_key).cloned()
-            {
+            if let Ok(mut res) = s.residency.lock() {
                 if !self.ephemeral_capture_scope {
-                    let _ = res.touch_record(key);
+                    res.note_tiled_key_in_active_surface(cache_key.clone());
                 }
-                return Some((snap, existing));
+                if let Some(existing) = res.tiled_renders.get(&cache_key).cloned() {
+                    if !self.ephemeral_capture_scope {
+                        let _ = res.touch_record(key);
+                    }
+                    return Some((snap, existing));
+                }
             }
             snap
         };
@@ -3197,24 +3355,29 @@ impl MediaStore {
         let phys_w = target_physical_w.max(1);
         let phys_h = target_physical_h.max(1);
         let cache_key = (key.clone(), phys_w, phys_h);
-        let (epoch, has_prior_tiled) = {
+        let (epoch, has_prior_tiled, active_sizes_for_key) = {
             let ep = s.epochs.read().ok()?;
             if key.is_ephemeral() && !s.has_private_bytes(key) {
                 return None;
             }
             let snap = ep.snapshot(key);
-            let prior = if let Ok(mut res) = s.residency.lock() {
+            let (prior, active_sizes) = if let Ok(mut res) = s.residency.lock() {
+                if !self.ephemeral_capture_scope {
+                    res.note_tiled_key_in_active_surface(cache_key.clone());
+                }
                 if let Some(existing) = res.tiled_renders.get(&cache_key).cloned() {
                     if !self.ephemeral_capture_scope {
                         let _ = res.touch_record(key);
                     }
                     return Some((snap, existing));
                 }
-                res.tiled_renders.keys().any(|(k, _, _)| k == key)
+                let prior = res.tiled_renders.keys().any(|(k, _, _)| k == key);
+                let active_sizes = res.active_tiled_sizes_for(key);
+                (prior, active_sizes)
             } else {
-                false
+                (false, HashSet::new())
             };
-            (snap, prior)
+            (snap, prior, active_sizes)
         };
 
         if self.ephemeral_capture_scope {
@@ -3225,7 +3388,14 @@ impl MediaStore {
         if let Ok(mut q) = self.owner.shared.queue.lock()
             && !q.shutdown
         {
-            q.enqueue_tiled(key.clone(), phys_w, phys_h, epoch, has_prior_tiled);
+            q.enqueue_tiled(
+                key.clone(),
+                phys_w,
+                phys_h,
+                epoch,
+                has_prior_tiled,
+                &active_sizes_for_key,
+            );
             self.owner.shared.condvar.notify_one();
         }
         None
@@ -3240,6 +3410,26 @@ impl MediaStore {
         let key = key.into();
         self.peek_or_enqueue_tiled_rgba_with_epoch(&key, target_physical_w, target_physical_h)
             .map(|(_, t)| t)
+    }
+
+    pub fn note_tiled_size_visible(&self, key: &MediaKey, physical_w: u32, physical_h: u32) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        let cache_key = (key.clone(), physical_w.max(1), physical_h.max(1));
+        if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.note_tiled_key_in_active_surface(cache_key);
+        }
+    }
+
+    pub fn is_tiled_size_active(&self, key: &MediaKey, physical_w: u32, physical_h: u32) -> bool {
+        let cache_key = (key.clone(), physical_w.max(1), physical_h.max(1));
+        self.owner
+            .shared
+            .residency
+            .lock()
+            .ok()
+            .is_some_and(|r| r.is_tiled_key_active(&cache_key))
     }
 
     pub fn has_cached_tiled_render(
@@ -3630,7 +3820,10 @@ impl MediaStore {
                 res.records.clear();
                 res.order.clear();
                 res.pinned_keys.clear();
+                res.pinned_tiled_keys.clear();
+                res.surface_tiled_keys.clear();
                 res.viewport_visible_this_frame.clear();
+                res.viewport_tiled_this_frame.clear();
                 res.tab_expanded_keys.clear();
                 res.evicted_keys.clear();
             }
@@ -4474,5 +4667,84 @@ mod tests {
             .expect("tiled clamped upscale");
         assert_eq!(up.physical_width, 64);
         assert_eq!(up.physical_height, 64);
+    }
+
+    #[test]
+    fn test_same_key_rendered_at_two_sizes_in_same_frame_does_not_oscillate_thumbnail_and_full() {
+        let store = MediaStore::new();
+        let key = MediaKey::ephemeral("private_thread_img_1.png");
+        store.store_private_bytes(&key, encode_patterned_png(1200, 900, 7));
+
+        // 1. Egui lifecycle (tiled lookups inside begin_surface_pass..finish_surface_pass) with
+        //    rapid 10ms frames (< 35ms resize debounce) must NOT livelock or oscillate.
+        let mut both_hit = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            store.begin_surface_pass(1);
+            store.mark_expanded_visible(Some(1), &key, Some((1200, 900)));
+            let main_hit = store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 700, 525);
+            let nested_hit = store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 420, 315);
+            store.finish_surface_pass(1);
+            if main_hit.is_some() && nested_hit.is_some() {
+                both_hit = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            both_hit,
+            "Both active tiled sizes (700x525 & 420x315) must converge under 10ms repaint loop without livelock"
+        );
+        // Subsequent frames must remain 100% hit for both sizes with zero oscillation.
+        for frame in 0..4 {
+            store.begin_surface_pass(1);
+            store.mark_expanded_visible(Some(1), &key, Some((1200, 900)));
+            let main_hit = store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 700, 525);
+            let nested_hit = store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 420, 315);
+            store.finish_surface_pass(1);
+            assert!(
+                main_hit.is_some() && nested_hit.is_some(),
+                "Egui frame {frame}: same MediaKey oscillated (main={}, nested={})",
+                main_hit.is_some(),
+                nested_hit.is_some()
+            );
+        }
+
+        // Once the nested quote / secondary size closes, the next surface pass prunes 420x315 cleanly.
+        store.begin_surface_pass(1);
+        store.mark_expanded_visible(Some(1), &key, Some((1200, 900)));
+        assert!(store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 700, 525).is_some());
+        store.finish_surface_pass(1);
+        assert_eq!(store.cached_tiled_render_count_for(&key), 1);
+        assert!(store.has_cached_tiled_render(&key, 700, 525));
+        assert!(!store.has_cached_tiled_render(&key, 420, 315));
+
+        // 2. Iced lifecycle: view() calls begin/finish_surface_pass, then draw() calls
+        //    peek_or_enqueue_tiled_rgba_with_epoch while active_surface_id == None.
+        let mut iced_both_hit = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            store.begin_surface_pass(2);
+            store.mark_expanded_visible(Some(1), &key, Some((1200, 900)));
+            store.finish_surface_pass(2);
+            // Draw phase runs after finish_surface_pass:
+            let main_hit = store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 700, 525);
+            let nested_hit = store.peek_or_enqueue_tiled_rgba_with_epoch(&key, 380, 285);
+            if main_hit.is_some() && nested_hit.is_some() {
+                iced_both_hit = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            iced_both_hit,
+            "Iced post-finish_surface_pass draw phase must keep both active tiled sizes resident"
+        );
+        // Verify collapse & purge clean up tiled pins cleanly.
+        store.notify_media_collapsed(Some(1), &key);
+        assert!(!store.is_tiled_size_active(&key, 700, 525));
+        assert!(!store.is_tiled_size_active(&key, 380, 285));
+        let _ = store.purge_cached_media();
+        assert_eq!(store.cached_tiled_render_count_for(&key), 0);
     }
 }

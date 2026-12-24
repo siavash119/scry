@@ -186,7 +186,7 @@ pub(crate) fn show_expanded_media(
 
     if let Some(key) = chosen_key {
         let use_streamed_gif = matches!(params.kind, ExpandedMediaKind::AnimatedGif) && full_ready;
-        if !params.for_screenshot && full_ready && params.full_key != params.thumbnail_key {
+        if !params.for_screenshot && full_ready {
             store.mark_expanded_visible(params.tab_id, key, Some((ow, oh)));
         }
         let fallback_uri = if full_ready {
