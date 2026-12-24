@@ -126,7 +126,8 @@ impl ScreenshotRenderJob {
         view_cache.ensure_comment_contents_for_posts(&session, &self.plan.post_nos);
 
         let media =
-            scry_iced::MediaCache::with_shared_private_bytes(self.repo.private_bytes().clone());
+            scry_iced::MediaCache::with_shared_private_bytes(self.repo.private_bytes().clone())
+                .without_progressive_async();
         let ctx = ViewContext {
             tab_id: 0,
             tab_state: &session,
@@ -659,5 +660,95 @@ mod tests {
             !has_widget_id(shot_el2, post_media_zoom_id(&[9200, 9201])),
             "for_screenshot: true must suppress ToggleZoomMedia ([1:1]/[Fit]) on nested reply cards"
         );
+    }
+
+    #[tokio::test]
+    async fn test_post_screenshot_renders_thumbnail_and_expanded_image_not_loading() {
+        let sandbox = TestSandbox::new("post_screenshot_not_loading");
+        let store = ArchiveStore::new(&sandbox);
+        let op_time = 1700000000;
+        let tim = 1700000000555u64;
+        let thread = Thread {
+            posts: vec![Post {
+                no: 9300,
+                time: op_time,
+                name: "Anonymous".to_string(),
+                com: Some("Post with image for screenshot".to_string()),
+                tim: Some(tim),
+                filename: Some("green".to_string()),
+                ext: Some(".png".to_string()),
+                fsize: Some(4096),
+                w: Some(400),
+                h: Some(300),
+                tn_w: Some(200),
+                tn_h: Some(150),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        store.save_thread("g", 9300, &thread).unwrap();
+
+        let thread_dir = store.thread_dir("g", op_time, 9300);
+        let thumb_img = image::RgbaImage::from_pixel(200, 150, image::Rgba([0, 255, 0, 255]));
+        let mut thumb_buf = Vec::new();
+        image::DynamicImage::ImageRgba8(thumb_img)
+            .write_to(&mut std::io::Cursor::new(&mut thumb_buf), image::ImageFormat::Png)
+            .unwrap();
+        store
+            .write_media_file(
+                &thread_dir.join("thumbnails").join(format!("{tim}s.jpg")),
+                &thumb_buf,
+            )
+            .unwrap();
+
+        let full_img = image::RgbaImage::from_pixel(400, 300, image::Rgba([0, 0, 255, 255]));
+        let mut full_buf = Vec::new();
+        image::DynamicImage::ImageRgba8(full_img)
+            .write_to(&mut std::io::Cursor::new(&mut full_buf), image::ImageFormat::Png)
+            .unwrap();
+        store
+            .write_media_file(&thread_dir.join(format!("{tim}.png")), &full_buf)
+            .unwrap();
+
+        for expand_images in [false, true] {
+            let shot_out = sandbox.join(format!("shot_expand_{expand_images}.png"));
+            let args = CliArgs {
+                command: Some(CliCommand::Screenshot {
+                    target: "/g/9300".to_string(),
+                    posts: vec![9300],
+                    mode: ThreadViewMode::All,
+                    expand_images,
+                    width: 800,
+                    output: Some(shot_out.clone()),
+                    clipboard: false,
+                }),
+                config_file: None,
+                directory: Some(sandbox.path().to_path_buf()),
+                private: false,
+            };
+            let _ = execute_cli_screenshot(args)
+                .await
+                .expect("CLI screenshot should succeed");
+            let rendered = image::open(&shot_out).unwrap().into_rgba8();
+            if expand_images {
+                let blue_pixels = rendered
+                    .pixels()
+                    .filter(|px| px.0[2] > 200 && px.0[0] < 50 && px.0[1] < 50)
+                    .count();
+                assert!(
+                    blue_pixels >= 10_000,
+                    "Post screenshot (expand_images=true) must render full-res blue image pixels, not a Loading placeholder or thumbnail fallback (found {blue_pixels} blue pixels)"
+                );
+            } else {
+                let green_pixels = rendered
+                    .pixels()
+                    .filter(|px| px.0[1] > 200 && px.0[0] < 50 && px.0[2] < 50)
+                    .count();
+                assert!(
+                    green_pixels >= 1000,
+                    "Post screenshot (expand_images=false) must render actual green thumbnail pixels, not a Loading placeholder (found {green_pixels} green pixels)"
+                );
+            }
+        }
     }
 }

@@ -2484,7 +2484,11 @@ impl<Message> CardMedia<Message> {
             CardMediaKind::Video { badge_label } => {
                 let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key
                 {
-                    let handle = cache.resolve_handle_nonblocking(tk.clone());
+                    let handle = if self.for_screenshot {
+                        cache.resolve_handle(tk.clone())
+                    } else {
+                        cache.resolve_handle_nonblocking(tk.clone())
+                    };
                     if handle_pixel_dimensions(&handle).is_some() {
                         image(handle)
                             .width(Length::Fixed(thumb_px_w))
@@ -2591,7 +2595,11 @@ impl<Message> CardMedia<Message> {
                     .flatten();
                 let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key
                 {
-                    let handle = cache.resolve_handle_nonblocking(tk.clone());
+                    let handle = if self.for_screenshot {
+                        cache.resolve_handle(tk.clone())
+                    } else {
+                        cache.resolve_handle_nonblocking(tk.clone())
+                    };
                     if let Some((hw, hh)) = handle_pixel_dimensions(&handle) {
                         let (src_w, src_h) = cache
                             .resolve_full_dimensions(tk.clone())

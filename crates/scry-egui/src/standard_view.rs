@@ -2181,8 +2181,10 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     opts.palette = Some(palette);
     opts.crop_to_content_width = crop_to_content_width;
     let has_media = cards.iter().any(|c| c.media_grid.is_some());
-    let media_store =
-        has_media.then(|| scry_runtime::MediaStore::with_shared_private_bytes(private_bytes.clone()));
+    let media_store = has_media.then(|| {
+        scry_runtime::MediaStore::with_shared_private_bytes(private_bytes.clone())
+            .without_progressive_async()
+    });
     render_egui_offscreen_with_options(&opts, private_bytes, |ui| {
         let mut sink = |_m: M| {};
         for node in &nodes {

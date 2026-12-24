@@ -49,7 +49,8 @@ fn select_effective_private_bytes(
 /// and returns all laid-out text strings without requiring a GPU adapter.
 pub fn inspect_screenshot_rendered_texts(job: &ChanScreenshotJob) -> Vec<String> {
     let private_bytes = select_effective_private_bytes(job, None);
-    let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
+    let media_store =
+        MediaStore::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
     let palette = job.effective_theme.to_palette();
 
     let ctx = egui::Context::default();
@@ -107,7 +108,8 @@ pub fn render_chan_screenshot_job_with_private_bytes(
     }
 
     let private_bytes = select_effective_private_bytes(&normalized_job, fallback_private_bytes);
-    let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
+    let media_store =
+        MediaStore::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
     let palette = normalized_job.effective_theme.to_palette();
 
     let clamped_width = normalized_job.render_width.clamp(240.0, 4096.0).ceil() as u32;

@@ -255,7 +255,7 @@ pub(crate) fn build_expanded_media<'a, Message: Clone + 'a>(
     let is_static = matches!(params.kind, ExpandedMediaKind::StaticImage);
 
     let resolve_thumb = |tk: &MediaKey| {
-        if params.sync_small_thumbnail_preview {
+        if params.for_screenshot || params.sync_small_thumbnail_preview {
             cache.resolve_handle(tk.clone())
         } else {
             cache.resolve_handle_nonblocking(tk.clone())
@@ -267,7 +267,8 @@ pub(crate) fn build_expanded_media<'a, Message: Clone + 'a>(
         && let Some(gif_h) = cache.gif_frame_handle(fk.clone())
     {
         (gif_h, false)
-    } else if is_static
+    } else if !params.for_screenshot
+        && is_static
         && cache.is_progressive_async()
         && let Some(ref fk) = params.full_key
     {

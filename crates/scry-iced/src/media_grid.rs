@@ -614,7 +614,11 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
 
     // Unexpanded tile (`1`, `1x2`, `1+2`, `2x2` thumbnail cell or unexpanded sibling)
     let base_thumb: Element<'a, Message> = if let Some(ref tk) = tile.thumbnail_key {
-        let handle = cache.resolve_handle_nonblocking(tk.clone());
+        let handle = if for_screenshot {
+            cache.resolve_handle(tk.clone())
+        } else {
+            cache.resolve_handle_nonblocking(tk.clone())
+        };
         if let Some((hw, hh)) = handle_pixel_dimensions(&handle) {
             let (src_w, src_h) = tile
                 .thumbnail_dims
