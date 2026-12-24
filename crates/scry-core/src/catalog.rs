@@ -364,9 +364,23 @@ pub fn compute_catalog_tile_height(
     if title_lines > 0 {
         text_h += (title_lines as f32) * title_line_h;
     }
-    if max_teaser_lines > 0 && !spec.teaser.trim().is_empty() {
-        let chars = spec.teaser.trim().chars().count().min(teaser_max_chars);
-        let lines = chars.div_ceil(approx_chars_per_line).clamp(1, max_teaser_lines);
+    let teaser_chars = if !spec.teaser_spans.is_empty() {
+        let mut count = 0usize;
+        for span in &spec.teaser_spans {
+            count = count.saturating_add(span.text.chars().count());
+            if count >= teaser_max_chars {
+                count = teaser_max_chars;
+                break;
+            }
+        }
+        count
+    } else {
+        spec.teaser.trim().chars().count().min(teaser_max_chars)
+    };
+    if max_teaser_lines > 0 && teaser_chars > 0 {
+        let lines = teaser_chars
+            .div_ceil(approx_chars_per_line)
+            .clamp(1, max_teaser_lines);
         if text_h > 0.0 {
             text_h += 3.0;
         }
@@ -570,5 +584,32 @@ mod tests {
         let (tw, th) = compute_catalog_thumb_slot_size(150.0, Some((1600, 900)), GalleryLayoutMode::Tight);
         assert!((tw - 150.0).abs() < 0.5);
         assert!((th - 84.375).abs() < 0.5, "16:9 tight thumb height should be ~84.4px, got {th}");
+    }
+
+    #[test]
+    fn tight_catalog_tile_height_measures_teaser_spans_when_plain_teaser_empty() {
+        let metrics = compute_catalog_card_metrics(1.0);
+        let empty_tile = CatalogTileSpec {
+            item_key: 1,
+            stats_line: "R: 1 / I: 0".to_string(),
+            ..Default::default()
+        };
+        let rich_tile = CatalogTileSpec {
+            item_key: 2,
+            teaser_spans: vec![
+                crate::RichTextSpan::styled(">>123456", crate::RichTextStyle::QuoteLink),
+                crate::RichTextSpan::plain(
+                    " A long multi-line rich teaser whose height must be measured from teaser_spans even when plain teaser is empty.",
+                ),
+            ],
+            stats_line: "R: 1 / I: 0".to_string(),
+            ..Default::default()
+        };
+        let empty_h = compute_catalog_tile_height(&empty_tile, metrics, GalleryLayoutMode::Tight);
+        let rich_h = compute_catalog_tile_height(&rich_tile, metrics, GalleryLayoutMode::Tight);
+        assert!(
+            rich_h > empty_h + 30.0,
+            "rich teaser_spans tile ({rich_h}) must allocate teaser height above empty tile ({empty_h})"
+        );
     }
 }

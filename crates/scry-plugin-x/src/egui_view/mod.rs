@@ -1949,10 +1949,13 @@ fn render_egui_nested_nodes_with_widths(
                                                 p.text_muted,
                                             );
                                         } else {
-                                            ui.label(
-                                                RichText::new(&lbl)
-                                                    .size(stub_sz)
-                                                    .color(p.text_muted),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&lbl)
+                                                        .size(stub_sz)
+                                                        .color(p.text_muted),
+                                                )
+                                                .wrap(),
                                             );
                                         }
                                     });

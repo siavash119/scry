@@ -143,6 +143,12 @@ pub fn card_padding_to_margin(padding: CardPadding) -> Margin {
 /// Horizontal spacing between adjacent header items in [`UniversalCard::show`] and
 /// [`compute_egui_card_width`].
 const EGUI_HEADER_ITEM_SPACING: f32 = 6.0;
+/// Minimum header row width at which `horizontal_wrapped` switches to `TextWrapMode::Extend` so
+/// multi-item headers (`☐`, author, handle, badges) wrap cleanly *between* widgets without
+/// `egui`'s `first_row_indent` galley rect overlapping preceding items. Long single-label headers
+/// (e.g. nested reply status cards) opt into `Label::new(...).wrap()`, and `header_left` is
+/// additionally clipped to `left_max_rect` so it can never paint over `header_right`.
+const EGUI_HEADER_EXTEND_MIN_WIDTH: f32 = 200.0;
 
 /// Outer pixel budget reserved by [`compute_egui_card_width`] on top of toolkit-free
 /// [`scry_core::compute_universal_card_width_with_spacing`] to cover `egui::Frame` border strokes
@@ -1117,7 +1123,7 @@ impl<'a> UniversalCard<'a> {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing =
                                     egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
-                                if row_w >= 200.0 {
+                                if row_w >= EGUI_HEADER_EXTEND_MIN_WIDTH {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 }
                                 if let Some(is_sel) = selectable_state
