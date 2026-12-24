@@ -84,7 +84,15 @@ const DRAG_TAB_BAR_HEIGHT: f32 = 2.0;
 const DRAG_TAB_ROW_HEIGHT: f32 = 26.0;
 const TAB_LIST_SPACING: f32 = 3.0;
 
-fn scaled_sidebar_metrics(tab_font_size: u16) -> (f32, f32, f32) {
+struct SidebarMetrics {
+    tab_row_h: f32,
+    nav_box_h: f32,
+    tabs_start_y: f32,
+    drag_item_h: f32,
+    drag_stride: f32,
+}
+
+fn scaled_sidebar_metrics(tab_font_size: u16) -> SidebarMetrics {
     let tab_pt = f32::from(scry_core::normalize_tab_font_size(tab_font_size));
     let tab_row_h = (tab_pt + 12.0).max(DRAG_TAB_ROW_HEIGHT);
     let nav_box_h = (tab_pt + 16.0).max(NAV_BOX_HEIGHT);
@@ -97,7 +105,24 @@ fn scaled_sidebar_metrics(tab_font_size: u16) -> (f32, f32, f32) {
         + 6.0
         + TABS_HEADER_HEIGHT
         + 6.0;
-    (tab_row_h, nav_box_h, tabs_start_y)
+    let drag_item_h = DRAG_TAB_BAR_HEIGHT * 2.0 + tab_row_h;
+    let drag_stride = drag_item_h + TAB_LIST_SPACING;
+    SidebarMetrics {
+        tab_row_h,
+        nav_box_h,
+        tabs_start_y,
+        drag_item_h,
+        drag_stride,
+    }
+}
+
+/// Returns the `(top_y, bottom_y)` vertical bounds in sidebar-local logical pixels for visible tab
+/// row `row_idx` at `tab_font_size` (matching both `Sidebar::render_sidebar_spec` and
+/// [`Sidebar::hit_test_drop_target`]).
+pub fn sidebar_tab_row_y_bounds(row_idx: usize, tab_font_size: u16) -> (f32, f32) {
+    let m = scaled_sidebar_metrics(tab_font_size);
+    let top = m.tabs_start_y + (row_idx as f32) * m.drag_stride;
+    (top, top + m.drag_item_h)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,9 +368,10 @@ impl Sidebar {
             };
         }
 
-        let (tab_row_h, _nav_box_h, tabs_start_y) = scaled_sidebar_metrics(tab_font_size);
-        let item_h = DRAG_TAB_BAR_HEIGHT * 2.0 + tab_row_h;
-        let stride = item_h + TAB_LIST_SPACING;
+        let m = scaled_sidebar_metrics(tab_font_size);
+        let tabs_start_y = m.tabs_start_y;
+        let item_h = m.drag_item_h;
+        let stride = m.drag_stride;
         let before_cutoff = item_h * 0.28;
         let after_cutoff = item_h * 0.72;
 
@@ -526,8 +552,10 @@ impl Sidebar {
         let can_go_forward = spec.can_go_forward;
 
         let tab_icon_pt = (tab_pt - 1.0).max(9.0);
-        let (tab_row_h, nav_box_h, _) = scaled_sidebar_metrics(spec.tab_font_size);
-        let drag_item_h = DRAG_TAB_BAR_HEIGHT * 2.0 + tab_row_h;
+        let metrics = scaled_sidebar_metrics(spec.tab_font_size);
+        let tab_row_h = metrics.tab_row_h;
+        let nav_box_h = metrics.nav_box_h;
+        let drag_item_h = metrics.drag_item_h;
         let drag_before_cutoff = drag_item_h * 0.28;
         let drag_after_cutoff = drag_item_h * 0.72;
 
@@ -3298,5 +3326,54 @@ mod tests {
             short_size.width < 150.0,
             "Short tab title tooltip must shrink to fit rather than expanding to 320px, got {short_size:?}"
         );
+    }
+
+    #[test]
+    fn hit_test_drop_target_matches_sidebar_tab_row_y_bounds_across_font_sizes() {
+        let mut tree: TabTree<DummyRoute> = TabTree::new();
+        let t0 = tree.add_tab(None, "First".into(), scry_core::ShellTabKind::View(DummyRoute));
+        let t1 = tree.add_tab(None, "Second".into(), scry_core::ShellTabKind::View(DummyRoute));
+        let _t2 = tree.add_tab(None, "Third".into(), scry_core::ShellTabKind::View(DummyRoute));
+
+        for font_size in [scry_core::DEFAULT_TAB_FONT_SIZE_PT, 16] {
+            let (row1_top, row1_bottom) = sidebar_tab_row_y_bounds(1, font_size);
+            let row1_h = row1_bottom - row1_top;
+            assert!(row1_h > 20.0);
+
+            assert_eq!(
+                Sidebar::hit_test_drop_target(&tree, t0, row1_top + row1_h * 0.15, font_size),
+                Some(DropTarget {
+                    target_id: t1,
+                    position: DropPosition::Before,
+                }),
+                "top third of row 1 must hit-test Before at font_size={font_size}"
+            );
+            assert_eq!(
+                Sidebar::hit_test_drop_target(&tree, t0, row1_top + row1_h * 0.50, font_size),
+                Some(DropTarget {
+                    target_id: t1,
+                    position: DropPosition::Into,
+                }),
+                "middle third of row 1 must hit-test Into at font_size={font_size}"
+            );
+            assert_eq!(
+                Sidebar::hit_test_drop_target(&tree, t0, row1_top + row1_h * 0.85, font_size),
+                Some(DropTarget {
+                    target_id: t1,
+                    position: DropPosition::After,
+                }),
+                "bottom third of row 1 must hit-test After at font_size={font_size}"
+            );
+
+            let (_row2_top, row2_bottom) = sidebar_tab_row_y_bounds(2, font_size);
+            assert_eq!(
+                Sidebar::hit_test_drop_target(&tree, t0, row2_bottom + 20.0, font_size),
+                Some(DropTarget {
+                    target_id: t0,
+                    position: DropPosition::RootEnd,
+                }),
+                "below last row must hit-test RootEnd at font_size={font_size}"
+            );
+        }
     }
 }

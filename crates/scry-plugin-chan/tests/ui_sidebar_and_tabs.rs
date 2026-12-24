@@ -1728,12 +1728,18 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     });
 
     let _ = app.sidebar(SidebarMessage::DragStarted(parent_tab));
-    // Cursor is at x = 920, y = 100 + 141 in screen space -> relative to win1_id (100, 100), position is (920.0, 141.0),
-    // which maps to local_pos = (120.0, 141.0) in `reopened_win2_id`'s sidebar (2nd tab `w2_second` starts at y = 104 + 33 = 137,
-    // so y = 141 is `in_row_y = 4.0 < 9.0` -> `DropPosition::Before` on `w2_second`).
+    let (row1_top, row1_bottom) =
+        scry_iced::sidebar::sidebar_tab_row_y_bounds(1, app.settings().tab_font_size);
+    let row1_h = row1_bottom - row1_top;
+    let y_before = row1_top + row1_h * 0.15;
+    let y_into = row1_top + row1_h * 0.50;
+    let y_after = row1_top + row1_h * 0.85;
+    // Cursor is at x = 920 relative to win1_id (100, 100), which maps to local_pos.x = 120.0 in
+    // `reopened_win2_id`'s sidebar, probing the top (`Before`), middle (`Into`), and bottom
+    // (`After`) thirds of the 2nd visible tab (`w2_second`).
     let _ = app.update(ShellMessage::DragCursorMoved {
         window_id: win1_id,
-        position: iced::Point::new(920.0, 141.0),
+        position: iced::Point::new(920.0, y_before),
     });
     assert_eq!(app.drop_target_window(), Some(reopened_win2_id));
     assert_eq!(
@@ -1746,10 +1752,10 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     );
     let _ = app.view_window(reopened_win2_id);
 
-    // Move down 11px to y = 152 (`in_row_y = 15.0` -> `DropPosition::Into` on `w2_second`)
+    // Move into middle third of `w2_second` -> `DropPosition::Into`
     let _ = app.update(ShellMessage::DragCursorMoved {
         window_id: win1_id,
-        position: iced::Point::new(920.0, 152.0),
+        position: iced::Point::new(920.0, y_into),
     });
     assert_eq!(
         app.drop_target().copied(),
@@ -1761,10 +1767,10 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     );
     let _ = app.view_window(reopened_win2_id);
 
-    // Move down 10px to y = 162 (`in_row_y = 25.0 > 21.0` -> `DropPosition::After` on `w2_second`)
+    // Move into bottom third of `w2_second` -> `DropPosition::After`
     let _ = app.update(ShellMessage::DragCursorMoved {
         window_id: win1_id,
-        position: iced::Point::new(920.0, 162.0),
+        position: iced::Point::new(920.0, y_after),
     });
     assert_eq!(
         app.drop_target().copied(),
