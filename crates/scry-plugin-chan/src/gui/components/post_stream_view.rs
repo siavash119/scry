@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use scry_core::{CardPadding, HeaderItemSpec};
 use scry_iced::{
-    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
+    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, ViewEvent,
     VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
-    toolbar_disabled_button_style, toolbar_toggle_button,
+    toolbar_toggle_button,
+};
+use crate::core::page_spec::{
+    ChanPostStreamToolbarInput, ChanPostStreamToolbarVariant, project_post_stream_toolbar,
 };
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Id};
+use iced::widget::{column, container, mouse_area, row, scrollable, text, Id};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::container_merged_view::{
@@ -162,7 +165,6 @@ impl PostStreamView {
         let palette = ctx.palette;
         let p = *palette;
         let view_mode = ctx.tab_state.view_mode();
-        let search_filter = ctx.tab_state.search_filter();
         let stream = ctx
             .tab_state
             .post_stream_with_board(variant.default_board());
@@ -171,39 +173,11 @@ impl PostStreamView {
         let total_posts = stream.as_ref().map(|s| s.len()).unwrap_or(0);
         let total_images = stream_index.total_images;
 
-        let all_btn = toolbar_toggle_button(
-            "All Posts",
-            view_mode == ThreadViewMode::All,
-            palette,
-            post_stream_event(PostStreamMessage::ViewModeChanged(ThreadViewMode::All)),
-        );
-
-        let images_btn = scry_iced::icons::toolbar_icon_toggle_button(
-            scry_core::IconId::Camera,
-            11.5,
-            "Images",
-            12.0,
-            view_mode == ThreadViewMode::ImagesOnly,
-            palette,
-            post_stream_event(PostStreamMessage::ViewModeChanged(
-                ThreadViewMode::ImagesOnly,
-            )),
-        );
-
-        let gallery_btn = scry_iced::icons::toolbar_icon_toggle_button(
-            scry_core::IconId::Image,
-            11.5,
-            "Gallery",
-            12.0,
-            view_mode == ThreadViewMode::Gallery,
-            palette,
-            post_stream_event(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
-        );
-
-        let mut toolbar = Toolbar::new(palette);
-        let mut auto_btn_opt: Option<Element<'a, ChanIcedEvent>> = None;
-
-        match variant {
+        let you_reply_count = ctx
+            .tab_state
+            .visible_you_reply_indices(&variant.tab_kind(), ctx.filters)
+            .len();
+        let tb_variant = match variant {
             PostStreamVariant::Thread {
                 board_code,
                 thread_no,
@@ -211,295 +185,38 @@ impl PostStreamView {
                 auto_update_secs,
                 unread_count,
                 is_dead,
-            } => {
-                let back_btn = toolbar_button(
-                    format!("← /{}/", board_code),
-                    palette,
-                    post_stream_event(PostStreamMessage::BackToBoard),
-                );
-                toolbar = toolbar
-                    .push_left(back_btn)
-                    .title(format!("Thread #{}", thread_no))
-                    .push_pill(format!("{} posts", total_posts))
-                    .push_pill(format!("{} images", total_images));
-
-                if let Some(unique_pill) = ctx.tab_state.thread_unique_posters_pill() {
-                    toolbar = toolbar.push_pill(unique_pill);
-                }
-
-                if is_dead {
-                    let dead_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
-                    let dead_badge = container(
-                        text("404")
-                            .size(11)
-                            .wrapping(Wrapping::None)
-                            .color(dead_fg),
-                    )
-                    .padding([3, 7])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.danger.into()),
-                        border: iced::Border {
-                            radius: 4.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                    toolbar = toolbar.push_left(dead_badge);
-                }
-
-                if let Some(domain) = ctx
-                    .tab_state
-                    .thread_data()
-                    .and_then(|t| t.external_archive_source.as_deref())
-                {
-                    toolbar = toolbar.push_left(
-                        container(scry_iced::icons::icon_label(
-                            scry_core::IconId::BoxArchive,
-                            10.5,
-                            p.text_muted,
-                            domain.to_string(),
-                            11.0,
-                            p.text_muted,
-                        ))
-                        .padding([3, 7])
-                        .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.bg_card.into()),
-                            border: iced::Border {
-                                color: p.border_color,
-                                width: 1.0,
-                                radius: 4.0.into(),
-                            },
-                            ..Default::default()
-                        })
-                        .boxed(),
-                    );
-                }
-
-                if let Some(archive_controls) = scry_iced::view_archive_toolbar_controls(
-                    ctx.tab_state.archive_state(),
-                    ctx.is_private,
-                    !ctx.tab_state.is_fully_archived(),
-                    p,
-                    post_stream_event(PostStreamMessage::ToggleArchiveThread),
-                    post_stream_event(PostStreamMessage::ArchiveThreadFullMedia),
-                ) {
-                    toolbar = toolbar.push_left(archive_controls);
-                }
-
-                if unread_count > 0 {
-                    let unread_you = ctx.tab_state.unread_you_count();
-                    let badge_label = if unread_you > 0 {
-                        format!("▼ +{} new ({} You)", unread_count, unread_you)
-                    } else {
-                        format!("▼ +{} new", unread_count)
-                    };
-                    let badge_bg = if unread_you > 0 {
-                        p.accent_orange
-                    } else {
-                        p.accent_green
-                    };
-                    let badge_fg = scry_iced::theme::contrast_text_on_color(&p, badge_bg);
-                    let unread_badge = button(
-                        text(badge_label)
-                            .size(12)
-                            .wrapping(Wrapping::None)
-                            .color(badge_fg),
-                    )
-                    .padding([4, 8])
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(badge_bg.into()),
-                        border: iced::Border {
-                            radius: 4.0.into(),
-                            ..Default::default()
-                        },
-                        text_color: badge_fg,
-                        ..Default::default()
-                    })
-                    .on_press(post_stream_event(PostStreamMessage::JumpToNewPosts));
-                    toolbar = toolbar.push_left(unread_badge);
-                }
-
-                let auto_btn = if is_dead {
-                    button(scry_iced::icons::icon_label(
-                        scry_core::IconId::Clock,
-                        11.5,
-                        p.text_muted,
-                        "Auto: OFF (Dead)",
-                        12.0,
-                        p.text_muted,
-                    ))
-                    .padding([4, 8])
-                    .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                    .boxed()
-                } else {
-                    let label = if auto_update {
-                        format!("Auto ({}s): ON", auto_update_secs)
-                    } else {
-                        format!("Auto ({}s): OFF", auto_update_secs)
-                    };
-                    scry_iced::icons::toolbar_icon_toggle_button(
-                        scry_core::IconId::Clock,
-                        11.5,
-                        label,
-                        12.0,
-                        auto_update,
-                        palette,
-                        post_stream_event(PostStreamMessage::ToggleAutoUpdate),
-                    )
-                };
-                auto_btn_opt = Some(auto_btn);
-            }
+            } => ChanPostStreamToolbarVariant::Thread {
+                board_code,
+                thread_no,
+                auto_update,
+                auto_update_secs,
+                unread_count,
+                is_dead,
+            },
             PostStreamVariant::Container {
                 container_title,
                 child_thread_count,
-            } => {
-                toolbar = toolbar
-                    .push_left(scry_iced::icons::icon_label(
-                        scry_core::IconId::Folder,
-                        13.5,
-                        p.text_primary,
-                        container_title.to_string(),
-                        14.0,
-                        p.text_primary,
-                    ))
-                    .push_pill(format!("{} threads", child_thread_count))
-                    .push_pill(format!("{} posts", total_posts))
-                    .push_pill(format!("{} images", total_images));
-                let bg_wave = ctx.tab_state.background_refresh_wave();
-                if bg_wave.is_active() {
-                    auto_btn_opt = Some(
-                        container(scry_iced::icons::icon_label(
-                            scry_core::IconId::Clock,
-                            11.0,
-                            p.text_muted,
-                            bg_wave.auto_button_label("Auto"),
-                            11.0,
-                            p.text_muted,
-                        ))
-                        .padding([3, 7])
-                        .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.bg_card.into()),
-                            border: iced::Border {
-                                color: p.border_color,
-                                width: 1.0,
-                                radius: 4.0.into(),
-                            },
-                            ..Default::default()
-                        })
-                        .boxed(),
-                    );
-                }
-            }
-        }
-
-        toolbar = toolbar.refresh(
-            ctx.is_refreshing,
-            post_stream_event(PostStreamMessage::Refresh),
-        );
-
-        let you_reply_count = ctx
-            .tab_state
-            .visible_you_reply_indices(&variant.tab_kind(), ctx.filters)
-            .len();
-        if you_reply_count > 0 {
-            let you_replies_btn = scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::Reply,
-                11.0,
-                format!("{} (You)", you_reply_count),
-                12.0,
-                palette,
-                None,
-                post_stream_event(PostStreamMessage::JumpToNextYouReply),
-            );
-            toolbar = toolbar.push_left(you_replies_btn);
-        }
-
-        let reply_btn = scry_iced::icons::toolbar_icon_toggle_button(
-            scry_core::IconId::Pen,
-            11.5,
-            "Reply",
-            12.0,
-            ctx.tab_state.draft().is_open,
-            palette,
-            post_stream_event(PostStreamMessage::ToggleQuickReply),
-        );
-
-        let selected_count = ctx.tab_state.selected_posts().len();
-        let selected_mode_label = if selected_count > 0 {
-            format!("Selected ({})", selected_count)
-        } else {
-            "Selected".to_string()
+            } => ChanPostStreamToolbarVariant::Container {
+                container_title,
+                child_thread_count,
+            },
         };
-        let selected_mode_target = if view_mode == ThreadViewMode::SelectedOnly {
-            ThreadViewMode::All
-        } else {
-            ThreadViewMode::SelectedOnly
-        };
-        let selected_btn = scry_iced::icons::toolbar_icon_toggle_button(
-            scry_core::IconId::Check,
-            11.5,
-            selected_mode_label,
-            12.0,
-            view_mode == ThreadViewMode::SelectedOnly,
+        let toolbar_container = scry_iced::toolbar::view_toolbar_spec(
+            project_post_stream_toolbar(
+                ChanPostStreamToolbarInput {
+                    tab_id: ctx.tab_id,
+                    variant: tb_variant,
+                    total_posts,
+                    total_images,
+                    you_reply_count,
+                    is_private: ctx.is_private,
+                },
+                ctx.tab_state,
+            ),
             palette,
-            post_stream_event(PostStreamMessage::ViewModeChanged(selected_mode_target)),
-        );
-        let shot_post_label = if selected_count > 0 {
-            format!("Selected ({})", selected_count)
-        } else {
-            "Post".to_string()
-        };
-        let shot_post_btn = scry_iced::icons::toolbar_icon_label_button(
-            scry_core::IconId::Camera,
-            11.5,
-            shot_post_label,
-            12.0,
-            palette,
-            None,
-            post_stream_event(PostStreamMessage::ScreenshotSelectedPosts),
-        );
-        let shot_thread_btn = scry_iced::icons::toolbar_icon_label_button(
-            scry_core::IconId::Camera,
-            11.5,
-            "Thread",
-            12.0,
-            palette,
-            None,
-            post_stream_event(PostStreamMessage::ScreenshotThread),
-        );
-
-        toolbar = toolbar
-            .push_left(reply_btn)
-            .push_left(shot_post_btn)
-            .push_left(shot_thread_btn);
-
-        if selected_count > 0 {
-            let clear_sel_btn = scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::Xmark,
-                11.0,
-                format!("Clear ({})", selected_count),
-                12.0,
-                palette,
-                None,
-                post_stream_event(PostStreamMessage::ClearSelectedPosts),
-            );
-            toolbar = toolbar.push_left(clear_sel_btn);
-        }
-
-        toolbar = toolbar
-            .push_right(all_btn)
-            .push_right(images_btn)
-            .push_right(gallery_btn)
-            .push_right(selected_btn)
-            .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
-                post_stream_event(PostStreamMessage::FilterChanged(q))
-            });
-
-        if let Some(auto_btn) = auto_btn_opt {
-            toolbar = toolbar.push_right(auto_btn);
-        }
-
-        let toolbar_container = toolbar.view();
+        )
+        .map(ViewEvent::Core)
+        .boxed();
         let owned_palette = *palette;
         let owned_matches: Option<Arc<[usize]>> = ctx.highlight_matches.map(Arc::from);
         let tab_id = ctx.tab_id;

@@ -6,6 +6,7 @@
 pub(crate) mod agent_bridge;
 pub mod geometry;
 pub mod message;
+pub mod page_spec;
 pub mod plugin;
 pub mod quote_hover;
 pub mod screenshot;

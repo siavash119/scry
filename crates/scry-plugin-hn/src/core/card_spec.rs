@@ -867,6 +867,7 @@ pub fn project_story_catalog_tile(
         is_selected,
         is_sticky: false,
         hint_id: Some(format!("cat:{item_key}")),
+        ..Default::default()
     }
 }
 

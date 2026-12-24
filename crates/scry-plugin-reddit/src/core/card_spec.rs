@@ -94,6 +94,7 @@ pub fn build_reddit_catalog_tile_spec(
         is_selected,
         is_sticky: sub.stickied,
         hint_id: Some(format!("cat:{item_key}")),
+        ..Default::default()
     }
 }
 

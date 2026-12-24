@@ -638,7 +638,7 @@ fn test_catalog_view_rendering_and_sorting() {
 
     // 4. Test filter changed
     let _ = app.send(Message::Catalog(
-        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string()),
+        scry_plugin_chan::core::CatalogMessage::FilterChanged("Desktop".to_string()),
     ));
     assert_eq!(app.tab(tab_id).search_filter(), "Desktop");
 }
@@ -900,7 +900,7 @@ fn test_board_view_catalog_button_opens_catalog() {
 
     // 2. Click 📌 Index button (CatalogMessage::BackToBoard) -> replaces board_tab in-place back to Board instead of opening a new tab or jumping to other_v_board
     let _ = app.send(Message::Catalog(
-        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::BackToBoard,
+        scry_plugin_chan::core::CatalogMessage::BackToBoard,
     ));
 
     assert_eq!(app.tree().nodes.len(), count_before);
@@ -1222,7 +1222,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
 
     // Middle-click in catalog view
     let _ = app.send(Message::Catalog(
-        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::OpenThreadBackground {
+        scry_plugin_chan::core::CatalogMessage::OpenThreadBackground {
             board_code: "g".to_string(),
             thread_no: 2001,
             title: "/g/ - Thread 2001".to_string(),
@@ -1238,7 +1238,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
         iced::keyboard::Modifiers::CTRL,
     ));
     let _ = app.send(Message::Catalog(
-        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::OpenThread {
+        scry_plugin_chan::core::CatalogMessage::OpenThread {
             board_code: "g".to_string(),
             thread_no: 2001,
             title: "/g/ - Thread 2001".to_string(),
@@ -1293,7 +1293,7 @@ fn test_catalog_in_page_search_and_filter() {
 
     // 1. Top toolbar filter test
     let _ = app.send(Message::Catalog(
-        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::FilterChanged("bread".to_string()),
+        scry_plugin_chan::core::CatalogMessage::FilterChanged("bread".to_string()),
     ));
     {
         let state = app.tab(catalog_tab_id);
@@ -1305,7 +1305,7 @@ fn test_catalog_in_page_search_and_filter() {
 
     // Clear filter
     let _ = app.send(Message::Catalog(
-        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::FilterChanged(String::new()),
+        scry_plugin_chan::core::CatalogMessage::FilterChanged(String::new()),
     ));
     {
         let state = app.tab(catalog_tab_id);

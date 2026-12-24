@@ -313,6 +313,7 @@ impl StandardEguiView {
         emitted.extend(tb_msgs);
         show_header(ui, &mut emitted);
 
+        let mut empty_action = page.empty_action;
         if let Some(ref ar) = page.auth_recovery {
             let mut banner = AuthRecoveryBanner::new(ar, &p)
                 .id_salt((prefix, "auth_recovery", tab_id))
@@ -325,11 +326,18 @@ impl StandardEguiView {
                 emitted.push((callbacks.on_auth_action)(tab_id, act));
             }
         } else if let Some(ref err) = page.error {
-            ui.label(
-                RichText::new(format!("Error: {err}"))
-                    .size(scaled_pt(12.5, font_scale))
-                    .color(p.danger),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Error: {err}"))
+                        .size(scaled_pt(12.5, font_scale))
+                        .color(p.danger),
+                );
+                if let Some(act) = empty_action.take()
+                    && crate::toolbar::ui_toolbar_button(ui, &act.label, &p).clicked()
+                {
+                    emitted.push(act.on_click);
+                }
+            });
         }
 
         let vp_rect = ui.available_rect_before_wrap();
@@ -357,7 +365,6 @@ impl StandardEguiView {
 
         let tab_cache = self.ensure_tab_mut(tab_id, is_private);
         let (last_y, last_vp_w, last_vp_h) = tab_cache.last_viewport.unwrap_or((0.0, 0.0, 0.0));
-        let empty_action = page.empty_action;
 
         match page.body {
             StreamPageBody::Catalog {

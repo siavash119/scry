@@ -63,7 +63,12 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
         .height(Length::Fill);
 
     // 1. Optional eyebrow + sticky/flair row
-    if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
+    let inline_stats_icons =
+        spec.header_eyebrow.is_none() && spec.flair.is_none() && !spec.stats_line.trim().is_empty();
+    let show_eyebrow_row = spec.header_eyebrow.is_some()
+        || spec.flair.is_some()
+        || (spec.is_sticky && !inline_stats_icons);
+    if show_eyebrow_row {
         let mut top_row = row![].spacing(4).align_y(Alignment::Center);
         if spec.is_sticky {
             top_row = top_row.push(crate::icons::icon(
@@ -108,8 +113,8 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
         body_col = body_col.push(top_row.width(Length::Fill).boxed());
     }
 
-    // 2. Optional thumbnail slot (cleanly omitted for text-only posts)
-    let has_thumb = spec.thumbnail.is_some();
+    // 2. Optional thumbnail slot (cleanly omitted for text-only posts unless placeholder_thumbnail)
+    let has_thumb = spec.thumbnail.is_some() || spec.placeholder_thumbnail;
     if let Some(ref thumb_key) = spec.thumbnail {
         let thumb_box = metrics.thumb_box;
         let thumb_widget: Element<'a, Message> = if spec.sensitive_blurred {
@@ -194,6 +199,37 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
                 .center_x(Length::Fill)
                 .boxed(),
         );
+    } else if spec.placeholder_thumbnail {
+        let (slot_w, slot_h) = scry_core::compute_catalog_thumb_slot_size(
+            metrics.thumb_box,
+            spec.thumbnail_dims,
+            layout_mode,
+        );
+        let placeholder = container(crate::icons::icon(
+            scry_core::IconId::Image,
+            18.0,
+            p.text_muted,
+        ))
+        .width(Length::Fixed(slot_w))
+        .height(Length::Fixed(slot_h))
+        .center_x(Length::Fixed(slot_w))
+        .center_y(Length::Fixed(slot_h))
+        .style(move |_| container::Style {
+            background: Some(p.bg_input.into()),
+            border: iced::Border {
+                radius: 4.0.into(),
+                width: 1.0,
+                color: p.border_subtle,
+            },
+            ..Default::default()
+        })
+        .boxed();
+        body_col = body_col.push(
+            container(placeholder)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .boxed(),
+        );
     }
 
     // 3. Title + teaser inside a clipped fill container so wrapped text never overlaps stats
@@ -211,9 +247,14 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
     if let Some(ref title) = spec.title
         && !title.trim().is_empty()
     {
+        let title_color = if spec.title_accent {
+            p.accent
+        } else {
+            p.text_primary
+        };
         let mut title_widget = text(truncate_chars(title, title_max_chars))
             .size(metrics.title_font_pt)
-            .color(p.text_primary)
+            .color(title_color)
             .wrapping(Wrapping::WordOrGlyph)
             .width(Length::Fill);
         if !spec.title_normal_weight {
@@ -247,17 +288,67 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
             .boxed(),
     );
 
-    // 4. Bottom stats line
+    // 4. Bottom stats line (with inline sticky when eyebrow is omitted, plus closed/match indicators)
     if !spec.stats_line.trim().is_empty() {
-        body_col = body_col.push(
-            text(spec.stats_line.clone())
-                .size(metrics.stats_font_pt)
-                .color(p.text_muted)
-                .wrapping(Wrapping::None)
-                .ellipsis(Ellipsis::End)
-                .width(Length::Fill)
-                .boxed(),
-        );
+        let show_sticky_inline = !show_eyebrow_row && spec.is_sticky;
+        if show_sticky_inline || spec.is_closed || spec.is_matched {
+            let mut stats_row = row![].spacing(4).align_y(Alignment::Center);
+            if show_sticky_inline {
+                stats_row = stats_row.push(crate::icons::icon(
+                    scry_core::IconId::Thumbtack,
+                    (metrics.stats_font_pt - 0.5).max(8.5),
+                    p.accent_orange,
+                ));
+            }
+            if spec.is_closed {
+                stats_row = stats_row.push(crate::icons::icon(
+                    scry_core::IconId::Lock,
+                    (metrics.stats_font_pt - 0.5).max(8.5),
+                    p.danger,
+                ));
+            }
+            stats_row = stats_row.push(
+                text(spec.stats_line.clone())
+                    .size(metrics.stats_font_pt)
+                    .color(p.text_muted)
+                    .wrapping(Wrapping::None)
+                    .ellipsis(Ellipsis::End)
+                    .width(Length::Fill)
+                    .boxed(),
+            );
+            if spec.is_matched {
+                let match_fg = contrast_text_on_color(&p, p.match_highlight);
+                stats_row = stats_row.push(
+                    container(
+                        text("MATCH")
+                            .size(8.5)
+                            .color(match_fg)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([1, 4])
+                    .style(move |_| container::Style {
+                        background: Some(p.match_highlight.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                );
+            }
+            body_col = body_col.push(stats_row.width(Length::Fill).boxed());
+        } else {
+            body_col = body_col.push(
+                text(spec.stats_line.clone())
+                    .size(metrics.stats_font_pt)
+                    .color(p.text_muted)
+                    .wrapping(Wrapping::None)
+                    .ellipsis(Ellipsis::End)
+                    .width(Length::Fill)
+                    .boxed(),
+            );
+        }
     }
 
     let card_btn = iced::widget::button(body_col)
@@ -530,6 +621,7 @@ mod tests {
             is_selected: false,
             is_sticky: true,
             hint_id: None,
+            ..Default::default()
         };
         let _el = view_catalog_tile(
             &text_tile,
@@ -564,6 +656,7 @@ mod tests {
             is_selected: false,
             is_sticky: false,
             hint_id: None,
+            ..Default::default()
         };
         assert_eq!(catalog_tile_border(&tile, &pal), (pal.border_color, 1.0));
         tile.is_selected = true;

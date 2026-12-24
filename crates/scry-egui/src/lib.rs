@@ -89,11 +89,13 @@ pub use media::{
     should_push_down_expanded_media, trilinear_mipmap_texture_options,
 };
 pub use toolbar::{
-    record_toolbar_item_width, ui_responsive_toolbar, ui_responsive_toolbar_titled,
-    ui_responsive_toolbar_titled_with_refresh, ui_toolbar_button, ui_toolbar_button_sized,
-    ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill, ui_primary_button,
-    ui_toolbar_refresh_button, ui_toolbar_toggle_button, ui_toolbar_toggle_button_sized,
+    record_toolbar_item_width, toolbar_filter_input_id, ui_primary_button, ui_responsive_toolbar,
+    ui_responsive_toolbar_titled, ui_responsive_toolbar_titled_with_refresh, ui_toolbar_button,
+    ui_toolbar_button_sized, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
+    ui_toolbar_refresh_button, ui_toolbar_spec, ui_toolbar_toggle_button,
+    ui_toolbar_toggle_button_sized,
 };
+pub use catalog::egui_catalog_tile_id;
 pub use media_grid::{
     CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };

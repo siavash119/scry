@@ -476,6 +476,11 @@ pub fn ui_toolbar_filter_input(
     (val != current_filter).then_some(val)
 }
 
+/// Canonical `egui::Id` used by [`ui_toolbar_spec`] for a tab's `ToolbarItem::FilterInput`.
+pub fn toolbar_filter_input_id(tab_id: scry_core::TabId) -> Id {
+    Id::unique(("scry_toolbar_filter", tab_id))
+}
+
 /// Renders a toolkit-free [`scry_core::ToolbarSpec<M>`] through the canonical egui responsive
 /// toolbar adapter (`ui_responsive_toolbar`), automatically recording every item's width for
 /// single-row slack calculation.
@@ -491,6 +496,23 @@ pub fn ui_toolbar_spec<M: Clone>(
     let render_item = |ui: &mut Ui, item: &scry_core::ToolbarItem<M>, out: &mut Vec<M>| {
         let (_, ctrl_pt, small_pt, _) = ui_chrome_font_sizes(ui);
         match item {
+            scry_core::ToolbarItem::Title { icon, label } => {
+                let (title_pt, _, _, _) = ui_chrome_font_sizes(ui);
+                let resp = ui
+                    .horizontal(|row_ui| {
+                        if let Some(icon_id) = icon {
+                            crate::icons::egui_icon(row_ui, *icon_id, title_pt, p.text_primary);
+                        }
+                        row_ui.label(
+                            RichText::new(label)
+                                .size(title_pt)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                    })
+                    .response;
+                record_toolbar_item_width(ui, resp.rect.width());
+            }
             scry_core::ToolbarItem::Pill { icon, label } => {
                 if let Some(icon_id) = icon {
                     let resp = Frame::NONE
@@ -678,7 +700,7 @@ pub fn ui_toolbar_spec<M: Clone>(
             }
             scry_core::ToolbarItem::FilterInput(f) => {
                 let input_id = match f.tab_id {
-                    Some(tid) => Id::unique(("scry_toolbar_filter", tid)),
+                    Some(tid) => toolbar_filter_input_id(tid),
                     None => ui.make_persistent_id("scry_toolbar_filter_anon"),
                 };
                 if f.focus_requested {

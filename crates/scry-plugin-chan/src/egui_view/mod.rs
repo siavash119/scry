@@ -1,7 +1,6 @@
 //! `egui` [`PluginView`] surface (`ChanEguiView`) for [`ChanCore`], compiled under feature `"egui"`.
 
 pub mod board_view;
-pub mod catalog_view;
 pub mod media;
 pub mod post_card;
 pub mod quick_reply;
@@ -17,14 +16,16 @@ use std::time::Instant;
 use scry_core::{TabId, TabViewCache};
 use scry_egui::{
     AppPalette, EguiPanelMeta, EguiViewContext, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, ScrollIntent, focus_and_select_all_text_edit,
-    set_active_private_rendering_tab, unfocus_all, unimplemented_route_placeholder,
+    RegisteredPluginBundle, ScrollIntent, StandardEguiCallbacks, StandardEguiView,
+    focus_and_select_all_text_edit, set_active_private_rendering_tab, unfocus_all,
+    unimplemented_route_placeholder,
 };
-use scry_plugin_sdk::{FocusTarget, MediaStore, PluginCore, PluginInputRole};
+use scry_plugin_sdk::{FocusTarget, MediaStore, PluginCore, PluginInputRole, StreamScrollerKind};
 use egui::{Id, Ui};
 
+use crate::core::page_spec::{ChanCatalogPageInput, prepare_chan_catalog_view};
 use crate::core::screenshot::ChanScreenshotJob;
-use crate::core::{ChanCore, Message, QUICK_REPLY_PANEL_KEY, TabSession};
+use crate::core::{CatalogMessage, ChanCore, Message, QUICK_REPLY_PANEL_KEY, TabSession};
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::thread_view::{EguiPostStreamVariant, ui_post_stream};
 use crate::model::tab::ChanRoute;
@@ -60,7 +61,7 @@ pub fn egui_board_thread_card_id(tab_id: TabId, thread_no: u64) -> Id {
 }
 
 pub fn egui_catalog_card_id(tab_id: TabId, thread_no: u64) -> Id {
-    Id::unique(("chan_egui_catalog_card", tab_id, thread_no))
+    scry_egui::egui_catalog_tile_id(tab_id, thread_no)
 }
 
 pub fn egui_archive_card_id(tab_id: TabId, thread_no: u64) -> Id {
@@ -68,7 +69,7 @@ pub fn egui_archive_card_id(tab_id: TabId, thread_no: u64) -> Id {
 }
 
 pub fn egui_filter_input_id(tab_id: TabId) -> Id {
-    Id::unique(("chan_egui_filter_input", tab_id))
+    scry_egui::toolbar_filter_input_id(tab_id)
 }
 
 /// Canonical per-tab temporary `egui::Id` slot for `QuoteHoverPreview` hits in `ChanEguiView`.
@@ -94,30 +95,11 @@ pub fn egui_plugin_input_id(role: &PluginInputRole) -> Id {
     }
 }
 
-// --- Shared ChanEguiView Top Toolbar Primitives ---
-
-/// Responsive wrapping toolbar delegating to [`scry_egui::ui_responsive_toolbar`].
-pub(crate) fn ui_chan_toolbar<T>(
-    ui: &mut Ui,
-    palette: &AppPalette,
-    state: &mut T,
-    render_left: impl FnOnce(&mut Ui, &mut T),
-    render_right: impl FnOnce(&mut Ui, &mut T),
-) {
-    let _ = scry_egui::ui_responsive_toolbar(
-        ui,
-        "chan_toolbar",
-        palette,
-        state,
-        render_left,
-        render_right,
-    );
-}
-
 /// Idiomatic `egui` [`PluginView`] implementation for [`ChanCore`].
 #[derive(Default)]
 pub struct ChanEguiView {
     tabs: TabViewCache<ChanEguiTabCache>,
+    catalog_standard_view: StandardEguiView,
 }
 
 impl std::fmt::Debug for ChanEguiView {
@@ -252,17 +234,62 @@ impl PluginView<ChanCore> for ChanEguiView {
                 );
             }
             ChanRoute::Catalog { board_code, .. } => {
-                catalog_view::ui_catalog_view(
-                    ui,
-                    tab_cache,
+                let session = snap.tab(tab_id).unwrap_or(&core.default_state);
+                let is_private =
+                    ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
+                let prepared = prepare_chan_catalog_view(
                     core,
-                    tab_id,
-                    route,
-                    board_code,
-                    snap,
-                    ctx,
-                    &mut out_messages,
+                    session,
+                    ChanCatalogPageInput {
+                        tab_id,
+                        board_code,
+                        is_private,
+                        timestamp_display_mode: ctx.timestamp_display_mode,
+                        search_highlight_enabled: ctx.search.is_some_and(|s| s.highlight_enabled),
+                    },
                 );
+                let auth_domain = prepared.auth_domain;
+                let auth_url = prepared.auth_url;
+                let callbacks = StandardEguiCallbacks {
+                    on_scroll: Box::new(|tid, w, h, y| {
+                        Message::Catalog(CatalogMessage::Scrolled {
+                            tab_id: tid,
+                            scroll_y: y,
+                            cols: 1,
+                            viewport_width: w,
+                            viewport_height: h,
+                        })
+                    }),
+                    on_catalog_scroll: Some(Box::new(|tid, y, cols, w, h| {
+                        Message::Catalog(CatalogMessage::Scrolled {
+                            tab_id: tid,
+                            scroll_y: y,
+                            cols,
+                            viewport_width: w,
+                            viewport_height: h,
+                        })
+                    })),
+                    on_auth_action: Box::new(move |_tid, action| {
+                        Message::PostStream(crate::core::PostStreamMessage::AuthRecovery {
+                            cross_child_key: None,
+                            domain: auth_domain.clone(),
+                            browser_url: auth_url.clone(),
+                            action,
+                        })
+                    }),
+                    cookie_source: prepared.cookie_source,
+                };
+                let catalog_msgs = self.catalog_standard_view.show_page(
+                    ui,
+                    tab_id,
+                    is_private,
+                    prepared.layout_settings,
+                    prepared.page,
+                    Some(snap.media),
+                    ctx,
+                    callbacks,
+                );
+                out_messages.extend(catalog_msgs);
             }
             ChanRoute::Custom { .. } => {
                 let meta = PluginCore::route_meta(core, route);
@@ -403,6 +430,10 @@ impl PluginView<ChanCore> for ChanEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
+        if intent.scroller == StreamScrollerKind::Catalog {
+            self.catalog_standard_view.on_scroll_intent(intent);
+            return;
+        }
         let is_priv = self.tabs.is_private(intent.tab_id);
         self.tabs
             .get_or_insert_with(intent.tab_id, is_priv, || ChanEguiTabCache::new(is_priv))
@@ -441,30 +472,31 @@ impl PluginView<ChanCore> for ChanEguiView {
             }
         }
         self.tabs.stash(tab_id, was_priv);
+        self.catalog_standard_view.on_tab_stashed(tab_id, was_priv);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
         self.tabs.remove(tab_id);
+        self.catalog_standard_view.on_tab_closed(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
         self.tabs.reset(tab_id);
+        self.catalog_standard_view.on_tab_reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
         self.tabs.prune_closed(retained_ids);
+        self.catalog_standard_view.on_prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
         self.tabs.purge_all_private();
+        self.catalog_standard_view.on_all_private_closed();
     }
 }
 
-// --- Toolbar Control Helpers ---
-
-pub(crate) fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) {
-    let _ = scry_egui::ui_toolbar_pill(ui, text, palette);
-}
+// --- Toolbar Control Helpers (shared with QuickReply panel & PosterId overlay) ---
 
 pub(crate) fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui::Response {
     scry_egui::ui_toolbar_button(ui, label, palette)
@@ -481,21 +513,4 @@ pub(crate) fn ui_toolbar_toggle_button(
 
 pub(crate) fn ui_toolbar_disabled_button(ui: &mut Ui, label: &str, palette: &AppPalette) {
     let _ = scry_egui::ui_toolbar_disabled_button(ui, label, palette);
-}
-
-pub(crate) fn ui_toolbar_refresh_button(
-    ui: &mut Ui,
-    wave: scry_core::RefreshWave,
-    palette: &AppPalette,
-) -> egui::Response {
-    scry_egui::ui_toolbar_refresh_button(ui, wave, palette)
-}
-
-pub(crate) fn ui_toolbar_filter_input(
-    ui: &mut Ui,
-    tab_id: TabId,
-    current_filter: &str,
-    palette: &AppPalette,
-) -> Option<String> {
-    scry_egui::ui_toolbar_filter_input(ui, egui_filter_input_id(tab_id), current_filter, "Filter", palette)
 }

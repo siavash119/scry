@@ -50,6 +50,12 @@ impl<M> std::fmt::Debug for ToolbarFilterSpec<M> {
 
 /// A single declarative control inside a [`ToolbarSpec`].
 pub enum ToolbarItem<M> {
+    /// Inline bold title (optionally with icon) placed inside `left` or `right` when a leading
+    /// control (such as a `← /g/` back button) must appear before the title.
+    Title {
+        icon: Option<IconId>,
+        label: String,
+    },
     /// Non-interactive metadata pill (e.g., `"42 posts"`, `"Refreshed just now"`).
     Pill {
         icon: Option<IconId>,
@@ -119,6 +125,13 @@ impl<M> ToolbarSpec<M> {
     pub fn title_with_icon(mut self, icon: IconId, label: impl Into<String>) -> Self {
         self.title = Some((Some(icon), label.into()));
         self
+    }
+
+    pub fn push_left_title(self, icon: Option<IconId>, label: impl Into<String>) -> Self {
+        self.push_left(ToolbarItem::Title {
+            icon,
+            label: label.into(),
+        })
     }
 
     pub fn push_left(mut self, item: ToolbarItem<M>) -> Self {

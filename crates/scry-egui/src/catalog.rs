@@ -70,6 +70,11 @@ fn catalog_tile_border(spec: &CatalogTileSpec, p: &AppPalette) -> (egui::Color32
     }
 }
 
+/// Canonical `egui::Id` under which [`ui_catalog_tile`] stores each tile's rendered screen `Rect`.
+pub fn egui_catalog_tile_id(tab_id: TabId, item_key: u64) -> egui::Id {
+    egui::Id::unique(("scry_catalog_tile", tab_id, item_key))
+}
+
 /// Renders a single uniform [`CatalogTileSpec`] card for `scry-egui`.
 ///
 /// Mirrors the shared [`CatalogTileSpec`] layout contract with full parity: uniform dimensions, focus /
@@ -87,11 +92,13 @@ pub fn ui_catalog_tile(
     let card_h = compute_catalog_tile_height(spec, metrics, layout_mode);
     let (border_color, border_width) = catalog_tile_border(spec, p);
 
-    let (card_rect, resp) = ui.allocate_exact_size(
+    let (card_rect, _) = ui.allocate_exact_size(
         Vec2::new(metrics.outer_width, card_h),
-        Sense::click(),
+        Sense::empty(),
     );
-    let hovered = resp.hovered();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui_catalog_tile_id(tab_id, spec.item_key), card_rect));
+    let hovered = ui.rect_contains_pointer(card_rect);
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -123,7 +130,13 @@ pub fn ui_catalog_tile(
         ui.spacing_mut().item_spacing.y = 4.0;
 
             // 1. Optional eyebrow + sticky/flair
-            if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
+            let inline_stats_icons = spec.header_eyebrow.is_none()
+                && spec.flair.is_none()
+                && !spec.stats_line.trim().is_empty();
+            let show_eyebrow_row = spec.header_eyebrow.is_some()
+                || spec.flair.is_some()
+                || (spec.is_sticky && !inline_stats_icons);
+            if show_eyebrow_row {
                 ui.horizontal(|ui| {
                     if spec.is_sticky {
                         crate::icons::egui_icon(
@@ -161,8 +174,8 @@ pub fn ui_catalog_tile(
                 });
             }
 
-            // 2. Optional thumbnail (omitted cleanly for text-only posts)
-            let has_thumb = spec.thumbnail.is_some();
+            // 2. Optional thumbnail (omitted cleanly for text-only posts unless placeholder_thumbnail)
+            let has_thumb = spec.thumbnail.is_some() || spec.placeholder_thumbnail;
             if let Some(ref thumb_key) = spec.thumbnail {
                 let thumb_box = metrics.thumb_box;
                 let (slot_w, slot_h) = if spec.sensitive_blurred {
@@ -176,7 +189,7 @@ pub fn ui_catalog_tile(
                 };
                 let (slot_rect, _) = ui.allocate_exact_size(
                     Vec2::new(metrics.inner_width, slot_h),
-                    Sense::hover(),
+                    Sense::empty(),
                 );
                 let img_rect =
                     Rect::from_center_size(slot_rect.center(), Vec2::new(slot_w, slot_h));
@@ -237,6 +250,31 @@ pub fn ui_catalog_tile(
                         );
                     }
                 }
+            } else if spec.placeholder_thumbnail {
+                let (slot_w, slot_h) = scry_core::compute_catalog_thumb_slot_size(
+                    metrics.thumb_box,
+                    spec.thumbnail_dims,
+                    layout_mode,
+                );
+                let (slot_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(metrics.inner_width, slot_h),
+                    Sense::empty(),
+                );
+                let img_rect =
+                    Rect::from_center_size(slot_rect.center(), Vec2::new(slot_w, slot_h));
+                ui.painter().rect(
+                    img_rect,
+                    CornerRadius::same(4),
+                    p.bg_input,
+                    Stroke::new(1.0, p.border_subtle),
+                    egui::StrokeKind::Inside,
+                );
+                let mut icon_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(img_rect)
+                        .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                );
+                crate::icons::egui_icon(&mut icon_ui, scry_core::IconId::Image, 18.0, p.text_muted);
             }
 
             // 3. Reserve explicit bottom stats height so wrapped teaser never overlaps stats
@@ -270,13 +308,49 @@ pub fn ui_catalog_tile(
             if let Some(ref title) = spec.title
                 && !title.trim().is_empty()
             {
-                let mut title_rt = RichText::new(truncate_chars(title, title_max_chars))
-                    .size(metrics.title_font_pt)
-                    .color(p.text_primary);
+                let title_color = if spec.title_accent {
+                    p.accent
+                } else {
+                    p.text_primary
+                };
+                let max_title_rows = if has_thumb {
+                    scry_core::CATALOG_MAX_SUBJECT_ROWS
+                } else {
+                    scry_core::CATALOG_TEXT_ONLY_MAX_SUBJECT_ROWS
+                };
+                let wrap = egui::text::TextWrapping {
+                    max_width: metrics.inner_width,
+                    max_rows: max_title_rows,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                let display_title = truncate_chars(title, title_max_chars);
+                let mut job = egui::text::LayoutJob {
+                    wrap,
+                    ..Default::default()
+                };
                 if !spec.title_normal_weight {
-                    title_rt = title_rt.strong();
+                    RichText::new(display_title)
+                        .size(metrics.title_font_pt)
+                        .strong()
+                        .color(title_color)
+                        .append_to(
+                            &mut job,
+                            text_ui.style(),
+                            egui::FontSelection::Default,
+                            Align::Min,
+                        );
+                } else {
+                    job.append(
+                        &display_title,
+                        0.0,
+                        egui::TextFormat::simple(
+                            egui::FontId::proportional(metrics.title_font_pt),
+                            title_color,
+                        ),
+                    );
                 }
-                text_ui.add(egui::Label::new(title_rt).wrap());
+                text_ui.label(job);
             }
             if !spec.teaser.trim().is_empty() {
                 let teaser_color = if spec.teaser_is_link {
@@ -295,22 +369,72 @@ pub fn ui_catalog_tile(
             }
             ui.allocate_space(Vec2::new(metrics.inner_width, text_max_h));
 
-            // 4. Bottom-aligned stats line
+            // 4. Bottom-aligned stats line (with inline sticky when eyebrow omitted, plus closed/match)
             if !spec.stats_line.trim().is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&spec.stats_line)
-                            .size(metrics.stats_font_pt)
-                            .color(p.text_muted),
-                    )
-                    .truncate(),
-                );
+                let show_sticky_inline = !show_eyebrow_row && spec.is_sticky;
+                if show_sticky_inline || spec.is_closed || spec.is_matched {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if show_sticky_inline {
+                            crate::icons::egui_icon(
+                                ui,
+                                scry_core::IconId::Thumbtack,
+                                (metrics.stats_font_pt - 0.5).max(8.5),
+                                p.accent_orange,
+                            );
+                        }
+                        if spec.is_closed {
+                            crate::icons::egui_icon(
+                                ui,
+                                scry_core::IconId::Lock,
+                                (metrics.stats_font_pt - 0.5).max(8.5),
+                                p.danger,
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&spec.stats_line)
+                                    .size(metrics.stats_font_pt)
+                                    .color(p.text_muted),
+                            )
+                            .truncate(),
+                        );
+                        if spec.is_matched {
+                            let match_fg = contrast_text_on_color(p, p.match_highlight);
+                            Frame::new()
+                                .fill(p.match_highlight)
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(4, 1))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("MATCH").size(8.5).color(match_fg));
+                                });
+                        }
+                    });
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&spec.stats_line)
+                                .size(metrics.stats_font_pt)
+                                .color(p.text_muted),
+                        )
+                        .truncate(),
+                    );
+                }
             }
     }
 
+    let resp = ui.interact(
+        card_rect,
+        egui::Id::unique(("scry_catalog_tile_click", tab_id, spec.item_key)),
+        Sense::click(),
+    );
     let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
     let clicked = resp.clicked();
-    let middle_clicked = resp.clicked_by(PointerButton::Middle);
+    let middle_clicked = resp.clicked_by(PointerButton::Middle)
+        && !crate::universal_card::was_middle_press_consumed(ui.ctx());
+    if middle_clicked {
+        crate::universal_card::mark_middle_press_consumed(ui.ctx());
+    }
     CatalogTileResponse {
         rect: card_rect,
         clicked: clicked && !ctrl,
@@ -499,6 +623,7 @@ mod tests {
             is_selected: false,
             is_sticky: true,
             hint_id: None,
+            ..Default::default()
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -536,6 +661,7 @@ mod tests {
             is_selected: false,
             is_sticky: false,
             hint_id: None,
+            ..Default::default()
         }];
         let load_more = CatalogLoadMoreTile {
             label: "Load more".to_string(),
@@ -604,6 +730,7 @@ mod tests {
             is_selected: false,
             is_sticky: false,
             hint_id: None,
+            ..Default::default()
         };
         assert_eq!(catalog_tile_border(&tile, &pal), (pal.border_color, 1.0));
         tile.is_selected = true;

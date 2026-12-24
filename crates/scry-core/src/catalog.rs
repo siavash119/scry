@@ -27,7 +27,7 @@ pub const CATALOG_TITLE_MAX_CHARS_WITH_THUMB: usize = 64;
 /// Maximum title characters shown on a text-only catalog tile (no thumbnail).
 pub const CATALOG_TITLE_MAX_CHARS_TEXT_ONLY: usize = 160;
 /// Maximum teaser characters shown on a catalog tile with a thumbnail.
-pub const CATALOG_TEASER_MAX_CHARS_WITH_THUMB: usize = 110;
+pub const CATALOG_TEASER_MAX_CHARS_WITH_THUMB: usize = 180;
 /// Maximum teaser characters shown on a text-only catalog tile (no thumbnail).
 pub const CATALOG_TEASER_MAX_CHARS_TEXT_ONLY: usize = 480;
 /// Standard horizontal & vertical gap (`12.0`px) between `Gallery` and `Catalog` grid cards.
@@ -307,12 +307,15 @@ pub fn compute_catalog_tile_height(
     let mut h = 16.0; // top + bottom card padding (8 + 8)
     let mut sections = 0usize;
 
-    if spec.header_eyebrow.is_some() || spec.flair.is_some() || spec.is_sticky {
+    let show_eyebrow_row = spec.header_eyebrow.is_some()
+        || spec.flair.is_some()
+        || (spec.is_sticky && spec.stats_line.trim().is_empty());
+    if show_eyebrow_row {
         h += (metrics.eyebrow_font_pt * 1.45).ceil();
         sections += 1;
     }
 
-    let has_thumb = spec.thumbnail.is_some();
+    let has_thumb = spec.thumbnail.is_some() || spec.placeholder_thumbnail;
     if has_thumb {
         let (_, thumb_h) =
             compute_catalog_thumb_slot_size(metrics.thumb_box, spec.thumbnail_dims, layout_mode);
@@ -340,27 +343,37 @@ pub fn compute_catalog_tile_height(
     } else {
         CATALOG_TEXT_ONLY_MAX_SUBJECT_ROWS
     };
+
+    let teaser_line_h = (metrics.teaser_font_pt * 1.32).ceil();
+    let title_line_h = (metrics.title_font_pt * 1.32).ceil();
+    let title_lines = if let Some(ref title) = spec.title
+        && !title.trim().is_empty()
+    {
+        let chars = title.trim().chars().count().min(title_max_chars);
+        chars.div_ceil(title_chars_per_line).clamp(1, max_title_lines)
+    } else {
+        0
+    };
     let max_teaser_lines = if has_thumb {
-        4
+        CATALOG_MAX_TEASER_ROWS.saturating_sub(title_lines)
     } else {
         CATALOG_TEXT_ONLY_MAX_TEASER_ROWS
     };
 
     let mut text_h = 0.0;
-    if let Some(ref title) = spec.title
-        && !title.trim().is_empty()
-    {
-        let chars = title.trim().chars().count().min(title_max_chars);
-        let lines = chars.div_ceil(title_chars_per_line).clamp(1, max_title_lines);
-        text_h += (lines as f32) * (metrics.title_font_pt * 1.32).ceil();
+    if title_lines > 0 {
+        text_h += (title_lines as f32) * title_line_h;
     }
-    if !spec.teaser.trim().is_empty() {
+    if max_teaser_lines > 0 && !spec.teaser.trim().is_empty() {
         let chars = spec.teaser.trim().chars().count().min(teaser_max_chars);
         let lines = chars.div_ceil(approx_chars_per_line).clamp(1, max_teaser_lines);
         if text_h > 0.0 {
             text_h += 3.0;
         }
-        text_h += (lines as f32) * (metrics.teaser_font_pt * 1.32).ceil();
+        text_h += (lines as f32) * teaser_line_h;
+    }
+    if has_thumb {
+        text_h = text_h.min((CATALOG_MAX_TEASER_ROWS as f32) * teaser_line_h);
     }
     if text_h > 0.0 {
         h += text_h + 4.0;
@@ -409,12 +422,16 @@ pub fn visible_catalog_grid_range(
 }
 
 /// Toolkit-agnostic data model for a single tile inside a shared [`CatalogGrid`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CatalogTileSpec {
     /// Stable stream item key (`status_id`, submission key, thread number, etc.).
     pub item_key: u64,
-    /// Optional thumbnail image key (`None` renders a clean text-only tile with expanded teaser).
+    /// Optional thumbnail image key (`None` renders a clean text-only tile with expanded teaser
+    /// unless `placeholder_thumbnail` is `true`).
     pub thumbnail: Option<MediaKey>,
+    /// When `true` and `thumbnail` is `None`, renders a themed placeholder thumbnail slot (used
+    /// for imageboard threads that have an attached file whose thumbnail is not yet cached).
+    pub placeholder_thumbnail: bool,
     /// Optional natural pixel dimensions `(width, height)` of `thumbnail`, used in
     /// [`GalleryLayoutMode::Tight`] to hug the fitted image aspect ratio without letterbox space.
     pub thumbnail_dims: Option<(u32, u32)>,
@@ -430,6 +447,9 @@ pub struct CatalogTileSpec {
     /// When `true`, renders `title` in normal font weight instead of bold (used by Reddit
     /// catalog tiles so long headlines read comfortably).
     pub title_normal_weight: bool,
+    /// When `true`, renders `title` in the theme's accent color (`palette.accent`, used for
+    /// imageboard thread subjects).
+    pub title_accent: bool,
     /// Optional flair / category pill (e.g. `"Showcase"`, `"Long-Form"`).
     pub flair: Option<String>,
     /// Plain-text teaser snippet (clamped to ~4 lines with thumbnail or ~10 lines on text-only tiles).
@@ -447,6 +467,8 @@ pub struct CatalogTileSpec {
     pub is_selected: bool,
     /// Pinned / sticky indicator.
     pub is_sticky: bool,
+    /// Locked / closed thread indicator (`IconId::Lock`).
+    pub is_closed: bool,
     /// Optional deterministic `HintMode` target identifier for rendering a corner `HintLabel` badge.
     pub hint_id: Option<String>,
 }
@@ -506,6 +528,7 @@ mod tests {
             is_selected: false,
             is_sticky: false,
             hint_id: None,
+            ..Default::default()
         };
         let fixed_h = compute_catalog_tile_height(&short_tile, metrics, GalleryLayoutMode::Fixed);
         let tight_h = compute_catalog_tile_height(&short_tile, metrics, GalleryLayoutMode::Tight);

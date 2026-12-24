@@ -343,12 +343,26 @@ impl StandardIcedView {
                 .into_element()
         });
 
+        let mut empty_action = page.empty_action;
         let error_banner: Option<Element<'a, M>> = page.error.as_ref().map(|err| {
-            container(
+            let mut err_row = row![
                 text(format!("Error: {err}"))
                     .size(scaled_pt(12.5, font_scale))
-                    .color(p.danger),
-            )
+                    .color(p.danger)
+                    .width(Length::Fill)
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            if auth_banner.is_none()
+                && let Some(act) = empty_action.take()
+            {
+                err_row = err_row.push(crate::toolbar::toolbar_button(
+                    act.label,
+                    &p,
+                    act.on_click,
+                ));
+            }
+            container(err_row)
             .padding([8, 12])
             .width(Length::Fill)
             .style(move |_| container::Style {
@@ -399,7 +413,6 @@ impl StandardIcedView {
         let hover_previews = page.hover_previews;
 
         let has_top_chrome = auth_banner.is_some() || error_banner.is_some();
-        let empty_action = page.empty_action;
         let main_body_el: Element<'a, M> = match page.body {
             StreamPageBody::Catalog {
                 tiles,

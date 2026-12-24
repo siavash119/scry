@@ -912,5 +912,6 @@ pub fn project_thread_catalog_tile(
         flair: summary.prefix.clone(),
         is_sticky: summary.is_sticky,
         hint_id: Some(format!("cat:{item_key}")),
+        ..Default::default()
     }
 }

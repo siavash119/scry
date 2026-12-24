@@ -24,14 +24,16 @@ use crate::core::geometry::{
     compute_stream_post_card_geometry_with_measurer, project_attachment_overlay_pills,
     project_gallery_tiles, project_stream_gallery_tiles_for_posts, source_thread_badge_for_site,
 };
+use crate::core::page_spec::{
+    ChanPostStreamToolbarInput, ChanPostStreamToolbarVariant, project_post_stream_toolbar,
+};
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{ChanCore, Message, PostStreamMessage, StreamViewport, TabSession};
 use crate::egui_view::media::format_filesize;
 use crate::egui_view::post_card::{StreamCardEnv, render_stream_post_card};
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
-    egui_gallery_card_id, ui_chan_toolbar, ui_toolbar_button, ui_toolbar_filter_input,
-    ui_toolbar_pill, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
+    egui_gallery_card_id, ui_toolbar_button, ui_toolbar_toggle_button,
 };
 use crate::model::session::{StreamPostRef, ThreadViewMode};
 use crate::model::tab::{ChanRoute, TabKind};
@@ -148,361 +150,50 @@ pub fn ui_post_stream(
     let total_images = stream_index.total_images;
 
     // 1. Top Toolbar
-    let selected_count = session.selected_posts().len();
-    ui_chan_toolbar(
-        ui,
-        &p,
-        out_messages,
-        |left_ui, out_messages| {
-            match variant {
-                EguiPostStreamVariant::Thread {
-                    board_code,
-                    thread_no,
-                    unread_count,
-                    is_dead,
-                    ..
-                } => {
-                    if ui_toolbar_button(left_ui, &format!("← /{board_code}/"), &p).clicked() {
-                        out_messages.push(Message::PostStream(PostStreamMessage::BackToBoard));
-                    }
-                    left_ui.label(
-                        RichText::new(format!("Thread #{thread_no}"))
-                            .size(14.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
-                    ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
-                    if let Some(unique_pill) = session.thread_unique_posters_pill() {
-                        ui_toolbar_pill(left_ui, &unique_pill, &p);
-                    }
-
-                    if is_dead {
-                        let _ = scry_egui::universal_card_colored_pill(
-                            left_ui,
-                            "404",
-                            11.0,
-                            egui::vec2(7.0, 2.0),
-                            4,
-                            p.danger,
-                            Stroke::NONE,
-                            scry_egui::contrast_text_on_color(&p, p.danger),
-                        );
-                    }
-                    if let Some(domain) = session
-                        .thread_data()
-                        .and_then(|t| t.external_archive_source.as_deref())
-                    {
-                        let pill_resp = egui::Frame::new()
-                            .fill(p.bg_card)
-                            .stroke(egui::Stroke::new(1.0, p.border_color))
-                            .corner_radius(4.0)
-                            .inner_margin(egui::Margin::symmetric(7, 3))
-                            .show(left_ui, |pill_ui| {
-                                pill_ui.horizontal(|row_ui| {
-                                    row_ui.spacing_mut().item_spacing.x = 5.0;
-                                    scry_egui::icons::egui_icon(
-                                        row_ui,
-                                        scry_core::IconId::BoxArchive,
-                                        10.5,
-                                        p.text_muted,
-                                    );
-                                    row_ui.label(
-                                        RichText::new(domain).size(11.0).color(p.text_muted),
-                                    );
-                                });
-                            });
-                        scry_egui::toolbar::record_toolbar_item_width(
-                            left_ui,
-                            pill_resp.response.rect.width(),
-                        );
-                    }
-
-                    if let Some(action) = scry_egui::ui_archive_toolbar_controls(
-                        left_ui,
-                        session.archive_state(),
-                        is_private,
-                        !session.is_fully_archived(),
-                        &p,
-                    ) {
-                        match action {
-                            scry_egui::ArchiveToolbarAction::ToggleArchive => {
-                                out_messages.push(Message::PostStream(
-                                    PostStreamMessage::ToggleArchiveThread,
-                                ));
-                            }
-                            scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
-                                out_messages.push(Message::PostStream(
-                                    PostStreamMessage::ArchiveThreadFullMedia,
-                                ));
-                            }
-                        }
-                    }
-
-                    if unread_count > 0 {
-                        let unread_you = session.unread_you_count();
-                        let badge_lbl = if unread_you > 0 {
-                            format!("▼ +{unread_count} new ({unread_you} You)")
-                        } else {
-                            format!("▼ +{unread_count} new")
-                        };
-                        let badge_bg = if unread_you > 0 {
-                            p.accent_orange
-                        } else {
-                            p.accent_green
-                        };
-                        let badge_fg = scry_egui::contrast_text_on_color(&p, badge_bg);
-                        let btn = egui::Button::new(
-                            RichText::new(badge_lbl).size(12.0).color(badge_fg),
-                        )
-                        .fill(badge_bg)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(4));
-                        if left_ui.add(btn).clicked() {
-                            out_messages
-                                .push(Message::PostStream(PostStreamMessage::JumpToNewPosts));
-                        }
-                    }
-                }
-                EguiPostStreamVariant::Container {
-                    container_title,
-                    child_thread_count,
-                } => {
-                    scry_egui::icons::egui_icon(
-                        left_ui,
-                        scry_core::IconId::Folder,
-                        13.5,
-                        p.text_primary,
-                    );
-                    left_ui.label(
-                        RichText::new(container_title)
-                            .size(14.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui_toolbar_pill(left_ui, &format!("{child_thread_count} threads"), &p);
-                    ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
-                    ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
-                    if let Some(unique_pill) = session.thread_unique_posters_pill() {
-                        ui_toolbar_pill(left_ui, &unique_pill, &p);
-                    }
-                }
-            }
-
-            if ui_toolbar_refresh_button(left_ui, session.manual_refresh_wave(), &p).clicked() {
-                out_messages.push(Message::PostStream(PostStreamMessage::Refresh));
-            }
-
-            let you_reply_count = session
-                .visible_you_reply_indices(&tab_kind, &core.compiled_filters)
-                .len();
-            if you_reply_count > 0
-                && scry_egui::icons::egui_toolbar_icon_label_button(
-                    left_ui,
-                    scry_core::IconId::Reply,
-                    &format!("{you_reply_count} (You)"),
-                    &p,
-                )
-                .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
-            }
-
-            if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                left_ui,
-                scry_core::IconId::Pen,
-                "Reply",
-                session.draft().is_open,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ToggleQuickReply));
-            }
-
-            let shot_lbl = if selected_count > 0 {
-                format!("Selected ({selected_count})")
-            } else {
-                "Post".to_string()
-            };
-            if scry_egui::icons::egui_toolbar_icon_label_button(
-                left_ui,
-                scry_core::IconId::Camera,
-                &shot_lbl,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(
-                    PostStreamMessage::ScreenshotSelectedPosts,
-                ));
-            }
-            if scry_egui::icons::egui_toolbar_icon_label_button(
-                left_ui,
-                scry_core::IconId::Camera,
-                "Thread",
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ScreenshotThread));
-            }
-            if selected_count > 0
-                && scry_egui::icons::egui_toolbar_icon_label_button(
-                    left_ui,
-                    scry_core::IconId::Xmark,
-                    &format!("Clear ({selected_count})"),
-                    &p,
-                )
-                .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
-            }
+    let you_reply_count = session
+        .visible_you_reply_indices(&tab_kind, &core.compiled_filters)
+        .len();
+    let tb_variant = match variant {
+        EguiPostStreamVariant::Thread {
+            board_code,
+            thread_no,
+            auto_update,
+            auto_update_secs,
+            unread_count,
+            is_dead,
+        } => ChanPostStreamToolbarVariant::Thread {
+            board_code,
+            thread_no,
+            auto_update,
+            auto_update_secs,
+            unread_count,
+            is_dead,
         },
-        |right_ui, out_messages| {
-            // Right-aligned controls in left-to-right visual order
-            if ui_toolbar_toggle_button(
-                right_ui,
-                "All Posts",
-                view_mode == ThreadViewMode::All,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                    ThreadViewMode::All,
-                )));
-            }
-            if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                right_ui,
-                scry_core::IconId::Camera,
-                "Images",
-                view_mode == ThreadViewMode::ImagesOnly,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                    ThreadViewMode::ImagesOnly,
-                )));
-            }
-            if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                right_ui,
-                scry_core::IconId::Image,
-                "Gallery",
-                view_mode == ThreadViewMode::Gallery,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                    ThreadViewMode::Gallery,
-                )));
-            }
-
-            let sel_lbl = if selected_count > 0 {
-                format!("Selected ({selected_count})")
-            } else {
-                "Selected".to_string()
-            };
-            let sel_target = if view_mode == ThreadViewMode::SelectedOnly {
-                ThreadViewMode::All
-            } else {
-                ThreadViewMode::SelectedOnly
-            };
-            if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                right_ui,
-                scry_core::IconId::Check,
-                &sel_lbl,
-                view_mode == ThreadViewMode::SelectedOnly,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                    sel_target,
-                )));
-            }
-
-            if let Some(next_filter) =
-                ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
-            {
-                out_messages.push(Message::PostStream(PostStreamMessage::FilterChanged(
-                    next_filter,
-                )));
-            }
-
-            if let EguiPostStreamVariant::Container { .. } = variant {
-                let bg_wave = session.background_refresh_wave();
-                if bg_wave.is_active() {
-                    let pill_resp = egui::Frame::new()
-                        .fill(p.bg_card)
-                        .stroke(egui::Stroke::new(1.0, p.border_color))
-                        .corner_radius(4.0)
-                        .inner_margin(egui::Margin::symmetric(7, 3))
-                        .show(right_ui, |pill_ui| {
-                            pill_ui.horizontal(|row_ui| {
-                                row_ui.spacing_mut().item_spacing.x = 5.0;
-                                scry_egui::icons::egui_icon(
-                                    row_ui,
-                                    scry_core::IconId::Clock,
-                                    11.0,
-                                    p.text_muted,
-                                );
-                                row_ui.label(
-                                    egui::RichText::new(bg_wave.auto_button_label("Auto"))
-                                        .size(11.0)
-                                        .color(p.text_muted),
-                                );
-                            });
-                        });
-                    scry_egui::toolbar::record_toolbar_item_width(
-                        right_ui,
-                        pill_resp.response.rect.width(),
-                    );
-                }
-            }
-
-            if let EguiPostStreamVariant::Thread {
-                auto_update,
-                auto_update_secs,
-                is_dead,
-                ..
-            } = variant
-            {
-                if is_dead {
-                    let (_, ctrl_pt, _, _) = scry_egui::theme::ui_chrome_font_sizes(right_ui);
-                    let r = scry_egui::icons::egui_toolbar_icon_label_button_sized(
-                        right_ui,
-                        scry_core::IconId::Clock,
-                        "Auto: OFF (Dead)",
-                        0.0,
-                        ctrl_pt,
-                        false,
-                        &scry_egui::icons::IconButtonStyle::toolbar_disabled(&p),
-                    );
-                    scry_egui::toolbar::record_toolbar_item_width(right_ui, r.rect.width());
-                } else {
-                    let lbl = if auto_update {
-                        format!("Auto ({auto_update_secs}s): ON")
-                    } else {
-                        format!("Auto ({auto_update_secs}s): OFF")
-                    };
-                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                        right_ui,
-                        scry_core::IconId::Clock,
-                        &lbl,
-                        auto_update,
-                        &p,
-                    )
-                    .clicked()
-                    {
-                        out_messages.push(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
-                    }
-                }
-            }
+        EguiPostStreamVariant::Container {
+            container_title,
+            child_thread_count,
+        } => ChanPostStreamToolbarVariant::Container {
+            container_title,
+            child_thread_count,
         },
+    };
+    let tb_spec = project_post_stream_toolbar(
+        ChanPostStreamToolbarInput {
+            tab_id,
+            variant: tb_variant,
+            total_posts,
+            total_images,
+            you_reply_count,
+            is_private,
+        },
+        session,
     );
+    out_messages.extend(scry_egui::ui_toolbar_spec(
+        ui,
+        ("chan_stream_tb", tab_id),
+        &tb_spec,
+        &p,
+    ));
 
     // Compute in-page search match indices if active
     let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()

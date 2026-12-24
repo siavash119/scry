@@ -14,9 +14,8 @@ use crate::gui::components::post_card::{
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
 };
-use scry_iced::{
-    PageLayout, Toolbar, ViewEvent, toolbar_button, toolbar_disabled_button_style,
-};
+use scry_iced::{PageLayout, ViewEvent};
+use crate::core::page_spec::project_board_toolbar;
 use crate::gui::components::ViewContext;
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, board_event};
 pub use crate::core::BoardMessage;
@@ -46,64 +45,18 @@ impl BoardView {
         let search_filter = ctx.tab_state.search_filter();
         let focused_idx = ctx.tab_state.focused_idx();
 
-        let prev_btn: Element<'_, ChanIcedEvent> = if page > 1 {
-            toolbar_button("◀ Prev", palette, board_event(BoardMessage::PrevPage))
-        } else {
-            button(
-                text("◀ Prev")
-                    .size(12)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding([4, 8])
-            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-            .boxed()
-        };
-        let next_btn = toolbar_button("Next ▶", palette, board_event(BoardMessage::NextPage));
-        let catalog_btn = toolbar_button(
-            "Catalog",
+        let toolbar_container = scry_iced::toolbar::view_toolbar_spec(
+            project_board_toolbar(
+                ctx.tab_id,
+                board_code,
+                page as u32,
+                ctx.tab_state,
+                ctx.timestamp_display_mode,
+            ),
             palette,
-            board_event(BoardMessage::OpenCatalog(board_code.to_string())),
-        );
-        let archive_btn = scry_iced::icons::toolbar_icon_label_button(
-            scry_core::IconId::BoxArchive,
-            11.5,
-            "Archive",
-            12.0,
-            palette,
-            None,
-            board_event(BoardMessage::OpenArchive(board_code.to_string())),
-        );
-
-        let new_thread_btn = scry_iced::icons::toolbar_icon_label_button(
-            scry_core::IconId::Pen,
-            11.5,
-            "New Thread",
-            12.0,
-            palette,
-            ctx.tab_state.draft().is_open.then_some(palette.accent),
-            board_event(BoardMessage::ToggleQuickReply),
-        );
-
-        let mut toolbar = Toolbar::new(palette)
-            .title(format!("/{}/ - Board Index", board_code))
-            .push_pill(format!("Page {}", page));
-        if let Some(refreshed_lbl) = scry_plugin_sdk::format_last_refreshed_pill(
-            ctx.tab_state.last_refreshed_unix(),
-            ctx.timestamp_display_mode,
-        ) {
-            toolbar = toolbar.push_pill(refreshed_lbl);
-        }
-        let toolbar_container = toolbar
-            .refresh(ctx.is_refreshing, board_event(BoardMessage::Refresh))
-            .push_left(catalog_btn)
-            .push_left(archive_btn)
-            .push_left(new_thread_btn)
-            .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
-                board_event(BoardMessage::FilterChanged(q))
-            })
-            .push_right(prev_btn)
-            .push_right(next_btn)
-            .view();
+        )
+        .map(ViewEvent::Core)
+        .boxed();
 
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
         let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);

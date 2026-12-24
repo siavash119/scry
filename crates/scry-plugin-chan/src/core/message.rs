@@ -111,6 +111,13 @@ pub enum CatalogMessage {
     SortChanged(CatalogSort),
     FilterChanged(String),
     ThreadFocused(usize),
+    Scrolled {
+        tab_id: TabId,
+        scroll_y: f32,
+        cols: usize,
+        viewport_width: f32,
+        viewport_height: f32,
+    },
     Refresh,
     BackToBoard,
     ToggleQuickReply,

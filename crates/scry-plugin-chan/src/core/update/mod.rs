@@ -1238,6 +1238,25 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            CatalogMessage::Scrolled {
+                tab_id,
+                scroll_y,
+                cols: _,
+                viewport_width,
+                viewport_height,
+            } => {
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let state = tabs.entry_or_default(tab_id, is_private);
+                let _ = state.record_scrolled_viewport(
+                    scroll_y,
+                    0.0,
+                    viewport_width,
+                    viewport_height,
+                    state.content_height(),
+                    true,
+                );
+                PluginTask::none()
+            }
             CatalogMessage::Refresh => self.manual_refresh_active_tab(tabs, topo, out),
             CatalogMessage::BackToBoard => {
                 if let Some((

@@ -141,13 +141,9 @@ impl ContentArea {
                     )
                 }
                 ChanRoute::Catalog { .. } => {
-                    let visible_threads =
-                        tab_state.visible_catalog_threads(node_board_code, filters);
-                    crate::gui::components::catalog_view::CatalogView::view_iced(
-                        node_board_code,
-                        visible_threads,
-                        ctx,
-                    )
+                    // Rendered directly via `ChanIcedView::catalog_standard_view` before reaching
+                    // `ContentArea::view_plugin_route`.
+                    Space::new().width(0).height(0).boxed()
                 }
                 ChanRoute::Custom { url, title } => {
                     text(format!("Custom View: {} ({})", title, url))

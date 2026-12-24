@@ -32,8 +32,8 @@ use crate::core::{
     QUICK_REPLY_PANEL_KEY, QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession,
 };
 use crate::gui::app::state::{ChanViewCaches, CommentInteractionOutcome};
+use crate::core::page_spec::{ChanCatalogPageInput, prepare_chan_catalog_view};
 use crate::gui::components::board_view::{BOARD_SCROLLABLE_ID, board_op_card_id, thread_card_id};
-use crate::gui::components::catalog_view::{CATALOG_SCROLLABLE_ID, catalog_thread_card_id};
 use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID, container_gallery_post_card_id, container_post_body_card_id,
     container_post_card_id,
@@ -121,7 +121,6 @@ pub enum ChanViewMessage {
     },
     PostStreamScrolled(iced::widget::scrollable::Viewport),
     BoardScrolled(iced::widget::scrollable::Viewport),
-    CatalogScrolled(iced::widget::scrollable::Viewport),
     PostStreamCommentAction {
         path: Vec<u64>,
         post_no: u64,
@@ -177,6 +176,7 @@ pub fn quick_reply_event(tab_id: Option<TabId>, msg: CoreQuickReplyMessage) -> C
 /// operations, `GifAnimation` visual ticks, and offscreen `vello-cpu` screenshot rasterization.
 pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
+    pub(crate) catalog_standard_view: scry_iced::StandardIcedView,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
     focus_scroll_alignment: scry_core::FocusScrollAlignment,
@@ -194,6 +194,7 @@ impl ChanIcedView {
     pub fn new() -> Self {
         Self {
             view_caches: ChanViewCaches::new(),
+            catalog_standard_view: scry_iced::StandardIcedView::new(),
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
             focus_scroll_alignment: scry_core::FocusScrollAlignment::NearestEdge,
@@ -215,19 +216,18 @@ impl ChanIcedView {
         match tab_kind {
             TabKind::View(ChanRoute::Thread { .. }) => Some(Id::new(THREAD_SCROLLABLE_ID)),
             TabKind::View(ChanRoute::Board { .. }) => Some(Id::new(BOARD_SCROLLABLE_ID)),
-            TabKind::View(ChanRoute::Catalog { .. }) => Some(Id::new(CATALOG_SCROLLABLE_ID)),
             TabKind::Container => Some(Id::new(CONTAINER_SCROLLABLE_ID)),
             _ => None,
         }
     }
 
-    pub fn scroller_id_for_scroller_kind(scroller: &StreamScrollerKind) -> Id {
+    pub fn scroller_id_for_scroller_kind(tab_id: TabId, scroller: &StreamScrollerKind) -> Id {
         match scroller {
             StreamScrollerKind::Thread | StreamScrollerKind::Primary => {
                 Id::new(THREAD_SCROLLABLE_ID)
             }
             StreamScrollerKind::Board => Id::new(BOARD_SCROLLABLE_ID),
-            StreamScrollerKind::Catalog => Id::new(CATALOG_SCROLLABLE_ID),
+            StreamScrollerKind::Catalog => scry_iced::standard_view::standard_scroller_id("chan", tab_id),
             StreamScrollerKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
             StreamScrollerKind::Custom(id) => Id::from(id.clone()),
         }
@@ -260,7 +260,6 @@ impl ChanIcedView {
             } else {
                 thread_card_id(item_no)
             }),
-            TabKind::View(ChanRoute::Catalog { .. }) => Some(catalog_thread_card_id(item_no)),
             _ => None,
         }
     }
@@ -294,7 +293,6 @@ impl ChanIcedView {
                 container_post_body_card_id(item_no)
             }),
             TabKind::View(ChanRoute::Board { .. }) => Some(board_op_card_id(item_no)),
-            TabKind::View(ChanRoute::Catalog { .. }) => Some(catalog_thread_card_id(item_no)),
             _ => None,
         }
     }
@@ -330,7 +328,15 @@ impl ChanIcedView {
             if topo.active_tab != Some(tab_id) {
                 continue;
             }
-            let scroller_id = Self::scroller_id_for_scroller_kind(&intent.scroller);
+            if intent.scroller == StreamScrollerKind::Catalog {
+                tasks.push(
+                    self.catalog_standard_view
+                        .execute_scroll_intents("chan", std::slice::from_ref(intent))
+                        .map(ViewEvent::Core),
+                );
+                continue;
+            }
+            let scroller_id = Self::scroller_id_for_scroller_kind(tab_id, &intent.scroller);
             let tab_kind = ChanCore::tab_kind(topo, tab_id).unwrap_or_else(|| match &intent.scroller
             {
                 StreamScrollerKind::Board => TabKind::View(ChanRoute::Board {
@@ -909,6 +915,67 @@ impl PluginView<ChanCore> for ChanIcedView {
     ) -> Element<'a, ChanIcedEvent> {
         self.last_post_font_size
             .store(ctx.post_font_size, std::sync::atomic::Ordering::Relaxed);
+        if let ChanRoute::Catalog { board_code, .. } = route {
+            let session = snap.tab(tab_id).unwrap_or(&core.default_state);
+            let is_private =
+                ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
+            let prepared = prepare_chan_catalog_view(
+                core,
+                session,
+                ChanCatalogPageInput {
+                    tab_id,
+                    board_code,
+                    is_private,
+                    timestamp_display_mode: ctx.timestamp_display_mode,
+                    search_highlight_enabled: ctx.search.is_some_and(|s| s.highlight_enabled),
+                },
+            );
+            let auth_domain = prepared.auth_domain;
+            let auth_url = prepared.auth_url;
+            let callbacks = scry_iced::StandardIcedCallbacks {
+                on_scroll: Box::new(|tid, w, h, y| {
+                    Message::Catalog(crate::core::CatalogMessage::Scrolled {
+                        tab_id: tid,
+                        scroll_y: y,
+                        cols: 1,
+                        viewport_width: w,
+                        viewport_height: h,
+                    })
+                }),
+                on_catalog_scroll: Some(Box::new(|tid, y, cols, w, h| {
+                    Message::Catalog(crate::core::CatalogMessage::Scrolled {
+                        tab_id: tid,
+                        scroll_y: y,
+                        cols,
+                        viewport_width: w,
+                        viewport_height: h,
+                    })
+                })),
+                on_auth_action: Box::new(move |_tid, action| {
+                    Message::PostStream(CorePostStreamMessage::AuthRecovery {
+                        cross_child_key: None,
+                        domain: auth_domain.clone(),
+                        browser_url: auth_url.clone(),
+                        action,
+                    })
+                }),
+                cookie_source: prepared.cookie_source,
+                noop: Message::Noop,
+            };
+            return iced::Widget::boxed(iced::Widget::map(
+                self.catalog_standard_view.view_page(
+                    tab_id,
+                    is_private,
+                    session.stream(),
+                    snap.media,
+                    prepared.layout_settings,
+                    prepared.page,
+                    ctx,
+                    callbacks,
+                ),
+                ViewEvent::Core,
+            ));
+        }
         ContentArea::view_plugin_route(core, self, tab_id, route, snap, ctx)
     }
 
@@ -989,6 +1056,8 @@ impl PluginView<ChanCore> for ChanIcedView {
         self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
         self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
         self.focus_scroll_alignment = settings.focus_scroll_alignment;
+        self.catalog_standard_view
+            .sync_scroll_prefs(settings.scroll_prefs());
     }
 
     fn sync_before_view(
@@ -1346,44 +1415,6 @@ impl PluginView<ChanCore> for ChanIcedView {
                 }
                 (None, Task::none())
             }
-            ChanViewMessage::CatalogScrolled(viewport) => {
-                if let Some(id) = topo.active_tab {
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let s = state.tabs.entry_or_default(id, is_private);
-                    let vcache = self.view_caches.entry_mut(id, is_private);
-                    let new_y = viewport.absolute_offset().y;
-                    let new_content_h = if viewport.content.height > 0.0 {
-                        viewport.content.height
-                    } else {
-                        vcache
-                            .measured_layout_cache
-                            .read()
-                            .ok()
-                            .map(|g| g.total_content_height)
-                            .filter(|&h| h > 0.0)
-                            .unwrap_or(s.content_height())
-                    };
-                    if s.stream().pending_scroll_realign.is_none()
-                        && s.stream().is_within_scroll_deadband(
-                            new_y,
-                            viewport.bounds.width,
-                            viewport.bounds.height,
-                            new_content_h,
-                        )
-                    {
-                        return (None, Task::none());
-                    }
-                    let _ = s.record_scrolled_viewport(
-                        new_y,
-                        viewport.bounds.y,
-                        viewport.bounds.width,
-                        viewport.bounds.height,
-                        new_content_h,
-                        false,
-                    );
-                }
-                (None, Task::none())
-            }
             ChanViewMessage::PostStreamCommentAction {
                 path,
                 post_no,
@@ -1550,22 +1581,28 @@ impl PluginView<ChanCore> for ChanIcedView {
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         self.view_caches.on_tab_stashed(tab_id, is_private);
+        self.catalog_standard_view.on_tab_stashed(tab_id, is_private);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
         self.view_caches.on_tab_closed(tab_id);
+        self.catalog_standard_view.on_tab_closed(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
         self.view_caches.on_tab_reset(tab_id);
+        self.catalog_standard_view.on_tab_reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_live_or_closed_ids: &HashSet<TabId>) {
         self.view_caches.on_prune_closed(retained_live_or_closed_ids);
+        self.catalog_standard_view
+            .on_prune_closed(retained_live_or_closed_ids);
     }
 
     fn on_all_private_closed(&mut self) {
         self.view_caches.on_all_private_closed();
+        self.catalog_standard_view.on_all_private_closed();
     }
 }
 

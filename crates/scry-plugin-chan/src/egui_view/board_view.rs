@@ -18,6 +18,7 @@ use crate::core::geometry::{
     PostCardSpecParams, build_post_universal_card_spec, format_post_all_file_infos,
     origin_board_badge, post_badge_metrics, stream_item_cache_key,
 };
+use crate::core::page_spec::project_board_toolbar;
 use crate::core::{BoardMessage, ChanCore, Message, StreamViewport, TabSession, is_thread_visible};
 use crate::egui_view::media::{
     EguiPostMediaConfig, configure_egui_post_media_items, render_post_flag_badge,
@@ -27,9 +28,7 @@ use crate::egui_view::post_card::{push_comment_interaction_message, render_scale
 use crate::egui_view::rich_comment::render_selectable_rich_comment;
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
-    egui_board_thread_card_id, egui_nested_post_card_id, egui_post_comment_id, ui_chan_toolbar,
-    ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
-    ui_toolbar_refresh_button,
+    egui_board_thread_card_id, egui_nested_post_card_id, egui_post_comment_id,
 };
 use crate::model::api::post::Post;
 use crate::model::tab::{ChanRoute, TabKind};
@@ -60,76 +59,13 @@ pub fn ui_board_view(
     tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
 
     // 1. Top Toolbar
-    ui_chan_toolbar(
+    let tb_spec = project_board_toolbar(tab_id, board_code, page, session, timestamp_display_mode);
+    out_messages.extend(scry_egui::ui_toolbar_spec(
         ui,
+        ("chan_board_tb", tab_id),
+        &tb_spec,
         &p,
-        out_messages,
-        |left_ui, out_messages| {
-            left_ui.label(
-                RichText::new(format!("/{board_code}/ - Board Index"))
-                    .size(14.0)
-                    .strong()
-                    .color(p.text_primary),
-            );
-            ui_toolbar_pill(left_ui, &format!("Page {page}"), &p);
-            if let Some(refreshed_lbl) = scry_plugin_sdk::format_last_refreshed_pill(
-                session.last_refreshed_unix(),
-                timestamp_display_mode,
-            ) {
-                ui_toolbar_pill(left_ui, &refreshed_lbl, &p);
-            }
-            if ui_toolbar_refresh_button(left_ui, session.manual_refresh_wave(), &p).clicked() {
-                out_messages.push(Message::Board(BoardMessage::Refresh));
-            }
-
-            if ui_toolbar_button(left_ui, "Catalog", &p).clicked() {
-                out_messages.push(Message::Board(BoardMessage::OpenCatalog(
-                    board_code.to_string(),
-                )));
-            }
-            if scry_egui::icons::egui_toolbar_icon_label_button(
-                left_ui,
-                scry_core::IconId::BoxArchive,
-                "Archive",
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::Board(BoardMessage::OpenArchive(
-                    board_code.to_string(),
-                )));
-            }
-            if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                left_ui,
-                scry_core::IconId::Pen,
-                "New Thread",
-                session.draft().is_open,
-                &p,
-            )
-            .clicked()
-            {
-                out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
-            }
-        },
-        |right_ui, out_messages| {
-            // Right-aligned controls in left-to-right visual order
-            if let Some(next_filter) =
-                ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
-            {
-                out_messages.push(Message::Board(BoardMessage::FilterChanged(next_filter)));
-            }
-            if page > 1 {
-                if ui_toolbar_button(right_ui, "◀ Prev", &p).clicked() {
-                    out_messages.push(Message::Board(BoardMessage::PrevPage));
-                }
-            } else {
-                ui_toolbar_disabled_button(right_ui, "◀ Prev", &p);
-            }
-            if ui_toolbar_button(right_ui, "Next ▶", &p).clicked() {
-                out_messages.push(Message::Board(BoardMessage::NextPage));
-            }
-        },
-    );
+    ));
 
     let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
         && !session.in_page_search_query().trim().is_empty()

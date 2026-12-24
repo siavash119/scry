@@ -696,6 +696,30 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
 
     let render_item = |item: scry_core::ToolbarItem<M>| -> Option<Element<'a, M>> {
         match item {
+            scry_core::ToolbarItem::Title { icon, label } => {
+                if let Some(icon_id) = icon {
+                    Some(crate::icons::icon_label(
+                        icon_id,
+                        14.0,
+                        p.text_primary,
+                        label,
+                        14.0,
+                        p.text_primary,
+                    ))
+                } else {
+                    Some(
+                        text(label)
+                            .size(14)
+                            .wrapping(Wrapping::None)
+                            .color(p.text_primary)
+                            .font(iced::Font {
+                                weight: iced::font::Weight::Bold,
+                                ..iced::Font::DEFAULT
+                            })
+                            .boxed(),
+                    )
+                }
+            }
             scry_core::ToolbarItem::Pill { icon, label } => {
                 if let Some(icon_id) = icon {
                     Some(

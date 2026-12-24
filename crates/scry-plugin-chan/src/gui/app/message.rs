@@ -9,7 +9,7 @@ use crate::core::{
 };
 use crate::gui::components::PostStreamMessage;
 use crate::gui::components::board_view::BoardMessage;
-use crate::gui::components::catalog_view::CatalogMessage;
+use crate::core::CatalogMessage;
 use crate::model::settings::SettingsMessage;
 use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::gui::components::quick_reply::QuickReplyMessage;
