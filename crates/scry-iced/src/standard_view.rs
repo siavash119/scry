@@ -53,6 +53,32 @@ pub fn standard_card_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
     Id::from(format!("{prefix}_card_{tab_id}_{item_key}"))
 }
 
+/// Deterministic Iced body widget ID for a [`StandardIcedView`] card.
+pub fn standard_body_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
+    Id::from(format!("{prefix}_card_body_{tab_id}_{item_key}"))
+}
+
+fn format_nested_widget_id(prefix: &str, kind: &str, tab_id: TabId, path: &[u64]) -> Id {
+    let mut s = format!("{prefix}_nested_{kind}_{tab_id}_");
+    for (i, seg) in path.iter().enumerate() {
+        if i > 0 {
+            s.push('_');
+        }
+        s.push_str(&seg.to_string());
+    }
+    Id::from(s)
+}
+
+/// Deterministic Iced card widget ID for a nested reply card addressed by `path`.
+pub fn standard_nested_card_id(prefix: &str, tab_id: TabId, path: &[u64]) -> Id {
+    format_nested_widget_id(prefix, "card", tab_id, path)
+}
+
+/// Deterministic Iced body widget ID for a nested reply card addressed by `path`.
+pub fn standard_nested_body_id(prefix: &str, tab_id: TabId, path: &[u64]) -> Id {
+    format_nested_widget_id(prefix, "body", tab_id, path)
+}
+
 /// Deterministic Iced media-slot widget ID for a [`StandardIcedView`] card's inline media grid.
 pub fn standard_media_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
     Id::from(format!("{prefix}_media_{tab_id}_{item_key}"))
@@ -147,7 +173,14 @@ fn resolve_iced_nested_widths<M>(
         nested_overhead,
         &|spec| spec.width_mode,
         &|spec| spec.effective_max_width_px(mctx.for_screenshot),
-        &|spec, padding, avail_w| iced_card_tight_width(spec, padding, avail_w, mctx),
+        &|spec, padding, avail_w| {
+            iced_card_tight_width(
+                spec,
+                spec.padding_override.unwrap_or(padding),
+                avail_w,
+                mctx,
+            )
+        },
     )
 }
 
@@ -259,6 +292,38 @@ impl StandardIcedView {
         M: Clone + Send + 'static,
         SubKey: Clone + Eq + Hash,
     {
+        self.view_page_with_header(
+            tab_id,
+            is_private,
+            stream,
+            media_cache,
+            layout_settings,
+            page,
+            None,
+            ctx,
+            callbacks,
+        )
+    }
+
+    /// Like [`Self::view_page`], with an optional custom top-of-body header element (e.g. X
+    /// `UserProfile` banner or `TrendLocationPicker`) rendered above the stream/catalog.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_page_with_header<'a, M, SubKey>(
+        &'a self,
+        tab_id: TabId,
+        is_private: bool,
+        stream: &'a VirtualStream<SubKey>,
+        media_cache: &'a MediaCache,
+        layout_settings: CardLayoutSettings,
+        page: StreamPageSpec<M>,
+        page_header: Option<Element<'a, M>>,
+        ctx: PluginViewContext<'a>,
+        callbacks: StandardIcedCallbacks<M>,
+    ) -> Element<'a, M>
+    where
+        M: Clone + Send + 'static,
+        SubKey: Clone + Eq + Hash,
+    {
         let p = ctx.palette;
         let font_scale = post_font_scale(ctx.post_font_size);
         let prefix = page.plugin_prefix;
@@ -333,15 +398,16 @@ impl StandardIcedView {
         let hover_channel = Some(self.hover_channel.clone());
         let hover_previews = page.hover_previews;
 
+        let has_top_chrome = auth_banner.is_some() || error_banner.is_some();
         let empty_action = page.empty_action;
-        let body_el: Element<'a, M> = match page.body {
+        let main_body_el: Element<'a, M> = match page.body {
             StreamPageBody::Catalog {
                 tiles,
                 load_more,
                 empty_message,
             } => {
                 if page.is_loading && tiles.is_empty() {
-                    if auth_banner.is_none() && error_banner.is_none() {
+                    if !has_top_chrome {
                         centered_empty_state(page.loading_message, None, font_scale, &p)
                     } else {
                         let mut banner_col: iced::widget::Column<Element<'a, M>> =
@@ -359,7 +425,7 @@ impl StandardIcedView {
                         );
                         banner_col.boxed()
                     }
-                } else if tiles.is_empty() && auth_banner.is_none() && error_banner.is_none() {
+                } else if tiles.is_empty() && !has_top_chrome {
                     centered_empty_state(empty_message, empty_action, font_scale, &p)
                 } else {
                     let tile_specs: Vec<scry_core::CatalogTileSpec> =
@@ -468,10 +534,9 @@ impl StandardIcedView {
                 load_more,
                 empty_message,
             } => {
-                if page.is_loading && roots.is_empty() && auth_banner.is_none() && error_banner.is_none()
-                {
+                if page.is_loading && roots.is_empty() && !has_top_chrome {
                     centered_empty_state(page.loading_message, None, font_scale, &p)
-                } else if roots.is_empty() && auth_banner.is_none() && error_banner.is_none() {
+                } else if roots.is_empty() && !has_top_chrome {
                     centered_empty_state(empty_message, empty_action, font_scale, &p)
                 } else {
                     let mut list_col: iced::widget::Column<Element<'a, M>> =
@@ -490,6 +555,17 @@ impl StandardIcedView {
                                 .color(p.text_muted)
                                 .boxed(),
                         );
+                    } else if roots.is_empty() {
+                        list_col = list_col.push(
+                            text(empty_message)
+                                .size(scaled_pt(13.0, font_scale))
+                                .color(p.text_muted)
+                                .boxed(),
+                        );
+                        if let Some(act) = empty_action {
+                            list_col = list_col
+                                .push(crate::toolbar::toolbar_button(act.label, &p, act.on_click));
+                        }
                     } else if !roots.is_empty() {
                     let stream_avail_w = (vp_w - 32.0).max(220.0);
                     let total_items = roots.len();
@@ -583,6 +659,15 @@ impl StandardIcedView {
             }
         };
 
+        let body_el = if let Some(h) = page_header {
+            column![h, main_body_el]
+                .spacing(6)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed()
+        } else {
+            main_body_el
+        };
         let page_el = PageLayout::view(toolbar_el, body_el, &p);
         let overlay_enabled = ctx.quote_hover_preview
             && ctx.hint_mode.is_none()
@@ -733,7 +818,7 @@ fn inject_inline_span_hint_badges<M: Clone>(
 /// Media rendering parameters for [`render_standard_standalone_card`] and
 /// `build_standard_universal_card`, decoupling media rendering from `&PluginViewContext`.
 #[derive(Clone, Copy)]
-pub(crate) struct StandardIcedMediaCtx<'m> {
+pub struct StandardIcedMediaCtx<'m> {
     pub media_cache: &'m MediaCache,
     pub image_scaling_mode: scry_core::ImageScalingMode,
     pub scale_factor: f32,
@@ -743,7 +828,7 @@ pub(crate) struct StandardIcedMediaCtx<'m> {
 }
 
 impl<'m> StandardIcedMediaCtx<'m> {
-    pub(crate) fn from_plugin_ctx(
+    pub fn from_plugin_ctx(
         media_cache: &'m MediaCache,
         view_ctx: &PluginViewContext<'_>,
     ) -> Self {
@@ -758,11 +843,11 @@ impl<'m> StandardIcedMediaCtx<'m> {
     }
 }
 
-/// Optional widget-ID and media-tab overrides for callers (such as `UnifiedFeed`) that render a
-/// standalone [`StreamCardSpec`] through [`render_standard_standalone_card`] while preserving
-/// existing integration-test widget IDs.
+/// Optional widget-ID and media-tab overrides for callers (such as `UnifiedFeed` or `XPlugin`)
+/// that render a standalone [`StreamCardSpec`] through [`render_standard_standalone_card`] while
+/// preserving existing integration-test widget IDs.
 #[derive(Default)]
-pub(crate) struct StandardIcedCardOverrides {
+pub struct StandardIcedCardOverrides {
     pub card_id: Option<Id>,
     pub first_header_chip_id: Option<Id>,
     pub first_right_header_pill_id: Option<Id>,
@@ -812,6 +897,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         .font_scale(font_scale)
         .focused(spec.is_focused && !for_screenshot)
         .matched(spec.is_matched && !for_screenshot)
+        .pointer_cursor(!for_screenshot && spec.on_click.is_some())
         .for_screenshot(for_screenshot)
         .background_override(bg_override)
         .semantic_border(resolved_border);
@@ -819,11 +905,19 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if let Some(mctx) = media_ctx {
             card = card.modifiers(mctx.modifiers);
         }
-        let cid = overrides
-            .card_id
-            .clone()
-            .unwrap_or_else(|| standard_card_id(prefix, tab_id, spec.item_key));
-        card = card.id(cid);
+        let cid = overrides.card_id.clone().unwrap_or_else(|| {
+            if !spec.nested_path.is_empty() {
+                standard_nested_card_id(prefix, tab_id, &spec.nested_path)
+            } else {
+                standard_card_id(prefix, tab_id, spec.item_key)
+            }
+        });
+        let bid = if !spec.nested_path.is_empty() {
+            standard_nested_body_id(prefix, tab_id, &spec.nested_path)
+        } else {
+            standard_body_id(prefix, tab_id, spec.item_key)
+        };
+        card = card.id(cid).body_id(bid);
     }
 
     if spec.is_filtered_stub && spec.filtered_stub_reason.is_some() {
@@ -871,13 +965,70 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
 
     for (chip_idx, chip) in spec.header_chips.iter().enumerate() {
         let chip_el: Element<'a, M> = if chip.is_pill {
-            if !for_screenshot && let Some(ref msg) = chip.on_click {
+            if let Some(ptone) = chip.pill_tone {
+                let tc = tone_color(ptone, &palette);
+                let sz = scaled_pt(11.0, font_scale);
+                let mut inner: Vec<Element<'a, M>> = Vec::with_capacity(2);
+                if let Some(ic) = chip.icon {
+                    inner.push(crate::icons::icon(ic, sz, tc));
+                }
+                if !chip.text.is_empty() {
+                    inner.push(
+                        text(chip.text.clone())
+                            .size(sz)
+                            .wrapping(iced::widget::text::Wrapping::None)
+                            .color(tc)
+                            .boxed(),
+                    );
+                }
+                let content = row(inner).spacing(4).align_y(Alignment::Center).boxed();
+                if !for_screenshot && let Some(ref msg) = chip.on_click {
+                    button(content)
+                        .padding([2, 6])
+                        .style(move |_, status| {
+                            let hovered = matches!(status, button::Status::Hovered);
+                            button::Style {
+                                background: Some(
+                                    if hovered {
+                                        palette.bg_card_hover
+                                    } else {
+                                        palette.bg_card_alt
+                                    }
+                                    .into(),
+                                ),
+                                text_color: tc,
+                                border: iced::Border {
+                                    color: tc,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        })
+                        .on_press(msg.clone())
+                        .boxed()
+                } else {
+                    container(content)
+                        .padding([2, 6])
+                        .style(move |_| container::Style {
+                            background: Some(palette.bg_card_alt.into()),
+                            border: iced::Border {
+                                color: tc,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed()
+                }
+            } else if !for_screenshot && let Some(ref msg) = chip.on_click {
                 universal_card_clickable_pill(chip.text.clone(), msg.clone(), &palette)
             } else {
                 universal_card_pill(chip.text.clone(), &palette)
             }
         } else {
             let col = tone_color(chip.tone, &palette);
+            let sz = scaled_pt(12.0, font_scale);
             if !for_screenshot && !chip.highlight_ranges.is_empty() && chip.on_click.is_none() {
                 let mut base = scry_core::RichTextSpan::<iced::Never>::plain(chip.text.clone());
                 base.bold = chip.bold;
@@ -889,22 +1040,32 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     crate::rich_text::build_iced_rich_text_spans(&spans, col, &palette, false);
                 iced::widget::rich_text(built)
                     .on_link_click(iced::never)
-                    .size(scaled_pt(12.0, font_scale))
+                    .size(sz)
                     .color(col)
                     .selectable(true)
                     .boxed()
             } else {
-                let mut lbl = text(chip.text.clone())
-                    .size(scaled_pt(12.0, font_scale))
-                    .color(col);
-                if chip.bold {
-                    lbl = lbl.font(iced::Font {
-                        weight: iced::font::Weight::Bold,
-                        ..iced::Font::DEFAULT
-                    });
+                let mut parts: Vec<Element<'a, M>> = Vec::with_capacity(2);
+                if let Some(ic) = chip.icon {
+                    parts.push(crate::icons::icon(ic, sz, col));
                 }
+                if !chip.text.is_empty() {
+                    let mut lbl = text(chip.text.clone()).size(sz).color(col);
+                    if chip.bold {
+                        lbl = lbl.font(iced::Font {
+                            weight: iced::font::Weight::Bold,
+                            ..iced::Font::DEFAULT
+                        });
+                    }
+                    parts.push(lbl.boxed());
+                }
+                let content: Element<'a, M> = if parts.len() == 1 {
+                    parts.pop().unwrap_or_else(|| text("").boxed())
+                } else {
+                    row(parts).spacing(4).align_y(Alignment::Center).boxed()
+                };
                 if !for_screenshot && let Some(ref msg) = chip.on_click {
-                    button(lbl)
+                    button(content)
                         .padding([1, 4])
                         .style(move |_, status| {
                             let hovered = matches!(status, button::Status::Hovered);
@@ -922,7 +1083,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                         .on_press(msg.clone())
                         .boxed()
                 } else {
-                    lbl.boxed()
+                    content
                 }
             }
         };
@@ -946,15 +1107,26 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     badge, &palette,
                 ));
             }
-            let btn = universal_card_action_button(
-                pill.label.clone(),
-                pill.on_click.clone(),
-                &palette,
-            );
-            let btn = if let Some(ref mid) = pill.on_middle_click {
-                mouse_area(btn).on_middle_press(mid.clone()).boxed()
+            let btn = if pill.ghost || pill.icon.is_some() {
+                render_iced_stream_pill(
+                    pill,
+                    pill_bg,
+                    font_scale,
+                    false,
+                    &palette,
+                    hover_channel,
+                )
             } else {
-                btn
+                let b = universal_card_action_button(
+                    pill.label.clone(),
+                    pill.on_click.clone(),
+                    &palette,
+                );
+                if let Some(ref mid) = pill.on_middle_click {
+                    mouse_area(b).on_middle_press(mid.clone()).boxed()
+                } else {
+                    b
+                }
             };
             let btn = if pill_idx == 0
                 && let Some(ref bid) = overrides.first_right_header_pill_id
@@ -968,10 +1140,88 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     }
 
     for sub_line in &spec.sub_headers {
-        card = card.push_sub_header(
-            text(sub_line.clone())
-                .size(scaled_pt(11.5, font_scale))
-                .color(palette.text_secondary)
+        let col = if sub_line.is_active {
+            palette.accent
+        } else {
+            tone_color(sub_line.tone, &palette)
+        };
+        let sz = scaled_pt(11.5, font_scale);
+        let mut parts: Vec<Element<'a, M>> = Vec::with_capacity(2);
+        if let Some(ic) = sub_line.icon {
+            parts.push(crate::icons::icon(ic, sz, col));
+        }
+        parts.push(text(sub_line.text.clone()).size(sz).color(col).boxed());
+        let content = row(parts).spacing(4).align_y(Alignment::Center).boxed();
+        let el = if !for_screenshot && let Some(ref msg) = sub_line.on_click {
+            let active = sub_line.is_active;
+            button(content)
+                .padding([2, 6])
+                .style(move |_, status| {
+                    let hovered = matches!(status, button::Status::Hovered);
+                    button::Style {
+                        background: Some(
+                            if hovered {
+                                palette.bg_card_hover
+                            } else if active {
+                                palette.bg_card_alt
+                            } else {
+                                iced::Color::TRANSPARENT
+                            }
+                            .into(),
+                        ),
+                        text_color: col,
+                        border: iced::Border {
+                            color: if active || hovered {
+                                palette.accent
+                            } else {
+                                iced::Color::TRANSPARENT
+                            },
+                            width: if active || hovered { 1.0 } else { 0.0 },
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                })
+                .on_press(msg.clone())
+                .boxed()
+        } else {
+            content
+        };
+        card = card.push_sub_header(el);
+    }
+
+    if !for_screenshot && !spec.pills_row.is_empty() {
+        let mut prow: Vec<Element<'a, M>> = Vec::with_capacity(spec.pills_row.len() + 1);
+        if let Some(ref lbl) = spec.pills_row_label
+            && !lbl.is_empty()
+        {
+            prow.push(
+                text(lbl.clone())
+                    .size(scaled_pt(11.0, font_scale))
+                    .color(palette.text_muted)
+                    .boxed(),
+            );
+        }
+        for pill in &spec.pills_row {
+            if let Some(ref hid) = pill.hint_id
+                && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
+            {
+                prow.push(crate::hint_mode::view_hint_badge(badge, &palette));
+            }
+            prow.push(render_iced_stream_pill(
+                pill,
+                pill_bg,
+                font_scale,
+                false,
+                &palette,
+                hover_channel,
+            ));
+        }
+        card = card.pills_row(
+            row(prow)
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .wrap()
                 .boxed(),
         );
     }
@@ -1013,9 +1263,11 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if card_hint_badge.is_some()
             || spec.title.is_some()
             || !spec.body_spans.is_empty()
+            || spec.poll.is_some()
             || spec.quoted_card.is_some()
             || !spec.media_pills.is_empty()
             || !spec.embeds.is_empty()
+            || (!for_screenshot && spec.inline_banner.is_some())
         {
             let text_color = if spec.dimmed {
                 palette.text_muted
@@ -1075,6 +1327,52 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 |m: M| m,
             );
             body_col = body_col.push(rt);
+        }
+        if let Some(ref poll) = spec.poll
+            && !poll.options.is_empty()
+        {
+            let mut pcol: iced::widget::Column<Element<'a, M>> =
+                column![].spacing(4).width(Length::Fill);
+            for opt in &poll.options {
+                pcol = pcol.push(
+                    container(
+                        text(opt.clone())
+                            .size(scaled_pt(12.0, font_scale))
+                            .color(palette.text_primary),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .style(move |_| container::Style {
+                        background: Some(palette.bg_surface.into()),
+                        border: iced::Border {
+                            color: palette.border_subtle,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                );
+            }
+            if !poll.summary.is_empty() {
+                pcol = pcol.push(
+                    row![
+                        crate::icons::icon(
+                            scry_core::IconId::ChartColumn,
+                            scaled_pt(11.0, font_scale),
+                            palette.text_muted,
+                        ),
+                        text(poll.summary.clone())
+                            .size(scaled_pt(11.0, font_scale))
+                            .color(palette.text_muted)
+                            .boxed(),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .boxed(),
+                );
+            }
+            body_col = body_col.push(pcol.boxed());
         }
         if let Some(ref q) = spec.quoted_card {
             let mut qcol: iced::widget::Column<Element<'a, M>> =
@@ -1248,6 +1546,46 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             }
             body_col = body_col.push(erow.boxed());
         }
+        if !for_screenshot && let Some(ref banner) = spec.inline_banner {
+            let bcol = tone_color(banner.tone, &palette);
+            let mut brow: Vec<Element<'a, M>> = Vec::with_capacity(banner.actions.len() + 1);
+            brow.push(
+                text(banner.prompt.clone())
+                    .size(scaled_pt(11.5, font_scale))
+                    .color(bcol)
+                    .boxed(),
+            );
+            for act in &banner.actions {
+                brow.push(render_iced_stream_pill(
+                    act,
+                    pill_bg,
+                    font_scale,
+                    false,
+                    &palette,
+                    hover_channel,
+                ));
+            }
+            body_col = body_col.push(
+                container(
+                    row(brow)
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .wrap(),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(move |_| container::Style {
+                    background: Some(palette.bg_surface.into()),
+                    border: iced::Border {
+                        color: bcol,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
+            );
+        }
         card = card.body(body_col.boxed());
         }
     }
@@ -1278,7 +1616,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     let mut t = CardMediaGridTile::for_item_tile(spec.item_key, tile.attachment_idx)
                         .thumbnail_maybe(tile.thumbnail.clone())
                         .full_media_maybe(tile.full_media.clone())
-                        .thumbnail_dims(tile.thumbnail_dims)
+                        .thumbnail_dims(tile.thumbnail_dims.or(tile.natural_dims))
                         .natural_dims(tile.natural_dims)
                         .kind(tile.kind)
                         .expansion_mode(grid.tile_expansion_mode(tile))
@@ -1355,7 +1693,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     let visible_footer_pills: Vec<&scry_core::StreamFooterPillSpec<M>> = spec
         .footer_pills
         .iter()
-        .filter(|pill| !for_screenshot || pill.on_click.is_none())
+        .filter(|pill| !for_screenshot || pill.on_click.is_none() || pill.show_in_screenshot)
         .collect();
     if !visible_footer_pills.is_empty() {
         let mut frow: Vec<Element<'a, M>> = Vec::with_capacity(visible_footer_pills.len());
@@ -1366,45 +1704,14 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             {
                 frow.push(crate::hint_mode::view_hint_badge(badge, &palette));
             }
-            let col = tone_color(pill.tone, &palette);
-            let lbl = text(pill.label.clone())
-                .size(scaled_pt(11.5, font_scale))
-                .color(col);
-            if !for_screenshot && let Some(ref msg) = pill.on_click {
-                let btn = button(lbl)
-                    .padding([2, 7])
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered);
-                        button::Style {
-                            background: Some(iced::Background::Color(if hovered {
-                                palette.bg_card_hover
-                            } else {
-                                pill_bg
-                            })),
-                            text_color: col,
-                            border: iced::Border {
-                                color: if hovered {
-                                    palette.accent
-                                } else {
-                                    palette.border_subtle
-                                },
-                                width: 1.0,
-                                radius: 4.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(msg.clone())
-                    .boxed();
-                let btn = if let Some(ref mid) = pill.on_middle_click {
-                    mouse_area(btn).on_middle_press(mid.clone()).boxed()
-                } else {
-                    btn
-                };
-                frow.push(btn);
-            } else {
-                frow.push(universal_card_pill(pill.label.clone(), &palette));
-            }
+            frow.push(render_iced_stream_pill(
+                pill,
+                pill_bg,
+                font_scale,
+                for_screenshot,
+                &palette,
+                hover_channel,
+            ));
         }
         card = card.footer(
             row(frow)
@@ -1418,10 +1725,123 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
     card
 }
 
+fn render_iced_stream_pill<'a, M: Clone + 'static>(
+    pill: &scry_core::StreamFooterPillSpec<M>,
+    pill_bg: iced::Color,
+    font_scale: f32,
+    for_screenshot: bool,
+    palette: &AppPalette,
+    hover_channel: Option<&crate::quote_hover_preview::QuoteHoverChannel>,
+) -> Element<'a, M> {
+    let p = *palette;
+    let col = pill
+        .active_tone
+        .map_or_else(|| tone_color(pill.tone, &p), |at| tone_color(at, &p));
+    let sz = scaled_pt(11.5, font_scale);
+    let mut parts: Vec<Element<'a, M>> = Vec::with_capacity(2);
+    if let Some(ic) = pill.icon {
+        parts.push(crate::icons::icon(ic, sz, col));
+    }
+    if !pill.label.is_empty() {
+        parts.push(
+            text(pill.label.clone())
+                .size(sz)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(col)
+                .boxed(),
+        );
+    }
+    let content: Element<'a, M> = if parts.len() == 1 {
+        parts.pop().unwrap_or_else(|| text("").boxed())
+    } else {
+        row(parts).spacing(4).align_y(Alignment::Center).boxed()
+    };
+
+    let base_el: Element<'a, M> = if !for_screenshot && let Some(ref msg) = pill.on_click {
+        let is_ghost = pill.ghost;
+        let active_border = pill.active_tone.map(|at| tone_color(at, &p));
+        let btn = button(content)
+            .padding(if is_ghost { [2, 5] } else { [2, 7] })
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: if is_ghost && !hovered {
+                        None
+                    } else {
+                        Some(iced::Background::Color(if hovered {
+                            p.bg_card_hover
+                        } else {
+                            pill_bg
+                        }))
+                    },
+                    text_color: col,
+                    border: iced::Border {
+                        color: if hovered {
+                            p.accent
+                        } else if let Some(ac) = active_border {
+                            ac
+                        } else if is_ghost {
+                            iced::Color::TRANSPARENT
+                        } else {
+                            p.border_subtle
+                        },
+                        width: if is_ghost && !hovered && active_border.is_none() {
+                            0.0
+                        } else {
+                            1.0
+                        },
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(msg.clone())
+            .boxed();
+        if let Some(ref mid) = pill.on_middle_click {
+            mouse_area(btn).on_middle_press(mid.clone()).boxed()
+        } else {
+            btn
+        }
+    } else if pill.icon.is_none() && !pill.ghost {
+        universal_card_pill(pill.label.clone(), &p)
+    } else {
+        container(content).padding([2, 5]).boxed()
+    };
+
+    let base_el = if !for_screenshot && let Some(ref tip) = pill.tooltip {
+        iced::widget::tooltip(
+            base_el,
+            container(text(tip.clone()).size(11.0).color(p.text_primary))
+                .padding([4, 8])
+                .style(move |_| container::Style {
+                    background: Some(p.bg_card_alt.into()),
+                    border: iced::Border {
+                        color: p.border_subtle,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }),
+        )
+        .boxed()
+    } else {
+        base_el
+    };
+
+    if !for_screenshot
+        && let Some(ref hkey) = pill.hover_preview_key
+        && let Some(ch) = hover_channel
+    {
+        crate::quote_hover_preview::quote_hover_trigger(base_el, hkey.clone(), ch.clone())
+    } else {
+        base_el
+    }
+}
+
 /// Renders a single standalone [`StreamCardSpec<M>`] via the canonical `StandardPluginView`
 /// card pipeline, supporting optional widget-ID overrides for built-in surfaces like `UnifiedFeed`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_standard_standalone_card<'a, M: Clone + 'static>(
+pub fn render_standard_standalone_card<'a, M: Clone + 'static>(
     spec: &StreamCardSpec<M>,
     card_idx: usize,
     prefix: &str,
@@ -1442,7 +1862,7 @@ pub(crate) fn render_standard_standalone_card<'a, M: Clone + 'static>(
         for_screenshot,
         media_cache: media_ctx.map(|m| m.media_cache),
     };
-    let padding = STANDARD_ROOT_CARD_PADDING;
+    let padding = spec.padding_override.unwrap_or(STANDARD_ROOT_CARD_PADDING);
     let outer_w = overrides
         .outer_width_override
         .unwrap_or_else(|| iced_card_outer_width(spec, padding, avail_width, mctx));
@@ -1518,11 +1938,11 @@ fn render_standard_nested_node<'a, M: Clone + 'static>(
     let active_tree = width_tree.or(computed_tree.as_ref());
 
     let is_nested = visual_depth > 0;
-    let padding = if is_nested {
+    let padding = node.spec.padding_override.unwrap_or(if is_nested {
         STANDARD_NESTED_CARD_PADDING
     } else {
         STANDARD_ROOT_CARD_PADDING
-    };
+    });
     let outer_w = active_tree.map_or_else(
         || iced_card_outer_width(&node.spec, padding, avail_width, mctx),
         |t| t.outer_width,

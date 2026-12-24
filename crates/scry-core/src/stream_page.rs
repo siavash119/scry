@@ -91,8 +91,12 @@ pub struct StreamChipSpec<M> {
     pub text: String,
     pub tone: StreamTone,
     pub bold: bool,
+    /// Optional leading vector icon (e.g. verified check, protected lock, spinner).
+    pub icon: Option<crate::IconId>,
     /// When `true`, renders with pill chrome (surface fill + border) instead of bare inline text.
     pub is_pill: bool,
+    /// Optional semantic accent color for pill chrome (border + foreground).
+    pub pill_tone: Option<StreamTone>,
     /// Optional byte ranges within `text` to highlight as active search matches.
     pub highlight_ranges: Vec<std::ops::Range<usize>>,
     pub on_click: Option<M>,
@@ -104,18 +108,33 @@ impl<M> Default for StreamChipSpec<M> {
             text: String::new(),
             tone: StreamTone::Primary,
             bold: false,
+            icon: None,
             is_pill: false,
+            pill_tone: None,
             highlight_ranges: Vec::new(),
             on_click: None,
         }
     }
 }
 
-/// Interactive or static action/metadata pill inside a [`StreamCardSpec`] (footer or right header).
+/// Interactive or static action/metadata pill inside a [`StreamCardSpec`] (footer, right header,
+/// `pills_row`, or inline confirmation banner).
 #[derive(Debug, Clone)]
 pub struct StreamFooterPillSpec<M> {
     pub label: String,
     pub tone: StreamTone,
+    /// Optional leading vector icon (or icon-only when `label` is empty).
+    pub icon: Option<crate::IconId>,
+    /// Optional hover tooltip text.
+    pub tooltip: Option<String>,
+    /// Optional active highlight tone (e.g. liked, reposted, bookmarked, archived, expanded).
+    pub active_tone: Option<StreamTone>,
+    /// When `true`, renders as a compact borderless ghost icon/action button.
+    pub ghost: bool,
+    /// Optional `QuoteHoverPreview` key triggered while hovering this pill (e.g. `"x:12345"`).
+    pub hover_preview_key: Option<String>,
+    /// When `true`, `into_unit()` retains this pill as read-only static metadata in screenshots.
+    pub show_in_screenshot: bool,
     pub on_click: Option<M>,
     pub on_middle_click: Option<M>,
     pub hint_id: Option<String>,
@@ -126,11 +145,65 @@ impl<M> Default for StreamFooterPillSpec<M> {
         Self {
             label: String::new(),
             tone: StreamTone::Secondary,
+            icon: None,
+            tooltip: None,
+            active_tone: None,
+            ghost: false,
+            hover_preview_key: None,
+            show_in_screenshot: false,
             on_click: None,
             on_middle_click: None,
             hint_id: None,
         }
     }
+}
+
+/// Secondary metadata or interactive toggle line rendered directly below a [`StreamCardSpec`]
+/// header (e.g. `"Reposted by ..."`, `"↩ Replying to @handle"`, or UnifiedFeed source subtitle).
+#[derive(Debug, Clone)]
+pub struct StreamSubHeaderSpec<M> {
+    pub icon: Option<crate::IconId>,
+    pub text: String,
+    pub tone: StreamTone,
+    pub is_active: bool,
+    pub on_click: Option<M>,
+}
+
+impl<M> Default for StreamSubHeaderSpec<M> {
+    fn default() -> Self {
+        Self {
+            icon: None,
+            text: String::new(),
+            tone: StreamTone::Secondary,
+            is_active: false,
+            on_click: None,
+        }
+    }
+}
+
+impl<M> StreamSubHeaderSpec<M> {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Declarative poll results block rendered inside a [`StreamCardSpec`] body.
+#[derive(Debug, Clone, Default)]
+pub struct StreamPollSpec {
+    pub options: Vec<String>,
+    pub summary: String,
+}
+
+/// Declarative inline confirmation or callout bar inside a [`StreamCardSpec`] (e.g. repost/quote
+/// confirmation or permanent delete confirmation).
+#[derive(Debug, Clone)]
+pub struct StreamInlineBannerSpec<M> {
+    pub prompt: String,
+    pub tone: StreamTone,
+    pub actions: Vec<StreamFooterPillSpec<M>>,
 }
 
 /// Layout policy for a [`StreamMediaGridSpec`] inside a [`StreamCardSpec`].
@@ -260,17 +333,29 @@ pub struct StreamCardSpec<M> {
     pub item_key: u64,
     pub title: Option<(String, Option<M>)>,
     pub header_chips: Vec<StreamChipSpec<M>>,
-    /// Right-aligned interactive header action pills (e.g. `"Open →"`). Omitted in screenshots.
+    /// Right-aligned interactive header action pills (e.g. `"Open →"`, nested close button). Omitted in screenshots.
     pub right_header_pills: Vec<StreamFooterPillSpec<M>>,
-    /// Optional secondary metadata lines rendered directly below the card header.
-    pub sub_headers: Vec<String>,
+    /// Optional secondary metadata or interactive toggle lines rendered directly below the card header.
+    pub sub_headers: Vec<StreamSubHeaderSpec<M>>,
+    /// Optional leading label for [`Self::pills_row`] (e.g. `"Replies:"`).
+    pub pills_row_label: Option<String>,
+    /// Optional interactive pill strip rendered above the body (e.g. reply backlinks and reply-tree expansion).
+    pub pills_row: Vec<StreamFooterPillSpec<M>>,
     pub body_spans: Vec<RichTextSpan<M>>,
+    /// Optional poll results block rendered below body text.
+    pub poll: Option<StreamPollSpec>,
     pub media_grid: Option<StreamMediaGridSpec<M>>,
     pub quoted_card: Option<Box<StreamQuotedCardSpec<M>>>,
     pub media_pills: Vec<StreamMediaPillSpec<M>>,
     pub embeds: Vec<StreamEmbedSpec<M>>,
+    /// Optional inline confirmation / callout bar rendered above the footer (omitted in screenshots).
+    pub inline_banner: Option<StreamInlineBannerSpec<M>>,
     pub footer_pills: Vec<StreamFooterPillSpec<M>>,
     pub raw_depth: u16,
+    /// Optional explicit card padding override (e.g. flat-indented root thread posts).
+    pub padding_override: Option<CardPadding>,
+    /// Optional nested-reply path for path-addressed scroll/widget IDs in `StandardPluginView`.
+    pub nested_path: Vec<u64>,
     pub is_focused: bool,
     pub is_selected: bool,
     pub is_matched: bool,
@@ -308,13 +393,19 @@ impl<M> Default for StreamCardSpec<M> {
             header_chips: Vec::new(),
             right_header_pills: Vec::new(),
             sub_headers: Vec::new(),
+            pills_row_label: None,
+            pills_row: Vec::new(),
             body_spans: Vec::new(),
+            poll: None,
             media_grid: None,
             quoted_card: None,
             media_pills: Vec::new(),
             embeds: Vec::new(),
+            inline_banner: None,
             footer_pills: Vec::new(),
             raw_depth: 0,
+            padding_override: None,
+            nested_path: Vec::new(),
             is_focused: false,
             is_selected: false,
             is_matched: false,
@@ -373,12 +464,16 @@ impl<M> StreamCardSpec<M> {
             }
         }
         let mut thumbnail_path = None;
+        let mut thumbnail_url = None;
         if let Some(ref grid) = self.media_grid
             && let Some(tile) = grid.tiles.first()
             && !grid.tile_sensitive_blurred(tile)
-            && let Some(crate::MediaKey::Disk(ref p)) = tile.thumbnail
         {
-            thumbnail_path = Some(p.clone());
+            match tile.thumbnail {
+                Some(crate::MediaKey::Disk(ref p)) => thumbnail_path = Some(p.clone()),
+                Some(crate::MediaKey::Ephemeral(ref u)) => thumbnail_url = Some(u.clone()),
+                None => {}
+            }
         }
         let body_spans = self
             .body_spans
@@ -396,7 +491,7 @@ impl<M> StreamCardSpec<M> {
                 .map(|(t, _)| t.clone())
                 .filter(|t| !t.is_empty()),
             thumbnail_path,
-            thumbnail_url: None,
+            thumbnail_url,
             body_spans,
             status: crate::QuoteHoverPreviewStatus::Ready,
         }
@@ -523,7 +618,7 @@ impl<M> StreamCardSpec<M> {
         let sub_header_texts: Vec<Cow<'static, str>> = self
             .sub_headers
             .iter()
-            .map(|line| Cow::Owned(line.clone()))
+            .map(|line| Cow::Owned(line.text.clone()))
             .collect();
 
         let mut mono_max_line_w = 0.0_f32;
@@ -583,7 +678,7 @@ impl<M> StreamCardSpec<M> {
         let visible_footer_pills: Vec<&StreamFooterPillSpec<M>> = self
             .footer_pills
             .iter()
-            .filter(|pill| !for_screenshot || pill.on_click.is_none())
+            .filter(|pill| !for_screenshot || pill.on_click.is_none() || pill.show_in_screenshot)
             .collect();
         if !visible_footer_pills.is_empty() {
             let mut w = 0.0_f32;
@@ -591,9 +686,19 @@ impl<M> StreamCardSpec<M> {
                 if i > 0 {
                     w += 6.0;
                 }
-                w += (pill.label.chars().count() as f32) * (footer_pt * 0.60) + 18.0;
+                let icon_w = if pill.icon.is_some() { 16.0 } else { 0.0 };
+                let pad_w = if pill.ghost { 8.0 } else { 18.0 };
+                w += (pill.label.chars().count() as f32) * (footer_pt * 0.60) + icon_w + pad_w;
             }
             footer_min_width = w;
+        }
+        if !for_screenshot && !self.pills_row.is_empty() {
+            footer_min_width = footer_min_width.max(260.0);
+        }
+        if let Some(ref poll) = self.poll
+            && !poll.options.is_empty()
+        {
+            footer_min_width = footer_min_width.max(280.0);
         }
         if !self.media_pills.is_empty() || !self.embeds.is_empty() {
             footer_min_width = footer_min_width.max(240.0);
@@ -726,13 +831,27 @@ impl<M> StreamCardSpec<M> {
                     text: c.text,
                     tone: c.tone,
                     bold: c.bold,
+                    icon: c.icon,
                     is_pill: c.is_pill,
+                    pill_tone: c.pill_tone,
                     highlight_ranges: Vec::new(),
                     on_click: None,
                 })
                 .collect(),
             right_header_pills: Vec::new(),
-            sub_headers: self.sub_headers,
+            sub_headers: self
+                .sub_headers
+                .into_iter()
+                .map(|s| StreamSubHeaderSpec {
+                    icon: s.icon,
+                    text: s.text,
+                    tone: s.tone,
+                    is_active: false,
+                    on_click: None,
+                })
+                .collect(),
+            pills_row_label: None,
+            pills_row: Vec::new(),
             body_spans: self
                 .body_spans
                 .into_iter()
@@ -746,6 +865,7 @@ impl<M> StreamCardSpec<M> {
                     hover_preview_key: None,
                 })
                 .collect(),
+            poll: self.poll,
             media_grid: self.media_grid.map(|g| StreamMediaGridSpec {
                 tiles: g
                     .tiles
@@ -811,19 +931,28 @@ impl<M> StreamCardSpec<M> {
                     on_click: None,
                 })
                 .collect(),
+            inline_banner: None,
             footer_pills: self
                 .footer_pills
                 .into_iter()
-                .filter(|p| p.on_click.is_none())
+                .filter(|p| p.on_click.is_none() || p.show_in_screenshot)
                 .map(|p| StreamFooterPillSpec {
                     label: p.label,
                     tone: p.tone,
+                    icon: p.icon,
+                    tooltip: None,
+                    active_tone: None,
+                    ghost: p.ghost,
+                    hover_preview_key: None,
+                    show_in_screenshot: p.show_in_screenshot,
                     on_click: None,
                     on_middle_click: None,
                     hint_id: None,
                 })
                 .collect(),
             raw_depth: self.raw_depth,
+            padding_override: self.padding_override,
+            nested_path: Vec::new(),
             is_focused: false,
             is_selected: false,
             is_matched: false,
@@ -905,6 +1034,11 @@ impl<M> StreamPageBody<M> {
         ) {
             for sp in &node.spec.body_spans {
                 if let Some(ref k) = sp.hover_preview_key {
+                    out.insert(k.clone());
+                }
+            }
+            for pill in node.spec.pills_row.iter().chain(&node.spec.footer_pills) {
+                if let Some(ref k) = pill.hover_preview_key {
                     out.insert(k.clone());
                 }
             }
@@ -1146,6 +1280,13 @@ fn collect_node_hints<M>(
         }
     }
     for pill in &node.spec.right_header_pills {
+        if let (Some(hid), Some(msg)) = (&pill.hint_id, &pill.on_click)
+            && let Some(cand) = map_message(msg, hid.clone(), item_key)
+        {
+            out.push(cand);
+        }
+    }
+    for pill in &node.spec.pills_row {
         if let (Some(hid), Some(msg)) = (&pill.hint_id, &pill.on_click)
             && let Some(cand) = map_message(msg, hid.clone(), item_key)
         {

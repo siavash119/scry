@@ -11,18 +11,17 @@ use scry_core::{
     nested_card_rail_overhead, resolve_nested_tree_outer_widths,
 };
 use scry_iced::{
-    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CustomColorsExt,
-    DockablePanelContent, IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache,
-    MediaCache, OffscreenScreenshotRenderer, PageLayout, PluginInputRole, PluginSnapshot,
-    PluginStateRef, PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle,
-    RenderedScreenshot, RwLockTabViewCache, SharedPrivateBytes, StreamScrollFilter, Toolbar,
-    UniversalCard, VIRTUAL_STREAM_CARD_SPACING, ViewEvent, VirtualSliceMountSpec,
-    build_iced_rich_text_spans, compute_stream_geometry_key, compute_universal_card_geometry,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, DockablePanelContent,
+    IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
+    OffscreenScreenshotRenderer, PageLayout, PluginInputRole, PluginSnapshot, PluginStateRef,
+    PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle,
+    RenderedScreenshot, RwLockTabViewCache, SharedPrivateBytes, StreamScrollFilter, UniversalCard,
+    VIRTUAL_STREAM_CARD_SPACING, ViewEvent, VirtualSliceMountSpec, build_iced_rich_text_spans,
+    compute_stream_geometry_key, compute_universal_card_geometry,
     execute_scroll_intents_with_scroll_prefs, link_yielding_click_area,
-    mount_virtual_stream_slice, render_element_to_rendered_screenshot, render_rich_text_spans,
-    resolve_stream_card_width, should_emit_stream_scroll, stream_media_tile_id, text_input_style,
-    toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
-    wrap_screenshot_card_column,
+    mount_virtual_stream_slice, render_rich_text_spans, resolve_stream_card_width,
+    should_emit_stream_scroll, stream_media_tile_id, text_input_style,
+    toolbar_toggle_button_style, universal_card_nested_rail,
 };
 use scry_plugin_sdk::{CompiledTextMatcher, PluginUpdateContext, ScrollIntent};
 use iced::widget::{
@@ -38,7 +37,7 @@ use crate::core::card_spec::{
     unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, project_x_nested_replies,
 };
 use crate::core::{
     X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
@@ -1302,66 +1301,44 @@ fn render_iced_trend_card<'a>(
     is_matched: bool,
     trend: &crate::model::timeline::XTrendItem,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
-    let p = rcx.palette;
-    let scale = rcx.scale;
-    let pad = card_padding_for_depth(0);
-    let mut card = UniversalCard::new(idx, p)
-        .width(width_len)
-        .padding(Padding {
-            top: pad.top,
-            right: pad.right,
-            bottom: pad.bottom,
-            left: pad.left,
-        })
-        .font_scale(scale)
-        .for_screenshot(rcx.for_screenshot)
-        .push_header_item(
-            text(format!("#{}", trend.rank))
-                .size((12.5 * scale).round())
-                .color(p.text_muted)
-                .boxed(),
-        )
-        .push_header_item(
-            text(trend.name.clone())
-                .size((14.0 * scale).round())
-                .color(p.accent)
-                .boxed(),
-        );
-    if !rcx.for_screenshot {
-        card = card
-            .id(x_card_id(rcx.tab_id, item_key))
-            .body_id(x_card_body_id(rcx.tab_id, item_key))
-            .focused(is_focused)
-            .matched(is_matched)
-            .pointer_cursor(true)
-            .modifiers(rcx.view_ctx.modifiers)
-            .selectable(
-                rcx.tab.stream.is_card_selected(item_key),
-                ViewEvent::Core(XMessage::TogglePostSelection {
-                    tab_id: rcx.tab_id,
-                    status_id: item_key,
-                }),
-            )
-            .on_press(ViewEvent::Core(XMessage::ActivateTrend {
-                tab_id: rcx.tab_id,
-                query: trend.query.clone(),
-            }));
-    }
-    if let Some(vol) = trend.tweet_volume {
-        card = card.push_header_item(universal_card_pill(
-            format!("{} posts", format_compact_count(vol)),
-            p,
-        ));
-    }
-    if let Some(ref ctx_str) = trend.domain_context {
-        card = card.push_sub_header(
-            text(ctx_str.clone())
-                .size((11.5 * scale).round())
-                .color(p.text_secondary)
-                .boxed(),
-        );
-    }
-    card.into_element()
+    let spec = crate::core::page_spec::project_x_trend_stream_card(
+        rcx.tab_id,
+        item_key,
+        trend,
+        is_focused,
+        rcx.tab.stream.is_card_selected(item_key),
+        is_matched,
+        rcx.settings.card_width_mode,
+        rcx.settings.max_card_width,
+        rcx.for_screenshot,
+    );
+    let outer_w_override = match width_len {
+        Length::Fixed(w) => Some(w),
+        _ => None,
+    };
+    let overrides = scry_iced::StandardIcedCardOverrides {
+        card_id: (!rcx.for_screenshot).then(|| x_card_id(rcx.tab_id, item_key)),
+        outer_width_override: outer_w_override,
+        ..Default::default()
+    };
+    let media_ctx = scry_iced::StandardIcedMediaCtx::from_plugin_ctx(rcx.media_cache, rcx.view_ctx);
+    scry_iced::render_standard_standalone_card(
+        &spec,
+        idx,
+        "x",
+        rcx.tab_id,
+        outer_w_override.unwrap_or(rcx.settings.max_card_width as f32),
+        0.0,
+        rcx.scale,
+        rcx.for_screenshot,
+        rcx.palette,
+        rcx.view_ctx.hint_mode,
+        Some(media_ctx),
+        None,
+        &overrides,
+    )
+    .map(ViewEvent::Core)
+    .boxed()
 }
 
 fn x_status_pill<'a, M: 'a>(
@@ -2610,88 +2587,16 @@ impl PluginView<XCore> for XIcedView {
     ) -> Option<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> {
         let p = ctx.palette;
         let tab_opt = snap.tab(container_id);
-        let mut toolbar = Toolbar::new(&p)
-            .title(format!("𝕏 Merged Stream ({} tabs)", descendants.len()));
-        if let Some(tab) = tab_opt
-            && let Some(tl) = tab.timeline()
-        {
-            toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
-        }
-        let bg_wave = tab_opt.map_or_else(
-            scry_core::RefreshWave::default,
-            XTabSession::effective_background_refresh_wave,
-        );
-        let manual_wave = tab_opt.map_or_else(
-            scry_core::RefreshWave::default,
-            XTabSession::effective_manual_refresh_wave,
-        );
-        let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-        let mo = tab_opt.is_some_and(XTabSession::media_only);
-        toolbar = toolbar
-            .refresh_wave(manual_wave, ViewEvent::Core(XMessage::RefreshTab(container_id)))
-            .push_right(scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::Retweet,
-                11.5,
-                "Hide Reposts",
-                12.0,
-                &p,
-                hr.then_some(p.accent),
-                ViewEvent::Core(XMessage::ToggleHideReposts(container_id)),
-            ))
-            .push_right(scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::Image,
-                11.5,
-                "Media Only",
-                12.0,
-                &p,
-                mo.then_some(p.accent),
-                ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
-            ));
-        if let Some(tab) = tab_opt
-            && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
-        {
-            let sel_n = tab.stream.selected_count();
-            toolbar = toolbar
-                .push_right(scry_iced::icons::toolbar_icon_label_button(
-                    scry_core::IconId::Check,
-                    11.0,
-                    format!("Selected ({sel_n})"),
-                    12.0,
-                    &p,
-                    tab.stream.is_selected_only().then_some(p.accent),
-                    ViewEvent::Core(XMessage::ToggleSelectedOnly(container_id)),
-                ))
-                .push_right(scry_iced::icons::toolbar_icon_label_button(
-                    scry_core::IconId::Xmark,
-                    11.0,
-                    "Clear",
-                    12.0,
-                    &p,
-                    None,
-                    ViewEvent::Core(XMessage::ClearPostSelection(container_id)),
-                ));
-        }
-        let auto_active = tab_opt.is_some_and(|t| t.auto_refresh) || bg_wave.is_active();
         let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-        toolbar = toolbar
-            .push_right(scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::RotateRight,
-                11.5,
-                bg_wave.auto_button_label("Auto"),
-                12.0,
-                &p,
-                auto_active.then_some(p.accent),
-                ViewEvent::Core(XMessage::ToggleAutoRefresh(container_id)),
-            ))
-            .push_right(scry_iced::icons::toolbar_icon_label_button(
-                scry_core::IconId::Pen,
-                11.5,
-                "Compose",
-                12.0,
-                &p,
-                compose_open.then_some(p.accent),
-                ViewEvent::Core(XMessage::ToggleComposerPanel),
-            ));
+        let toolbar_spec = crate::core::page_spec::build_x_container_toolbar_spec(
+            container_id,
+            descendants.len(),
+            tab_opt,
+            compose_open,
+        );
+        let toolbar_el = scry_iced::toolbar::view_toolbar_spec(toolbar_spec, &p)
+            .map(ViewEvent::Core)
+            .boxed();
 
         Some(self.render_stream_surface(
             core,
@@ -2700,7 +2605,7 @@ impl PluginView<XCore> for XIcedView {
             false,
             snap,
             ctx,
-            toolbar.view(),
+            toolbar_el,
             Vec::new(),
         ))
     }
@@ -2878,7 +2783,8 @@ impl PluginView<XCore> for XIcedView {
     }
 }
 
-/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via `vello-cpu`.
+/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via
+/// `StandardScreenshotJob` and `scry_iced::render_standard_screenshot_job`.
 pub fn render_x_screenshot_job(
     job: &XScreenshotJob,
     private_bytes: &SharedPrivateBytes,
@@ -2886,129 +2792,8 @@ pub fn render_x_screenshot_job(
     if job.captured_items.is_empty() {
         return Err("No X stream cards to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let media_cache =
-        MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
-    let tab = &job.tab_state;
-    let scale = job.font_scale.clamp(0.5, 3.0);
-    let width_mode = job.settings.card_width_mode;
-    let max_card_w = job.settings.max_card_width as f32;
-    let vp_w = job.render_width.max(240.0);
-    let vp_h = job.render_height.max(240.0);
-
-    let (by_id, backlinks_map) =
-        build_tab_reply_index_filtered(tab, job.settings.hide_posts_before_op);
-
-    let ctx = PluginViewContext {
-        is_private: job.is_private,
-        search: None,
-        hint_mode: None,
-        palette,
-        window_size: iced::Size::new(vp_w, vp_h),
-        sidebar_width: 0.0,
-        scale_factor: 1.0,
-        post_font_size: scry_core::normalize_post_font_size(
-            (f32::from(scry_core::DEFAULT_POST_FONT_SIZE_PT) * scale).round() as u16,
-        ),
-        image_scaling_mode: scry_core::ImageScalingMode::default(),
-        timestamp_display_mode: TimestampDisplayMode::SystemTime,
-        scroll: scry_core::ScrollPrefs::default(),
-        smooth_wheel_scrolling: false,
-        smooth_keyboard_scrolling: false,
-        quote_hover_preview: false,
-        modifiers: iced::keyboard::Modifiers::empty(),
-    };
-
-    let rcx = IcedXCardRenderCtx {
-        tab_id: job.tab_id,
-        settings: &job.settings,
-        tab,
-        view_ctx: &ctx,
-        media_cache: &media_cache,
-        search_matcher: None,
-        by_id: &by_id,
-        backlinks_map: &backlinks_map,
-        own_author_ids: &job.own_author_ids,
-        scale,
-        palette: &palette,
-        for_screenshot: true,
-        hover_channel: None,
-    };
-
-    let mut cards: Vec<Element<'_, ()>> = Vec::with_capacity(job.captured_items.len());
-    let mut max_outer_w = 0.0_f32;
-
-    for (idx, item) in job.captured_items.iter().enumerate() {
-        let mut spec = build_stream_item_card_spec_with_index(
-            item,
-            tab,
-            &job.settings,
-            scale,
-            false,
-            ctx.timestamp_display_mode,
-            &by_id,
-            &backlinks_map,
-            &job.own_author_ids,
-            job.is_private,
-            &|mid| {
-                tab.media_origs
-                    .get(mid)
-                    .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
-            },
-        );
-        if matches!(item, XStreamItem::Post { .. }) && !spec.header_items.is_empty() {
-            spec.header_items.remove(0);
-        }
-        let (width_len, outer_w, _) = compute_universal_card_geometry(
-            &spec,
-            width_mode,
-            max_card_w,
-            vp_w,
-            vp_h,
-            24.0,
-            true,
-        );
-        max_outer_w = max_outer_w.max(outer_w);
-        let item_key = item.stream_key();
-
-        match item {
-            XStreamItem::Trend { trend } => {
-                cards.push(
-                    render_iced_trend_card(&rcx, idx, item_key, width_len, false, false, trend)
-                        .map(|_| ())
-                        .boxed(),
-                );
-            }
-            XStreamItem::Post {
-                post,
-                depth,
-                is_focal,
-                is_ancestor,
-            } => {
-                cards.push(
-                    render_iced_post_card(
-                        &rcx,
-                        idx,
-                        item_key,
-                        width_len,
-                        outer_w,
-                        false,
-                        false,
-                        post,
-                        *depth,
-                        *is_focal,
-                        *is_ancestor,
-                    )
-                    .map(|_| ())
-                    .boxed(),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    let root = wrap_screenshot_card_column(cards, width_mode, max_outer_w, vp_w, &palette);
-    render_element_to_rendered_screenshot(root, vp_w, job.crop_to_content_width, &palette)
+    let std_job = crate::core::page_spec::project_x_screenshot_job(job);
+    scry_iced::render_standard_screenshot_job(&std_job, private_bytes)
 }
 
 #[cfg(test)]

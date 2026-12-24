@@ -39,65 +39,30 @@ pub fn parse_x_quote_hover_key(key: &str) -> Option<u64> {
 }
 
 /// Builds a toolkit-free [`scry_core::QuoteHoverPreviewCard`] for an X post (used when hovering
-/// `Replies: @handle` backlink pills in both `iced` and `egui`).
+/// `Replies: @handle` backlink pills in both `iced` and `egui`) by projecting through
+/// [`crate::core::page_spec::project_x_post_stream_card_static`] and
+/// [`scry_core::StreamCardSpec::to_quote_hover_preview_card`].
 pub fn build_x_quote_hover_preview_card(
     post: &XPost,
     is_you: bool,
     thumb_key: Option<&scry_core::MediaKey>,
     ts_mode: scry_core::TimestampDisplayMode,
 ) -> scry_core::QuoteHoverPreviewCard {
-    let author = if !post.author.name.trim().is_empty() {
-        post.author.name.clone()
-    } else if !post.author.handle.trim().is_empty() {
-        format!("@{}", post.author.handle)
-    } else {
-        "Unknown".to_string()
-    };
-    let mut header_meta = Vec::new();
-    if !post.author.handle.trim().is_empty() {
-        header_meta.push(format!("@{}", post.author.handle));
-    }
-    if post.created_at_unix > 0 {
-        let ts = scry_plugin_sdk::format_post_timestamp(post.created_at_unix, ts_mode, None);
-        if !ts.is_empty() {
-            header_meta.push(ts);
-        }
-    }
-    let (thumbnail_path, thumbnail_url) = match thumb_key {
-        Some(scry_core::MediaKey::Disk(p)) => (Some(p.clone()), None),
-        Some(scry_core::MediaKey::Ephemeral(u)) => (None, Some(u.clone())),
-        None => (None, None),
-    };
-    let body_spans: Vec<scry_core::RichTextSpan<()>> = scry_core::tokenize_entities(
-        &post.text,
-        scry_core::EntityTokenizeOptions {
-            urls: true,
-            mentions: true,
-            hashtags: true,
-        },
+    let mut card = crate::core::page_spec::project_x_post_stream_card_static(
+        post,
+        0,
+        false,
+        false,
+        None,
+        None,
+        None,
+        None,
+        thumb_key,
+        ts_mode,
     )
-    .into_iter()
-    .map(|tok| match tok {
-        scry_core::RawEntityToken::Text(s) => scry_core::RichTextSpan::plain(s),
-        scry_core::RawEntityToken::Url { text: s, .. }
-        | scry_core::RawEntityToken::Mention { text: s, .. }
-        | scry_core::RawEntityToken::Hashtag { text: s, .. } => {
-            scry_core::RichTextSpan::styled(s, scry_core::RichTextStyle::Accent)
-                .with_underline(true)
-        }
-    })
-    .collect();
-    scry_core::QuoteHoverPreviewCard {
-        author,
-        header_meta,
-        is_you,
-        is_op: false,
-        title: None,
-        thumbnail_path,
-        thumbnail_url,
-        body_spans,
-        status: scry_core::QuoteHoverPreviewStatus::Ready,
-    }
+    .to_quote_hover_preview_card();
+    card.is_you = is_you;
+    card
 }
 
 /// Collects all reply status IDs in `thread` that were written strictly before the OP (along with

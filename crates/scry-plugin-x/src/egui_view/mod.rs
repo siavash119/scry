@@ -11,13 +11,12 @@ use scry_core::{
     VIRTUAL_STREAM_CARD_SPACING, resolve_nested_tree_outer_widths,
 };
 use scry_egui::{
-    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
-    CustomColorsExt, EguiPanelMeta, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
-    OffscreenRenderOptions, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, RichTextCache, RichTextInteraction, ScrollIntent, UniversalCard,
-    build_rich_text_layout_job, compute_egui_card_geometry, compute_egui_stream_geometry_key,
-    mark_card_pointer_consumed, media_key_to_uri, note_inner_response_consumption,
-    record_tab_private_media, render_egui_offscreen_with_options, resolve_card_outer_width,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects, EguiPanelMeta,
+    EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, OffscreenScreenshotRenderer,
+    PluginSnapshot, PluginView, RegisteredPluginBundle, RichTextCache, RichTextInteraction,
+    ScrollIntent, UniversalCard, build_rich_text_layout_job, compute_egui_card_geometry,
+    compute_egui_stream_geometry_key, mark_card_pointer_consumed, media_key_to_uri,
+    note_inner_response_consumption, record_tab_private_media, resolve_card_outer_width,
     show_nested_card_rail, show_selectable_rich_text, trilinear_mipmap_texture_options,
     universal_card_colored_pill, was_card_pointer_consumed,
 };
@@ -37,7 +36,7 @@ use crate::core::card_spec::{
     unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, project_x_nested_replies,
 };
 use crate::core::{
     X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
@@ -813,7 +812,6 @@ impl XEguiView {
                             &rcx,
                             idx,
                             item_key,
-                            spec,
                             is_focused,
                             is_matched,
                             trend,
@@ -1293,92 +1291,48 @@ fn render_egui_trend_card(
     rcx: &EguiXCardRenderCtx<'_>,
     idx: usize,
     item_key: u64,
-    spec: &scry_core::UniversalCardSpec<'_>,
     is_focused: bool,
     is_matched: bool,
     trend: &crate::model::timeline::XTrendItem,
     pending_emits: Option<&mut Vec<XMessage>>,
 ) -> CardSlotRects {
-    let p = rcx.palette;
-    let scale = rcx.scale;
-    let tab_id = rcx.tab_id;
-    let width_mode = rcx.settings.card_width_mode;
-    let max_card_w = rcx.settings.max_card_width as f32;
-    let id_tag = if rcx.for_screenshot {
-        "x_shot_trend"
-    } else {
-        "x_egui_trend_card"
+    let spec = crate::core::page_spec::project_x_trend_stream_card(
+        rcx.tab_id,
+        item_key,
+        trend,
+        is_focused,
+        rcx.tab.stream.is_card_selected(item_key),
+        is_matched,
+        rcx.settings.card_width_mode,
+        rcx.settings.max_card_width,
+        rcx.for_screenshot,
+    );
+    let overrides = scry_egui::StandardEguiCardOverrides {
+        card_id: Some(Id::unique(("x_egui_trend_card", rcx.tab_id, item_key))),
+        ..Default::default()
     };
-    let mut card = UniversalCard::new(idx, p)
-        .id(Id::unique((id_tag, tab_id, item_key)))
-        .width_mode(width_mode, max_card_w, Some(spec))
-        .padding(card_padding_for_depth(0))
-        .font_scale(scale)
-        .for_screenshot(rcx.for_screenshot)
-        .header_left(|ui| {
-            ui.label(
-                RichText::new(format!("#{}", trend.rank))
-                    .size((12.5 * scale).round())
-                    .color(p.text_muted),
-            );
-            ui.label(
-                RichText::new(&trend.name)
-                    .size((14.0 * scale).round())
-                    .strong()
-                    .color(p.accent),
-            );
-            if let Some(vol) = trend.tweet_volume {
-                universal_card_colored_pill(
-                    ui,
-                    &format!("{} posts", format_compact_count(vol)),
-                    (11.0 * scale).round(),
-                    Vec2::new(6.0, 2.0),
-                    4,
-                    p.bg_input,
-                    Stroke::new(1.0, p.border_subtle),
-                    p.text_secondary,
-                );
-            }
-        });
-    if !rcx.for_screenshot {
-        card = card
-            .focused(is_focused)
-            .matched(is_matched)
-            .selectable(rcx.tab.stream.is_card_selected(item_key))
-            .pointer_cursor(true)
-            .sense_click(true);
+    let mut emitted = Vec::new();
+    let out = scry_egui::render_egui_standard_standalone_card(
+        ui,
+        &spec,
+        idx,
+        "x",
+        rcx.tab_id,
+        ui.available_width(),
+        0.0,
+        rcx.scale,
+        rcx.for_screenshot,
+        rcx.palette,
+        rcx.hint_mode,
+        Some(rcx.store),
+        rcx.image_scaling_mode,
+        &overrides,
+        &mut |m| emitted.push(m),
+    );
+    if let Some(emits) = pending_emits {
+        emits.extend(emitted);
     }
-    if let Some(ref ctx_str) = trend.domain_context {
-        let c_txt = ctx_str.clone();
-        card = card.push_sub_header(move |ui| {
-            ui.label(
-                RichText::new(c_txt)
-                    .size((11.5 * scale).round())
-                    .color(p.text_secondary),
-            );
-        });
-    }
-    let resp = card.show(ui);
-    if !rcx.for_screenshot
-        && let Some(emits) = pending_emits
-    {
-        if resp.selection_toggled {
-            emits.push(XMessage::TogglePostSelection {
-                tab_id,
-                status_id: item_key,
-            });
-        } else if resp.clicked {
-            emits.push(XMessage::ActivateTrend {
-                tab_id,
-                query: trend.query.clone(),
-            });
-        }
-    }
-    CardSlotRects {
-        card_rect: resp.card_rect,
-        body_rect: resp.body_rect,
-        media_rect: resp.media_rect,
-    }
+    out.slot_rects
 }
 
 fn egui_x_hover_preview_slot_id(tab_id: TabId) -> Id {
@@ -2952,106 +2906,20 @@ impl PluginView<XCore> for XEguiView {
     ) -> bool {
         let p = ctx.palette;
         let tab_opt = snap.tab(container_id);
-
-        let container_pill = tab_opt
-            .and_then(XTabSession::timeline)
-            .map(|tl| format!("{} posts", tl.posts.len()));
-        let container_pills: Vec<&str> = container_pill.as_deref().into_iter().collect();
-        let container_title = format!("𝕏 Merged Stream ({} tabs)", descendants.len());
-        let manual_wave = tab_opt.map_or_else(
-            scry_core::RefreshWave::default,
-            XTabSession::effective_manual_refresh_wave,
+        let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
+        let toolbar_spec = crate::core::page_spec::build_x_container_toolbar_spec(
+            container_id,
+            descendants.len(),
+            tab_opt,
+            compose_open,
         );
-        if scry_egui::ui_responsive_toolbar_titled_with_refresh(
+        for msg in scry_egui::toolbar::ui_toolbar_spec(
             ui,
             ("x_egui_toolbar", ("x_container_toolbar", container_id)),
-            &container_title,
-            &container_pills,
-            manual_wave,
+            &toolbar_spec,
             &p,
-            |ui, _record_w| {
-                let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
-                if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                    ui,
-                    scry_core::IconId::Retweet,
-                    "Hide Reposts",
-                    hr,
-                    &p,
-                )
-                .clicked()
-                {
-                    emit(XMessage::ToggleHideReposts(container_id));
-                }
-                let mo = tab_opt.is_some_and(XTabSession::media_only);
-                if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                    ui,
-                    scry_core::IconId::Image,
-                    "Media Only",
-                    mo,
-                    &p,
-                )
-                .clicked()
-                {
-                    emit(XMessage::ToggleMediaOnly(container_id));
-                }
-                if let Some(tab) = tab_opt
-                    && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
-                {
-                    let sel_n = tab.stream.selected_count();
-                    if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                        ui,
-                        scry_core::IconId::Check,
-                        &format!("Selected ({sel_n})"),
-                        tab.stream.is_selected_only(),
-                        &p,
-                    )
-                    .clicked()
-                    {
-                        emit(XMessage::ToggleSelectedOnly(container_id));
-                    }
-                    if scry_egui::icons::egui_toolbar_icon_label_button(
-                        ui,
-                        scry_core::IconId::Xmark,
-                        "Clear",
-                        &p,
-                    )
-                    .clicked()
-                    {
-                        emit(XMessage::ClearPostSelection(container_id));
-                    }
-                }
-
-                let bg_wave = tab_opt.map_or_else(
-                    scry_core::RefreshWave::default,
-                    XTabSession::effective_background_refresh_wave,
-                );
-                let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                    ui,
-                    scry_core::IconId::RotateRight,
-                    &bg_wave.auto_button_label("Auto"),
-                    auto_on || bg_wave.is_active(),
-                    &p,
-                )
-                .clicked()
-                {
-                    emit(XMessage::ToggleAutoRefresh(container_id));
-                }
-                let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                if scry_egui::icons::egui_toolbar_icon_toggle_button(
-                    ui,
-                    scry_core::IconId::Pen,
-                    "Compose",
-                    compose_open,
-                    &p,
-                )
-                .clicked()
-                {
-                    emit(XMessage::ToggleComposerPanel);
-                }
-            },
         ) {
-            emit(XMessage::RefreshTab(container_id));
+            emit(msg);
         }
 
         self.render_egui_stream_surface(
@@ -3140,8 +3008,8 @@ impl PluginView<XCore> for XEguiView {
     }
 }
 
-/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via `scry-egui`'s
-/// `wgpu` offscreen rasterizer.
+/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via
+/// `StandardScreenshotJob` and `scry_egui::render_standard_screenshot_job`.
 pub fn render_x_screenshot_job(
     job: &XScreenshotJob,
     private_bytes: &SharedPrivateBytes,
@@ -3149,109 +3017,8 @@ pub fn render_x_screenshot_job(
     if job.captured_items.is_empty() {
         return Err("No X stream cards to capture".to_string());
     }
-    let palette = job.effective_theme.to_palette();
-    let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
-    let tab = &job.tab_state;
-    let timestamp_display_mode = TimestampDisplayMode::SystemTime;
-    let scale = job.font_scale.clamp(0.5, 3.0);
-    let (by_id, backlinks_map) =
-        build_tab_reply_index_filtered(tab, job.settings.hide_posts_before_op);
-
-    let rcx = EguiXCardRenderCtx {
-        tab_id: job.tab_id,
-        settings: &job.settings,
-        tab,
-        store: &media_store,
-        is_private: job.is_private,
-        scale,
-        timestamp_display_mode,
-        palette: &palette,
-        by_id: &by_id,
-        backlinks_map: &backlinks_map,
-        own_author_ids: &job.own_author_ids,
-        rich_cache: None,
-        search_hl: None,
-        hint_mode: None,
-        image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
-        for_screenshot: true,
-    };
-
-    let mut opts = OffscreenRenderOptions::new(
-        (job.render_width.round() as u32).clamp(240, 8192),
-        palette.bg_base,
-    );
-    opts.palette = Some(palette);
-    opts.crop_to_content_width = job.crop_to_content_width;
-
-    render_egui_offscreen_with_options(&opts, private_bytes.clone(), |ui| {
-        Frame::NONE
-            .fill(palette.bg_base)
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = VIRTUAL_STREAM_CARD_SPACING;
-                    for (idx, item) in job.captured_items.iter().enumerate() {
-                        let mut spec = build_stream_item_card_spec_with_index(
-                            item,
-                            tab,
-                            &job.settings,
-                            scale,
-                            false,
-                            timestamp_display_mode,
-                            &by_id,
-                            &backlinks_map,
-                            &job.own_author_ids,
-                            job.is_private,
-                            &|mid| {
-                                tab.media_origs
-                                    .get(mid)
-                                    .is_some_and(|fk| media_store.is_media_available(fk.clone()))
-                            },
-                        );
-                        if matches!(item, XStreamItem::Post { .. }) && !spec.header_items.is_empty()
-                        {
-                            spec.header_items.remove(0);
-                        }
-                        let item_key = item.stream_key();
-
-                        match item {
-                            XStreamItem::Trend { trend } => {
-                                let _ = render_egui_trend_card(
-                                    ui, &rcx, idx, item_key, &spec, false, false, trend, None,
-                                );
-                            }
-                            XStreamItem::Post {
-                                post,
-                                depth,
-                                is_focal,
-                                is_ancestor,
-                            } => {
-                                let _ = render_egui_post_card(
-                                    ui,
-                                    &rcx,
-                                    idx,
-                                    item_key,
-                                    &spec,
-                                    false,
-                                    false,
-                                    0,
-                                    0.0,
-                                    post,
-                                    *depth,
-                                    *is_focal,
-                                    *is_ancestor,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-            });
-    })
+    let std_job = crate::core::page_spec::project_x_screenshot_job(job);
+    scry_egui::render_standard_screenshot_job(&std_job, private_bytes)
 }
 
 #[cfg(test)]

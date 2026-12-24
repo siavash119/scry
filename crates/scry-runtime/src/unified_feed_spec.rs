@@ -11,8 +11,9 @@ use scry_core::{
     FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec,
     MAX_CARD_MEDIA_GRID_TILES, MediaExpansionMode, RichTextSpan, RichTextStyle,
     StandardScreenshotJob, StreamCardSpec, StreamChipSpec, StreamFooterPillSpec,
-    StreamMediaGridSpec, StreamMediaLayout, StreamMediaTileSpec, StreamQuotedCardSpec, StreamTone,
-    TabId, TimestampDisplayMode, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VirtualStream,
+    StreamMediaGridSpec, StreamMediaLayout, StreamMediaTileSpec, StreamQuotedCardSpec,
+    StreamSubHeaderSpec, StreamTone, TabId, TimestampDisplayMode, UNIFIED_FEED_THUMB_MAX_BOX,
+    UniversalCardSpec, VirtualStream,
 };
 
 use crate::media::MediaStore;
@@ -603,10 +604,10 @@ pub fn project_unified_feed_stream_card_live(
         tone: StreamTone::Accent,
         bold: true,
         is_pill: true,
-        highlight_ranges: Vec::new(),
         on_click: (!for_screenshot).then_some(UnifiedFeedCardAction::FocusSourceTab(
             item.source_tab_id,
         )),
+        ..Default::default()
     });
     if let Some(ref handle) = item.handle_or_subtitle {
         if let Some(ref author) = item.author
@@ -681,6 +682,7 @@ pub fn project_unified_feed_stream_card_live(
             on_click: Some(UnifiedFeedCardAction::OpenUrl { background: false }),
             on_middle_click: Some(UnifiedFeedCardAction::OpenUrl { background: true }),
             hint_id: Some(format!("uf:target:{item_key}")),
+            ..Default::default()
         }]
     };
 
@@ -688,6 +690,9 @@ pub fn project_unified_feed_stream_card_live(
         Vec::new()
     } else {
         unified_feed_sub_header_lines(item)
+            .into_iter()
+            .map(StreamSubHeaderSpec::plain)
+            .collect()
     };
 
     let body_spans = if is_collapsed_stub || item.body_summary.is_empty() {

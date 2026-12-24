@@ -173,7 +173,15 @@ fn resolve_egui_nested_widths<M>(
         nested_overhead,
         &|spec| spec.width_mode,
         &|spec| spec.effective_max_width_px(mctx.for_screenshot),
-        &|spec, padding, avail_w| egui_card_tight_width(ctx, spec, padding, avail_w, mctx),
+        &|spec, padding, avail_w| {
+            egui_card_tight_width(
+                ctx,
+                spec,
+                spec.padding_override.unwrap_or(padding),
+                avail_w,
+                mctx,
+            )
+        },
     )
 }
 
@@ -263,6 +271,34 @@ impl StandardEguiView {
         ctx: &EguiViewContext<'_>,
         callbacks: StandardEguiCallbacks<M>,
     ) -> Vec<M> {
+        self.show_page_with_header(
+            ui,
+            tab_id,
+            is_private,
+            layout_settings,
+            page,
+            media,
+            ctx,
+            callbacks,
+            |_ui, _emitted| {},
+        )
+    }
+
+    /// Like [`Self::show_page`], with a custom top-of-body header callback (e.g. X
+    /// `UserProfile` banner or `TrendLocationPicker`) rendered above the stream/catalog.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_page_with_header<M: Clone + 'static>(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab_id: TabId,
+        is_private: bool,
+        layout_settings: CardLayoutSettings,
+        page: StreamPageSpec<M>,
+        media: Option<&scry_runtime::MediaStore>,
+        ctx: &EguiViewContext<'_>,
+        callbacks: StandardEguiCallbacks<M>,
+        show_header: impl FnOnce(&mut egui::Ui, &mut Vec<M>),
+    ) -> Vec<M> {
         let mut emitted: Vec<M> = Vec::new();
         let p = ctx.palette;
         let font_scale = post_font_scale(ctx.post_font_size);
@@ -275,6 +311,7 @@ impl StandardEguiView {
         // 1. Declarative Toolbar
         let tb_msgs = ui_toolbar_spec(ui, (prefix, "toolbar", tab_id), &page.toolbar, &p);
         emitted.extend(tb_msgs);
+        show_header(ui, &mut emitted);
 
         if let Some(ref ar) = page.auth_recovery {
             let mut banner = AuthRecoveryBanner::new(ar, &p)
@@ -663,7 +700,39 @@ fn show_egui_standard_header<M: Clone>(
         ui.spacing_mut().item_spacing.x = 6.0;
         for chip in &spec.header_chips {
             if chip.is_pill {
-                if !for_screenshot && let Some(ref msg) = chip.on_click {
+                if let Some(ptone) = chip.pill_tone {
+                    let tc = tone_color(ptone, p);
+                    let pt = scaled_pt(11.0, font_scale);
+                    let resp = Frame::NONE
+                        .fill(p.bg_card_alt)
+                        .stroke(Stroke::new(1.0, tc))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if let Some(ic) = chip.icon {
+                                    crate::icons::egui_icon(ui, ic, pt, tc);
+                                }
+                                if !chip.text.is_empty() {
+                                    ui.label(RichText::new(&chip.text).size(pt).color(tc));
+                                }
+                            });
+                        })
+                        .response;
+                    if !for_screenshot && let Some(ref msg) = chip.on_click {
+                        let click_resp = resp
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        crate::universal_card::note_inner_response_consumption(
+                            ui.ctx(),
+                            &click_resp,
+                        );
+                        if click_resp.clicked() {
+                            emit(msg.clone());
+                        }
+                    }
+                } else if !for_screenshot && let Some(ref msg) = chip.on_click {
                     if universal_card_clickable_pill(ui, &chip.text, p).clicked() {
                         emit(msg.clone());
                     }
@@ -673,8 +742,8 @@ fn show_egui_standard_header<M: Clone>(
                 continue;
             }
             let col = tone_color(chip.tone, p);
+            let pt = scaled_pt(12.0, font_scale);
             if !for_screenshot && !chip.highlight_ranges.is_empty() && chip.on_click.is_none() {
-                let pt = scaled_pt(12.0, font_scale);
                 let spans = scry_core::split_spans_with_match_ranges(
                     vec![scry_core::RichTextSpan::<()>::plain(chip.text.clone())],
                     &chip.highlight_ranges,
@@ -704,18 +773,49 @@ fn show_egui_standard_header<M: Clone>(
                     );
                 }
                 ui.label(job);
-            } else {
-                let mut rt = RichText::new(&chip.text)
-                    .size(scaled_pt(12.0, font_scale))
-                    .color(col);
-                if chip.bold {
-                    rt = rt.strong();
-                }
-                if !for_screenshot && let Some(ref msg) = chip.on_click {
+            } else if !for_screenshot && let Some(ref msg) = chip.on_click {
+                if let Some(ic) = chip.icon {
+                    let resp = Frame::NONE
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(4, 1))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                crate::icons::egui_icon(ui, ic, pt, col);
+                                if !chip.text.is_empty() {
+                                    let mut rt = RichText::new(&chip.text).size(pt).color(col);
+                                    if chip.bold {
+                                        rt = rt.strong();
+                                    }
+                                    ui.label(rt);
+                                }
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    crate::universal_card::note_inner_response_consumption(ui.ctx(), &resp);
+                    if resp.clicked() {
+                        emit(msg.clone());
+                    }
+                } else if !chip.text.is_empty() {
+                    let mut rt = RichText::new(&chip.text).size(pt).color(col);
+                    if chip.bold {
+                        rt = rt.strong();
+                    }
                     if ui.add(egui::Button::new(rt).frame(false)).clicked() {
                         emit(msg.clone());
                     }
-                } else {
+                }
+            } else {
+                if let Some(ic) = chip.icon {
+                    crate::icons::egui_icon(ui, ic, pt, col);
+                }
+                if !chip.text.is_empty() {
+                    let mut rt = RichText::new(&chip.text).size(pt).color(col);
+                    if chip.bold {
+                        rt = rt.strong();
+                    }
                     ui.label(rt);
                 }
             }
@@ -822,7 +922,9 @@ fn show_egui_rich_text_spans<M: Clone>(
             if is_hidden_spoiler {
                 rt = rt.background_color(p.bg_surface);
             } else if span.highlight {
-                rt = rt.background_color(p.accent_orange.gamma_multiply(0.35));
+                rt = rt
+                    .color(crate::theme::contrast_text_on_highlight(p))
+                    .background_color(p.match_highlight);
             } else if let scry_core::RichTextStyle::MathBlock { boxed } = span.style {
                 rt = rt.background_color(if boxed { p.bg_card_hover } else { p.bg_input });
             }
@@ -938,6 +1040,44 @@ fn show_egui_standard_body<M: Clone>(
             |link_idx| stream_span_hint_id(prefix, spec.item_key, link_idx),
             emit,
         );
+    }
+
+    if let Some(ref poll) = spec.poll
+        && !poll.options.is_empty()
+    {
+        ui.add_space(4.0);
+        for opt in &poll.options {
+            Frame::NONE
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0, p.border_subtle))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new(opt)
+                            .size(scaled_pt(12.0, font_scale))
+                            .color(p.text_primary),
+                    );
+                });
+            ui.add_space(2.0);
+        }
+        if !poll.summary.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                crate::icons::egui_icon(
+                    ui,
+                    scry_core::IconId::ChartColumn,
+                    scaled_pt(11.0, font_scale),
+                    p.text_muted,
+                );
+                ui.label(
+                    RichText::new(&poll.summary)
+                        .size(scaled_pt(11.0, font_scale))
+                        .color(p.text_muted),
+                );
+            });
+        }
     }
 
     if let Some(ref q) = spec.quoted_card {
@@ -1064,6 +1204,151 @@ fn show_egui_standard_body<M: Clone>(
             }
         });
     }
+
+    if !for_screenshot && let Some(ref banner) = spec.inline_banner {
+        ui.add_space(4.0);
+        let bcol = tone_color(banner.tone, p);
+        Frame::NONE
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0, bcol))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(&banner.prompt)
+                            .size(scaled_pt(11.5, font_scale))
+                            .color(bcol),
+                    );
+                    for act in &banner.actions {
+                        show_egui_stream_pill(
+                            ui,
+                            act,
+                            pill_bg,
+                            font_scale,
+                            false,
+                            prefix,
+                            tab_id,
+                            p,
+                            emit,
+                        );
+                    }
+                });
+            });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_egui_stream_pill<M: Clone>(
+    ui: &mut egui::Ui,
+    pill: &scry_core::StreamFooterPillSpec<M>,
+    pill_bg: egui::Color32,
+    font_scale: f32,
+    for_screenshot: bool,
+    prefix: &str,
+    tab_id: TabId,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(M),
+) {
+    let col = pill
+        .active_tone
+        .map_or_else(|| tone_color(pill.tone, p), |at| tone_color(at, p));
+    let pt = scaled_pt(11.5, font_scale);
+
+    let resp = if !for_screenshot && let Some(ref msg) = pill.on_click {
+        let stroke = if let Some(at) = pill.active_tone {
+            Stroke::new(1.0, tone_color(at, p))
+        } else if pill.ghost {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, p.border_subtle)
+        };
+        let fill = if pill.ghost {
+            egui::Color32::TRANSPARENT
+        } else {
+            pill_bg
+        };
+        let resp = if let Some(ic) = pill.icon {
+            let mut prepared = Frame::NONE
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(if pill.ghost { 5 } else { 7 }, 2))
+                .begin(ui);
+            prepared.content_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                crate::icons::egui_icon(ui, ic, pt, col);
+                if !pill.label.is_empty() {
+                    ui.label(RichText::new(&pill.label).size(pt).color(col));
+                }
+            });
+            let r = prepared
+                .end(ui)
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            crate::universal_card::note_inner_response_consumption(ui.ctx(), &r);
+            r
+        } else {
+            let rt = RichText::new(&pill.label).size(pt).color(col);
+            let r = ui.add(egui::Button::new(rt).fill(fill).stroke(stroke));
+            crate::universal_card::note_inner_response_consumption(ui.ctx(), &r);
+            r
+        };
+        if resp.clicked() {
+            emit(msg.clone());
+        } else if resp.middle_clicked()
+            && let Some(ref mid) = pill.on_middle_click
+        {
+            crate::universal_card::mark_middle_press_consumed(ui.ctx());
+            emit(mid.clone());
+        }
+        Some(resp)
+    } else if pill.icon.is_none() && !pill.ghost {
+        let r = Frame::NONE
+            .fill(p.bg_card_alt)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.label(RichText::new(&pill.label).size(pt).color(p.text_primary));
+            })
+            .response;
+        Some(r)
+    } else {
+        let r = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if let Some(ic) = pill.icon {
+                    crate::icons::egui_icon(ui, ic, pt, col);
+                }
+                if !pill.label.is_empty() {
+                    ui.label(RichText::new(&pill.label).size(pt).color(col));
+                }
+            })
+            .response;
+        Some(r)
+    };
+
+    let resp = if !for_screenshot
+        && let Some(ref tip) = pill.tooltip
+        && let Some(r) = resp
+    {
+        Some(r.on_hover_text(tip))
+    } else {
+        resp
+    };
+
+    if !for_screenshot
+        && let Some(ref hkey) = pill.hover_preview_key
+        && let Some(r) = resp
+        && r.hovered()
+        && let Some(pos) = ui.ctx().pointer_hover_pos()
+    {
+        let slot = egui_std_hover_preview_slot_id(prefix, tab_id);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(slot, (hkey.clone(), pos)));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1073,6 +1358,8 @@ fn show_egui_standard_footer<M: Clone>(
     pill_bg: egui::Color32,
     font_scale: f32,
     for_screenshot: bool,
+    prefix: &str,
+    tab_id: TabId,
     p: &AppPalette,
     hint_mode: Option<&HintModeState>,
     emit: &mut dyn FnMut(M),
@@ -1080,7 +1367,7 @@ fn show_egui_standard_footer<M: Clone>(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for pill in &spec.footer_pills {
-            if for_screenshot && pill.on_click.is_some() {
+            if for_screenshot && pill.on_click.is_some() && !pill.show_in_screenshot {
                 continue;
             }
             if !for_screenshot
@@ -1089,41 +1376,31 @@ fn show_egui_standard_footer<M: Clone>(
             {
                 crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
             }
-            let col = tone_color(pill.tone, p);
-            let rt = RichText::new(&pill.label)
-                .size(scaled_pt(11.5, font_scale))
-                .color(col);
-            if !for_screenshot && let Some(ref msg) = pill.on_click {
-                let resp = ui.add(
-                    egui::Button::new(rt)
-                        .fill(pill_bg)
-                        .stroke(Stroke::new(1.0, p.border_subtle)),
-                );
-                if resp.clicked() {
-                    emit(msg.clone());
-                } else if resp.middle_clicked()
-                    && let Some(ref mid) = pill.on_middle_click
-                {
-                    crate::universal_card::mark_middle_press_consumed(ui.ctx());
-                    emit(mid.clone());
-                }
-            } else {
-                universal_card_pill(ui, &pill.label, p);
-            }
+            show_egui_stream_pill(
+                ui,
+                pill,
+                pill_bg,
+                font_scale,
+                for_screenshot,
+                prefix,
+                tab_id,
+                p,
+                emit,
+            );
         }
     });
 }
 
 /// Optional widget-ID and media-tab overrides for standalone `egui` [`StreamCardSpec`] renders
-/// (such as `UnifiedFeed`).
+/// (such as `UnifiedFeed` or `XPlugin`).
 #[derive(Default)]
-pub(crate) struct StandardEguiCardOverrides {
+pub struct StandardEguiCardOverrides {
     pub card_id: Option<egui::Id>,
     pub media_tab_id: Option<Option<TabId>>,
 }
 
 /// Geometry metadata returned by [`render_egui_standard_standalone_card`].
-pub(crate) struct StandardEguiCardOutput {
+pub struct StandardEguiCardOutput {
     pub slot_rects: CardSlotRects,
     pub media_rects: Vec<(usize, egui::Rect)>,
 }
@@ -1131,7 +1408,7 @@ pub(crate) struct StandardEguiCardOutput {
 /// Renders a single standalone [`StreamCardSpec<M>`] via `scry-egui`'s canonical
 /// `StandardPluginView` card renderer.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_egui_standard_standalone_card<M: Clone>(
+pub fn render_egui_standard_standalone_card<M: Clone>(
     ui: &mut egui::Ui,
     spec: &StreamCardSpec<M>,
     card_idx: usize,
@@ -1155,7 +1432,7 @@ pub(crate) fn render_egui_standard_standalone_card<M: Clone>(
         for_screenshot,
         media,
     };
-    let padding = STANDARD_ROOT_CARD_PADDING;
+    let padding = spec.padding_override.unwrap_or(STANDARD_ROOT_CARD_PADDING);
     let outer_w = egui_card_outer_width(ui.ctx(), spec, padding, avail_w, mctx);
     let bg_override = spec.is_category_header.then_some(p.bg_surface);
     let semantic_border = spec
@@ -1266,12 +1543,20 @@ fn render_egui_standard_card_inner<M: Clone>(
         .font_scale(font_scale)
         .focused(spec.is_focused && !for_screenshot)
         .matched(spec.is_matched && !for_screenshot)
+        .pointer_cursor(!for_screenshot && spec.on_click.is_some())
         .for_screenshot(for_screenshot)
         .background_override(bg_override)
         .semantic_border(semantic_border);
     if !for_screenshot {
         if let Some(cid) = overrides.card_id {
             card = card.id(cid);
+        } else if !spec.nested_path.is_empty() {
+            card = card.id(egui::Id::unique((
+                prefix,
+                "nested_card",
+                tab_id,
+                &spec.nested_path,
+            )));
         }
         if spec.on_toggle_select.is_some() {
             card = card.selectable(spec.is_selected);
@@ -1298,27 +1583,49 @@ fn render_egui_standard_card_inner<M: Clone>(
         });
     }
 
+    let pill_bg = if bg_override.is_none() && !card_idx.is_multiple_of(2) {
+        p.bg_card
+    } else {
+        p.bg_card_alt
+    };
+
     if !for_screenshot && !spec.right_header_pills.is_empty() {
         card = card.header_right(move |ui| {
+            let mut push = |m: M| {
+                if let Ok(mut q) = pending_ref.try_borrow_mut() {
+                    q.push(m);
+                }
+            };
             for pill in &spec.right_header_pills {
                 if let Some(ref hid) = pill.hint_id
                     && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
                 {
                     crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
                 }
-                let btn_resp =
-                    universal_card_action_button(ui, &pill.label, pill.on_click.is_some(), p);
-                if btn_resp.clicked()
-                    && let Some(ref msg) = pill.on_click
-                    && let Ok(mut q) = pending_ref.try_borrow_mut()
-                {
-                    q.push(msg.clone());
-                } else if btn_resp.middle_clicked()
-                    && let Some(ref mid) = pill.on_middle_click
-                {
-                    crate::universal_card::mark_middle_press_consumed(ui.ctx());
-                    if let Ok(mut q) = pending_ref.try_borrow_mut() {
-                        q.push(mid.clone());
+                if pill.ghost || pill.icon.is_some() {
+                    show_egui_stream_pill(
+                        ui,
+                        pill,
+                        pill_bg,
+                        font_scale,
+                        false,
+                        prefix,
+                        tab_id,
+                        p,
+                        &mut push,
+                    );
+                } else {
+                    let btn_resp =
+                        universal_card_action_button(ui, &pill.label, pill.on_click.is_some(), p);
+                    if btn_resp.clicked()
+                        && let Some(ref msg) = pill.on_click
+                    {
+                        push(msg.clone());
+                    } else if btn_resp.middle_clicked()
+                        && let Some(ref mid) = pill.on_middle_click
+                    {
+                        crate::universal_card::mark_middle_press_consumed(ui.ctx());
+                        push(mid.clone());
                     }
                 }
             }
@@ -1326,13 +1633,93 @@ fn render_egui_standard_card_inner<M: Clone>(
     }
 
     for sub_line in &spec.sub_headers {
-        let sub_text = sub_line.clone();
+        let sub_icon = sub_line.icon;
+        let sub_text = sub_line.text.clone();
+        let sub_col = if sub_line.is_active {
+            p.accent
+        } else {
+            tone_color(sub_line.tone, p)
+        };
+        let sub_active = sub_line.is_active;
+        let sub_click = sub_line.on_click.clone();
         card = card.push_sub_header(move |ui| {
-            ui.label(
-                RichText::new(&sub_text)
-                    .size(scaled_pt(11.5, font_scale))
-                    .color(p.text_secondary),
-            );
+            let pt = scaled_pt(11.5, font_scale);
+            let show_inner = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(ic) = sub_icon {
+                        crate::icons::egui_icon(ui, ic, pt, sub_col);
+                    }
+                    ui.label(RichText::new(&sub_text).size(pt).color(sub_col));
+                });
+            };
+            if !for_screenshot && let Some(ref msg) = sub_click {
+                let resp = Frame::NONE
+                    .fill(if sub_active {
+                        p.bg_card_alt
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .stroke(if sub_active {
+                        Stroke::new(1.0, p.accent)
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(5, 2))
+                    .show(ui, show_inner)
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                crate::universal_card::note_inner_response_consumption(ui.ctx(), &resp);
+                if resp.clicked()
+                    && let Ok(mut q) = pending_ref.try_borrow_mut()
+                {
+                    q.push(msg.clone());
+                }
+            } else {
+                show_inner(ui);
+            }
+        });
+    }
+
+    if !for_screenshot && !spec.pills_row.is_empty() {
+        card = card.pills_row(move |ui| {
+            let mut push = |m: M| {
+                if let Ok(mut q) = pending_ref.try_borrow_mut() {
+                    q.push(m);
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let Some(ref lbl) = spec.pills_row_label
+                    && !lbl.is_empty()
+                {
+                    ui.label(
+                        RichText::new(lbl)
+                            .size(scaled_pt(11.0, font_scale))
+                            .color(p.text_muted),
+                    );
+                }
+                for pill in &spec.pills_row {
+                    if let Some(ref hid) = pill.hint_id
+                        && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
+                    {
+                        crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
+                    }
+                    show_egui_stream_pill(
+                        ui,
+                        pill,
+                        pill_bg,
+                        font_scale,
+                        false,
+                        prefix,
+                        tab_id,
+                        p,
+                        &mut push,
+                    );
+                }
+            });
         });
     }
 
@@ -1344,14 +1731,11 @@ fn render_egui_standard_card_inner<M: Clone>(
         || has_card_hint
         || spec.title.is_some()
         || !spec.body_spans.is_empty()
+        || spec.poll.is_some()
         || spec.quoted_card.is_some()
         || !spec.media_pills.is_empty()
-        || !spec.embeds.is_empty();
-    let pill_bg = if bg_override.is_none() && !card_idx.is_multiple_of(2) {
-        p.bg_card
-    } else {
-        p.bg_card_alt
-    };
+        || !spec.embeds.is_empty()
+        || (!for_screenshot && spec.inline_banner.is_some());
     if has_body {
         card = card.body(move |ui| {
             let mut push = |m: M| {
@@ -1494,7 +1878,7 @@ fn render_egui_standard_card_inner<M: Clone>(
     let has_visible_footer = spec
         .footer_pills
         .iter()
-        .any(|pill| !for_screenshot || pill.on_click.is_none());
+        .any(|pill| !for_screenshot || pill.on_click.is_none() || pill.show_in_screenshot);
     if has_visible_footer {
         card = card.footer(move |ui| {
             let mut push = |m: M| {
@@ -1508,6 +1892,8 @@ fn render_egui_standard_card_inner<M: Clone>(
                 pill_bg,
                 font_scale,
                 for_screenshot,
+                prefix,
+                tab_id,
                 p,
                 hint_mode,
                 &mut push,
@@ -1566,6 +1952,7 @@ fn render_egui_standard_card_inner<M: Clone>(
             emit(m.clone());
         } else if !inner_acted
             && !attachment_selected
+            && !resp.selection_toggled
             && resp.clicked
             && let Some(ref m) = spec.on_click
         {
@@ -1628,11 +2015,11 @@ fn render_egui_standard_nested_node<M: Clone>(
     let active_tree = width_tree.or(computed_tree.as_ref());
 
     let is_nested = visual_depth > 0;
-    let padding = if is_nested {
+    let padding = node.spec.padding_override.unwrap_or(if is_nested {
         STANDARD_NESTED_CARD_PADDING
     } else {
         STANDARD_ROOT_CARD_PADDING
-    };
+    });
     let outer_w = active_tree.map_or_else(
         || egui_card_outer_width(ui.ctx(), &node.spec, padding, avail_w, mctx),
         |t| t.outer_width,

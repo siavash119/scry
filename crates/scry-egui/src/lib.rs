@@ -150,7 +150,8 @@ pub use sidebar::{
     TabBlinkState, sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id,
 };
 pub use standard_view::{
-    StandardEguiCallbacks, StandardEguiView, render_standard_cards_to_screenshot,
+    StandardEguiCallbacks, StandardEguiCardOutput, StandardEguiCardOverrides, StandardEguiView,
+    render_egui_standard_standalone_card, render_standard_cards_to_screenshot,
     render_standard_screenshot_job, standard_screenshot_renderer,
 };
 pub use theme::{
