@@ -137,6 +137,14 @@ Press **`F1`** or **`?`** inside scry at any time for a live, searchable cheat s
 
 ![scry keyboard shortcuts cheat sheet](docs/keybinds.png)
 
+## Known Limitations
+
+- **Linux Wayland + `egui` close/hide-to-tray:** On native Wayland (e.g. Sway, Hyprland), `winit::Window::set_visible(false)` is a no-op and `eframe` exits when its root viewport closes, so `scry --toolkit egui` disables close/hide-to-tray on Wayland (`TrayHideStrategy::Unsupported`) to avoid trapping the window or swallowing compositor kill bindings (`mod+shift+q`). Use the default `iced` frontend for native Wayland close-to-tray, or run `WINIT_UNIX_BACKEND=x11 scry --toolkit egui` over XWayland.
+- **Linux Wayland + `egui` detached auxiliary windows:** Closing a detached auxiliary window (e.g. Quick Reply) while the main window is occluded waits to destroy the OS window until the main window is refocused (upstream [emilk/egui#9296](https://github.com/emilk/egui/issues/9296) / [#9297](https://github.com/emilk/egui/pull/9297); unaffected on `iced` or X11/Windows/macOS).
+- **Linux Wayland OS file drag-and-drop:** Dragging files from external file managers onto the window is not yet implemented in upstream `winit 0.30` ([rust-windowing/winit#1881](https://github.com/rust-windowing/winit/issues/1881)); use clipboard paste (`Ctrl+V` / Paste Image), the Browse button, or `WINIT_UNIX_BACKEND=x11`.
+- **Headless offscreen screenshots (`egui-glow`):** Offscreen `egui` screenshots require the default `wgpu` backend (`egui-glow` builds return a capability diagnostic).
+- **Unsigned macOS & Windows binaries:** Release builds for macOS (`aarch64` / `x86_64`) and Windows (`x86_64` / `aarch64`) are currently unsigned/un-notarized.
+
 ## License & Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes. This project is licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
