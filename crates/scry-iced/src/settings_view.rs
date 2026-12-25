@@ -4,9 +4,8 @@ use iced::{Alignment, Element, Length, Size, Widget};
 
 use crate::page_layout::PageLayout;
 pub use crate::plugin::SettingsStatus;
-use crate::settings_form::settings_danger_button;
 use crate::theme::{AppPalette, text_input_style};
-use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
+use crate::toolbar::Toolbar;
 
 /// Settings surface width threshold below which the `210px` left rail collapses into a wrapping top bar.
 pub const SETTINGS_TOP_NAV_BREAKPOINT: f32 = 680.0;
@@ -153,12 +152,12 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     } else {
         active_section_title(ctx.active_section, ctx.plugins)
     };
-    let ui_pt = ctx.ui_font_size;
-    let tb_title_pt = crate::toolbar::scaled_toolbar_pt(14.0, ui_pt);
-    let tb_input_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_pt);
-    let tb_icon_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_pt);
+    let ui_font_size = ctx.ui_font_size;
+    let tb_title_pt = crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size);
+    let tb_input_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let tb_icon_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
     let mut tb = Toolbar::new(palette)
-        .ui_font_size(ui_pt)
+        .ui_font_size(ui_font_size)
         .push_left(crate::icons::icon_label(
             scry_core::IconId::Gear,
             tb_title_pt,
@@ -169,8 +168,10 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         ))
         .push_pill(header_pill);
 
-    let search_w =
-        crate::toolbar::scaled_toolbar_width(if use_top_nav { 148.0 } else { 196.0 }, ui_pt);
+    let search_w = crate::toolbar::scaled_toolbar_width(
+        if use_top_nav { 148.0 } else { 196.0 },
+        ui_font_size,
+    );
     let search_input = text_input("Search settings…", ctx.search_query.to_string())
         .id(settings_search_input_id(ctx.is_standalone_window))
         .size(tb_input_pt)
@@ -179,7 +180,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         .style(move |_theme, status| text_input_style(&p, status))
         .on_input(move |q| map_shell_msg(ShellSettingsMessage::SetSettingsSearchQuery(q)))
         .on_submit(map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults));
-    let clear_w = crate::toolbar::scaled_toolbar_width(26.0, ui_pt);
+    let clear_w = crate::toolbar::scaled_toolbar_width(26.0, ui_font_size);
     let clear_slot: Element<'a, M> = if !ctx.search_query.is_empty() {
         container(crate::icons::toolbar_icon_button(
             scry_core::IconId::Xmark,
@@ -233,6 +234,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
                 "Confirm Reset All",
                 ShellSettingsMessage::ConfirmPendingReset,
                 ShellSettingsMessage::CancelPendingReset,
+                ui_font_size,
                 p,
             )
             .map(map_shell_msg)
@@ -246,6 +248,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
                 "Confirm Plugin Reset",
                 ShellSettingsMessage::ConfirmPendingReset,
                 ShellSettingsMessage::CancelPendingReset,
+                ui_font_size,
                 p,
             )
             .map(map_shell_msg)
@@ -259,20 +262,21 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             row![
                 crate::icons::toolbar_icon_label_button(
                     scry_core::IconId::ArrowLeft,
-                    11.0,
+                    tb_icon_pt,
                     "Back to search results",
-                    12.0,
+                    tb_input_pt,
                     &p,
                     None,
                     map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults),
                 ),
                 text(format!("Query: \"{}\"", ctx.search_query.trim()))
-                    .size(12)
+                    .size(tb_input_pt)
                     .color(p.text_muted),
                 Space::new().width(Length::Fill),
-                toolbar_button(
+                crate::toolbar::toolbar_button_scaled(
                     "Clear",
                     &p,
+                    ui_font_size,
                     map_shell_msg(ShellSettingsMessage::ClearSettingsSearch),
                 ),
             ]
@@ -307,12 +311,12 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             .height(Length::Fill),
     );
 
-    let ui_pt = f32::from(scry_core::normalize_ui_font_size(ctx.ui_font_size));
     let main_area: Element<'a, M> = if use_top_nav {
         let top_nav = build_top_nav_bar(
             ctx.active_section,
             ctx.is_standalone,
             ctx.plugins,
+            ui_font_size,
             map_shell_msg,
             p,
         );
@@ -326,7 +330,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             ctx.is_standalone,
             ctx.plugins,
             smooth_wheel,
-            ui_pt,
+            ui_font_size,
             map_shell_msg,
             p,
         );
@@ -355,7 +359,8 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         .height(Length::Fill)
         .boxed();
 
-    let status_footer = view_settings_status_footer(ctx.settings_status, map_shell_msg, p);
+    let status_footer =
+        view_settings_status_footer(ctx.settings_status, ui_font_size, map_shell_msg, p);
     let page_body = column![detail_pane, status_footer]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -366,9 +371,12 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
 
 fn view_settings_status_footer<'a, M: Clone + 'static>(
     status: Option<&SettingsStatus>,
+    ui_font_size: u16,
     map_shell_msg: impl Fn(ShellSettingsMessage) -> M + Copy + 'a,
     p: AppPalette,
 ) -> Element<'a, M> {
+    let msg_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let small_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
     let inner: Element<'a, M> = if let Some(st) = status {
         let (icon_id, color) = match st {
             SettingsStatus::Success(_) => (scry_core::IconId::Check, p.accent_green),
@@ -376,10 +384,10 @@ fn view_settings_status_footer<'a, M: Clone + 'static>(
         };
         let msg_box = container(crate::icons::icon_label(
             icon_id,
-            12.0,
+            msg_pt,
             color,
             st.message(),
-            12.0,
+            msg_pt,
             color,
         ))
         .width(Length::Fill)
@@ -387,7 +395,7 @@ fn view_settings_status_footer<'a, M: Clone + 'static>(
 
         let dismiss_btn = crate::icons::ghost_icon_button(
             scry_core::IconId::Xmark,
-            11.0,
+            small_pt,
             &p,
             None,
             "Dismiss",
@@ -403,7 +411,7 @@ fn view_settings_status_footer<'a, M: Clone + 'static>(
     } else {
         container(
             text("Changes are saved automatically.")
-                .size(11)
+                .size(small_pt)
                 .color(p.text_muted)
                 .wrapping(iced::widget::text::Wrapping::None),
         )
@@ -437,13 +445,21 @@ fn view_inline_confirm_banner<'a>(
     confirm_label: &'static str,
     confirm_msg: ShellSettingsMessage,
     cancel_msg: ShellSettingsMessage,
+    ui_font_size: u16,
     p: AppPalette,
 ) -> Element<'a, ShellSettingsMessage> {
     let inner = row![
-        text(prompt.to_string()).size(12).color(p.text_primary),
+        text(prompt.to_string())
+            .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
+            .color(p.text_primary),
         row![
-            settings_danger_button(confirm_label, &p, confirm_msg),
-            toolbar_button("Cancel", &p, cancel_msg),
+            crate::settings_form::settings_danger_button_scaled(
+                confirm_label,
+                &p,
+                ui_font_size,
+                confirm_msg,
+            ),
+            crate::toolbar::toolbar_button_scaled("Cancel", &p, ui_font_size, cancel_msg),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -472,12 +488,14 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     is_standalone: bool,
     plugins: &[PluginSettingsSummary],
     smooth_wheel_scrolling: bool,
-    ui_pt: f32,
+    ui_font_size: u16,
     map_shell_msg: impl Fn(ShellSettingsMessage) -> M + Copy + 'a,
     p: AppPalette,
 ) -> Element<'a, M> {
+    let ui_pt = f32::from(scry_core::normalize_ui_font_size(ui_font_size));
+    let sec_hdr_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
     let mut nav_col: iced::widget::Column<Element<'a, M>> = column![].spacing(4).padding(12);
-    nav_col = nav_col.push(text("Shell").size(11).color(p.text_muted).boxed());
+    nav_col = nav_col.push(text("Shell").size(sec_hdr_pt).color(p.text_muted).boxed());
     nav_col = nav_col.push(section_nav_btn(
         "Appearance",
         active_section == "appearance",
@@ -543,7 +561,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
         nav_col = nav_col.push(Space::new().height(Length::Fixed(8.0)).boxed());
         nav_col = nav_col.push(
             text(plug.plugin_name.clone())
-                .size(11)
+                .size(sec_hdr_pt)
                 .color(p.text_muted)
                 .boxed(),
         );
@@ -585,6 +603,7 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
     active_section: &str,
     is_standalone: bool,
     plugins: &[PluginSettingsSummary],
+    ui_font_size: u16,
     map_shell_msg: impl Fn(ShellSettingsMessage) -> M + Copy + 'a,
     p: AppPalette,
 ) -> Element<'a, M> {
@@ -604,10 +623,11 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
         if !show {
             continue;
         }
-        nav_row = nav_row.push(toolbar_toggle_button(
+        nav_row = nav_row.push(crate::toolbar::toolbar_toggle_button_scaled(
             label,
             active_section == id,
             &p,
+            ui_font_size,
             map_shell_msg(ShellSettingsMessage::SelectSection(id.to_string())),
         ));
     }
@@ -625,10 +645,11 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
             } else {
                 format!("{}: {}", plug.plugin_name, sec_label)
             };
-            nav_row = nav_row.push(toolbar_toggle_button(
+            nav_row = nav_row.push(crate::toolbar::toolbar_toggle_button_scaled(
                 chip_label,
                 is_sel,
                 &p,
+                ui_font_size,
                 map_shell_msg(ShellSettingsMessage::SelectSection(full_key)),
             ));
         }

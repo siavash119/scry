@@ -93,6 +93,7 @@ pub fn ui_composer_panel(
                 );
             });
         if let Some(priv_badge) = spec.private_badge {
+            let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
             Frame::NONE
                 .fill(target_bg)
                 .stroke(Stroke::new(1.0, p.border_subtle))
@@ -101,7 +102,7 @@ pub fn ui_composer_panel(
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new(priv_badge)
-                            .size(11.0)
+                            .size(small_pt)
                             .color(p.text_secondary),
                     );
                 });
@@ -145,13 +146,14 @@ pub fn ui_composer_panel(
             });
         }
     } else if let Some(ref err_msg) = lane.status_error {
+        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
         Frame::NONE
             .fill(p.bg_input)
             .stroke(Stroke::new(1.0, p.danger))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
-                ui.label(RichText::new(err_msg).size(12.0).color(p.danger));
+                ui.label(RichText::new(err_msg).size(ctrl_pt).color(p.danger));
             });
     }
 
@@ -201,7 +203,8 @@ pub fn ui_composer_panel(
                 is_private: is_priv,
             });
         }
-        ui.label(RichText::new(counter_str).size(12.0).color(counter_fg));
+        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+        ui.label(RichText::new(counter_str).size(ctrl_pt).color(counter_fg));
     });
 
     // 5. Attachment strip + editable alt-text
@@ -217,6 +220,7 @@ pub fn ui_composer_panel(
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
+                let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
@@ -224,7 +228,7 @@ pub fn ui_composer_panel(
                             att.display_name(),
                             format_byte_size(att.size_bytes)
                         ))
-                        .size(11.5)
+                        .size(small_pt)
                         .color(p.text_primary),
                     );
                     if scry_egui::icons::egui_toolbar_icon_label_button(
@@ -272,6 +276,8 @@ pub fn ui_composer_panel(
     };
 
     ui.horizontal_wrapped(|ui| {
+        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+        let submit_pt = (ctrl_pt + 0.5).clamp(8.0, 36.0);
         ui.spacing_mut().item_spacing.x = 8.0;
         let is_disabled = over_limit || draft.is_empty();
         let clicked = if lane.submitting {
@@ -305,20 +311,21 @@ pub fn ui_composer_panel(
                 ui,
                 scry_core::IconId::Spinner,
                 submit_lbl,
-                12.5,
+                submit_pt,
                 &style,
             )
             .clicked()
         } else if is_disabled {
             let border = if over_limit { p.danger } else { p.border_subtle };
-            let btn = egui::Button::new(RichText::new(submit_lbl).size(12.5).color(p.text_muted))
-                .wrap_mode(egui::TextWrapMode::Extend)
-                .fill(p.bg_input)
-                .stroke(Stroke::new(1.0, border))
-                .corner_radius(CornerRadius::same(5));
+            let btn =
+                egui::Button::new(RichText::new(submit_lbl).size(submit_pt).color(p.text_muted))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .fill(p.bg_input)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(5));
             ui.add(btn).clicked()
         } else {
-            scry_egui::ui_primary_button(ui, submit_lbl, 12.5, 5, &p).clicked()
+            scry_egui::ui_primary_button(ui, submit_lbl, submit_pt, 5, &p).clicked()
         };
         if clicked {
             emit(XMessage::SubmitComposerDraft {

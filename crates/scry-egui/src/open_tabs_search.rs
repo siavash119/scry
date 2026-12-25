@@ -52,13 +52,19 @@ pub fn show_open_tabs_search(
 
                 ui.horizontal(|ui| {
                     let toggle_w = if state.is_private_window { 0.0 } else { 96.0 };
-                    let input_w = (modal_width - toggle_w - 16.0).max(160.0);
+                    let (_, ctrl_pt, _, title_pt) = crate::ui_chrome_font_sizes(ui);
+                    let scaled_toggle_w = if state.is_private_window {
+                        0.0
+                    } else {
+                        crate::toolbar::scaled_egui_toolbar_width(toggle_w, ctrl_pt)
+                    };
+                    let input_w = (modal_width - scaled_toggle_w - 16.0).max(160.0);
                     let mut query_draft = state.query.clone();
                     let edit_resp = ui.add_sized(
-                        vec2(input_w, 32.0),
+                        vec2(input_w, (title_pt + 18.0).max(32.0)),
                         TextEdit::singleline(&mut query_draft)
                             .id(Id::unique("scry_open_tabs_search_input"))
-                            .font(FontId::proportional(14.0))
+                            .font(FontId::proportional(title_pt))
                             .hint_text("Search text across open tabs (substring or /regex/i)..."),
                     );
                     if request_focus {
@@ -84,12 +90,15 @@ pub fn show_open_tabs_search(
                 ui.separator();
                 ui.add_space(6.0);
 
+                let (body_pt, ctrl_pt, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                let micro_pt = (small_pt - 1.0).max(8.0);
+                let row_height = (ROW_HEIGHT * (body_pt / 13.0).max(1.0)).round();
                 if state.query.trim().is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new("Type to search post and comment bodies across open tabs.")
-                                .size(13.0)
+                                .size(body_pt)
                                 .color(palette.text_muted),
                         );
                         ui.add_space(16.0);
@@ -102,7 +111,7 @@ pub fn show_open_tabs_search(
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new("No matching posts in open tabs.")
-                                .size(13.0)
+                                .size(body_pt)
                                 .color(palette.text_muted),
                         );
                         ui.add_space(16.0);
@@ -118,7 +127,7 @@ pub fn show_open_tabs_search(
                         state.selected_idx,
                         state.selection_rev,
                         state.hits.len(),
-                        ROW_HEIGHT,
+                        row_height,
                         LIST_MAX_HEIGHT,
                     );
 
@@ -131,7 +140,7 @@ pub fn show_open_tabs_search(
                         sa = sa.vertical_scroll_offset(y);
                     }
                     let scroll_out =
-                        sa.show_rows(ui, ROW_HEIGHT, state.hits.len(), |ui, row_range| {
+                        sa.show_rows(ui, row_height, state.hits.len(), |ui, row_range| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for idx in row_range {
                                 let Some(hit) = state.hits.get(idx) else {
@@ -139,7 +148,7 @@ pub fn show_open_tabs_search(
                                 };
                                 let is_selected = idx == state.selected_idx;
                                 let (row_rect, row_resp) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), ROW_HEIGHT),
+                                    vec2(ui.available_width(), row_height),
                                     Sense::click(),
                                 );
                                 let fill = if is_selected {
@@ -190,7 +199,7 @@ pub fn show_open_tabs_search(
                                         .show(top_ui, |pill_ui| {
                                             pill_ui.label(
                                                 RichText::new(hit.plugin_id.to_ascii_uppercase())
-                                                    .size(10.0)
+                                                    .size(micro_pt)
                                                     .strong()
                                                     .color(badge_fg),
                                             );
@@ -198,7 +207,7 @@ pub fn show_open_tabs_search(
                                     top_ui.add(
                                         Label::new(
                                             RichText::new(header)
-                                                .size(11.5)
+                                                .size(small_pt)
                                                 .color(palette.text_muted),
                                         )
                                         .truncate(),
@@ -207,7 +216,7 @@ pub fn show_open_tabs_search(
                                 row_ui.add(
                                     Label::new(
                                         RichText::new(&hit.snippet)
-                                            .size(12.5)
+                                            .size((ctrl_pt + 0.5).clamp(9.0, 36.0))
                                             .color(palette.text_primary),
                                     )
                                     .truncate(),

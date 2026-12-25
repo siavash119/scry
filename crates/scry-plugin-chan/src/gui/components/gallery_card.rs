@@ -256,7 +256,11 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
             thumb_interactive.boxed()
         } else {
-            container(text("📷 Loading...").size(11).color(p.text_muted))
+            container(
+                text("Loading...")
+                    .size((11.0 * scale).round().max(8.0))
+                    .color(p.text_muted),
+            )
                 .width(t_w)
                 .height(t_h)
                 .center_x(t_w)
@@ -290,11 +294,12 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         let pills = project_post_attachment_overlay_pills(post, att_idx, has_local_orig);
 
         let thumb_box: Element<'a, Message> = if pills.has_any() {
+            let badge_pt = (9.0 * scale).clamp(8.0, 20.0);
             let mut top_overlay = row![].width(Length::Fill).align_y(Alignment::Center);
             if let Some(spoiler_lbl) = pills.spoiler_top_left {
                 let fg = contrast_text_on_color(&p, p.danger);
                 top_overlay = top_overlay.push(
-                    container(text(spoiler_lbl).size(9).color(fg).wrapping(Wrapping::None))
+                    container(text(spoiler_lbl).size(badge_pt).color(fg).wrapping(Wrapping::None))
                         .padding([1, 4])
                         .style(move |_theme| iced::widget::container::Style {
                             background: Some(iced::Color { a: 0.92, ..p.danger }.into()),
@@ -319,7 +324,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
                 bottom_overlay = bottom_overlay.push(
                     container(
                         text(kind_pill.label())
-                            .size(9)
+                            .size(badge_pt)
                             .color(fg)
                             .wrapping(Wrapping::None),
                     )
@@ -342,7 +347,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
                 bottom_overlay = bottom_overlay.push(
                     container(
                         text(local_lbl)
-                            .size(9)
+                            .size(badge_pt)
                             .color(p.accent_green)
                             .wrapping(Wrapping::None),
                     )

@@ -82,8 +82,12 @@ pub fn ui_search_bar_for_window(
         } else {
             p.text_secondary
         };
+        let ind_w = crate::toolbar::scaled_egui_toolbar_width(82.0, ctrl_pt);
+        let ind_h = (ctrl_pt + 8.0).max(20.0);
+        let icon_pt = (ctrl_pt - 1.0).max(8.0);
+        let hl_w = crate::toolbar::scaled_egui_toolbar_width(98.0, ctrl_pt);
         ui.allocate_ui_with_layout(
-            egui::vec2(82.0, 20.0),
+            egui::vec2(ind_w, ind_h),
             Layout::centered_and_justified(egui::Direction::LeftToRight),
             |ui| {
                 ui.label(RichText::new(indicator_str).size(ctrl_pt).color(ind_color));
@@ -93,7 +97,7 @@ pub fn ui_search_bar_for_window(
         if crate::icons::egui_toolbar_icon_button(
             ui,
             scry_core::IconId::ChevronUp,
-            11.0,
+            icon_pt,
             &p,
             None,
             "Previous match",
@@ -105,7 +109,7 @@ pub fn ui_search_bar_for_window(
         if crate::icons::egui_toolbar_icon_button(
             ui,
             scry_core::IconId::ChevronDown,
-            11.0,
+            icon_pt,
             &p,
             None,
             "Next match",
@@ -126,13 +130,13 @@ pub fn ui_search_bar_for_window(
                     .size(ctrl_pt)
                     .color(contrast_text_on_highlight(&p)),
             )
-            .min_size(egui::vec2(98.0, 0.0))
+            .min_size(egui::vec2(hl_w, 0.0))
             .fill(p.match_highlight)
             .stroke(egui::Stroke::new(1.0, p.match_highlight))
             .corner_radius(egui::CornerRadius::same(4));
             ui.add(hl_btn).clicked()
         } else {
-            crate::toolbar::ui_toolbar_toggle_button_sized(ui, hl_label, false, 98.0, &p).clicked()
+            crate::toolbar::ui_toolbar_toggle_button_sized(ui, hl_label, false, hl_w, &p).clicked()
         };
         if hl_clicked {
             do_toggle_highlight = true;
@@ -142,7 +146,7 @@ pub fn ui_search_bar_for_window(
             if crate::icons::egui_ghost_icon_button(
                 ui,
                 scry_core::IconId::Xmark,
-                12.0,
+                ctrl_pt,
                 &p,
                 None,
                 "Close search bar",

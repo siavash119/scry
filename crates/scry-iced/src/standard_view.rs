@@ -33,7 +33,8 @@ use crate::catalog::{CatalogGridViewSpec, CatalogLoadMoreTile, view_catalog_grid
 use crate::media::{CardMedia, CardMediaKind};
 use crate::toolbar::view_toolbar_spec_scaled;
 use crate::universal_card::{
-    universal_card_action_button, universal_card_clickable_pill, universal_card_pill,
+    universal_card_action_button_scaled, universal_card_clickable_pill_scaled,
+    universal_card_pill_scaled,
 };
 use crate::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, KeyedVirtualColumn,
@@ -356,9 +357,10 @@ impl StandardIcedView {
             if auth_banner.is_none()
                 && let Some(act) = empty_action.take()
             {
-                err_row = err_row.push(crate::toolbar::toolbar_button(
+                err_row = err_row.push(crate::toolbar::toolbar_button_scaled(
                     act.label,
                     &p,
+                    ctx.ui_font_size,
                     act.on_click,
                 ));
             }
@@ -421,7 +423,13 @@ impl StandardIcedView {
             } => {
                 if page.is_loading && tiles.is_empty() {
                     if !has_top_chrome {
-                        centered_empty_state(page.loading_message, None, font_scale, &p)
+                        centered_empty_state(
+                            page.loading_message,
+                            None,
+                            font_scale,
+                            ctx.ui_font_size,
+                            &p,
+                        )
                     } else {
                         let mut banner_col: iced::widget::Column<Element<'a, M>> =
                             column![].spacing(8).padding([8, 16]).width(Length::Fill);
@@ -439,7 +447,13 @@ impl StandardIcedView {
                         banner_col.boxed()
                     }
                 } else if tiles.is_empty() && !has_top_chrome {
-                    centered_empty_state(empty_message, empty_action, font_scale, &p)
+                    centered_empty_state(
+                        empty_message,
+                        empty_action,
+                        font_scale,
+                        ctx.ui_font_size,
+                        &p,
+                    )
                 } else {
                     let tile_specs: Vec<scry_core::CatalogTileSpec> = tiles
                         .iter()
@@ -559,9 +573,21 @@ impl StandardIcedView {
                 empty_message,
             } => {
                 if page.is_loading && roots.is_empty() && !has_top_chrome {
-                    centered_empty_state(page.loading_message, None, font_scale, &p)
+                    centered_empty_state(
+                        page.loading_message,
+                        None,
+                        font_scale,
+                        ctx.ui_font_size,
+                        &p,
+                    )
                 } else if roots.is_empty() && !has_top_chrome {
-                    centered_empty_state(empty_message, empty_action, font_scale, &p)
+                    centered_empty_state(
+                        empty_message,
+                        empty_action,
+                        font_scale,
+                        ctx.ui_font_size,
+                        &p,
+                    )
                 } else {
                     let mut list_col: iced::widget::Column<Element<'a, M>> =
                         column![].spacing(8).padding([8, 16]).width(Length::Fill);
@@ -587,8 +613,12 @@ impl StandardIcedView {
                                 .boxed(),
                         );
                         if let Some(act) = empty_action {
-                            list_col = list_col
-                                .push(crate::toolbar::toolbar_button(act.label, &p, act.on_click));
+                            list_col = list_col.push(crate::toolbar::toolbar_button_scaled(
+                                act.label,
+                                &p,
+                                ctx.ui_font_size,
+                                act.on_click,
+                            ));
                         }
                     } else if !roots.is_empty() {
                     let stream_avail_w = (vp_w - 32.0).max(220.0);
@@ -723,6 +753,7 @@ fn centered_empty_state<'a, M: Clone + 'a>(
     msg: String,
     action: Option<scry_core::StreamEmptyActionSpec<M>>,
     font_scale: f32,
+    ui_font_size: u16,
     p: &AppPalette,
 ) -> Element<'a, M> {
     let mut col: iced::widget::Column<Element<'a, M>> = column![
@@ -734,7 +765,12 @@ fn centered_empty_state<'a, M: Clone + 'a>(
     .spacing(10)
     .align_x(Alignment::Center);
     if let Some(act) = action {
-        col = col.push(crate::toolbar::toolbar_button(act.label, p, act.on_click));
+        col = col.push(crate::toolbar::toolbar_button_scaled(
+            act.label,
+            p,
+            ui_font_size,
+            act.on_click,
+        ));
     }
     container(col)
         .center_x(Length::Fill)
@@ -1047,9 +1083,14 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                         .boxed()
                 }
             } else if !for_screenshot && let Some(ref msg) = chip.on_click {
-                universal_card_clickable_pill(chip.text.clone(), msg.clone(), &palette)
+                universal_card_clickable_pill_scaled(
+                    chip.text.clone(),
+                    font_scale,
+                    msg.clone(),
+                    &palette,
+                )
             } else {
-                universal_card_pill(chip.text.clone(), &palette)
+                universal_card_pill_scaled(chip.text.clone(), font_scale, &palette)
             }
         } else {
             let col = tone_color(chip.tone, &palette);
@@ -1142,8 +1183,9 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     hover_channel,
                 )
             } else {
-                let b = universal_card_action_button(
+                let b = universal_card_action_button_scaled(
                     pill.label.clone(),
+                    font_scale,
                     pill.on_click.clone(),
                     &palette,
                 );
@@ -1832,7 +1874,7 @@ fn render_iced_stream_pill<'a, M: Clone + 'static>(
             btn
         }
     } else if pill.icon.is_none() && !pill.ghost && !pill.is_parent_ref {
-        universal_card_pill(pill.label.clone(), &p)
+        universal_card_pill_scaled(pill.label.clone(), font_scale, &p)
     } else if pill.is_parent_ref && !pill.ghost {
         container(content)
             .padding([2, 7])

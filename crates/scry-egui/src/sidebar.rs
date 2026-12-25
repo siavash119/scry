@@ -327,24 +327,26 @@ pub fn ui_sidebar_for_window(
                 ui.horizontal(|ui| {
                     if hist.is_private_scope {
                         ui.horizontal(|ui| {
+                            let (_, ctrl_pt, _, _) = crate::ui_chrome_font_sizes(ui);
                             ui.spacing_mut().item_spacing.x = 5.0;
                             crate::icons::egui_icon(
                                 ui,
                                 scry_core::IconId::Mask,
-                                12.0,
+                                ctrl_pt,
                                 p.text_secondary,
                             );
                             ui.label(
                                 RichText::new(hist.header_label)
-                                    .size(12.0)
+                                    .size(ctrl_pt)
                                     .strong()
                                     .color(p.text_secondary),
                             );
                         });
                     } else {
+                        let (_, ctrl_pt, _, _) = crate::ui_chrome_font_sizes(ui);
                         ui.label(
                             RichText::new(hist.header_label)
-                                .size(12.0)
+                                .size(ctrl_pt)
                                 .strong()
                                 .color(p.text_secondary),
                         );
@@ -360,12 +362,16 @@ pub fn ui_sidebar_for_window(
                     });
                 });
                 if hist.is_empty() {
+                    let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
                     ui.label(
                         RichText::new("No closed tabs or windows.")
-                            .size(11.0)
+                            .size(small_pt)
                             .color(p.text_muted),
                     );
                 } else {
+                    let (body_pt, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                    let hist_btn_h = (body_pt + 7.0).max(20.0);
+                    let hist_icon_pt = (small_pt - 1.0).max(8.0);
                     for entry in &hist.tabs {
                         let idx = entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -373,7 +379,7 @@ pub fn ui_sidebar_for_window(
                             if crate::icons::egui_ghost_icon_button(
                                 ui,
                                 scry_core::IconId::Xmark,
-                                10.0,
+                                hist_icon_pt,
                                 &p,
                                 Some(p.danger),
                                 "Remove from History",
@@ -385,7 +391,7 @@ pub fn ui_sidebar_for_window(
                             let avail = ui.available_width().max(24.0);
                             if ui
                                 .add_sized(
-                                    [avail, 20.0],
+                                    [avail, hist_btn_h],
                                     egui::Button::new(&entry.display_label)
                                         .small()
                                         .truncate(),
@@ -403,7 +409,7 @@ pub fn ui_sidebar_for_window(
                             if crate::icons::egui_ghost_icon_button(
                                 ui,
                                 scry_core::IconId::Xmark,
-                                10.0,
+                                hist_icon_pt,
                                 &p,
                                 Some(p.danger),
                                 "Remove from History",
@@ -415,7 +421,7 @@ pub fn ui_sidebar_for_window(
                             let avail = ui.available_width().max(24.0);
                             if ui
                                 .add_sized(
-                                    [avail, 20.0],
+                                    [avail, hist_btn_h],
                                     egui::Button::new(&win_entry.display_label)
                                         .small()
                                         .truncate(),
@@ -435,20 +441,22 @@ pub fn ui_sidebar_for_window(
     // 3. Tabs Section Header (`TABS` + `+` / `📁` / `🕶️` sibling creation buttons)
     let tab_style = sb_model.tab_style;
     ui.horizontal(|ui| {
+        let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+        let micro_pt = (small_pt - 1.0).max(8.0);
         if sb_model.is_private_window {
             crate::icons::egui_icon_label(
                 ui,
                 scry_core::IconId::Mask,
-                10.0,
+                micro_pt,
                 p.text_muted,
                 sb_model.tabs_header_label,
-                10.0,
+                micro_pt,
                 p.text_muted,
             );
         } else {
             ui.label(
                 RichText::new(sb_model.tabs_header_label)
-                    .size(10.0)
+                    .size(micro_pt)
                     .color(p.text_muted),
             );
         }
@@ -456,7 +464,7 @@ pub fn ui_sidebar_for_window(
             let pill_resp = ui.add(
                 egui::Button::new(
                     RichText::new(format!("{} selected   ", sb_model.selected_tab_count))
-                        .size(10.0)
+                        .size(micro_pt)
                         .color(p.accent),
                 )
                 .fill(p.accent.gamma_multiply(0.16))

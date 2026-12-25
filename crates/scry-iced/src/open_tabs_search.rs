@@ -13,7 +13,6 @@ use scry_runtime::{OpenTabsSearchAction, OpenTabsSearchState};
 
 use crate::input_capture::capture_focused_keyboard;
 use crate::theme::{AppPalette, text_input_style};
-use crate::toolbar::{toolbar_pill, toolbar_toggle_button};
 
 const INPUT_ID_PREFIX: &str = "open_tabs_search_input";
 const SCROLL_ID_PREFIX: &str = "open_tabs_search_scroll";
@@ -67,14 +66,37 @@ pub fn view_open_tabs_search_with_scroll<'a, M: Clone + 'static>(
     map_action: impl Fn(OpenTabsSearchAction) -> M + Copy + 'static,
     on_scroll: impl Fn(f32) -> Option<M> + 'a,
 ) -> Element<'a, M> {
+    view_open_tabs_search_with_scroll_scaled(
+        window_id,
+        state,
+        palette,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        scroll_y,
+        map_action,
+        on_scroll,
+    )
+}
+
+pub fn view_open_tabs_search_with_scroll_scaled<'a, M: Clone + 'static>(
+    window_id: impl Into<Option<iced::window::Id>>,
+    state: &'a OpenTabsSearchState,
+    palette: AppPalette,
+    ui_font_size: u16,
+    scroll_y: f32,
+    map_action: impl Fn(OpenTabsSearchAction) -> M + Copy + 'static,
+    on_scroll: impl Fn(f32) -> Option<M> + 'a,
+) -> Element<'a, M> {
     let p = palette;
     let wid = window_id.into();
+    let input_pt = crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size);
+    let body_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
 
     let input = text_input(
         "Search text across open tabs (substring or /regex/i)...",
         &state.query,
     )
     .id(open_tabs_search_input_id(wid))
+    .size(input_pt)
     .on_input(move |q| map_action(OpenTabsSearchAction::SetQuery(q)))
     .on_submit(map_action(OpenTabsSearchAction::Activate(None)))
     .padding([10, 12])
@@ -83,21 +105,26 @@ pub fn view_open_tabs_search_with_scroll<'a, M: Clone + 'static>(
 
     let mut header_row = row![input].spacing(8).align_y(Alignment::Center);
     if !state.is_private_window {
-        header_row = header_row.push(toolbar_toggle_button(
+        header_row = header_row.push(crate::toolbar::toolbar_toggle_button_scaled(
             "All Windows",
             state.all_windows,
             &p,
+            ui_font_size,
             map_action(OpenTabsSearchAction::ToggleAllWindows),
         ));
     }
     if !state.query.trim().is_empty() {
-        header_row = header_row.push(toolbar_pill(format!("{} hits", state.hits.len()), &p));
+        header_row = header_row.push(crate::toolbar::toolbar_pill_scaled(
+            format!("{} hits", state.hits.len()),
+            &p,
+            ui_font_size,
+        ));
     }
 
     let body: Element<'a, M> = if state.query.trim().is_empty() {
         container(
             text("Type to search post and comment bodies across open tabs.")
-                .size(13)
+                .size(body_pt)
                 .color(p.text_secondary),
         )
         .width(Length::Fill)
@@ -107,7 +134,7 @@ pub fn view_open_tabs_search_with_scroll<'a, M: Clone + 'static>(
     } else if state.hits.is_empty() {
         container(
             text("No matching posts in open tabs.")
-                .size(13)
+                .size(body_pt)
                 .color(p.text_secondary),
         )
         .width(Length::Fill)
@@ -115,7 +142,8 @@ pub fn view_open_tabs_search_with_scroll<'a, M: Clone + 'static>(
         .center_x(Length::Fill)
         .boxed()
     } else {
-        let est_heights = vec![64.0f32; state.hits.len()];
+        let est_row_h = (64.0 * scry_core::ui_font_scale(ui_font_size).max(1.0)).round();
+        let est_heights = vec![est_row_h; state.hits.len()];
         let plan = scry_core::compute_virtual_stream_plan_with_params(
             &est_heights,
             scroll_y,
@@ -133,7 +161,7 @@ pub fn view_open_tabs_search_with_scroll<'a, M: Clone + 'static>(
         let make_row = |idx: usize| -> Element<'a, M> {
             let hit = &state.hits[idx];
             container(
-                build_hit_row(idx, hit, idx == state.selected_idx, &p)
+                build_hit_row(idx, hit, idx == state.selected_idx, &p, ui_font_size)
                     .map(map_action)
                     .boxed(),
             )
@@ -244,9 +272,14 @@ fn build_hit_row<'a>(
     hit: &'a OpenTabSearchHit,
     is_selected: bool,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, OpenTabsSearchAction> {
     let p = *palette;
-    let badge = toolbar_pill(hit.plugin_id.to_ascii_uppercase(), &p);
+    let badge = crate::toolbar::toolbar_pill_scaled(
+        hit.plugin_id.to_ascii_uppercase(),
+        &p,
+        ui_font_size,
+    );
     let header_text = if hit.author.trim().is_empty() {
         hit.tab_title.clone()
     } else {
@@ -254,11 +287,11 @@ fn build_hit_row<'a>(
     };
     let text_col = column![
         text(header_text)
-            .size(12)
+            .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_muted),
         text(hit.snippet.as_str())
-            .size(13)
+            .size(crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary),
     ]

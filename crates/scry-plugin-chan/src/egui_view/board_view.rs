@@ -406,7 +406,7 @@ pub fn ui_board_view(
                         }];
                         let right = [HeaderItemSpec {
                             label: Cow::Borrowed("Open Thread →"),
-                            font_size: 12.0,
+                            font_size: (12.0 * scale).round().max(8.0),
                             horizontal_padding: 16.0,
                         }];
                         let reply_avail_w = (avail_stream_w - 60.0).max(160.0);
@@ -736,7 +736,7 @@ pub fn ui_board_view(
                         ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
                         let open_btn = egui::Button::new(
                             RichText::new("Open Thread →")
-                                .size(12.0)
+                                .size((12.0 * scale).round().max(8.0))
                                 .color(p.text_primary),
                         )
                         .small()
@@ -881,7 +881,9 @@ pub fn ui_board_view(
                                     format!("… {omitted_posts} posts omitted. Click to view.")
                                 };
                                 let btn = egui::Button::new(
-                                    RichText::new(omitted_str).size(11.0).color(p.text_muted),
+                                    RichText::new(omitted_str)
+                                        .size((11.0 * scale).round().max(8.0))
+                                        .color(p.text_muted),
                                 )
                                 .fill(egui::Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE);

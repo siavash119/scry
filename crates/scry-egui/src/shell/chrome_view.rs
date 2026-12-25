@@ -577,10 +577,10 @@ impl BrowserShell {
                         .inner_margin(Margin::symmetric(12, 6))
                         .show(toast_ui, |ui| {
                             ui.set_max_width(560.0);
-                            let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+                            let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
                             ui.horizontal(|row_ui| {
                                 row_ui.spacing_mut().item_spacing.x = 8.0;
-                                crate::icons::egui_icon(row_ui, toast.icon, 12.0, fg);
+                                crate::icons::egui_icon(row_ui, toast.icon, ctrl_pt, fg);
                                 row_ui.scope(|text_ui| {
                                     text_ui.set_max_width(500.0);
                                     text_ui.add(
@@ -595,7 +595,7 @@ impl BrowserShell {
                                 if crate::icons::egui_ghost_icon_button(
                                     row_ui,
                                     scry_core::IconId::Xmark,
-                                    11.0,
+                                    small_pt,
                                     &content_p,
                                     None,
                                     "Dismiss",
@@ -625,10 +625,11 @@ impl BrowserShell {
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(10, 4))
                         .show(ui, |ui| {
+                            let (body_pt, _, _, _) = crate::ui_chrome_font_sizes(ui);
                             ui.label(
                                 egui::RichText::new(count.to_string())
                                     .monospace()
-                                    .size(13.0)
+                                    .size(body_pt)
                                     .color(content_p.accent),
                             );
                         });

@@ -5,8 +5,7 @@ use std::sync::Arc;
 use scry_core::{CardPadding, HeaderItemSpec};
 use scry_iced::{
     KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, ViewEvent,
-    VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
-    toolbar_toggle_button,
+    VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll,
 };
 use crate::core::page_spec::{
     ChanPostStreamToolbarInput, ChanPostStreamToolbarVariant, project_post_stream_toolbar,
@@ -563,7 +562,7 @@ impl PostStreamView {
         // Iced's `Tree::diff` (which would otherwise wipe `scrollable` state and jump to top).
         let mut layers: Vec<Element<'a, ChanIcedEvent>> = Vec::with_capacity(2);
         layers.push(body_content);
-        if let Some(chip) = build_poster_id_overlay_chip(ctx.tab_state, palette) {
+        if let Some(chip) = build_poster_id_overlay_chip(ctx.tab_state, palette, ctx.ui_font_size) {
             layers.push(chip);
         }
         let body_with_overlay: Element<'a, ChanIcedEvent> = iced::widget::Stack::with_children(layers)
@@ -1265,7 +1264,7 @@ impl PostStreamView {
             );
             let source_badge = container(
                 text(src_b.label.into_owned())
-                    .size(10)
+                    .size(src_b.font_size)
                     .color(p.accent)
                     .wrapping(Wrapping::None)
                     .ellipsis(Ellipsis::End),
@@ -1296,6 +1295,7 @@ impl PostStreamView {
 fn build_poster_id_overlay_chip<'a>(
     tab_state: &'a crate::TabSession,
     palette: &scry_iced::AppPalette,
+    ui_font_size: u16,
 ) -> Option<Element<'a, ChanIcedEvent>> {
     let active_pid = tab_state.active_poster_id()?;
     let p = *palette;
@@ -1305,7 +1305,7 @@ fn build_poster_id_overlay_chip<'a>(
     let fg = scry_iced::theme::contrast_text_on_color(&p, fill);
     let id_badge = container(
         text(format!("ID: {active_pid} ({pid_count})"))
-            .size(11.5)
+            .size(scry_iced::toolbar::scaled_toolbar_pt(11.5, ui_font_size))
             .wrapping(Wrapping::None)
             .color(fg),
     )
@@ -1322,25 +1322,29 @@ fn build_poster_id_overlay_chip<'a>(
     let chip = container(
         row![
             id_badge,
-            toolbar_button(
+            scry_iced::toolbar::toolbar_button_scaled(
                 "▲",
                 palette,
+                ui_font_size,
                 post_stream_event(PostStreamMessage::NavigatePosterId(false)),
             ),
-            toolbar_button(
+            scry_iced::toolbar::toolbar_button_scaled(
                 "▼",
                 palette,
+                ui_font_size,
                 post_stream_event(PostStreamMessage::NavigatePosterId(true)),
             ),
-            toolbar_toggle_button(
+            scry_iced::toolbar::toolbar_toggle_button_scaled(
                 "Only",
                 tab_state.poster_id_filter_only(),
                 palette,
+                ui_font_size,
                 post_stream_event(PostStreamMessage::TogglePosterIdFilterOnly),
             ),
-            toolbar_button(
+            scry_iced::toolbar::toolbar_button_scaled(
                 "×",
                 palette,
+                ui_font_size,
                 post_stream_event(PostStreamMessage::ClearPosterId),
             ),
         ]

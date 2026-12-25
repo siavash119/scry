@@ -221,12 +221,15 @@ impl BoardView {
                 let tab_title = format!("/{}/ - {}", eff_board, op.tab_title());
                 let b_code = eff_board.to_string();
 
-                    let open_btn = mouse_area(
-                        button(
-                            text("Open Thread →")
-                                .size(12)
-                                .wrapping(iced::widget::text::Wrapping::None),
-                        )
+                let scale = ctx.font_scale.clamp(0.5, 3.0);
+                let open_btn_pt = (12.0 * scale).round().max(8.0);
+                let omitted_pt = (11.0 * scale).round().max(8.0);
+                let open_btn = mouse_area(
+                    button(
+                        text("Open Thread →")
+                            .size(open_btn_pt)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    )
                         .padding([4, 8])
                         .on_press(board_event(BoardMessage::OpenThread {
                             board_code: b_code.clone(),
@@ -385,7 +388,7 @@ impl BoardView {
                         };
                         extra_children.push(
                             text(omitted_str)
-                                .size(11)
+                                .size(omitted_pt)
                                 .color(p.text_muted)
                                 .boxed(),
                         );
@@ -415,12 +418,12 @@ impl BoardView {
                         .unwrap_or_default();
                     let trailing_items = [HeaderItemSpec {
                         label: Cow::Borrowed(stats_label.as_str()),
-                        font_size: 11.0,
+                        font_size: omitted_pt,
                         horizontal_padding: 0.0,
                     }];
                     let right_items = [HeaderItemSpec {
                         label: Cow::Borrowed("Open Thread →"),
-                        font_size: 12.0,
+                        font_size: open_btn_pt,
                         horizontal_padding: 16.0,
                     }];
                     let op_media = post_media_spec_from_metadata(

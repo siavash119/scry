@@ -1114,12 +1114,17 @@ pub fn view_container_overview_from_rows_scaled<'a>(
         ui_font_size,
     );
 
+    let empty_heading_pt = crate::toolbar::scaled_toolbar_pt(16.0, ui_font_size);
+    let sub_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
+    let row_title_pt = crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size);
+    let row_uri_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let row_badge_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
     let content_body: Element<'a, DefaultViewMessage> = if rows.is_empty() {
         container(
             column![
-                text("Empty Container").size(16).color(p.text_primary),
+                text("Empty Container").size(empty_heading_pt).color(p.text_primary),
                 text("Drag tabs into this container or open a new child tab.")
-                    .size(13)
+                    .size(sub_pt)
                     .color(p.text_muted),
             ]
             .spacing(6)
@@ -1150,12 +1155,12 @@ pub fn view_container_overview_from_rows_scaled<'a>(
             }
 
             let child_icon_el: Element<'a, DefaultViewMessage> =
-                crate::icons::icon(child.icon_id, 13.0, p.text_primary);
+                crate::icons::icon(child.icon_id, sub_pt, p.text_primary);
             let focus_btn = button(
                 row![
                     child_icon_el,
-                    text(child.title.clone()).size(14).color(p.text_primary),
-                    text(uri_hint).size(12).color(p.text_muted),
+                    text(child.title.clone()).size(row_title_pt).color(p.text_primary),
+                    text(uri_hint).size(row_uri_pt).color(p.text_muted),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1189,7 +1194,7 @@ pub fn view_container_overview_from_rows_scaled<'a>(
 
             if let Some(ref badge) = child.badge {
                 let (bg, fg, border_col) = crate::sidebar::sidebar_badge_style(&p, badge.kind);
-                let pill = container(text(badge.label.clone()).size(11).color(fg))
+                let pill = container(text(badge.label.clone()).size(row_badge_pt).color(fg))
                     .padding([3, 7])
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(bg.into()),

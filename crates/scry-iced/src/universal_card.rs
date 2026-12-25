@@ -175,10 +175,20 @@ pub fn universal_card_pill<'a, Message: 'a>(
     label: impl Into<String>,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
+    universal_card_pill_scaled(label, 1.0, palette)
+}
+
+/// Renders a font-scaled themed pill badge inside a [`UniversalCard`] header.
+pub fn universal_card_pill_scaled<'a, Message: 'a>(
+    label: impl Into<String>,
+    font_scale: f32,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
     let p = *palette;
+    let sz = (11.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
     container(
         text(label.into())
-            .size(11)
+            .size(sz)
             .wrapping(iced::widget::text::Wrapping::None)
             .color(p.text_primary),
     )
@@ -279,10 +289,21 @@ pub fn universal_card_action_button<'a, Message: Clone + 'a>(
     on_press: Option<Message>,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
+    universal_card_action_button_scaled(label, 1.0, on_press, palette)
+}
+
+/// Renders a font-scaled compact right-aligned action button inside a [`UniversalCard`] header.
+pub fn universal_card_action_button_scaled<'a, Message: Clone + 'a>(
+    label: impl Into<String>,
+    font_scale: f32,
+    on_press: Option<Message>,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
     let p = *palette;
+    let sz = (12.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
     let mut btn = button(
         text(label.into())
-            .size(12)
+            .size(sz)
             .wrapping(iced::widget::text::Wrapping::None),
     )
     .padding([4, 8])
@@ -1630,7 +1651,19 @@ pub fn universal_card_badge_row<'a, M: 'a>(
     badges: &[CardBadgeSpec],
     palette: &AppPalette,
 ) -> Element<'a, M> {
+    universal_card_badge_row_scaled(badges, 1.0, palette)
+}
+
+/// Renders a font-scaled horizontal row of declarative [`CardBadgeSpec`] pills.
+pub fn universal_card_badge_row_scaled<'a, M: 'a>(
+    badges: &[CardBadgeSpec],
+    font_scale: f32,
+    palette: &AppPalette,
+) -> Element<'a, M> {
     let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let icon_pt = (10.5 * scale).clamp(8.0, 36.0);
+    let label_pt = (11.0 * scale).clamp(8.0, 36.0);
     let items: Vec<Element<'a, M>> = badges
         .iter()
         .map(|b| {
@@ -1648,9 +1681,9 @@ pub fn universal_card_badge_row<'a, M: 'a>(
                 CardActionTone::Danger => (p.danger, crate::theme::contrast_text_on_color(&p, p.danger)),
             };
             let content: Element<'a, M> = if let Some(icon_id) = b.icon {
-                crate::icons::icon_label(icon_id, 10.5, fg, b.label.clone(), 11.0, fg)
+                crate::icons::icon_label(icon_id, icon_pt, fg, b.label.clone(), label_pt, fg)
             } else {
-                text(b.label.clone()).size(11).color(fg).boxed()
+                text(b.label.clone()).size(label_pt).color(fg).boxed()
             };
             let is_neutral = b.tone == CardActionTone::Neutral;
             container(content)
@@ -1675,7 +1708,19 @@ pub fn universal_card_action_footer<'a, M: Clone + 'a>(
     actions: Vec<CardActionSpec<M>>,
     palette: &AppPalette,
 ) -> Element<'a, M> {
+    universal_card_action_footer_scaled(actions, 1.0, palette)
+}
+
+/// Renders a font-scaled horizontal footer bar of declarative [`CardActionSpec`] buttons.
+pub fn universal_card_action_footer_scaled<'a, M: Clone + 'a>(
+    actions: Vec<CardActionSpec<M>>,
+    font_scale: f32,
+    palette: &AppPalette,
+) -> Element<'a, M> {
     let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let icon_pt = (11.5 * scale).clamp(8.0, 36.0);
+    let label_pt = (12.0 * scale).clamp(8.0, 36.0);
     let items: Vec<Element<'a, M>> = actions
         .into_iter()
         .map(|act| {
@@ -1691,12 +1736,12 @@ pub fn universal_card_action_footer<'a, M: Clone + 'a>(
             };
             let content: Element<'a, M> = if let Some(icon_id) = act.icon {
                 if act.label.is_empty() {
-                    crate::icons::icon(icon_id, 12.0, fg)
+                    crate::icons::icon(icon_id, label_pt, fg)
                 } else {
-                    crate::icons::icon_label(icon_id, 11.5, fg, act.label, 12.0, fg)
+                    crate::icons::icon_label(icon_id, icon_pt, fg, act.label, label_pt, fg)
                 }
             } else {
-                text(act.label).size(12).color(fg).boxed()
+                text(act.label).size(label_pt).color(fg).boxed()
             };
             let mut btn = button(content)
                 .padding([3, 7])

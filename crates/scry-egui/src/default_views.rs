@@ -278,15 +278,16 @@ pub fn ui_container_tab(
         .stroke(Stroke::new(1.0, p.border_subtle))
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
+            let (_, ctrl_pt, small_pt, _) = crate::ui_chrome_font_sizes(ui);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("View:").size(12.0).color(p.text_muted));
+                ui.label(RichText::new("View:").size(ctrl_pt).color(p.text_muted));
                 for btn in &surface_vm.mode_bar.buttons {
                     if mode_button(ui, btn.label, btn.is_selected, &p) {
                         new_mode = Some(btn.mode);
                     }
                 }
                 if let Some(ref note) = surface_vm.mode_bar.unprojected_note {
-                    ui.label(RichText::new(note).size(11.0).color(p.text_muted));
+                    ui.label(RichText::new(note).size(small_pt).color(p.text_muted));
                 }
             });
         });

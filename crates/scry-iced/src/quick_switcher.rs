@@ -13,7 +13,6 @@ use scry_runtime::{QuickSwitcherAction, QuickSwitcherState};
 
 use crate::input_capture::capture_focused_keyboard;
 use crate::theme::{AppPalette, text_input_style};
-use crate::toolbar::toolbar_pill;
 
 const QUICK_SWITCHER_INPUT_ID_PREFIX: &str = "quick_switcher_input";
 const QUICK_SWITCHER_SCROLL_ID_PREFIX: &str = "quick_switcher_scroll";
@@ -65,6 +64,26 @@ pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
     map_action: impl Fn(QuickSwitcherAction) -> M + Copy + 'static,
     on_scroll: impl Fn(f32) -> Option<M> + 'a,
 ) -> Element<'a, M> {
+    view_quick_switcher_with_scroll_scaled(
+        window_id,
+        state,
+        palette,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        scroll_y,
+        map_action,
+        on_scroll,
+    )
+}
+
+pub fn view_quick_switcher_with_scroll_scaled<'a, M: Clone + 'static>(
+    window_id: impl Into<Option<iced::window::Id>>,
+    state: &'a QuickSwitcherState,
+    palette: AppPalette,
+    ui_font_size: u16,
+    scroll_y: f32,
+    map_action: impl Fn(QuickSwitcherAction) -> M + Copy + 'static,
+    on_scroll: impl Fn(f32) -> Option<M> + 'a,
+) -> Element<'a, M> {
     let p = palette;
     let wid = window_id.into();
     let input = text_input(
@@ -72,6 +91,7 @@ pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
         &state.query,
     )
     .id(quick_switcher_input_id(wid))
+    .size(crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size))
     .on_input(move |q| map_action(QuickSwitcherAction::SetQuery(q)))
     .on_submit(map_action(QuickSwitcherAction::Activate(None)))
     .padding([10, 12])
@@ -79,9 +99,20 @@ pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
     .style(move |_theme, status| text_input_style(&p, status));
 
     let body: Element<'a, M> = if state.items.is_empty() {
-        build_empty_state(state, &p).map(map_action).boxed()
+        build_empty_state(state, &p, ui_font_size)
+            .map(map_action)
+            .boxed()
     } else {
-        build_results_list(wid, &state.items, state.selected_idx, scroll_y, &p, map_action, on_scroll)
+        build_results_list(
+            wid,
+            &state.items,
+            state.selected_idx,
+            scroll_y,
+            &p,
+            ui_font_size,
+            map_action,
+            on_scroll,
+        )
     };
 
     let modal_card = container(
@@ -142,6 +173,7 @@ pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
 fn build_empty_state<'a>(
     state: &'a QuickSwitcherState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, QuickSwitcherAction> {
     let p = *palette;
     let message = if state.query.trim().is_empty() {
@@ -152,7 +184,7 @@ fn build_empty_state<'a>(
 
     container(
         text(message)
-            .size(13)
+            .size(crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_secondary),
     )
@@ -162,22 +194,25 @@ fn build_empty_state<'a>(
     .boxed()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_results_list<'a, M: Clone + 'static>(
     window_id: Option<iced::window::Id>,
     items: &'a [QuickSwitcherItem],
     selected_idx: usize,
     scroll_y: f32,
     palette: &AppPalette,
+    ui_font_size: u16,
     map_action: impl Fn(QuickSwitcherAction) -> M + Copy + 'static,
     on_scroll: impl Fn(f32) -> Option<M> + 'a,
 ) -> Element<'a, M> {
+    let ui_scale = scry_core::ui_font_scale(ui_font_size).max(1.0);
     let est_heights: Vec<f32> = items
         .iter()
         .map(|it| {
             if it.subtitle.trim().is_empty() {
-                38.0
+                (38.0 * ui_scale).round()
             } else {
-                52.0
+                (52.0 * ui_scale).round()
             }
         })
         .collect();
@@ -199,7 +234,7 @@ fn build_results_list<'a, M: Clone + 'static>(
     let make_row = |idx: usize| -> Element<'a, M> {
         let item = &items[idx];
         container(
-            build_result_row(idx, item, idx == selected_idx, palette)
+            build_result_row(idx, item, idx == selected_idx, palette, ui_font_size)
                 .map(map_action)
                 .boxed(),
         )
@@ -257,13 +292,14 @@ fn build_result_row<'a>(
     item: &'a QuickSwitcherItem,
     is_selected: bool,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, QuickSwitcherAction> {
     let p = *palette;
-    let badge = toolbar_pill(item.kind.badge_label(), &p);
+    let badge = crate::toolbar::toolbar_pill_scaled(item.kind.badge_label(), &p, ui_font_size);
 
     let mut text_col = column![
         text(item.title.as_str())
-            .size(13)
+            .size(crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary)
     ]
@@ -273,7 +309,7 @@ fn build_result_row<'a>(
     if !item.subtitle.trim().is_empty() {
         text_col = text_col.push(
             text(item.subtitle.as_str())
-                .size(11)
+                .size(crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size))
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(p.text_secondary)
                 .boxed(),

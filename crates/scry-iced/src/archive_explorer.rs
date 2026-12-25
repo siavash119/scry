@@ -13,11 +13,8 @@ use scry_runtime::{
 
 use crate::media::{CardMedia, MediaCache};
 use crate::scroll_ops::autoscroll_scrollable;
-use crate::settings_form::settings_danger_button;
 use crate::theme::{AppPalette, text_input_style};
-use crate::toolbar::{
-    Toolbar, toolbar_button, toolbar_pill, toolbar_toggle_button,
-};
+use crate::toolbar::Toolbar;
 use crate::virtual_stream::{
     KeyedVirtualColumn, StreamScrollFilter, VirtualSliceMountSpec, VirtualStreamController,
     VirtualStreamMessage, mount_virtual_stream_slice, should_emit_stream_scroll,
@@ -96,12 +93,16 @@ pub fn view_archive_explorer_scaled<'a, Message: 'static + Clone>(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        page_children.push(build_status_banner(status, &palette).map(on_action).boxed());
+        page_children.push(
+            build_status_banner(status, &palette, ui_font_size)
+                .map(on_action)
+                .boxed(),
+        );
     }
 
     if let Some(prompt) = state.delete_confirmation_prompt() {
         page_children.push(
-            build_delete_confirmation_banner(prompt, &palette)
+            build_delete_confirmation_banner(prompt, &palette, ui_font_size)
                 .map(on_action)
                 .boxed(),
         );
@@ -110,11 +111,13 @@ pub fn view_archive_explorer_scaled<'a, Message: 'static + Clone>(
     let body_active = state.is_body_search_active();
     let total_items = state.active_item_count();
     let body: Element<'a, Message> = if body_active && total_items == 0 {
-        build_body_hits_empty_state(state, &palette)
+        build_body_hits_empty_state(state, &palette, ui_font_size)
             .map(on_action)
             .boxed()
     } else if !body_active && total_items == 0 {
-        build_empty_state(state, &palette).map(on_action).boxed()
+        build_empty_state(state, &palette, ui_font_size)
+            .map(on_action)
+            .boxed()
     } else {
         let geometry_key = state.stream_geometry_key();
 
@@ -142,13 +145,19 @@ pub fn view_archive_explorer_scaled<'a, Message: 'static + Clone>(
             |idx, _| {
                 let is_focused = idx == state.focused_idx();
                 let card_el = if body_active {
-                    state
-                        .body_hits
-                        .get(idx)
-                        .map(|hit| build_body_hit_card(hit, idx, is_focused, &palette))
+                    state.body_hits.get(idx).map(|hit| {
+                        build_body_hit_card(hit, idx, is_focused, &palette, ui_font_size)
+                    })
                 } else {
                     state.entries.get(idx).map(|entry| {
-                        build_entry_card(entry, idx, is_focused, Some(media_cache), &palette)
+                        build_entry_card(
+                            entry,
+                            idx,
+                            is_focused,
+                            Some(media_cache),
+                            &palette,
+                            ui_font_size,
+                        )
                     })
                 };
                 card_el
@@ -445,11 +454,12 @@ fn build_search_bar<'a>(
 fn build_status_banner<'a>(
     status: &'a str,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     let inner = container(
         text(status)
-            .size(12)
+            .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary),
     )
@@ -474,18 +484,29 @@ fn build_status_banner<'a>(
 fn build_delete_confirmation_banner<'a>(
     prompt: String,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
 
     let banner = container(
         row![
             text(prompt)
-                .size(13)
+                .size(crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size))
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(p.text_primary)
                 .width(Length::Fill),
-            settings_danger_button("Confirm Delete", &p, ArchiveExplorerAction::ConfirmDelete),
-            toolbar_button("Cancel", &p, ArchiveExplorerAction::CancelDelete),
+            crate::settings_form::settings_danger_button_scaled(
+                "Confirm Delete",
+                &p,
+                ui_font_size,
+                ArchiveExplorerAction::ConfirmDelete,
+            ),
+            crate::toolbar::toolbar_button_scaled(
+                "Cancel",
+                &p,
+                ui_font_size,
+                ArchiveExplorerAction::CancelDelete,
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -512,6 +533,7 @@ fn build_delete_confirmation_banner<'a>(
 fn build_empty_state<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     let has_filters = state.has_active_filters();
@@ -523,7 +545,7 @@ fn build_empty_state<'a>(
 
     container(
         text(msg)
-            .size(14)
+            .size(crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_secondary),
     )
@@ -535,11 +557,14 @@ fn build_empty_state<'a>(
     .boxed()
 }
 
-fn build_full_media_badge<'a>(palette: &AppPalette) -> Element<'a, ArchiveExplorerAction> {
+fn build_full_media_badge<'a>(
+    palette: &AppPalette,
+    ui_font_size: u16,
+) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     container(
         text("Full Media")
-            .size(11)
+            .size(crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size))
             .wrapping(Wrapping::None)
             .color(p.accent_green),
     )
@@ -560,37 +585,42 @@ fn build_open_export_buttons<'a>(
     url: &str,
     title: &str,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Vec<Element<'a, ArchiveExplorerAction>> {
     vec![
-        toolbar_toggle_button(
+        crate::toolbar::toolbar_toggle_button_scaled(
             "Open",
             true,
             palette,
+            ui_font_size,
             ArchiveExplorerAction::OpenEntry {
                 url: url.to_string(),
                 background: false,
             },
         ),
-        toolbar_button(
+        crate::toolbar::toolbar_button_scaled(
             "Open in Background",
             palette,
+            ui_font_size,
             ArchiveExplorerAction::OpenEntry {
                 url: url.to_string(),
                 background: true,
             },
         ),
-        toolbar_button(
+        crate::toolbar::toolbar_button_scaled(
             scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL,
             palette,
+            ui_font_size,
             ArchiveExplorerAction::ExportEntry {
                 url: url.to_string(),
                 title: title.to_string(),
                 format: ArchiveExportFormat::Markdown,
             },
         ),
-        toolbar_button(
+        crate::toolbar::toolbar_button_scaled(
             scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
             palette,
+            ui_font_size,
             ArchiveExplorerAction::ExportEntry {
                 url: url.to_string(),
                 title: title.to_string(),
@@ -635,33 +665,40 @@ fn build_entry_card<'a>(
     is_focused: bool,
     media_cache: Option<&'a MediaCache>,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     let scope_label = scry_runtime::format_archive_entry_scope(entry);
     let title_str = archive_entry_display_title(entry);
     let metadata_str = scry_runtime::format_archive_entry_metadata(entry);
 
-    let mut badge_row = row![toolbar_pill(scope_label, &p)]
-        .spacing(6)
-        .align_y(Alignment::Center);
+    let mut badge_row = row![crate::toolbar::toolbar_pill_scaled(
+        scope_label,
+        &p,
+        ui_font_size
+    )]
+    .spacing(6)
+    .align_y(Alignment::Center);
 
     if entry.is_full_media_archived {
-        badge_row = badge_row.push(build_full_media_badge(&p));
+        badge_row = badge_row.push(build_full_media_badge(&p, ui_font_size));
     }
 
-    let mut action_btns = build_open_export_buttons(&entry.url, title_str, &p);
+    let mut action_btns = build_open_export_buttons(&entry.url, title_str, &p, ui_font_size);
 
     if let Some(folder) = entry.folder_path.as_ref() {
-        action_btns.push(toolbar_button(
+        action_btns.push(crate::toolbar::toolbar_button_scaled(
             "Open Folder",
             &p,
+            ui_font_size,
             ArchiveExplorerAction::OpenFolder(folder.clone()),
         ));
     }
 
-    action_btns.push(settings_danger_button(
+    action_btns.push(crate::settings_form::settings_danger_button_scaled(
         "Delete",
         &p,
+        ui_font_size,
         ArchiveExplorerAction::RequestDelete {
             plugin_id: entry.plugin_id.clone(),
             site: entry.site.clone(),
@@ -679,11 +716,11 @@ fn build_entry_card<'a>(
     let text_col = column![
         badge_row.wrap().vertical_spacing(4),
         text(title_str)
-            .size(14)
+            .size(crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary),
         text(metadata_str)
-            .size(12)
+            .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_secondary),
         actions_row,
@@ -732,6 +769,7 @@ fn hit_display_title(hit: &AgentSearchHit) -> &str {
 fn build_body_hits_empty_state<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     let msg = if state.is_loading {
@@ -742,7 +780,7 @@ fn build_body_hits_empty_state<'a>(
 
     container(
         text(msg)
-            .size(14)
+            .size(crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_secondary),
     )
@@ -759,23 +797,28 @@ fn build_body_hit_card<'a>(
     idx: usize,
     is_focused: bool,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     let source_pill = ArchiveExplorerState::body_hit_source_pill(hit);
     let title_str = hit_display_title(hit);
 
-    let mut badge_row = row![toolbar_pill(source_pill, &p)]
-        .spacing(6)
-        .align_y(Alignment::Center);
+    let mut badge_row = row![crate::toolbar::toolbar_pill_scaled(
+        source_pill,
+        &p,
+        ui_font_size
+    )]
+    .spacing(6)
+    .align_y(Alignment::Center);
 
     if hit.is_full_media_archived {
-        badge_row = badge_row.push(build_full_media_badge(&p));
+        badge_row = badge_row.push(build_full_media_badge(&p, ui_font_size));
     }
 
     let mut card_content = column![
         badge_row.wrap().vertical_spacing(4),
         text(title_str)
-            .size(14)
+            .size(crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary),
     ]
@@ -790,7 +833,7 @@ fn build_body_hit_card<'a>(
     {
         card_content = card_content.push(
             text(author)
-                .size(12)
+                .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(p.text_secondary)
                 .boxed(),
@@ -801,7 +844,7 @@ fn build_body_hit_card<'a>(
     if !snippet.is_empty() {
         card_content = card_content.push(
             text(snippet)
-                .size(12.5)
+                .size(crate::toolbar::scaled_toolbar_pt(12.5, ui_font_size))
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(p.text_secondary)
                 .boxed(),
@@ -809,7 +852,10 @@ fn build_body_hit_card<'a>(
     }
 
     let actions_row = iced::widget::Row::with_children(build_open_export_buttons(
-        &hit.url, title_str, &p,
+        &hit.url,
+        title_str,
+        &p,
+        ui_font_size,
     ))
     .spacing(6)
     .align_y(Alignment::Center)

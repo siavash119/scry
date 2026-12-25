@@ -60,6 +60,15 @@ pub fn view_hint_mode_status_pill<'a, Message: 'a>(
     hint_mode: &HintModeState,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
+    view_hint_mode_status_pill_scaled(hint_mode, scry_core::DEFAULT_UI_FONT_SIZE_PT, palette)
+}
+
+/// Renders the floating bottom-left `HintMode` status pill overlay scaled to `ui_font_size`.
+pub fn view_hint_mode_status_pill_scaled<'a, Message: 'a>(
+    hint_mode: &HintModeState,
+    ui_font_size: u16,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
     let p = *palette;
     let remaining = hint_mode.remaining_count();
     let prefix_label = if hint_mode.typed.is_empty() {
@@ -75,14 +84,14 @@ pub fn view_hint_mode_status_pill<'a, Message: 'a>(
     let pill = container(
         row![
             text(prefix_label)
-                .size(12)
+                .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
                 .font(iced::Font {
                     weight: iced::font::Weight::Bold,
                     ..iced::Font::DEFAULT
                 })
                 .color(p.accent_orange),
             text(format!("· {count_label}"))
-                .size(11)
+                .size(crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size))
                 .color(p.text_secondary),
         ]
         .spacing(8)

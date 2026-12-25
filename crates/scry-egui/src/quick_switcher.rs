@@ -67,12 +67,15 @@ pub fn show_quick_switcher(
             card_frame.show(ui, |ui| {
                 ui.set_width(modal_width);
 
+                let (body_pt, _ctrl_pt, small_pt, title_pt) = crate::ui_chrome_font_sizes(ui);
+                let micro_pt = (small_pt - 0.5).max(8.0);
+                let row_height = (ROW_HEIGHT * (body_pt / 13.0).max(1.0)).round();
                 let mut query_draft = state.query.clone();
                 let edit_resp = ui.add_sized(
-                    vec2(modal_width, 32.0),
+                    vec2(modal_width, (title_pt + 18.0).max(32.0)),
                     TextEdit::singleline(&mut query_draft)
                         .id(Id::unique("scry_quick_switcher_input"))
-                        .font(FontId::proportional(14.0))
+                        .font(FontId::proportional(title_pt))
                         .hint_text("Search tabs, bookmarks, history, archives, or commands..."),
                 );
                 if request_focus {
@@ -91,7 +94,7 @@ pub fn show_quick_switcher(
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new("No matching results.")
-                                .size(13.0)
+                                .size(body_pt)
                                 .color(palette.text_muted),
                         );
                         ui.add_space(16.0);
@@ -107,7 +110,7 @@ pub fn show_quick_switcher(
                         state.selected_idx,
                         state.selection_rev,
                         state.items.len(),
-                        ROW_HEIGHT,
+                        row_height,
                         LIST_MAX_HEIGHT,
                     );
 
@@ -119,7 +122,7 @@ pub fn show_quick_switcher(
                     if let Some(y) = forced_scroll_y {
                         sa = sa.vertical_scroll_offset(y);
                     }
-                    let scroll_out = sa.show_rows(ui, ROW_HEIGHT, state.items.len(), |ui, row_range| {
+                    let scroll_out = sa.show_rows(ui, row_height, state.items.len(), |ui, row_range| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for idx in row_range {
                             let Some(item) = state.items.get(idx) else {
@@ -127,7 +130,7 @@ pub fn show_quick_switcher(
                             };
                             let is_selected = idx == state.selected_idx;
                             let (row_rect, row_resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), ROW_HEIGHT),
+                                vec2(ui.available_width(), row_height),
                                 Sense::click(),
                             );
 
@@ -174,7 +177,7 @@ pub fn show_quick_switcher(
                                     .show(top_ui, |pill_ui| {
                                         pill_ui.label(
                                             RichText::new(item.kind.badge_label())
-                                                .size(10.5)
+                                                .size(micro_pt)
                                                 .strong()
                                                 .color(badge_fg),
                                         );
@@ -182,7 +185,7 @@ pub fn show_quick_switcher(
                                 top_ui.add(
                                     Label::new(
                                         RichText::new(&item.title)
-                                            .size(13.0)
+                                            .size(body_pt)
                                             .color(palette.text_primary),
                                     )
                                     .truncate(),
@@ -193,7 +196,7 @@ pub fn show_quick_switcher(
                                 row_ui.add(
                                     Label::new(
                                         RichText::new(&item.subtitle)
-                                            .size(11.0)
+                                            .size(small_pt)
                                             .color(palette.text_muted),
                                     )
                                     .truncate(),

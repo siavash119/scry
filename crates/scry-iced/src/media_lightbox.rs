@@ -16,7 +16,7 @@ use scry_runtime::{
 use crate::media::{MediaCache, handle_pixel_dimensions};
 use crate::shell::ShellMessage;
 use crate::theme::AppPalette;
-use crate::toolbar::{toolbar_button_style, toolbar_pill};
+use crate::toolbar::toolbar_button_style;
 
 /// Renders the full-viewport `MediaLightbox` overlay over a dimmed backdrop.
 ///
@@ -48,6 +48,29 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     scale_factor: f32,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
+    view_media_lightbox_with_modifiers_scaled(
+        state,
+        media,
+        theme,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        modifiers,
+        image_scaling_mode,
+        scale_factor,
+        on_action,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn view_media_lightbox_with_modifiers_scaled<'a>(
+    state: &'a MediaLightboxState,
+    media: &'a MediaCache,
+    theme: AppPalette,
+    ui_font_size: u16,
+    modifiers: iced::keyboard::Modifiers,
+    image_scaling_mode: scry_core::ImageScalingMode,
+    scale_factor: f32,
+    on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
+) -> Element<'a, ShellMessage> {
     let p = theme;
 
     let backdrop = mouse_area(
@@ -62,7 +85,7 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     .on_press(on_action(MediaLightboxAction::Close))
     .boxed();
 
-    let top_bar = opaque(build_top_bar(state, &p, on_action)).boxed();
+    let top_bar = opaque(build_top_bar(state, &p, ui_font_size, on_action)).boxed();
     let is_fit_mode = matches!(state.zoom, scry_runtime::MediaLightboxZoom::Fit);
     let current_image = state
         .current_item()
@@ -79,6 +102,7 @@ pub fn view_media_lightbox_with_modifiers<'a>(
         state,
         media,
         &p,
+        ui_font_size,
         image_scaling_mode,
         scale_factor,
         on_action,
@@ -110,7 +134,7 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     let mut layers = vec![backdrop, foreground];
     if let Some(status) = state.status.as_ref().filter(|s| !s.text.trim().is_empty()) {
         layers.push(
-            container(opaque(build_status_bar(status, &p)))
+            container(opaque(build_status_bar(status, &p, ui_font_size)))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Horizontal::Center)
@@ -129,14 +153,22 @@ pub fn view_media_lightbox_with_modifiers<'a>(
 fn build_top_bar<'a>(
     state: &'a MediaLightboxState,
     palette: &AppPalette,
+    ui_font_size: u16,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
     let current = state.current_item();
+    let title_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
+    let ctrl_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let small_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
 
     let mut left = row![].spacing(10).align_y(Alignment::Center);
     if let Some(counter) = state.counter_label() {
-        left = left.push(toolbar_pill(counter, &p));
+        left = left.push(crate::toolbar::toolbar_pill_scaled(
+            counter,
+            &p,
+            ui_font_size,
+        ));
     }
 
     if let Some(item) = current {
@@ -146,7 +178,7 @@ fn build_top_bar<'a>(
         if !display_title.is_empty() {
             meta_col = meta_col.push(
                 text(display_title)
-                    .size(13)
+                    .size(title_pt)
                     .wrapping(Wrapping::None)
                     .color(p.text_primary)
                     .boxed(),
@@ -155,7 +187,7 @@ fn build_top_bar<'a>(
         if !item.subtitle.trim().is_empty() {
             meta_col = meta_col.push(
                 text(item.subtitle.as_str())
-                    .size(11)
+                    .size(small_pt)
                     .wrapping(Wrapping::None)
                     .color(p.text_secondary)
                     .boxed(),
@@ -171,7 +203,7 @@ fn build_top_bar<'a>(
     if state.len() > 1 {
         controls = controls.push(crate::icons::toolbar_icon_button(
             scry_core::IconId::ChevronLeft,
-            12.0,
+            ctrl_pt,
             &p,
             None,
             "Previous",
@@ -179,7 +211,7 @@ fn build_top_bar<'a>(
         ));
         controls = controls.push(crate::icons::toolbar_icon_button(
             scry_core::IconId::ChevronRight,
-            12.0,
+            ctrl_pt,
             &p,
             None,
             "Next",
@@ -190,19 +222,22 @@ fn build_top_bar<'a>(
     if let Some(item) = current {
         if item.kind != CardMediaTileKind::Video {
             controls = controls.push(crate::icons::with_tooltip(
-                lightbox_bar_button("-", &p, on_action(MediaLightboxAction::ZoomOut)),
+                lightbox_bar_button("-", &p, ui_font_size, on_action(MediaLightboxAction::ZoomOut)),
                 "Zoom out",
                 &p,
             ));
             controls = controls.push(crate::icons::with_tooltip(
                 button(
                     text(state.zoom.label())
-                        .size(12)
+                        .size(ctrl_pt)
                         .wrapping(Wrapping::None)
                         .align_x(iced::alignment::Horizontal::Center)
                         .width(Length::Fill),
                 )
-                .width(Length::Fixed(56.0))
+                .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+                    56.0,
+                    ui_font_size,
+                )))
                 .padding([4, 8])
                 .on_press(on_action(MediaLightboxAction::ToggleZoom))
                 .style(move |_theme, status| toolbar_button_style(&p, status))
@@ -211,7 +246,7 @@ fn build_top_bar<'a>(
                 &p,
             ));
             controls = controls.push(crate::icons::with_tooltip(
-                lightbox_bar_button("+", &p, on_action(MediaLightboxAction::ZoomIn)),
+                lightbox_bar_button("+", &p, ui_font_size, on_action(MediaLightboxAction::ZoomIn)),
                 "Zoom in",
                 &p,
             ));
@@ -220,11 +255,12 @@ fn build_top_bar<'a>(
         controls = controls.push(lightbox_bar_button(
             "Save",
             &p,
+            ui_font_size,
             on_action(MediaLightboxAction::SaveQuick),
         ));
         controls = controls.push(crate::icons::toolbar_icon_button(
             scry_core::IconId::Download,
-            12.0,
+            ctrl_pt,
             &p,
             None,
             "Save As…",
@@ -234,7 +270,7 @@ fn build_top_bar<'a>(
 
     controls = controls.push(crate::icons::toolbar_icon_button(
         scry_core::IconId::Xmark,
-        12.0,
+        ctrl_pt,
         &p,
         None,
         "Close",
@@ -265,19 +301,26 @@ fn build_viewport<'a>(
     state: &'a MediaLightboxState,
     media: &'a MediaCache,
     palette: &AppPalette,
+    ui_font_size: u16,
     image_scaling_mode: scry_core::ImageScalingMode,
     scale_factor: f32,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
+    let msg_pt = crate::toolbar::scaled_toolbar_pt(14.0, ui_font_size);
     let Some(item) = state.current_item() else {
         let empty_card = opaque(build_centered_card(
             column![
                 text("No media selected.")
-                    .size(14)
+                    .size(msg_pt)
                     .color(p.text_secondary)
                     .wrapping(Wrapping::WordOrGlyph),
-                lightbox_bar_button("Close", &p, on_action(MediaLightboxAction::Close)),
+                lightbox_bar_button(
+                    "Close",
+                    &p,
+                    ui_font_size,
+                    on_action(MediaLightboxAction::Close)
+                ),
             ]
             .spacing(12)
             .align_x(Alignment::Center)
@@ -294,14 +337,14 @@ fn build_viewport<'a>(
     };
 
     if item.kind == CardMediaTileKind::Video {
-        return build_video_viewport(item, &p, on_action);
+        return build_video_viewport(item, &p, ui_font_size, on_action);
     }
 
     let Some(handle) = resolve_lightbox_handle(item, media) else {
         let placeholder_card = opaque(build_centered_card(
             column![
                 text("Media not yet loaded.")
-                    .size(14)
+                    .size(msg_pt)
                     .color(p.text_secondary)
                     .wrapping(Wrapping::WordOrGlyph),
             ]
@@ -415,14 +458,18 @@ fn build_viewport<'a>(
 fn build_video_viewport<'a>(
     item: &'a MediaLightboxItem,
     palette: &AppPalette,
+    ui_font_size: u16,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
     let display_name = item.video_display_title();
+    let title_pt = crate::toolbar::scaled_toolbar_pt(16.0, ui_font_size);
+    let sub_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let btn_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
 
     let mut card_col = column![
         text(display_name)
-            .size(16)
+            .size(title_pt)
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary),
     ]
@@ -432,14 +479,14 @@ fn build_video_viewport<'a>(
     if !item.subtitle.trim().is_empty() {
         card_col = card_col.push(
             text(item.subtitle.as_str())
-                .size(12)
+                .size(sub_pt)
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(p.text_secondary)
                 .boxed(),
         );
     }
 
-    let open_btn = button(text("Open in Media Player").size(13).wrapping(Wrapping::None))
+    let open_btn = button(text("Open in Media Player").size(btn_pt).wrapping(Wrapping::None))
         .padding([8, 16])
         .on_press(on_action(MediaLightboxAction::OpenExternalVideo))
         .style(move |_theme, status| {
@@ -493,8 +540,13 @@ fn build_centered_card<'a>(
         .boxed()
 }
 
-fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Element<'a, ShellMessage> {
+fn build_status_bar<'a>(
+    status: &'a LightboxStatus,
+    palette: &AppPalette,
+    ui_font_size: u16,
+) -> Element<'a, ShellMessage> {
     let p = *palette;
+    let pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
     let fg = match status.tone {
         LightboxStatusTone::Error => p.danger,
         LightboxStatusTone::Info => p.accent,
@@ -503,7 +555,7 @@ fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Ele
 
     let status_w = (crate::universal_card::measure_exact_text_size(
         status.text.as_str(),
-        12.0,
+        pt,
         520.0,
     )
     .width
@@ -512,7 +564,7 @@ fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Ele
         .clamp(64.0, 548.0);
     container(
         text(status.text.as_str())
-            .size(12)
+            .size(pt)
             .wrapping(Wrapping::WordOrGlyph)
             .color(fg),
     )
@@ -539,12 +591,13 @@ fn build_status_bar<'a>(status: &'a LightboxStatus, palette: &AppPalette) -> Ele
 fn lightbox_bar_button<'a>(
     label: impl Into<String>,
     palette: &AppPalette,
+    ui_font_size: u16,
     message: ShellMessage,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
     lightbox_bar_icon_button(
         text(label.into())
-            .size(12)
+            .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
             .wrapping(Wrapping::None)
             .color(p.text_primary)
             .boxed(),

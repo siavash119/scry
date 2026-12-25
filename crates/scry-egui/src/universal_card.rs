@@ -292,11 +292,22 @@ pub fn universal_card_colored_pill(
 
 /// Renders a standard themed pill badge inside a [`UniversalCard`] header.
 pub fn universal_card_pill(ui: &mut Ui, label: &str, palette: &AppPalette) {
+    universal_card_pill_scaled(ui, label, 1.0, palette);
+}
+
+/// Renders a font-scaled themed pill badge inside a [`UniversalCard`] header.
+pub fn universal_card_pill_scaled(
+    ui: &mut Ui,
+    label: &str,
+    font_scale: f32,
+    palette: &AppPalette,
+) {
     let p = *palette;
+    let sz = (11.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
     let _ = universal_card_colored_pill(
         ui,
         label,
-        11.0,
+        sz,
         egui::vec2(5.0, 1.0),
         4,
         p.bg_card_alt,
@@ -387,7 +398,19 @@ pub fn universal_card_action_button(
     enabled: bool,
     palette: &AppPalette,
 ) -> egui::Response {
+    universal_card_action_button_scaled(ui, label, 1.0, enabled, palette)
+}
+
+/// Renders a font-scaled compact right-aligned action button inside a [`UniversalCard`] header.
+pub fn universal_card_action_button_scaled(
+    ui: &mut Ui,
+    label: &str,
+    font_scale: f32,
+    enabled: bool,
+    palette: &AppPalette,
+) -> egui::Response {
     let p = *palette;
+    let sz = (12.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
     let prev_widgets = ui.visuals().widgets.clone();
     let prev_pad = ui.spacing().button_padding;
     {
@@ -408,7 +431,7 @@ pub fn universal_card_action_button(
         w.active.expansion = 0.0;
     }
     ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
-    let btn = egui::Button::new(RichText::new(label).size(12.0))
+    let btn = egui::Button::new(RichText::new(label).size(sz))
         .small()
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add_enabled(enabled, btn);
@@ -1655,10 +1678,23 @@ pub fn show_nested_card_rail_with_indent<R>(
 
 /// Renders a horizontal row of declarative [`CardBadgeSpec`] pills inside an egui [`UniversalCard`].
 pub fn ui_universal_card_badge_row(ui: &mut Ui, badges: &[CardBadgeSpec], palette: &AppPalette) {
+    ui_universal_card_badge_row_scaled(ui, badges, 1.0, palette);
+}
+
+/// Renders a font-scaled horizontal row of declarative [`CardBadgeSpec`] pills.
+pub fn ui_universal_card_badge_row_scaled(
+    ui: &mut Ui,
+    badges: &[CardBadgeSpec],
+    font_scale: f32,
+    palette: &AppPalette,
+) {
     if badges.is_empty() {
         return;
     }
     let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let icon_pt = (10.5 * scale).clamp(8.0, 36.0);
+    let label_pt = (11.0 * scale).clamp(8.0, 36.0);
     ui.horizontal_wrapped(|row_ui| {
         row_ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
         for b in badges {
@@ -1689,9 +1725,9 @@ pub fn ui_universal_card_badge_row(ui: &mut Ui, badges: &[CardBadgeSpec], palett
                     b_ui.horizontal(|inner| {
                         inner.spacing_mut().item_spacing.x = 4.0;
                         if let Some(icon_id) = b.icon {
-                            crate::icons::egui_icon(inner, icon_id, 10.5, fg);
+                            crate::icons::egui_icon(inner, icon_id, icon_pt, fg);
                         }
-                        inner.label(RichText::new(&b.label).size(11.0).color(fg));
+                        inner.label(RichText::new(&b.label).size(label_pt).color(fg));
                     });
                 });
         }
@@ -1706,10 +1742,21 @@ pub fn ui_universal_card_action_footer<M: Clone>(
     actions: &[CardActionSpec<M>],
     palette: &AppPalette,
 ) -> Option<M> {
+    ui_universal_card_action_footer_scaled(ui, actions, 1.0, palette)
+}
+
+/// Renders a font-scaled horizontal footer bar of declarative [`CardActionSpec`] buttons.
+pub fn ui_universal_card_action_footer_scaled<M: Clone>(
+    ui: &mut Ui,
+    actions: &[CardActionSpec<M>],
+    font_scale: f32,
+    palette: &AppPalette,
+) -> Option<M> {
     if actions.is_empty() {
         return None;
     }
     let p = *palette;
+    let label_pt = (12.0 * font_scale.clamp(0.5, 3.0)).clamp(8.0, 36.0);
     let mut fired = None;
     ui.horizontal_wrapped(|row_ui| {
         row_ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
@@ -1736,14 +1783,14 @@ pub fn ui_universal_card_action_footer<M: Clone>(
             };
             let mut resp = if let Some(icon_id) = act.icon {
                 if act.label.is_empty() {
-                    crate::icons::egui_icon_button(row_ui, icon_id, 12.0, &style)
+                    crate::icons::egui_icon_button(row_ui, icon_id, label_pt, &style)
                 } else {
                     crate::icons::egui_toolbar_icon_label_button_sized(
                         row_ui,
                         icon_id,
                         &act.label,
                         0.0,
-                        12.0,
+                        label_pt,
                         act.on_press.is_some(),
                         &style,
                     )
@@ -1751,7 +1798,7 @@ pub fn ui_universal_card_action_footer<M: Clone>(
             } else {
                 row_ui.add_enabled(
                     act.on_press.is_some(),
-                    egui::Button::new(RichText::new(&act.label).size(12.0).color(fg))
+                    egui::Button::new(RichText::new(&act.label).size(label_pt).color(fg))
                         .fill(p.bg_input)
                         .stroke(Stroke::new(1.0, if act.active { fg } else { p.border_subtle }))
                         .corner_radius(CornerRadius::same(4)),

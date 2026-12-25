@@ -436,12 +436,13 @@ impl BrowserShell {
                     ("", false, Default::default())
                 };
             let bar = capture_focused_keyboard(
-                SearchBar::view_for_window(
+                SearchBar::view_for_window_scaled(
                     window_id,
                     query,
                     status.match_count,
                     status.current_match_idx,
                     highlight_enabled,
+                    self.core.settings().shell_settings().ui_font_size,
                     &p,
                 )
                 .map(ShellMessage::SearchBar)
@@ -560,14 +561,16 @@ impl BrowserShell {
             }
         }
 
+        let shell_ui_pt = self.core.settings().shell_settings().ui_font_size;
         if self.core.quick_switcher().is_open
             && self.core.quick_switcher().window_id == runtime_wid
         {
             layers.push(
-                crate::quick_switcher::view_quick_switcher_with_scroll(
+                crate::quick_switcher::view_quick_switcher_with_scroll_scaled(
                     window_id,
                     self.core.quick_switcher(),
                     content_palette,
+                    shell_ui_pt,
                     self.quick_switcher_scroll_y,
                     move |a| ShellMessage::QuickSwitcher(window_id, a),
                     |y| Some(ShellMessage::QuickSwitcherScrolled(y)),
@@ -579,10 +582,11 @@ impl BrowserShell {
             && self.core.open_tabs_search().window_id == runtime_wid
         {
             layers.push(
-                crate::open_tabs_search::view_open_tabs_search_with_scroll(
+                crate::open_tabs_search::view_open_tabs_search_with_scroll_scaled(
                     window_id,
                     self.core.open_tabs_search(),
                     content_palette,
+                    shell_ui_pt,
                     self.open_tabs_search_scroll_y,
                     move |a| ShellMessage::OpenTabsSearch(window_id, a),
                     |y| Some(ShellMessage::OpenTabsSearchScrolled(y)),
@@ -592,9 +596,10 @@ impl BrowserShell {
 
         if self.core.keybind_help().is_open && self.core.keybind_help().window_id == runtime_wid {
             layers.push(
-                crate::keybind_help::view_keybind_help(
+                crate::keybind_help::view_keybind_help_scaled(
                     window_id,
                     self.core.keybind_help(),
+                    shell_ui_pt,
                     content_palette,
                 )
                 .map(move |a| ShellMessage::KeybindHelp(window_id, a))
@@ -611,22 +616,26 @@ impl BrowserShell {
                 .map(|w| self.window_scale_factor(w))
                 .unwrap_or(1.0)
                 * self.ui_scale();
-            layers.push(crate::media_lightbox::view_media_lightbox_with_modifiers(
-                self.core.media_lightbox(),
-                &self.media_cache,
-                content_palette,
-                self.current_modifiers,
-                self.core.settings().shell_settings().image_scaling_mode,
-                lightbox_sf,
-                ShellMessage::MediaLightbox,
-            ));
+            layers.push(
+                crate::media_lightbox::view_media_lightbox_with_modifiers_scaled(
+                    self.core.media_lightbox(),
+                    &self.media_cache,
+                    content_palette,
+                    shell_ui_pt,
+                    self.current_modifiers,
+                    self.core.settings().shell_settings().image_scaling_mode,
+                    lightbox_sf,
+                    ShellMessage::MediaLightbox,
+                ),
+            );
         }
 
         if let Some(wid) = runtime_wid
             && let Some(hm) = self.core.hint_mode_for_window(wid)
         {
-            layers.push(crate::hint_mode::view_hint_mode_status_pill(
+            layers.push(crate::hint_mode::view_hint_mode_status_pill_scaled(
                 hm,
+                shell_ui_pt,
                 &content_palette,
             ));
         }
@@ -644,9 +653,10 @@ impl BrowserShell {
                 scry_core::TabToastTone::Warning => content_palette.accent_orange,
                 scry_core::TabToastTone::Error => content_palette.danger,
             };
+            let toast_pt = crate::toolbar::scaled_toolbar_pt(12.0, shell_ui_pt);
             let dismiss_btn = crate::icons::ghost_icon_button(
                 scry_core::IconId::Xmark,
-                11.0,
+                crate::toolbar::scaled_toolbar_pt(11.0, shell_ui_pt),
                 &content_palette,
                 None,
                 "Dismiss",
@@ -654,7 +664,7 @@ impl BrowserShell {
             );
             let toast_text_w = (crate::universal_card::measure_exact_text_size(
                 &toast.message,
-                12.0,
+                toast_pt,
                 520.0,
             )
             .width
@@ -663,9 +673,9 @@ impl BrowserShell {
                 .clamp(24.0, 524.0);
             let toast_pill = container(
                 row![
-                    crate::icons::icon(toast.icon, 12.0, fg),
+                    crate::icons::icon(toast.icon, toast_pt, fg),
                     iced::widget::text(toast.message.clone())
-                        .size(12)
+                        .size(toast_pt)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                         .color(fg)
                         .width(Length::Fixed(toast_text_w)),
@@ -706,7 +716,7 @@ impl BrowserShell {
             let hud_fg = content_palette.accent;
             let pill = container(
                 iced::widget::text(count.to_string())
-                    .size(13)
+                    .size(crate::toolbar::scaled_toolbar_pt(13.0, shell_ui_pt))
                     .font(iced::Font::MONOSPACE)
                     .style(move |_| iced::widget::text::Style {
                         color: Some(hud_fg),

@@ -497,8 +497,19 @@ pub fn settings_danger_button<'a, M: Clone + 'a>(
     palette: &AppPalette,
     on_press: M,
 ) -> Element<'a, M> {
+    settings_danger_button_scaled(label, palette, scry_core::DEFAULT_UI_FONT_SIZE_PT, on_press)
+}
+
+/// Renders a destructive/danger action button scaled to `ui_font_size`.
+pub fn settings_danger_button_scaled<'a, M: Clone + 'a>(
+    label: impl Into<String>,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_press: M,
+) -> Element<'a, M> {
     let p = *palette;
-    button(text(label.into()).size(12).wrapping(Wrapping::None))
+    let sz = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    button(text(label.into()).size(sz).wrapping(Wrapping::None))
         .padding([4, 10])
         .style(move |_theme, status| {
             let bg = if matches!(

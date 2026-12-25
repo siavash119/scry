@@ -221,7 +221,7 @@ pub fn ui_catalog_tile(
                         let badge_fg = contrast_text_on_color(p, p.bg_base);
                         let badge_galley = ui.painter().layout_no_wrap(
                             badge.clone(),
-                            egui::FontId::proportional(9.5),
+                            egui::FontId::proportional((metrics.stats_font_pt * 0.9).clamp(8.0, 24.0)),
                             badge_fg,
                         );
                         let badge_size = badge_galley.size() + Vec2::new(8.0, 4.0);
@@ -413,7 +413,11 @@ pub fn ui_catalog_tile(
                                 .corner_radius(CornerRadius::same(3))
                                 .inner_margin(Margin::symmetric(4, 1))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("MATCH").size(8.5).color(match_fg));
+                                    ui.label(
+                                        RichText::new("MATCH")
+                                            .size((metrics.stats_font_pt * 0.82).clamp(8.0, 22.0))
+                                            .color(match_fg),
+                                    );
                                 });
                         }
                     });

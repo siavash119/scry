@@ -31,7 +31,8 @@ use crate::catalog::{CatalogLoadMoreTile, CatalogTileClickKind, ui_catalog_grid}
 use crate::media::{CardMedia, CardMediaKind};
 use crate::toolbar::{ui_toolbar_button, ui_toolbar_spec};
 use crate::universal_card::{
-    universal_card_action_button, universal_card_clickable_pill, universal_card_pill,
+    universal_card_action_button_scaled, universal_card_clickable_pill_scaled,
+    universal_card_pill_scaled,
 };
 use crate::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
@@ -768,11 +769,13 @@ fn show_egui_standard_header<M: Clone>(
                         }
                     }
                 } else if !for_screenshot && let Some(ref msg) = chip.on_click {
-                    if universal_card_clickable_pill(ui, &chip.text, p).clicked() {
+                    if universal_card_clickable_pill_scaled(ui, &chip.text, font_scale, p)
+                        .clicked()
+                    {
                         emit(msg.clone());
                     }
                 } else {
-                    universal_card_pill(ui, &chip.text, p);
+                    universal_card_pill_scaled(ui, &chip.text, font_scale, p);
                 }
                 continue;
             }
@@ -1689,8 +1692,13 @@ fn render_egui_standard_card_inner<M: Clone>(
                         &mut push,
                     );
                 } else {
-                    let btn_resp =
-                        universal_card_action_button(ui, &pill.label, pill.on_click.is_some(), p);
+                    let btn_resp = universal_card_action_button_scaled(
+                        ui,
+                        &pill.label,
+                        font_scale,
+                        pill.on_click.is_some(),
+                        p,
+                    );
                     if btn_resp.clicked()
                         && let Some(ref msg) = pill.on_click
                     {

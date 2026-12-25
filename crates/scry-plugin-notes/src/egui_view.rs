@@ -322,9 +322,10 @@ impl PluginView<NotesCore> for NotesEguiView {
         let meta = self.panel_meta(core, panel_key, target_tab, snap)?;
         let p = *palette;
 
+        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
         ui.label(
             RichText::new("Scratchpad persists across tab switches until committed or cleared.")
-                .size(12.0)
+                .size(ctrl_pt)
                 .color(p.text_muted),
         );
         ui.add_space(6.0);

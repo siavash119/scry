@@ -52,15 +52,43 @@ impl SearchBar {
         highlight_enabled: bool,
         palette: &AppPalette,
     ) -> Element<'a, SearchBarMessage> {
+        Self::view_for_window_scaled(
+            window_id,
+            query,
+            match_count,
+            current_match_idx,
+            highlight_enabled,
+            scry_core::DEFAULT_UI_FONT_SIZE_PT,
+            palette,
+        )
+    }
+
+    pub fn view_for_window_scaled<'a>(
+        window_id: Option<iced::window::Id>,
+        query: &'a str,
+        match_count: usize,
+        current_match_idx: Option<usize>,
+        highlight_enabled: bool,
+        ui_font_size: u16,
+        palette: &AppPalette,
+    ) -> Element<'a, SearchBarMessage> {
         let p = *palette;
-        let icon = crate::icons::icon(scry_core::IconId::MagnifyingGlass, 13.0, p.text_muted);
+        let icon_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
+        let input_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
+        let ctrl_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+        let small_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
+        let icon = crate::icons::icon(scry_core::IconId::MagnifyingGlass, icon_pt, p.text_muted);
 
         let input = text_input("Search", query)
             .id(bottom_search_input_id(window_id))
+            .size(input_pt)
             .on_input(SearchBarMessage::QueryChanged)
             .on_submit(SearchBarMessage::Submit)
             .padding([4, 8])
-            .width(Length::Fixed(280.0))
+            .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+                280.0,
+                ui_font_size,
+            )))
             .style(move |_theme, status| text_input_style(&p, status));
 
         let indicator_str = if query.trim().is_empty() {
@@ -74,7 +102,7 @@ impl SearchBar {
         };
 
         let indicator = container(
-            text(indicator_str).size(12).color(
+            text(indicator_str).size(ctrl_pt).color(
                 if match_count == 0 && !query.trim().is_empty() {
                     p.danger
                 } else {
@@ -82,12 +110,15 @@ impl SearchBar {
                 },
             ),
         )
-        .width(Length::Fixed(82.0))
+        .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+            82.0,
+            ui_font_size,
+        )))
         .align_x(iced::alignment::Horizontal::Center);
 
         let prev_btn = crate::icons::toolbar_icon_button(
             scry_core::IconId::ChevronUp,
-            11.0,
+            small_pt,
             &p,
             None,
             "Previous match",
@@ -96,7 +127,7 @@ impl SearchBar {
 
         let next_btn = crate::icons::toolbar_icon_button(
             scry_core::IconId::ChevronDown,
-            11.0,
+            small_pt,
             &p,
             None,
             "Next match",
@@ -111,11 +142,14 @@ impl SearchBar {
 
         let highlight_btn = button(
             text(highlight_label)
-                .size(11)
+                .size(small_pt)
                 .width(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Center),
         )
-        .width(Length::Fixed(98.0))
+        .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+            98.0,
+            ui_font_size,
+        )))
         .on_press(SearchBarMessage::ToggleHighlight)
         .padding([3, 8])
         .style(move |_theme, status| {
@@ -137,7 +171,7 @@ impl SearchBar {
 
         let close_btn = crate::icons::ghost_icon_button(
             scry_core::IconId::Xmark,
-            12.0,
+            ctrl_pt,
             &p,
             None,
             "Close search bar",

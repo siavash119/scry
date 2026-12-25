@@ -1036,8 +1036,8 @@ pub(crate) fn render_single_gallery_tile(
                 cui.painter_at(img_rect).text(
                     img_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    "📷 Loading...",
-                    egui::FontId::proportional(11.0),
+                    "Loading...",
+                    egui::FontId::proportional((11.0 * scale).round().max(8.0)),
                     p.text_muted,
                 );
             }
@@ -1075,12 +1075,14 @@ pub(crate) fn render_single_gallery_tile(
             if pills.has_any() {
                 let overlay_painter = cui.painter_at(box_rect);
                 let inset = box_rect.shrink(3.0);
+                let badge_pt = (9.0 * scale).clamp(8.0, 20.0);
                 if let Some(spoiler_lbl) = pills.spoiler_top_left {
                     paint_gallery_corner_pill(
                         &overlay_painter,
                         inset.left_top(),
                         egui::Align2::LEFT_TOP,
                         spoiler_lbl,
+                        badge_pt,
                         p.danger.gamma_multiply(0.92),
                         scry_egui::theme::contrast_text_on_color(&p, p.danger),
                         None,
@@ -1096,6 +1098,7 @@ pub(crate) fn render_single_gallery_tile(
                         inset.left_bottom(),
                         egui::Align2::LEFT_BOTTOM,
                         kind_pill.label(),
+                        badge_pt,
                         bg_col.gamma_multiply(0.92),
                         scry_egui::theme::contrast_text_on_color(&p, bg_col),
                         None,
@@ -1113,6 +1116,7 @@ pub(crate) fn render_single_gallery_tile(
                         inset.right_bottom(),
                         egui::Align2::RIGHT_BOTTOM,
                         local_lbl,
+                        badge_pt,
                         local_bg,
                         p.accent_green,
                         Some(Stroke::new(1.0, p.accent_green)),
@@ -1451,18 +1455,20 @@ fn render_elided_in_rect(
     elided
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_gallery_corner_pill(
     painter: &egui::Painter,
     anchor: egui::Pos2,
     align: egui::Align2,
     label: &str,
+    font_size: f32,
     bg: egui::Color32,
     fg: egui::Color32,
     border: Option<Stroke>,
 ) {
     let galley = painter.layout_no_wrap(
         label.to_string(),
-        egui::FontId::proportional(9.0),
+        egui::FontId::proportional(font_size),
         fg,
     );
     let pad = Vec2::new(4.0, 1.5);
@@ -1512,12 +1518,13 @@ fn ui_poster_id_overlay_chip(
                     color: egui::Color32::from_black_alpha(70),
                 })
                 .show(ui, |ui| {
+                    let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
                         let _ = scry_egui::universal_card_colored_pill(
                             ui,
                             &format!("ID: {active_pid} ({pid_count})"),
-                            11.5,
+                            (small_pt + 0.5).clamp(8.0, 36.0),
                             egui::vec2(6.0, 2.0),
                             4,
                             badge_fill,

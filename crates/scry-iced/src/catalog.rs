@@ -169,7 +169,7 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
                 let badge_el = container(
                     container(
                         text(badge.clone())
-                            .size(9.5)
+                            .size((metrics.stats_font_pt * 0.9).clamp(8.0, 24.0))
                             .color(badge_fg)
                             .wrapping(Wrapping::None),
                     )
@@ -341,7 +341,7 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
                 stats_row = stats_row.push(
                     container(
                         text("MATCH")
-                            .size(8.5)
+                            .size((metrics.stats_font_pt * 0.82).clamp(8.0, 22.0))
                             .color(match_fg)
                             .wrapping(Wrapping::None),
                     )

@@ -108,8 +108,9 @@ pub fn show_media_lightbox_with_scaling(
 
                 // Top bar: lay out fixed right-side controls first so long titles never clip them.
                 let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+                let top_bar_h = (ctrl_pt + 18.0).max(TOP_BAR_HEIGHT);
                 ui.allocate_ui_with_layout(
-                    vec2(inner_w, TOP_BAR_HEIGHT),
+                    vec2(inner_w, top_bar_h),
                     Layout::right_to_left(Align::Center),
                     |bar_ui| {
                         bar_ui.spacing_mut().item_spacing.x = 6.0;
@@ -117,7 +118,7 @@ pub fn show_media_lightbox_with_scaling(
                         if crate::icons::egui_toolbar_icon_button(
                             bar_ui,
                             scry_core::IconId::Xmark,
-                            12.0,
+                            ctrl_pt,
                             palette,
                             None,
                             "Close",
@@ -131,7 +132,7 @@ pub fn show_media_lightbox_with_scaling(
                             if crate::icons::egui_toolbar_icon_button(
                                 bar_ui,
                                 scry_core::IconId::Download,
-                                12.0,
+                                ctrl_pt,
                                 palette,
                                 None,
                                 "Save As…",
@@ -158,7 +159,7 @@ pub fn show_media_lightbox_with_scaling(
                                 if crate::toolbar::ui_toolbar_button_sized(
                                     bar_ui,
                                     &zoom_label,
-                                    56.0,
+                                    crate::toolbar::scaled_egui_toolbar_width(56.0, ctrl_pt),
                                     palette,
                                 )
                                 .on_hover_text("Toggle Fit / 1:1")
@@ -180,7 +181,7 @@ pub fn show_media_lightbox_with_scaling(
                             if crate::icons::egui_toolbar_icon_button(
                                 bar_ui,
                                 scry_core::IconId::ChevronRight,
-                                12.0,
+                                ctrl_pt,
                                 palette,
                                 None,
                                 "Next",
@@ -192,7 +193,7 @@ pub fn show_media_lightbox_with_scaling(
                             if crate::icons::egui_toolbar_icon_button(
                                 bar_ui,
                                 scry_core::IconId::ChevronLeft,
-                                12.0,
+                                ctrl_pt,
                                 palette,
                                 None,
                                 "Previous",
@@ -214,9 +215,11 @@ pub fn show_media_lightbox_with_scaling(
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(left_ui, |pill_ui| {
+                                        let (_, _, small_pt, _) =
+                                            crate::ui_chrome_font_sizes(pill_ui);
                                         pill_ui.label(
                                             RichText::new(counter)
-                                                .size(11.5)
+                                                .size(small_pt)
                                                 .strong()
                                                 .color(palette.text_primary),
                                         );
@@ -224,12 +227,14 @@ pub fn show_media_lightbox_with_scaling(
                             }
 
                             if let Some(item) = current_item {
+                                let (body_pt, _, small_pt, _) =
+                                    crate::ui_chrome_font_sizes(left_ui);
                                 let heading = item.display_title();
                                 if !heading.is_empty() {
                                     left_ui.add(
                                         Label::new(
                                             RichText::new(heading)
-                                                .size(13.0)
+                                                .size(body_pt)
                                                 .strong()
                                                 .color(palette.text_primary),
                                         )
@@ -240,7 +245,7 @@ pub fn show_media_lightbox_with_scaling(
                                     left_ui.add(
                                         Label::new(
                                             RichText::new(&item.subtitle)
-                                                .size(11.5)
+                                                .size(small_pt)
                                                 .color(palette.text_muted),
                                         )
                                         .truncate(),
@@ -392,25 +397,28 @@ fn show_video_stage(
                                 );
                                 badge_ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
+                                    let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
                                     crate::icons::egui_icon(
                                         ui,
                                         scry_core::IconId::Play,
-                                        11.0,
+                                        small_pt,
                                         badge_fg,
                                     );
                                     ui.label(
                                         RichText::new("VIDEO")
-                                            .size(11.5)
+                                            .size(small_pt)
                                             .strong()
                                             .color(badge_fg),
                                     );
                                 });
                             });
 
+                        let (body_pt, ctrl_pt, small_pt, title_pt) =
+                            crate::ui_chrome_font_sizes(col_ui);
                         col_ui.add(
                             Label::new(
                                 RichText::new(title_text)
-                                    .size(14.0)
+                                    .size(title_pt)
                                     .strong()
                                     .color(palette.text_primary),
                             )
@@ -421,7 +429,7 @@ fn show_video_stage(
                             col_ui.add(
                                 Label::new(
                                     RichText::new(&item.subtitle)
-                                        .size(12.0)
+                                        .size(ctrl_pt)
                                         .color(palette.text_secondary),
                                 )
                                 .wrap(),
@@ -434,7 +442,7 @@ fn show_video_stage(
                             col_ui.add(
                                 Label::new(
                                     RichText::new(&item.suggested_filename)
-                                        .size(11.5)
+                                        .size(small_pt)
                                         .color(palette.text_muted),
                                 )
                                 .wrap(),
@@ -464,9 +472,11 @@ fn show_video_stage(
                             w.active.bg_stroke = Stroke::new(1.0, palette.accent_hover);
                             w.active.fg_stroke.color = hover_fg;
                         }
-                        let btn = Button::new(RichText::new("Open in Media Player").size(13.0))
+                        let btn = Button::new(RichText::new("Open in Media Player").size(body_pt))
                             .corner_radius(CornerRadius::same(6));
-                        if col_ui.add_sized(vec2(200.0, 32.0), btn).clicked() {
+                        let btn_w = (200.0 * (body_pt / 13.0).max(1.0)).round();
+                        let btn_h = (body_pt + 19.0).max(32.0);
+                        if col_ui.add_sized(vec2(btn_w, btn_h), btn).clicked() {
                             open_clicked = true;
                         }
                         col_ui.visuals_mut().widgets = prev_widgets;
@@ -523,9 +533,10 @@ fn show_image_stage(
             stage_size,
             Layout::centered_and_justified(Direction::LeftToRight),
             |stage_ui| {
+                let (body_pt, _, _, _) = crate::ui_chrome_font_sizes(stage_ui);
                 stage_ui.label(
                     RichText::new("Loading media...")
-                        .size(13.0)
+                        .size(body_pt)
                         .color(palette.text_muted),
                 );
             },

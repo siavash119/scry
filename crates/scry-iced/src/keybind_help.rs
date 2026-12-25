@@ -37,7 +37,12 @@ fn section_accent_color(kind: KeybindCheatSheetSectionKind, p: &AppPalette) -> C
     }
 }
 
-fn build_keycap_pill<'a, M: 'a>(chord: &str, customized: bool, p: AppPalette) -> Element<'a, M> {
+fn build_keycap_pill<'a, M: 'a>(
+    chord: &str,
+    customized: bool,
+    ui_font_size: u16,
+    p: AppPalette,
+) -> Element<'a, M> {
     let border_col = if customized { p.accent } else { p.border_color };
     let text_col = if customized {
         p.accent
@@ -46,7 +51,7 @@ fn build_keycap_pill<'a, M: 'a>(chord: &str, customized: bool, p: AppPalette) ->
     };
     container(
         text(chord.to_string())
-            .size(11)
+            .size(crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size))
             .wrapping(Wrapping::None)
             .color(text_col),
     )
@@ -63,10 +68,16 @@ fn build_keycap_pill<'a, M: 'a>(chord: &str, customized: bool, p: AppPalette) ->
     .boxed()
 }
 
-fn build_entry_row<'a, M: 'a>(entry: &KeybindCheatSheetEntry, p: AppPalette) -> Element<'a, M> {
+fn build_entry_row<'a, M: 'a>(
+    entry: &KeybindCheatSheetEntry,
+    ui_font_size: u16,
+    p: AppPalette,
+) -> Element<'a, M> {
+    let label_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let micro_pt = crate::toolbar::scaled_toolbar_pt(10.0, ui_font_size);
     let mut label_row = row![
         text(entry.label.clone())
-            .size(12)
+            .size(label_pt)
             .wrapping(Wrapping::WordOrGlyph)
             .color(p.text_primary)
             .boxed()
@@ -80,7 +91,7 @@ fn build_entry_row<'a, M: 'a>(entry: &KeybindCheatSheetEntry, p: AppPalette) -> 
         label_row = label_row.push(
             container(
                 text(scope.to_string())
-                    .size(10)
+                    .size(micro_pt)
                     .wrapping(Wrapping::None)
                     .color(fg),
             )
@@ -103,14 +114,15 @@ fn build_entry_row<'a, M: 'a>(entry: &KeybindCheatSheetEntry, p: AppPalette) -> 
     if entry.chords.is_empty() {
         chords_row = chords_row.push(
             text("unbound")
-                .size(10)
+                .size(micro_pt)
                 .wrapping(Wrapping::None)
                 .color(p.text_muted)
                 .boxed(),
         );
     } else {
         for chord in &entry.chords {
-            chords_row = chords_row.push(build_keycap_pill(chord, entry.is_customized, p));
+            chords_row =
+                chords_row.push(build_keycap_pill(chord, entry.is_customized, ui_font_size, p));
         }
     }
 
@@ -121,12 +133,16 @@ fn build_entry_row<'a, M: 'a>(entry: &KeybindCheatSheetEntry, p: AppPalette) -> 
         .boxed()
 }
 
-fn build_group_card<'a, M: 'a>(group: &KeybindCheatSheetGroup, p: AppPalette) -> Element<'a, M> {
+fn build_group_card<'a, M: 'a>(
+    group: &KeybindCheatSheetGroup,
+    ui_font_size: u16,
+    p: AppPalette,
+) -> Element<'a, M> {
     let accent = section_accent_color(group.section_kind, &p);
     let header_fg = contrast_text_on_color(&p, accent);
     let header = container(
         text(group.title.clone())
-            .size(12)
+            .size(crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(header_fg),
     )
@@ -144,7 +160,7 @@ fn build_group_card<'a, M: 'a>(group: &KeybindCheatSheetGroup, p: AppPalette) ->
 
     let mut rows = column![header.boxed()].spacing(5).width(Length::Fill);
     for entry in &group.entries {
-        rows = rows.push(build_entry_row(entry, p));
+        rows = rows.push(build_entry_row(entry, ui_font_size, p));
     }
 
     container(rows)
@@ -165,6 +181,7 @@ fn build_group_card<'a, M: 'a>(group: &KeybindCheatSheetGroup, p: AppPalette) ->
 fn build_multi_column_grid<'a, M: 'a>(
     groups: &[KeybindCheatSheetGroup],
     num_cols: usize,
+    ui_font_size: u16,
     p: AppPalette,
 ) -> Element<'a, M> {
     let cols = scry_runtime::balance_keybind_groups_into_columns(groups, num_cols);
@@ -172,7 +189,7 @@ fn build_multi_column_grid<'a, M: 'a>(
     for col_groups in cols {
         let mut col = column![].spacing(10).width(Length::FillPortion(1));
         for g in col_groups {
-            col = col.push(build_group_card(g, p));
+            col = col.push(build_group_card(g, ui_font_size, p));
         }
         grid_row = grid_row.push(col);
     }
@@ -185,7 +202,26 @@ pub fn view_keybind_help<'a>(
     state: &'a KeybindCheatSheetState,
     palette: AppPalette,
 ) -> Element<'a, KeybindCheatSheetAction> {
+    view_keybind_help_scaled(
+        window_id,
+        state,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        palette,
+    )
+}
+
+/// Renders the centered `KeybindCheatSheet` modal overlay scaled to `ui_font_size`.
+pub fn view_keybind_help_scaled<'a>(
+    window_id: impl Into<Option<iced::window::Id>>,
+    state: &'a KeybindCheatSheetState,
+    ui_font_size: u16,
+    palette: AppPalette,
+) -> Element<'a, KeybindCheatSheetAction> {
     let p = palette;
+    let title_pt = crate::toolbar::scaled_toolbar_pt(16.0, ui_font_size);
+    let body_pt = crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size);
+    let btn_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let small_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
 
     let context_label = match (&state.active_plugin_label, state.show_all_plugins) {
         (_, true) => "Scope: All Plugins".to_string(),
@@ -199,29 +235,32 @@ pub fn view_keybind_help<'a>(
         } else {
             "Current Context"
         })
-        .size(12)
+        .size(btn_pt)
         .wrapping(Wrapping::None)
         .align_x(iced::alignment::Horizontal::Center)
         .width(Length::Fill),
     )
-    .width(Length::Fixed(112.0))
+    .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+        112.0,
+        ui_font_size,
+    )))
     .padding([4, 10])
     .style(move |_theme, status| toolbar_toggle_button_style(&p, state.show_all_plugins, status))
     .on_press(KeybindCheatSheetAction::ToggleShowAll);
 
-    let export_btn = button(text("Export PNG").size(12).wrapping(Wrapping::None))
+    let export_btn = button(text("Export PNG").size(btn_pt).wrapping(Wrapping::None))
         .padding([4, 10])
         .style(move |_theme, status| toolbar_button_style(&p, status))
         .on_press(KeybindCheatSheetAction::RequestExportPng);
 
-    let settings_btn = button(text("Edit in Settings").size(12).wrapping(Wrapping::None))
+    let settings_btn = button(text("Edit in Settings").size(btn_pt).wrapping(Wrapping::None))
         .padding([4, 10])
         .style(move |_theme, status| toolbar_button_style(&p, status))
         .on_press(KeybindCheatSheetAction::OpenKeybindSettings);
 
     let close_btn = crate::icons::toolbar_icon_button(
         scry_core::IconId::Xmark,
-        11.0,
+        small_pt,
         &p,
         None,
         "Close",
@@ -231,11 +270,11 @@ pub fn view_keybind_help<'a>(
     let header_bar = row![
         column![
             text("Keyboard Shortcuts")
-                .size(16)
+                .size(title_pt)
                 .wrapping(Wrapping::None)
                 .color(p.text_primary),
             text(context_label)
-                .size(11)
+                .size(small_pt)
                 .wrapping(Wrapping::None)
                 .color(p.text_secondary),
         ]
@@ -255,13 +294,14 @@ pub fn view_keybind_help<'a>(
         &state.query,
     )
     .id(keybind_help_input_id(window_id))
+    .size(body_pt)
     .on_input(KeybindCheatSheetAction::SetQuery)
     .padding([8, 10])
     .width(Length::Fill)
     .style(move |_theme, status| text_input_style(&p, status));
 
     let count_badge = text(format!("{} / {}", state.matched_count, state.total_count))
-        .size(11)
+        .size(small_pt)
         .wrapping(Wrapping::None)
         .color(p.text_secondary);
 
@@ -282,7 +322,7 @@ pub fn view_keybind_help<'a>(
         };
         content_col = content_col.push(
             text(msg.to_string())
-                .size(11)
+                .size(small_pt)
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(col)
                 .boxed(),
@@ -292,7 +332,7 @@ pub fn view_keybind_help<'a>(
     let body: Element<'a, KeybindCheatSheetAction> = if state.groups.is_empty() {
         container(
             text("No matching keybindings.")
-                .size(13)
+                .size(body_pt)
                 .color(p.text_secondary),
         )
         .width(Length::Fill)
@@ -300,7 +340,7 @@ pub fn view_keybind_help<'a>(
         .center_x(Length::Fill)
         .boxed()
     } else {
-        scrollable(build_multi_column_grid(&state.groups, 2, p))
+        scrollable(build_multi_column_grid(&state.groups, 2, ui_font_size, p))
             .direction(crate::scroll_ops::slim_vertical_scrollbar())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -389,7 +429,8 @@ pub fn render_keybind_cheat_sheet_png(
     .spacing(3)
     .width(Length::Fill);
 
-    let grid: Element<'_, ()> = build_multi_column_grid(groups, num_cols, p);
+    let grid: Element<'_, ()> =
+        build_multi_column_grid(groups, num_cols, scry_core::DEFAULT_UI_FONT_SIZE_PT, p);
     let root: Element<'_, ()> = container(
         column![header.boxed(), grid]
             .spacing(14)

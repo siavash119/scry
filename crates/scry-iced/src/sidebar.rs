@@ -1513,20 +1513,26 @@ impl Sidebar {
             column![top_actions_wrapped.boxed()].spacing(6);
 
         if let Some(ref hist) = spec.closed_history {
+            let hist_hdr_pt = crate::toolbar::scaled_toolbar_pt(10.0, spec.ui_font_size);
+            let hist_item_pt = crate::toolbar::scaled_toolbar_pt(11.0, spec.ui_font_size);
+            let hist_micro_pt = crate::toolbar::scaled_toolbar_pt(9.0, spec.ui_font_size);
             let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
                 column![].spacing(4);
 
             let hist_header_el: Element<'_, SidebarMessage<A>> = if hist.is_private_scope {
                 crate::icons::icon_label(
                     scry_core::IconId::Mask,
-                    10.0,
+                    hist_hdr_pt,
                     p.text_secondary,
                     hist.header_label,
-                    10.0,
+                    hist_hdr_pt,
                     p.text_secondary,
                 )
             } else {
-                text(hist.header_label).size(10).color(p.text_secondary).boxed()
+                text(hist.header_label)
+                    .size(hist_hdr_pt)
+                    .color(p.text_secondary)
+                    .boxed()
             };
             let mut header_row: iced::widget::Row<Element<'_, SidebarMessage<A>>> = row![
                 hist_header_el,
@@ -1536,7 +1542,7 @@ impl Sidebar {
             .align_y(Alignment::Center);
 
             if !hist.is_empty() {
-                let clear_all_btn = button(text("Clear All").size(10).color(p.danger))
+                let clear_all_btn = button(text("Clear All").size(hist_hdr_pt).color(p.danger))
                     .padding([1, 5])
                     .style(move |_theme, status| {
                         let hov = matches!(
@@ -1562,7 +1568,7 @@ impl Sidebar {
 
             let close_hist_btn = crate::icons::ghost_icon_button(
                 scry_core::IconId::Xmark,
-                10.0,
+                hist_hdr_pt,
                 &p,
                 None,
                 "Close History",
@@ -1574,13 +1580,14 @@ impl Sidebar {
             if hist.is_empty() {
                 hist_col = hist_col.push(
                     text("No recently closed tabs or windows")
-                        .size(11)
+                        .size(hist_item_pt)
                         .color(p.text_muted)
                         .boxed(),
                 );
             } else {
                 if !hist.windows.is_empty() {
-                    let clear_win_btn = button(text("Clear").size(9).color(p.text_muted))
+                    let clear_win_btn =
+                        button(text("Clear").size(hist_micro_pt).color(p.text_muted))
                         .padding([1, 4])
                         .style(move |_theme, status| {
                             let hov = matches!(
@@ -1603,7 +1610,7 @@ impl Sidebar {
                         .on_press(SidebarMessage::ClearClosedWindows);
                     hist_col = hist_col.push(
                         row![
-                            text("Windows").size(10).color(p.text_secondary),
+                            text("Windows").size(hist_hdr_pt).color(p.text_secondary),
                             Space::new().width(Length::Fill),
                             clear_win_btn,
                         ]
@@ -1615,7 +1622,7 @@ impl Sidebar {
                         let idx = entry.index;
                         let open_btn = button(
                             text(entry.display_label.clone())
-                                .size(11)
+                                .size(hist_item_pt)
                                 .wrapping(iced::widget::text::Wrapping::None)
                                 .ellipsis(Ellipsis::End)
                                 .color(p.text_primary),
@@ -1642,7 +1649,7 @@ impl Sidebar {
 
                         let del_btn = crate::icons::ghost_icon_button(
                             scry_core::IconId::Xmark,
-                            10.0,
+                            hist_hdr_pt,
                             &p,
                             Some(p.danger),
                             "Remove from History",
@@ -1659,7 +1666,8 @@ impl Sidebar {
                 }
 
                 if !hist.tabs.is_empty() {
-                    let clear_tabs_btn = button(text("Clear").size(9).color(p.text_muted))
+                    let clear_tabs_btn =
+                        button(text("Clear").size(hist_micro_pt).color(p.text_muted))
                         .padding([1, 4])
                         .style(move |_theme, status| {
                             let hov = matches!(
@@ -1682,7 +1690,7 @@ impl Sidebar {
                         .on_press(SidebarMessage::ClearClosedTabs);
                     hist_col = hist_col.push(
                         row![
-                            text("Tabs").size(10).color(p.text_secondary),
+                            text("Tabs").size(hist_hdr_pt).color(p.text_secondary),
                             Space::new().width(Length::Fill),
                             clear_tabs_btn,
                         ]
@@ -1694,7 +1702,7 @@ impl Sidebar {
                         let idx = entry.index;
                         let open_btn = button(
                             text(entry.display_label.clone())
-                                .size(11)
+                                .size(hist_item_pt)
                                 .wrapping(iced::widget::text::Wrapping::None)
                                 .ellipsis(Ellipsis::End)
                                 .color(p.text_primary),
@@ -1721,7 +1729,7 @@ impl Sidebar {
 
                         let del_btn = crate::icons::ghost_icon_button(
                             scry_core::IconId::Xmark,
-                            10.0,
+                            hist_hdr_pt,
                             &p,
                             Some(p.danger),
                             "Remove from History",
@@ -1786,17 +1794,22 @@ impl Sidebar {
             SidebarMessage::NewPrivateTab(None),
             &p,
         );
+        let tabs_hdr_pt = crate::toolbar::scaled_toolbar_pt(10.0, spec.ui_font_size);
+        let tabs_hdr_icon_pt = crate::toolbar::scaled_toolbar_pt(9.0, spec.ui_font_size);
         let tabs_header_el: Element<'_, SidebarMessage<A>> = if spec.is_private_window {
             crate::icons::icon_label(
                 scry_core::IconId::Mask,
-                10.0,
+                tabs_hdr_pt,
                 p.text_muted,
                 tabs_header_label,
-                10.0,
+                tabs_hdr_pt,
                 p.text_muted,
             )
         } else {
-            text(tabs_header_label).size(10).color(p.text_muted).boxed()
+            text(tabs_header_label)
+                .size(tabs_hdr_pt)
+                .color(p.text_muted)
+                .boxed()
         };
         let mut tabs_header_row: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
             row![tabs_header_el]
@@ -1808,9 +1821,9 @@ impl Sidebar {
             let sel_pill = button(
                 row![
                     text(format!("{} selected", spec.selected_tab_count))
-                        .size(10)
+                        .size(tabs_hdr_pt)
                         .color(p.accent),
-                    crate::icons::icon(scry_core::IconId::Xmark, 9.0, p.accent),
+                    crate::icons::icon(scry_core::IconId::Xmark, tabs_hdr_icon_pt, p.accent),
                 ]
                 .spacing(3)
                 .align_y(Alignment::Center),
