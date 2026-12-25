@@ -836,7 +836,7 @@ impl PostStreamView {
             replies_to_this.clone(),
             &current_path,
             reply_pill_bg,
-            11.0,
+            (11.0 * ctx.font_scale.clamp(0.5, 3.0)).round(),
             palette,
             ctx.tab_state.you_posts(),
             (!for_screenshot).then_some(ctx.hint_mode).flatten(),

@@ -251,7 +251,7 @@ fn render_projected_nested_nodes<'a>(
                         info.replies.clone(),
                         &child_path,
                         p.bg_card_alt,
-                        11.0,
+                        (11.0 * ctx.font_scale.clamp(0.5, 3.0)).round(),
                         palette,
                         child_you_map,
                         (!for_screenshot).then_some(ctx.hint_mode).flatten(),
