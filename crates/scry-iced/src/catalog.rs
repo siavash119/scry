@@ -300,13 +300,13 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
                 .boxed(),
         );
     }
-    body_col = body_col.push(
+    body_col = body_col.push(crate::rich_text::clip_layer(
         container(text_col)
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true)
             .boxed(),
-    );
+    ));
 
     // 4. Bottom stats line (with inline sticky when eyebrow is omitted, plus closed/match indicators)
     if !spec.stats_line.trim().is_empty() {
@@ -903,5 +903,109 @@ mod tests {
             leaves_frame2, leaves_frame5,
             "Live catalog refresh updating title/stats_line must re-layout row without focus change"
         );
+    }
+
+    #[test]
+    fn catalog_tile_underlined_teaser_never_bleeds_into_stats_line() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::Tree;
+        use iced::{Rectangle, Size};
+
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("vello-cpu"),
+        ))
+        .expect("headless iced vello-cpu renderer");
+        let media = MediaCache::new();
+        let pal = crate::theme::DARK_PALETTE;
+        let metrics = compute_catalog_card_metrics(1.0);
+        let quote_col = crate::rich_text::rich_quote_link_color(&pal);
+        let [qr, qg, qb, _] = quote_col.into_rgba8();
+
+        // Build overflowing teaser_spans packed with underlined QuoteLink lines so the text
+        // overflows past the teaser box into the stats_line band at the bottom of the tile.
+        let mut teaser_spans = Vec::new();
+        for i in 0..10 {
+            if i > 0 {
+                teaser_spans.push(scry_core::RichTextSpan::plain("\n"));
+            }
+            teaser_spans.push(
+                scry_core::RichTextSpan::styled(
+                    format!(">>12345678{i} https://example.com/long/{i}"),
+                    scry_core::RichTextStyle::QuoteLink,
+                )
+                .with_underline(true),
+            );
+        }
+        let tile = CatalogTileSpec {
+            item_key: 42,
+            placeholder_thumbnail: true,
+            title: Some("Subject Line".to_string()),
+            title_accent: true,
+            teaser: ">>123456780\n".repeat(10),
+            teaser_spans,
+            stats_line: "R: 42 / I: 12".to_string(),
+            ..Default::default()
+        };
+
+        for mode in [GalleryLayoutMode::Fixed, GalleryLayoutMode::Tight] {
+            let card_h = compute_catalog_tile_height(&tile, metrics, mode);
+            let vp = Size::new(metrics.outer_width.ceil(), card_h.ceil());
+            let mut el = view_catalog_tile(&tile, metrics, mode, &media, &pal, None, 1u64, None);
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            let limits = Limits::new(Size::ZERO, vp);
+            el.layout(&mut tree, &renderer, &limits);
+            let layout = iced::advanced::Layout::new(tree.size);
+            let bounds = Rectangle::with_size(vp);
+            el.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &renderer::Style {
+                    text_color: pal.text_primary,
+                },
+                layout,
+                iced::advanced::mouse::Cursor::Unavailable,
+                &bounds,
+            );
+            let rgba = renderer.screenshot(
+                iced::Size::new(vp.width as u32, vp.height as u32),
+                1.0,
+                pal.bg_card,
+            );
+            let w = vp.width as usize;
+            let h = vp.height as usize;
+            // Positive control: underlined QuoteLink spans must actually render inside the teaser
+            // region above `stats_y_start`, while zero quote-colored pixels may bleed into the
+            // bottom `stats_line` band.
+            let count_quote_px = |y_range: std::ops::Range<usize>| -> usize {
+                let mut count = 0usize;
+                for y in y_range {
+                    for x in 4..w.saturating_sub(4) {
+                        let idx = (y * w + x) * 4;
+                        let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+                        if r.abs_diff(qr) <= 35 && g.abs_diff(qg) <= 35 && b.abs_diff(qb) <= 35 {
+                            count += 1;
+                        }
+                    }
+                }
+                count
+            };
+            let stats_y_start = h.saturating_sub(24);
+            let stats_y_end = h.saturating_sub(6);
+            let quote_px_in_teaser = count_quote_px((metrics.thumb_box as usize)..stats_y_start);
+            assert!(
+                quote_px_in_teaser > 50,
+                "mode={mode:?}: positive control failed — expected >50 quote-colored pixels in teaser band, got {quote_px_in_teaser}"
+            );
+            let quote_px_in_stats = count_quote_px(stats_y_start..stats_y_end);
+            assert_eq!(
+                quote_px_in_stats, 0,
+                "mode={mode:?}: underlined teaser spans must NOT bleed into stats_line band (found {quote_px_in_stats} quote-colored pixels in y={stats_y_start}..{stats_y_end})"
+            );
+        }
     }
 }

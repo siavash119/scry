@@ -585,7 +585,7 @@ pub fn build_quote_hover_preview_card<Message: 'static>(
         }
     };
 
-    container(inner)
+    container(crate::rich_text::clip_layer(inner))
         .padding(Padding::from([10.0, 12.0]))
         .clip(true)
         .style(move |_theme| container::Style {

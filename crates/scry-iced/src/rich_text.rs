@@ -154,6 +154,172 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
     out
 }
 
+/// Wraps `child` in a real renderer clip layer (`Renderer::with_layer`) intersected with the
+/// incoming `viewport`, so both text glyphs and `fill_quad` decorations (such as `rich_text`
+/// underlines, strikethroughs, and span backgrounds) are strictly clipped to the widget's bounds.
+///
+/// Unlike `container(...).clip(true)` (which only narrows `viewport` without calling
+/// `renderer.with_layer`), this prevents overflowing `rich_text` underlines and code/spoiler
+/// background quads from bleeding into sibling widgets below.
+pub fn clip_layer<'a, Message: 'a>(child: Element<'a, Message>) -> Element<'a, Message> {
+    ClipLayer { child }.boxed()
+}
+
+struct ClipLayer<'a, Message> {
+    child: Element<'a, Message>,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for ClipLayer<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for ClipLayer<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::stateless()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::None
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        iced::advanced::Widget::size(&self.child)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        iced::advanced::Widget::layout(&mut self.child, &mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        let clipped = layout.bounds().intersection(viewport).unwrap_or_default();
+        iced::advanced::Widget::operate(
+            &mut self.child,
+            &mut tree.children[0],
+            layout,
+            &clipped,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let clipped = layout.bounds().intersection(viewport).unwrap_or_default();
+        let masked_cursor = if cursor.is_over(clipped) {
+            cursor
+        } else {
+            iced::advanced::mouse::Cursor::Unavailable
+        };
+        iced::advanced::Widget::update(
+            &mut self.child,
+            &mut tree.children[0],
+            event,
+            layout,
+            masked_cursor,
+            renderer,
+            shell,
+            &clipped,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let Some(clipped) = layout.bounds().intersection(viewport) else {
+            return iced::advanced::mouse::Interaction::None;
+        };
+        if !cursor.is_over(clipped) {
+            return iced::advanced::mouse::Interaction::None;
+        }
+        iced::advanced::Widget::mouse_interaction(
+            &self.child,
+            &tree.children[0],
+            layout,
+            cursor,
+            &clipped,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let Some(clipped) = layout.bounds().intersection(viewport) else {
+            return;
+        };
+        renderer.with_layer(clipped, |renderer| {
+            iced::advanced::Widget::draw(
+                &self.child,
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                &clipped,
+            );
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::Widget::overlay(
+            &mut self.child,
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
 /// Default pointer-movement deadzone (in logical pixels) for clickable card/quote containers and
 /// inline rich-text links before drag-to-select engages.
 pub const RICH_CLICK_SLOP_PX: f32 = 8.0;
