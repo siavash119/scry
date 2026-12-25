@@ -79,6 +79,22 @@ pub(crate) fn egui_chan_hover_preview_slot_id(tab_id: TabId) -> Id {
     Id::unique(("scry_chan_hover_preview", tab_id))
 }
 
+/// Computes the initial `origin_keys` stored on a Chan `egui` `QuoteHoverPreview` hit:
+/// - Root cards (`current_path.len() < 2`) stamp their own local post key immediately.
+/// - Nested cards (`current_path.len() >= 2`) leave `origin_keys` empty so the enclosing
+///   `render_projected_nested_replies` frame stamps full `chan_nested_hover_target_keys` (covering
+///   cross-thread keys as well as local keys) when unwinding.
+pub(crate) fn egui_chan_hover_origin_keys(current_path: &[u64]) -> Vec<String> {
+    if current_path.len() >= 2 {
+        Vec::new()
+    } else {
+        current_path
+            .last()
+            .map(|&no| vec![crate::core::quote_hover::chan_local_quote_hover_key(no)])
+            .unwrap_or_default()
+    }
+}
+
 /// Canonical per-tab temporary `egui::Id` slot storing the last active `QuoteHoverPreview` target
 /// key in `ChanEguiView` so `thread_view` and `post_card` read/write the identical `Id`.
 pub(crate) fn egui_chan_last_hover_key_slot_id(tab_id: TabId) -> Id {

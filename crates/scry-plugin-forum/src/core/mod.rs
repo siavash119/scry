@@ -701,7 +701,7 @@ impl ForumScreenshotJob {
     /// `standard_screenshot_renderer()`.
     pub fn to_standard_screenshot_job(&self) -> scry_core::StandardScreenshotJob {
         let layout = self.settings.effective_card_layout(self.global_card_layout);
-        let cards = self
+        let mut raw_cards: Vec<scry_core::StreamCardSpec<ForumMessage>> = self
             .captured_cards
             .iter()
             .enumerate()
@@ -715,9 +715,10 @@ impl ForumScreenshotJob {
                     false,
                     None,
                 )
-                .into_unit()
             })
             .collect();
+        scry_core::mark_flat_nested_parent_quote_references(&mut raw_cards, &[]);
+        let cards = raw_cards.into_iter().map(|c| c.into_unit()).collect();
         scry_core::StandardScreenshotJob {
             plugin_prefix: "forum",
             cards,

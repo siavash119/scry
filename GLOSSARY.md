@@ -282,6 +282,10 @@ _Avoid_: NestedQuoteStack, ReplyMap, ThreadSubtree
 A transient, read-only floating card overlay anchored near the pointer when hovering an outgoing quote/parent link or incoming reply backlink pill inside a **VirtualStream**, previewing the referenced post or reply without mutating stream layout or expanding an **InlineReplyTree** node.
 _Avoid_: HoverPopup, QuoteTooltip, FloatingReplyCard
 
+**ParentQuoteReference**:
+An inline quote link or reply backlink pill inside a **QuoteHoverPreview** or **InlineReplyTree** card that points back to the immediate originating or parent card from which that preview or nested reply was opened, visually distinguished so the direct parent–child relation stands out from sibling quotes.
+_Avoid_: BackRefHighlight, OriginLinkTag, SelfParentQuote
+
 **StreamSelection**:
 A per-tab set of user-marked root cards within a `VirtualStream` targeted for selective stream filtering or multi-card `StreamScreenshot` capture, distinct from single-card keyboard focus.
 _Avoid_: CheckedCards, MarkedItems, HighlightSet

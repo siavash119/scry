@@ -11,6 +11,16 @@ use crate::media::media_key_to_uri;
 use crate::rich_text::build_rich_text_layout_job;
 use crate::theme::AppPalette;
 
+/// Typed per-frame `QuoteHoverPreview` hit payload stored in `egui::Context` temp storage,
+/// pairing the hovered `target_key` with the originating card's canonical `origin_keys` (used
+/// to highlight `ParentQuoteReference` spans) and pointer position.
+#[derive(Debug, Clone, Default)]
+pub struct EguiQuoteHoverHit<K> {
+    pub target_key: K,
+    pub origin_keys: Vec<String>,
+    pub pointer_pos: Pos2,
+}
+
 /// Returns `true` when pointer or window activity this frame should suppress/dismiss
 /// `QuoteHoverPreview` (any pointer button pressed, held, or released; active wheel scroll; or
 /// unfocused window).

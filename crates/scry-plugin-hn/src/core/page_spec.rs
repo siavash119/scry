@@ -89,6 +89,7 @@ pub fn hn_card_to_stream_card(
                 bold: s.bold,
                 underline: s.underline,
                 highlight: s.highlight,
+                is_parent_ref: s.is_parent_ref,
                 link: s.link.as_ref().map(|target| HnMessage::OpenLink {
                     tab_id,
                     target: target.clone(),
@@ -439,6 +440,8 @@ pub fn project_hn_page_spec(
         )
     };
 
+    let mut body = body;
+    body.mark_nested_parent_quote_references(&[]);
     let hover_previews = build_hn_hover_previews(sess, &body, ts_mode);
 
     StreamPageSpec {

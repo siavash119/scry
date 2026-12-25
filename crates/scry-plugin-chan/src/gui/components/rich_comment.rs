@@ -205,8 +205,11 @@ pub fn render_selectable_comment_with_you<'a>(
         let s_body = (base_font_size * scale).round().max(8.0);
         let path_key = crate::core::plugin::chan_hint_path_key(current_path);
         let mut span_idx = 0usize;
+        let mut raw_spans =
+            build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
+        crate::core::quote_hover::chan_mark_parent_ref_spans(&mut raw_spans, current_path);
         let spans = scry_core::inject_hint_badges_in_spans(
-            build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags),
+            raw_spans,
             ctx.hint_mode,
             |_| {
                 let id = format!("chan:span:{path_key}:{span_idx}");
@@ -245,11 +248,12 @@ pub fn render_selectable_comment_with_you<'a>(
 
     if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
         let annotated = resolve_annotated();
-        let spans = attach_hover_keys(build_comment_rich_spans_with_matcher(
+        let mut spans = attach_hover_keys(build_comment_rich_spans_with_matcher(
             &annotated,
             Some(matcher),
             enable_math_tags,
         ));
+        crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         if spans.iter().any(|s| s.highlight) {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
@@ -277,16 +281,20 @@ pub fn render_selectable_comment_with_you<'a>(
     // `render_rich_text_spans` so wrapper delimiters are stripped, spoilers reveal on hover,
     // code blocks render in monospace, and math renders formatted.
     let maybe_rich = contains_rich_inline_markup(raw_com)
-        || (enable_math_tags && contains_math_or_eqn_tag(raw_com));
+        || (enable_math_tags && contains_math_or_eqn_tag(raw_com))
+        || current_path.len() >= 2;
     if maybe_rich {
         let annotated = resolve_annotated();
-        let spans = attach_hover_keys(build_comment_rich_spans_with_math(
+        let mut spans = attach_hover_keys(build_comment_rich_spans_with_math(
             &annotated,
             &[],
             enable_math_tags,
         ));
+        let has_parent_ref =
+            crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         let rendered_changed = spans.iter().map(|s| s.text.len()).sum::<usize>() != annotated.len();
-        if rendered_changed
+        if has_parent_ref
+            || rendered_changed
             || spans.iter().any(|s| {
                 matches!(
                     s.style,
@@ -381,6 +389,7 @@ fn render_static_rich_spans<'a, Message: 'a>(
                 underline: sp.underline,
                 bold: sp.bold,
                 highlight: sp.highlight,
+                is_parent_ref: sp.is_parent_ref,
                 hover_preview_key: None,
             })
             .collect::<Vec<_>>(),
@@ -417,19 +426,25 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     };
     if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
         let annotated = resolve_annotated();
-        let spans =
+        let mut spans =
             build_comment_rich_spans_with_matcher(&annotated, Some(matcher), enable_math_tags);
+        crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         if spans.iter().any(|s| s.highlight) {
             return render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette);
         }
     }
 
-    if contains_rich_inline_markup(raw_com) || (enable_math_tags && contains_math_or_eqn_tag(raw_com))
+    if contains_rich_inline_markup(raw_com)
+        || (enable_math_tags && contains_math_or_eqn_tag(raw_com))
+        || current_path.len() >= 2
     {
         let annotated = resolve_annotated();
-        let spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        let mut spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        let has_parent_ref =
+            crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         let rendered_changed = spans.iter().map(|s| s.text.len()).sum::<usize>() != annotated.len();
-        if rendered_changed
+        if has_parent_ref
+            || rendered_changed
             || spans.iter().any(|s| {
                 matches!(
                     s.style,
@@ -710,6 +725,7 @@ pub fn build_highlighted_comment_spans_with_math<'a, Link: Clone>(
                 underline: sp.underline,
                 bold: sp.bold,
                 highlight: sp.highlight,
+                is_parent_ref: sp.is_parent_ref,
                 hover_preview_key: None,
             })
             .collect();
@@ -822,6 +838,7 @@ pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
         .spacing(6)
         .align_y(iced::Alignment::Center);
 
+    let immediate_parent_no = crate::core::quote_hover::chan_immediate_parent_no(current_path);
     for reply_no in replies {
         if let Some(ref pk) = path_key
             && let Some(badge) =
@@ -830,6 +847,7 @@ pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
             r_row = r_row.push(scry_iced::hint_mode::view_hint_badge(badge, palette));
         }
         let is_you = you_posts.contains_key(&reply_no);
+        let is_parent_ref = immediate_parent_no == Some(reply_no);
         let disp = crate::model::api::post::format_post_key_display(reply_no);
         let label = if is_you {
             format!(">>{} (You)", disp)
@@ -842,9 +860,16 @@ pub fn render_reply_backlinks_with_hints<'a, Message: 'a + Clone>(
         } else {
             p.border_subtle
         };
+        let mut lbl = text(label).size(text_size).color(fg);
+        if is_parent_ref {
+            lbl = lbl.font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            });
+        }
         let path = current_path.to_vec();
         let reply_btn = mouse_area(
-            container(text(label).size(text_size).color(fg))
+            container(lbl)
                 .padding([1, 4])
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(bg_color.into()),

@@ -9,7 +9,7 @@ use scry_core::{
     CARD_MEDIA_GRID_GAP, CardMediaGridSpec, CardMediaSpec, CardMediaTileKind, CardMediaTileSpec,
     CardWidthMode, CollapsedCardStubSpec, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem,
     FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec,
-    MAX_CARD_MEDIA_GRID_TILES, MediaExpansionMode, RichTextSpan, RichTextStyle,
+    MAX_CARD_MEDIA_GRID_TILES, MediaExpansionMode, RichTextSpan,
     StandardScreenshotJob, StreamCardSpec, StreamChipSpec, StreamFooterPillSpec,
     StreamMediaGridSpec, StreamMediaLayout, StreamMediaTileSpec, StreamQuotedCardSpec,
     StreamSubHeaderSpec, StreamTone, TabId, TimestampDisplayMode, UNIFIED_FEED_THUMB_MAX_BOX,
@@ -813,15 +813,7 @@ pub fn project_unified_feed_stream_card_live(
                 body_spans: if q.body_text.trim().is_empty() {
                     Vec::new()
                 } else {
-                    vec![RichTextSpan {
-                        text: q.body_text.clone(),
-                        style: RichTextStyle::Plain,
-                        bold: false,
-                        underline: false,
-                        highlight: false,
-                        link: None,
-                        hover_preview_key: None,
-                    }]
+                    vec![RichTextSpan::plain(q.body_text.clone())]
                 },
                 meta_label: None,
                 on_click: (!for_screenshot)

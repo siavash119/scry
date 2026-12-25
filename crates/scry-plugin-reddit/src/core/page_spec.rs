@@ -56,6 +56,7 @@ fn map_spans(
                 bold: sp.bold,
                 underline: sp.underline,
                 highlight: sp.highlight,
+                is_parent_ref: sp.is_parent_ref,
                 link: sp.link.as_ref().map(|target| RedditMessage::OpenLink {
                     tab_id,
                     target: target.clone(),
@@ -696,6 +697,13 @@ pub fn project_reddit_page_spec(
         }
     };
 
+    let mut body = body;
+    let op_id_key = reddit_op_hover_key(sess);
+    let parent_aliases: Vec<(&str, &str)> = op_id_key
+        .as_deref()
+        .map(|k| vec![(k, "reddit:op")])
+        .unwrap_or_default();
+    body.mark_nested_parent_quote_references(&parent_aliases);
     let hover_previews = build_reddit_hover_previews(sess, &body, timestamp_mode);
 
     StreamPageSpec {
@@ -816,6 +824,13 @@ fn find_focused_key<M>(node: &NestedCardNode<StreamCardSpec<M>>) -> Option<u64> 
     None
 }
 
+fn reddit_op_hover_key(sess: &RedditTabSession) -> Option<String> {
+    sess.thread
+        .as_ref()
+        .filter(|t| !t.submission.id.is_empty())
+        .map(|t| format!("reddit:{}", t.submission.id))
+}
+
 /// Converts a slice of `(card_key, RedditCardSpec)` captured for a screenshot into
 /// [`StreamCardSpec<RedditMessage>`] ready for `StandardPluginView`'s offscreen screenshot helper.
 pub fn project_reddit_screenshot_cards(
@@ -823,7 +838,7 @@ pub fn project_reddit_screenshot_cards(
     captured_cards: &[(String, RedditCardSpec)],
     sess: &RedditTabSession,
 ) -> Vec<StreamCardSpec<RedditMessage>> {
-    captured_cards
+    let mut cards: Vec<StreamCardSpec<RedditMessage>> = captured_cards
         .iter()
         .enumerate()
         .map(|(idx, (card_key, spec))| {
@@ -840,7 +855,14 @@ pub fn project_reddit_screenshot_cards(
                 true,
             )
         })
-        .collect()
+        .collect();
+    let op_id_key = reddit_op_hover_key(sess);
+    let aliases: Vec<(&str, &str)> = op_id_key
+        .as_deref()
+        .map(|k| vec![(k, "reddit:op")])
+        .unwrap_or_default();
+    scry_core::mark_flat_nested_parent_quote_references(&mut cards, &aliases);
+    cards
 }
 
 #[cfg(test)]

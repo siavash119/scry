@@ -50,12 +50,19 @@ fn egui_std_last_hover_key_slot_id(prefix: &str, tab_id: TabId) -> egui::Id {
     egui::Id::unique(("scry_std_last_hover_key", prefix, tab_id))
 }
 
+fn card_hover_origin_key<M>(spec: &StreamCardSpec<M>) -> Option<&str> {
+    spec.hover_target_key
+        .as_deref()
+        .or_else(|| (!spec.key.is_empty()).then_some(spec.key.as_str()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_hoverable_link_label<M: Clone>(
     ui: &mut egui::Ui,
     rt: RichText,
     target: &M,
     hover_preview_key: Option<&str>,
+    origin_key: Option<&str>,
     prefix: &str,
     tab_id: TabId,
     for_screenshot: bool,
@@ -71,7 +78,14 @@ fn show_hoverable_link_label<M: Clone>(
         {
             let slot_id = egui_std_hover_preview_slot_id(prefix, tab_id);
             ui.ctx().data_mut(|d| {
-                d.insert_temp(slot_id, (hkey.to_string(), pos));
+                d.insert_temp(
+                    slot_id,
+                    crate::quote_hover_preview::EguiQuoteHoverHit {
+                        target_key: hkey.to_string(),
+                        origin_keys: origin_key.map(|k| vec![k.to_string()]).unwrap_or_default(),
+                        pointer_pos: pos,
+                    },
+                );
             });
         }
         if lbl_resp.clicked() {
@@ -304,8 +318,9 @@ impl StandardEguiView {
         let font_scale = post_font_scale(ctx.post_font_size);
         let prefix = page.plugin_prefix;
         let hover_slot_id = egui_std_hover_preview_slot_id(prefix, tab_id);
-        ui.ctx()
-            .data_mut(|d| d.remove_temp::<(String, egui::Pos2)>(hover_slot_id));
+        ui.ctx().data_mut(|d| {
+            d.remove_temp::<crate::quote_hover_preview::EguiQuoteHoverHit<String>>(hover_slot_id)
+        });
         let hover_previews = page.hover_previews;
 
         // 1. Declarative Toolbar
@@ -637,24 +652,26 @@ impl StandardEguiView {
             && !hover_previews.is_empty()
             && !crate::quote_hover_preview::should_dismiss_quote_hover_this_frame(ui.ctx())
         {
-            ui.ctx()
-                .data(|d| d.get_temp::<(String, egui::Pos2)>(hover_slot_id))
+            ui.ctx().data(|d| {
+                d.get_temp::<crate::quote_hover_preview::EguiQuoteHoverHit<String>>(hover_slot_id)
+            })
         } else {
             None
         };
-        let next_key = active_hover.as_ref().map(|(k, _)| k.clone());
+        let next_key = active_hover.as_ref().map(|h| h.target_key.clone());
         crate::quote_hover_preview::sync_quote_hover_target_key(
             ui.ctx(),
             last_hover_key_id,
             next_key,
         );
-        if let Some((key, pos)) = active_hover
-            && let Some(card) = hover_previews.get(&key)
+        if let Some(hit) = active_hover
+            && let Some(raw_card) = hover_previews.get(&hit.target_key)
         {
+            let card = raw_card.with_parent_origin_keys(&hit.origin_keys);
             crate::quote_hover_preview::show_quote_hover_preview(
                 ui.ctx(),
-                pos,
-                card,
+                hit.pointer_pos,
+                &card,
                 &p,
                 font_scale,
                 media,
@@ -908,6 +925,7 @@ fn show_egui_rich_text_spans<M: Clone>(
     p: &AppPalette,
     prefix: &str,
     tab_id: TabId,
+    origin_key: Option<&str>,
     for_screenshot: bool,
     hint_mode: Option<&HintModeState>,
     hint_id_for_link: impl Fn(usize) -> String,
@@ -928,7 +946,7 @@ fn show_egui_rich_text_spans<M: Clone>(
                 span.text.as_str()
             };
             let mut rt = RichText::new(display_text).size(font_size_pt).color(color);
-            if span.bold {
+            if span.bold || span.is_parent_ref {
                 rt = rt.strong();
             }
             if matches!(span.style, scry_core::RichTextStyle::MathInline) {
@@ -965,6 +983,7 @@ fn show_egui_rich_text_spans<M: Clone>(
                     rt,
                     target,
                     span.hover_preview_key.as_deref(),
+                    origin_key,
                     prefix,
                     tab_id,
                     for_screenshot,
@@ -1053,6 +1072,7 @@ fn show_egui_standard_body<M: Clone>(
             p,
             prefix,
             tab_id,
+            card_hover_origin_key(spec),
             for_screenshot,
             hint_mode,
             |link_idx| stream_span_hint_id(prefix, spec.item_key, link_idx),
@@ -1138,6 +1158,7 @@ fn show_egui_standard_body<M: Clone>(
                         p,
                         prefix,
                         tab_id,
+                        card_hover_origin_key(spec),
                         for_screenshot,
                         hint_mode,
                         |q_link_idx| stream_quoted_span_hint_id(prefix, spec.item_key, q_link_idx),
@@ -1248,6 +1269,7 @@ fn show_egui_standard_body<M: Clone>(
                             false,
                             prefix,
                             tab_id,
+                            card_hover_origin_key(spec),
                             p,
                             emit,
                         );
@@ -1266,6 +1288,7 @@ fn show_egui_stream_pill<M: Clone>(
     for_screenshot: bool,
     prefix: &str,
     tab_id: TabId,
+    origin_key: Option<&str>,
     p: &AppPalette,
     emit: &mut dyn FnMut(M),
 ) {
@@ -1273,6 +1296,10 @@ fn show_egui_stream_pill<M: Clone>(
         .active_tone
         .map_or_else(|| tone_color(pill.tone, p), |at| tone_color(at, p));
     let pt = scaled_pt(11.5, font_scale);
+    let make_label_rt = |color: egui::Color32| {
+        let rt = RichText::new(&pill.label).size(pt).color(color);
+        if pill.is_parent_ref { rt.strong() } else { rt }
+    };
 
     let resp = if !for_screenshot && let Some(ref msg) = pill.on_click {
         let stroke = if let Some(at) = pill.active_tone {
@@ -1298,7 +1325,7 @@ fn show_egui_stream_pill<M: Clone>(
                 ui.spacing_mut().item_spacing.x = 4.0;
                 crate::icons::egui_icon(ui, ic, pt, col);
                 if !pill.label.is_empty() {
-                    ui.label(RichText::new(&pill.label).size(pt).color(col));
+                    ui.label(make_label_rt(col));
                 }
             });
             let r = prepared
@@ -1308,7 +1335,7 @@ fn show_egui_stream_pill<M: Clone>(
             crate::universal_card::note_inner_response_consumption(ui.ctx(), &r);
             r
         } else {
-            let rt = RichText::new(&pill.label).size(pt).color(col);
+            let rt = make_label_rt(col);
             let r = ui.add(egui::Button::new(rt).fill(fill).stroke(stroke));
             crate::universal_card::note_inner_response_consumption(ui.ctx(), &r);
             r
@@ -1322,6 +1349,25 @@ fn show_egui_stream_pill<M: Clone>(
             emit(mid.clone());
         }
         Some(resp)
+    } else if pill.is_parent_ref && !pill.ghost {
+        let r = Frame::NONE
+            .fill(p.bg_card_alt)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(ic) = pill.icon {
+                        crate::icons::egui_icon(ui, ic, pt, col);
+                    }
+                    if !pill.label.is_empty() {
+                        ui.label(make_label_rt(col));
+                    }
+                });
+            })
+            .response;
+        Some(r)
     } else if pill.icon.is_none() && !pill.ghost {
         let r = Frame::NONE
             .fill(p.bg_card_alt)
@@ -1329,7 +1375,7 @@ fn show_egui_stream_pill<M: Clone>(
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(6, 2))
             .show(ui, |ui| {
-                ui.label(RichText::new(&pill.label).size(pt).color(p.text_primary));
+                ui.label(make_label_rt(p.text_primary));
             })
             .response;
         Some(r)
@@ -1341,7 +1387,7 @@ fn show_egui_stream_pill<M: Clone>(
                     crate::icons::egui_icon(ui, ic, pt, col);
                 }
                 if !pill.label.is_empty() {
-                    ui.label(RichText::new(&pill.label).size(pt).color(col));
+                    ui.label(make_label_rt(col));
                 }
             })
             .response;
@@ -1364,8 +1410,16 @@ fn show_egui_stream_pill<M: Clone>(
         && let Some(pos) = ui.ctx().pointer_hover_pos()
     {
         let slot = egui_std_hover_preview_slot_id(prefix, tab_id);
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(slot, (hkey.clone(), pos)));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                slot,
+                crate::quote_hover_preview::EguiQuoteHoverHit {
+                    target_key: hkey.clone(),
+                    origin_keys: origin_key.map(|k| vec![k.to_string()]).unwrap_or_default(),
+                    pointer_pos: pos,
+                },
+            );
+        });
     }
 }
 
@@ -1402,6 +1456,7 @@ fn show_egui_standard_footer<M: Clone>(
                 for_screenshot,
                 prefix,
                 tab_id,
+                card_hover_origin_key(spec),
                 p,
                 emit,
             );
@@ -1629,6 +1684,7 @@ fn render_egui_standard_card_inner<M: Clone>(
                         false,
                         prefix,
                         tab_id,
+                        card_hover_origin_key(spec),
                         p,
                         &mut push,
                     );
@@ -1733,6 +1789,7 @@ fn render_egui_standard_card_inner<M: Clone>(
                         false,
                         prefix,
                         tab_id,
+                        card_hover_origin_key(spec),
                         p,
                         &mut push,
                     );

@@ -79,6 +79,13 @@ impl XNestedPath {
         if n == 0 { 0 } else { self.ids[n - 1] }
     }
 
+    /// Returns the immediate parent status ID (`ids[len - 2]`) for nested cards, or `None` for
+    /// root cards (`len < 2`).
+    pub fn immediate_parent_id(&self) -> Option<u64> {
+        let s = self.as_slice();
+        (s.len() >= 2).then(|| s[s.len() - 2])
+    }
+
     /// Nesting depth (`0` for root card, `1..=7` for inline nested cards).
     pub fn depth(&self) -> usize {
         usize::from(self.len)

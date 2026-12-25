@@ -69,6 +69,7 @@ pub fn forum_card_to_stream_card(
                 bold: s.bold,
                 underline: s.underline,
                 highlight: s.highlight,
+                is_parent_ref: s.is_parent_ref,
                 link: s.link.as_ref().map(|target| ForumMessage::OpenLink {
                     tab_id,
                     target: target.clone(),
@@ -516,6 +517,8 @@ pub fn project_forum_page_spec(
         )
     };
 
+    let mut body = body;
+    body.mark_nested_parent_quote_references(&[]);
     let hover_previews = build_forum_hover_previews(sess, &body, ts_mode);
 
     StreamPageSpec {
@@ -569,7 +572,15 @@ fn build_forum_hover_previews<M>(
             let body_spans: Vec<RichTextSpan<()>> = post
                 .body_spans
                 .iter()
-                .map(RichTextSpan::without_link)
+                .map(|s| {
+                    let mut out = s.without_link();
+                    if let Some(ForumLinkTarget::JumpToPost(target_pid)) = s.link
+                        && target_pid > 0
+                    {
+                        out.hover_preview_key = Some(format!("forum:{target_pid}"));
+                    }
+                    out
+                })
                 .collect();
             return Some(scry_core::QuoteHoverPreviewCard {
                 author: post.author.clone(),

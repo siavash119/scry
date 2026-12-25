@@ -76,6 +76,32 @@ impl QuoteHoverPreviewCard {
             ..Self::default()
         }
     }
+
+    /// Returns a copy of this preview card with any body span whose `hover_preview_key` matches
+    /// `origin_key` marked as a `ParentQuoteReference` (`is_parent_ref = true`).
+    pub fn with_parent_origin_key(&self, origin_key: Option<&str>) -> Self {
+        match origin_key.filter(|k| !k.is_empty()) {
+            Some(k) => self.with_parent_origin_keys(&[k.to_string()]),
+            None => self.clone(),
+        }
+    }
+
+    /// Returns a copy of this preview card with any body span whose `hover_preview_key` matches
+    /// any key in `origin_keys` marked as a `ParentQuoteReference` (`is_parent_ref = true`).
+    pub fn with_parent_origin_keys(&self, origin_keys: &[String]) -> Self {
+        let mut out = self.clone();
+        if !origin_keys.is_empty() {
+            for span in &mut out.body_spans {
+                if let Some(ref hk) = span.hover_preview_key
+                    && !hk.is_empty()
+                    && origin_keys.iter().any(|ok| ok == hk)
+                {
+                    span.is_parent_ref = true;
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Computes the maximum `[width, height]` logical bounds for a floating `QuoteHoverPreview`

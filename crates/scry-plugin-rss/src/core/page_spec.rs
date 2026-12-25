@@ -7,7 +7,7 @@
 use std::hash::{Hash, Hasher};
 
 use scry_core::{
-    CardWidthMode, IconId, NestedCardNode, RefreshWave, RichTextSpan, RichTextStyle,
+    CardWidthMode, IconId, NestedCardNode, RefreshWave, RichTextSpan,
     StreamCardSpec, StreamChipSpec, StreamFooterPillSpec, StreamMediaGridSpec,
     StreamMediaTileSpec, StreamPageBody, StreamPageSpec, StreamTone, TabId, TimestampDisplayMode,
     ToolbarItem, ToolbarSpec,
@@ -67,15 +67,7 @@ pub fn project_rss_entry_card_spec(
     }
 
     let body_spans = if !model.body_text.trim().is_empty() {
-        vec![RichTextSpan {
-            text: model.body_text,
-            style: RichTextStyle::Plain,
-            bold: false,
-            underline: false,
-            highlight: false,
-            link: None,
-            hover_preview_key: None,
-        }]
+        vec![RichTextSpan::plain(model.body_text)]
     } else {
         Vec::new()
     };

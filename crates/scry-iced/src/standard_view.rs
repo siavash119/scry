@@ -827,6 +827,7 @@ fn inject_inline_span_hint_badges<M: Clone>(
                         bold: !badge.is_dimmed,
                         underline: false,
                         highlight: false,
+                        is_parent_ref: false,
                         link: None,
                         hover_preview_key: None,
                     });
@@ -1767,13 +1768,17 @@ fn render_iced_stream_pill<'a, M: Clone + 'static>(
         parts.push(crate::icons::icon(ic, sz, col));
     }
     if !pill.label.is_empty() {
-        parts.push(
-            text(pill.label.clone())
-                .size(sz)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .color(col)
-                .boxed(),
-        );
+        let mut lbl = text(pill.label.clone())
+            .size(sz)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(col);
+        if pill.is_parent_ref {
+            lbl = lbl.font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            });
+        }
+        parts.push(lbl.boxed());
     }
     let content: Element<'a, M> = if parts.len() == 1 {
         parts.pop().unwrap_or_else(|| text("").boxed())
@@ -1826,8 +1831,21 @@ fn render_iced_stream_pill<'a, M: Clone + 'static>(
         } else {
             btn
         }
-    } else if pill.icon.is_none() && !pill.ghost {
+    } else if pill.icon.is_none() && !pill.ghost && !pill.is_parent_ref {
         universal_card_pill(pill.label.clone(), &p)
+    } else if pill.is_parent_ref && !pill.ghost {
+        container(content)
+            .padding([2, 7])
+            .style(move |_| container::Style {
+                background: Some(p.bg_card_alt.into()),
+                border: iced::Border {
+                    color: p.border_subtle,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed()
     } else {
         container(content).padding([2, 5]).boxed()
     };

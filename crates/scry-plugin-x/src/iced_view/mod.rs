@@ -1188,22 +1188,29 @@ fn render_iced_reply_pills_row<'a>(
             .color(p.text_muted)
             .boxed(),
     );
+    let immediate_parent_sid = parent_path.immediate_parent_id();
     for bl in backlinks {
         let is_open = tab.is_nested_open(parent_path, bl.status_id);
+        let is_parent_ref = immediate_parent_sid == Some(bl.status_id);
         let icon = if bl.is_quote { "❝" } else { "↪" };
         let lbl = format!("{icon} @{}", bl.author_handle);
         let target_sid = bl.status_id;
-        let pill_btn = button(
-            text(lbl)
-                .size((11.0 * scale).round())
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
+        let mut lbl_widget = text(lbl)
+            .size((11.0 * scale).round())
+            .wrapping(iced::widget::text::Wrapping::None);
+        if is_parent_ref {
+            lbl_widget = lbl_widget.font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            });
+        }
+        let pill_btn = button(lbl_widget)
         .padding([2, 6])
         .style(move |_theme, status| {
             let hov = matches!(status, iced::widget::button::Status::Hovered);
             iced::widget::button::Style {
                 background: Some(if hov { p_copy.bg_card_hover } else { rest_bg }.into()),
-                text_color: if is_open || hov {
+                text_color: if is_open || hov || is_parent_ref {
                     p_copy.accent
                 } else {
                     p_copy.text_secondary

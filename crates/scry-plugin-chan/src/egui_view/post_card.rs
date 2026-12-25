@@ -77,6 +77,7 @@ pub fn render_reply_backlink_pills(
             .flatten()
             .filter(|h| h.active)
             .map(|_| crate::core::plugin::chan_hint_path_key(current_path));
+        let immediate_parent_no = crate::core::quote_hover::chan_immediate_parent_no(current_path);
         for &reply_no in replies {
             if let Some(ref pk) = path_key
                 && let Some(badge) =
@@ -85,6 +86,7 @@ pub fn render_reply_backlink_pills(
                 scry_egui::hint_mode::ui_inline_hint_badge(ui, badge, palette);
             }
             let is_you_reply = you_posts.contains_key(&reply_no);
+            let is_parent_ref = immediate_parent_no == Some(reply_no);
             let display_reply = format_post_key_display(reply_no);
             let label_str = if is_you_reply {
                 format!(">>{display_reply} (You)")
@@ -98,13 +100,29 @@ pub fn render_reply_backlink_pills(
             };
 
             let pad = egui::vec2(5.0, 2.0);
-            let galley = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    label_str,
-                    egui::FontId::proportional(font_size.max(8.0)),
-                    fg,
-                )
-            });
+            let galley = if is_parent_ref {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &label_str,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(font_size.max(8.0)),
+                        color: fg,
+                        underline: Stroke::new(1.0, fg),
+                        extra_letter_spacing: 0.25,
+                        ..Default::default()
+                    },
+                );
+                ui.fonts_mut(|f| f.layout_job(job))
+            } else {
+                ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        label_str,
+                        egui::FontId::proportional(font_size.max(8.0)),
+                        fg,
+                    )
+                })
+            };
             let desired_size = galley.size() + pad * 2.0;
             let (pill_rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
 
@@ -154,13 +172,18 @@ pub fn render_reply_backlink_pills(
                     if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
                         && let Some(tid) = tab_id
                     {
+                        let origin_keys =
+                            crate::egui_view::egui_chan_hover_origin_keys(current_path);
                         ui.ctx().data_mut(|d| {
                             d.insert_temp(
                                 crate::egui_view::egui_chan_hover_preview_slot_id(tid),
-                                (
-                                    crate::core::quote_hover::chan_local_quote_hover_key(reply_no),
-                                    pos,
-                                ),
+                                scry_egui::EguiQuoteHoverHit {
+                                    target_key: crate::core::quote_hover::chan_local_quote_hover_key(
+                                        reply_no,
+                                    ),
+                                    origin_keys,
+                                    pointer_pos: pos,
+                                },
                             );
                         });
                     }
@@ -1466,8 +1489,21 @@ fn render_projected_nested_replies(
                             });
                         }
 
-                        card.show(ui)
+                        let had_hit_before = if !for_screenshot
+                            && let Some(tid) = env.tab_id
+                        {
+                            let hover_slot =
+                                crate::egui_view::egui_chan_hover_preview_slot_id(tid);
+                            ui.ctx().data(|d| {
+                                d.get_temp::<scry_egui::EguiQuoteHoverHit<String>>(hover_slot)
+                                    .is_some()
+                            })
+                        } else {
+                            false
+                        };
+                        (card.show(ui), had_hit_before)
                     };
+                    let (resp, had_hit_before) = resp;
                     if let Some(tid) = env.tab_id {
                         let target_keys = crate::core::quote_hover::chan_nested_hover_target_keys(
                             info.is_cross,
@@ -1475,6 +1511,19 @@ fn render_projected_nested_replies(
                             info.thread_no,
                             info.post_key,
                         );
+                        if !for_screenshot && !had_hit_before {
+                            let hover_slot =
+                                crate::egui_view::egui_chan_hover_preview_slot_id(tid);
+                            ui.ctx().data_mut(|d| {
+                                if let Some(mut hit) =
+                                    d.get_temp::<scry_egui::EguiQuoteHoverHit<String>>(hover_slot)
+                                    && hit.origin_keys.is_empty()
+                                {
+                                    hit.origin_keys.clone_from(&target_keys);
+                                    d.insert_temp(hover_slot, hit);
+                                }
+                            });
+                        }
                         scry_egui::maybe_paint_quote_hover_target_border(
                             ui,
                             resp.card_rect,

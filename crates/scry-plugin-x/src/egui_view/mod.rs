@@ -938,14 +938,14 @@ impl XEguiView {
             && !scry_egui::should_dismiss_quote_hover_this_frame(ui.ctx())
         {
             ui.ctx()
-                .data(|d| d.get_temp::<(u64, egui::Pos2)>(hover_slot_id))
+                .data(|d| d.get_temp::<scry_egui::EguiQuoteHoverHit<u64>>(hover_slot_id))
         } else {
             None
         };
-        let next_sid = active_hover.map(|(sid, _)| sid);
+        let next_sid = active_hover.as_ref().map(|h| h.target_key);
         scry_egui::sync_quote_hover_target_key(ui.ctx(), last_hover_sid_id, next_sid);
-        if let Some((sid, pos)) = active_hover {
-            let card = if let Some(post) = by_id.get(&sid) {
+        if let Some(hit) = active_hover {
+            let card = if let Some(post) = by_id.get(&hit.target_key) {
                 let rest_id = post.author.rest_id.trim();
                 let is_you = !rest_id.is_empty() && own_author_ids.contains(rest_id);
                 let thumb_key = post
@@ -958,13 +958,24 @@ impl XEguiView {
                     thumb_key,
                     timestamp_display_mode,
                 )
+                .with_parent_origin_keys(&hit.origin_keys)
             } else {
-                scry_core::QuoteHoverPreviewCard::unavailable(format!("Post #{sid} — not loaded"))
+                scry_core::QuoteHoverPreviewCard::unavailable(format!(
+                    "Post #{} — not loaded",
+                    hit.target_key
+                ))
             };
-            scry_egui::show_quote_hover_preview(ui.ctx(), pos, &card, &p, scale, Some(store));
+            scry_egui::show_quote_hover_preview(
+                ui.ctx(),
+                hit.pointer_pos,
+                &card,
+                &p,
+                scale,
+                Some(store),
+            );
         }
         ui.ctx()
-            .data_mut(|d| d.remove_temp::<(u64, egui::Pos2)>(hover_slot_id));
+            .data_mut(|d| d.remove_temp::<scry_egui::EguiQuoteHoverHit<u64>>(hover_slot_id));
     }
 
     fn compute_filter_hash(
@@ -1013,6 +1024,7 @@ fn egui_styled_chip_button(
     ui: &mut egui::Ui,
     label: &str,
     font_size: f32,
+    strong: bool,
     pad: Vec2,
     idle_bg: egui::Color32,
     hover_bg: egui::Color32,
@@ -1041,10 +1053,9 @@ fn egui_styled_chip_button(
         w.active.expansion = 0.0;
     }
     ui.spacing_mut().button_padding = pad;
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(font_size))
-            .corner_radius(CornerRadius::same(4)),
-    );
+    let rt = RichText::new(label).size(font_size);
+    let rt = if strong { rt.strong() } else { rt };
+    let resp = ui.add(egui::Button::new(rt).corner_radius(CornerRadius::same(4)));
     ui.visuals_mut().widgets = prev_widgets;
     ui.spacing_mut().button_padding = prev_pad;
     resp
@@ -1125,6 +1136,7 @@ fn egui_reply_to_chip(
         ui,
         &lbl,
         (11.0 * scale).round(),
+        false,
         Vec2::new(6.0, 2.0),
         rest_bg,
         p.bg_card_hover,
@@ -1187,20 +1199,27 @@ fn render_egui_reply_pills_row(
                 .size((11.0 * scale).round())
                 .color(p.text_muted),
         );
+        let immediate_parent_sid = parent_path.immediate_parent_id();
         for bl in backlinks {
             let is_open = tab.is_nested_open(parent_path, bl.status_id);
+            let is_parent_ref = immediate_parent_sid == Some(bl.status_id);
             let icon = if bl.is_quote { "❝" } else { "↪" };
             let lbl = format!("{icon} @{}", bl.author_handle);
             let btn = egui_styled_chip_button(
                 ui,
                 &lbl,
                 (11.0 * scale).round(),
+                is_parent_ref,
                 Vec2::new(6.0, 2.0),
                 rest_bg,
                 p.bg_card_hover,
                 if is_open { p.accent } else { p.border_subtle },
                 p.accent,
-                if is_open { p.accent } else { p.text_secondary },
+                if is_open || is_parent_ref {
+                    p.accent
+                } else {
+                    p.text_secondary
+                },
                 p.accent,
             );
             note_inner_response_consumption(ui.ctx(), &btn);
@@ -1208,8 +1227,17 @@ fn render_egui_reply_pills_row(
                 && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
             {
                 let hover_slot_id = egui_x_hover_preview_slot_id(tab_id);
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(hover_slot_id, (bl.status_id, pos)));
+                let origin_key = crate::core::nested_replies::x_quote_hover_key(origin_status_id);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        hover_slot_id,
+                        scry_egui::EguiQuoteHoverHit {
+                            target_key: bl.status_id,
+                            origin_keys: vec![origin_key],
+                            pointer_pos: pos,
+                        },
+                    )
+                });
             }
             if btn.clicked() {
                 row_emits_ref.borrow_mut().push(XMessage::ToggleNestedTarget {

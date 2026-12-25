@@ -116,11 +116,28 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
             });
             sp = sp.padding([2, 6]);
         }
+        let use_bold = item.bold || item.is_parent_ref;
         if use_mono {
-            sp = sp.font(Font::MONOSPACE);
-        } else if use_italic {
             sp = sp.font(Font {
-                style: iced::font::Style::Italic,
+                weight: if use_bold {
+                    iced::font::Weight::Bold
+                } else {
+                    iced::font::Weight::Normal
+                },
+                ..Font::MONOSPACE
+            });
+        } else if use_italic || use_bold {
+            sp = sp.font(Font {
+                weight: if use_bold {
+                    iced::font::Weight::Bold
+                } else {
+                    iced::font::Weight::Normal
+                },
+                style: if use_italic {
+                    iced::font::Style::Italic
+                } else {
+                    iced::font::Style::Normal
+                },
                 ..Font::DEFAULT
             });
         }

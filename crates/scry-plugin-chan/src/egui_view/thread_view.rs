@@ -215,7 +215,7 @@ pub fn ui_post_stream(
     ui_poster_id_overlay_chip(ui.ctx(), tab_id, vp_rect_avail, session, &p, out_messages);
     let hover_slot_id = crate::egui_view::egui_chan_hover_preview_slot_id(tab_id);
     ui.ctx().data_mut(|d| {
-        d.remove_temp::<(String, egui::Pos2)>(hover_slot_id);
+        d.remove_temp::<scry_egui::EguiQuoteHoverHit<String>>(hover_slot_id);
     });
 
     // 2. Gallery View Mode
@@ -571,33 +571,34 @@ pub fn ui_post_stream(
         && !scry_egui::should_dismiss_quote_hover_this_frame(ui.ctx())
     {
         ui.ctx()
-            .data(|d| d.get_temp::<(String, egui::Pos2)>(hover_slot_id))
+            .data(|d| d.get_temp::<scry_egui::EguiQuoteHoverHit<String>>(hover_slot_id))
     } else {
         None
     };
-    let next_key = active_hover.as_ref().map(|(k, _)| k.clone());
+    let next_key = active_hover.as_ref().map(|h| h.target_key.clone());
     if scry_egui::sync_quote_hover_target_key(ui.ctx(), last_key_id, next_key.clone()) {
         out_messages.push(Message::PostStream(PostStreamMessage::QuoteHoverChanged {
             tab_id,
             key: next_key,
         }));
     }
-    if let Some((ref key, pos)) = active_hover
+    if let Some(ref hit) = active_hover
         && stream_opt.is_some()
     {
         let default_board = variant.default_board();
         let scoped_repo = core.repo.for_site(session.active_site_id());
-        if let Some(card) = crate::core::quote_hover::resolve_chan_quote_hover_preview_card(
-            key,
+        if let Some(raw_card) = crate::core::quote_hover::resolve_chan_quote_hover_preview_card(
+            &hit.target_key,
             default_board,
             session,
             Some(&scoped_repo),
             is_private,
             ctx.timestamp_display_mode,
         ) {
+            let card = raw_card.with_parent_origin_keys(&hit.origin_keys);
             scry_egui::show_quote_hover_preview(
                 ui.ctx(),
-                pos,
+                hit.pointer_pos,
                 &card,
                 &p,
                 font_scale,

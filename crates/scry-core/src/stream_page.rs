@@ -133,6 +133,9 @@ pub struct StreamFooterPillSpec<M> {
     pub ghost: bool,
     /// Optional `QuoteHoverPreview` key triggered while hovering this pill (e.g. `"x:12345"`).
     pub hover_preview_key: Option<String>,
+    /// When `true`, this pill is a `ParentQuoteReference` pointing back to the immediate parent
+    /// card of an `InlineReplyTree` node (rendered with bold emphasis).
+    pub is_parent_ref: bool,
     /// When `true`, `into_unit()` retains this pill as read-only static metadata in screenshots.
     pub show_in_screenshot: bool,
     pub on_click: Option<M>,
@@ -150,6 +153,7 @@ impl<M> Default for StreamFooterPillSpec<M> {
             active_tone: None,
             ghost: false,
             hover_preview_key: None,
+            is_parent_ref: false,
             show_in_screenshot: false,
             on_click: None,
             on_middle_click: None,
@@ -478,7 +482,7 @@ impl<M> StreamCardSpec<M> {
         let body_spans = self
             .body_spans
             .iter()
-            .map(RichTextSpan::without_link)
+            .map(RichTextSpan::without_link_keeping_hover_key)
             .collect();
         crate::QuoteHoverPreviewCard {
             author,
@@ -861,6 +865,7 @@ impl<M> StreamCardSpec<M> {
                     bold: s.bold,
                     underline: s.underline,
                     highlight: s.highlight,
+                    is_parent_ref: s.is_parent_ref,
                     link: None,
                     hover_preview_key: None,
                 })
@@ -905,6 +910,7 @@ impl<M> StreamCardSpec<M> {
                             bold: s.bold,
                             underline: s.underline,
                             highlight: s.highlight,
+                            is_parent_ref: s.is_parent_ref,
                             link: None,
                             hover_preview_key: None,
                         })
@@ -944,6 +950,7 @@ impl<M> StreamCardSpec<M> {
                     active_tone: None,
                     ghost: p.ghost,
                     hover_preview_key: None,
+                    is_parent_ref: p.is_parent_ref,
                     show_in_screenshot: p.show_in_screenshot,
                     on_click: None,
                     on_middle_click: None,
@@ -1009,6 +1016,73 @@ pub struct StreamCatalogTileItem<M> {
 }
 
 /// Main body of a [`StreamPageSpec`]: either a `Catalog` grid or a virtualized `Stream`.
+fn expand_hover_target_keys(
+    hover_target_key: Option<&str>,
+    aliases: &[(&str, &str)],
+) -> Vec<String> {
+    let Some(pk) = hover_target_key.filter(|k| !k.is_empty()) else {
+        return Vec::new();
+    };
+    let mut keys = vec![pk.to_string()];
+    for &(a, b) in aliases {
+        if a == pk && !keys.iter().any(|k| k == b) {
+            keys.push(b.to_string());
+        } else if b == pk && !keys.iter().any(|k| k == a) {
+            keys.push(a.to_string());
+        }
+    }
+    keys
+}
+
+fn mark_card_parent_quote_references<M>(card: &mut StreamCardSpec<M>, parent_keys: &[String]) {
+    if parent_keys.is_empty() {
+        return;
+    }
+    for span in &mut card.body_spans {
+        if let Some(ref hk) = span.hover_preview_key
+            && parent_keys.iter().any(|pk| pk == hk)
+        {
+            span.is_parent_ref = true;
+        }
+    }
+    for pill in card
+        .footer_pills
+        .iter_mut()
+        .chain(card.pills_row.iter_mut())
+    {
+        if let Some(ref hk) = pill.hover_preview_key
+            && parent_keys.iter().any(|pk| pk == hk)
+        {
+            pill.is_parent_ref = true;
+        }
+    }
+}
+
+/// Marks every `ParentQuoteReference` inside a flat pre-order slice of [`StreamCardSpec<M>`]
+/// (such as offscreen `StreamScreenshot` captures where nesting is encoded via `raw_depth`).
+/// For each card with `raw_depth > 0`, only the **immediate** enclosing parent (`raw_depth` strictly
+/// less than the child's) is matched against `body_spans`, `footer_pills`, and `pills_row`
+/// `hover_preview_key`s (honoring `aliases`).
+pub fn mark_flat_nested_parent_quote_references<M>(
+    cards: &mut [StreamCardSpec<M>],
+    aliases: &[(&str, &str)],
+) {
+    let mut stack: Vec<(u16, Vec<String>)> = Vec::new();
+    for card in cards.iter_mut() {
+        let depth = card.raw_depth;
+        while stack.last().is_some_and(|(d, _)| *d >= depth) {
+            stack.pop();
+        }
+        if depth > 0
+            && let Some((_, parent_keys)) = stack.last()
+        {
+            mark_card_parent_quote_references(card, parent_keys);
+        }
+        let own_keys = expand_hover_target_keys(card.hover_target_key.as_deref(), aliases);
+        stack.push((depth, own_keys));
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum StreamPageBody<M> {
     Catalog {
@@ -1060,6 +1134,28 @@ impl<M> StreamPageBody<M> {
             }
         }
         out
+    }
+
+    /// Marks every `ParentQuoteReference` inside nested `InlineReplyTree` cards (`Self::Stream`):
+    /// for each parent–child edge, any body span or footer/reply pill on the immediate child whose
+    /// `hover_preview_key` matches the parent card's `hover_target_key` (or an equivalent alias in
+    /// `aliases`) receives `is_parent_ref = true`. Only the **immediate** parent is matched at each
+    /// nesting level (higher ancestors are not marked).
+    pub fn mark_nested_parent_quote_references(&mut self, aliases: &[(&str, &str)]) {
+        fn mark_node<M>(node: &mut NestedCardNode<StreamCardSpec<M>>, aliases: &[(&str, &str)]) {
+            let parent_keys =
+                expand_hover_target_keys(node.spec.hover_target_key.as_deref(), aliases);
+            for child in &mut node.children {
+                mark_card_parent_quote_references(&mut child.spec, &parent_keys);
+                mark_node(child, aliases);
+            }
+        }
+
+        if let Self::Stream { roots, .. } = self {
+            for r in roots {
+                mark_node(r, aliases);
+            }
+        }
     }
 
     /// Derives a `QuoteHoverPreview` map for every referenced `hover_preview_key` in this page
@@ -1328,6 +1424,7 @@ mod tests {
                 bold: false,
                 underline: false,
                 highlight: false,
+                is_parent_ref: false,
                 link: None,
                 hover_preview_key: None,
             }],
@@ -1366,6 +1463,7 @@ mod tests {
                 bold: false,
                 underline: true,
                 highlight: false,
+                is_parent_ref: false,
                 link: Some("https://example.com/nested".to_string()),
                 hover_preview_key: None,
             }],
@@ -1388,6 +1486,7 @@ mod tests {
                 bold: false,
                 underline: true,
                 highlight: false,
+                is_parent_ref: false,
                 link: Some("https://example.com/root".to_string()),
                 hover_preview_key: None,
             }],
@@ -1597,5 +1696,148 @@ mod tests {
             missing.status,
             crate::QuoteHoverPreviewStatus::Unavailable("Fallback demo:999".to_string())
         );
+    }
+
+    #[test]
+    fn mark_nested_parent_quote_references_marks_only_immediate_parent_spans_and_pills() {
+        let card_a = StreamCardSpec::<()> {
+            item_key: 1,
+            hover_target_key: Some("demo:op".to_string()),
+            body_spans: vec![RichTextSpan::plain("OP")],
+            ..Default::default()
+        };
+        let card_b = StreamCardSpec::<()> {
+            item_key: 2,
+            hover_target_key: Some("demo:b".to_string()),
+            body_spans: vec![
+                RichTextSpan::styled(">>OP", RichTextStyle::QuoteLink)
+                    .with_hover_preview_key("demo:op_alias"),
+                RichTextSpan::plain(" reply B"),
+            ],
+            ..Default::default()
+        };
+        let card_c = StreamCardSpec::<()> {
+            item_key: 3,
+            hover_target_key: Some("demo:c".to_string()),
+            body_spans: vec![
+                RichTextSpan::styled(">>OP", RichTextStyle::QuoteLink)
+                    .with_hover_preview_key("demo:op_alias"),
+                RichTextSpan::plain(" and "),
+                RichTextSpan::styled(">>B", RichTextStyle::QuoteLink)
+                    .with_hover_preview_key("demo:b"),
+            ],
+            footer_pills: vec![
+                StreamFooterPillSpec {
+                    label: "Replies: B".to_string(),
+                    hover_preview_key: Some("demo:b".to_string()),
+                    show_in_screenshot: true,
+                    ..Default::default()
+                },
+                StreamFooterPillSpec {
+                    label: "Replies: OP".to_string(),
+                    hover_preview_key: Some("demo:op".to_string()),
+                    show_in_screenshot: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut body = StreamPageBody::Stream {
+            roots: vec![NestedCardNode {
+                card_idx: 0,
+                item_key: 1,
+                raw_depth: 0,
+                spec: card_a,
+                children: vec![NestedCardNode {
+                    card_idx: 1,
+                    item_key: 2,
+                    raw_depth: 1,
+                    spec: card_b,
+                    children: vec![NestedCardNode {
+                        card_idx: 2,
+                        item_key: 3,
+                        raw_depth: 2,
+                        spec: card_c,
+                        children: Vec::new(),
+                    }],
+                }],
+            }],
+            max_visual_depth: 4,
+            load_more: None,
+            empty_message: String::new(),
+        };
+
+        body.mark_nested_parent_quote_references(&[("demo:op_alias", "demo:op")]);
+
+        let StreamPageBody::Stream { roots, .. } = &body else {
+            unreachable!();
+        };
+        let node_b = &roots[0].children[0];
+        assert!(
+            node_b.spec.body_spans[0].is_parent_ref,
+            "depth-1 child B must mark >>OP (via alias) as ParentQuoteReference"
+        );
+        let node_c = &node_b.children[0];
+        assert!(
+            !node_c.spec.body_spans[0].is_parent_ref,
+            "depth-2 child C must NOT mark higher ancestor OP"
+        );
+        assert!(
+            node_c.spec.body_spans[2].is_parent_ref,
+            "depth-2 child C must mark immediate parent B"
+        );
+        assert!(node_c.spec.footer_pills[0].is_parent_ref);
+        assert!(!node_c.spec.footer_pills[1].is_parent_ref);
+
+        // Screenshot conversion (`into_unit`) preserves `is_parent_ref` on both spans & pills.
+        let unit_c = node_c.spec.clone().into_unit();
+        assert!(unit_c.body_spans[2].is_parent_ref);
+        assert!(unit_c.footer_pills[0].is_parent_ref);
+
+        // QuoteHoverPreview dynamically highlights the hovered card's origin key.
+        let preview_c = node_c
+            .spec
+            .to_quote_hover_preview_card()
+            .with_parent_origin_key(Some("demo:b"));
+        assert!(!preview_c.body_spans[0].is_parent_ref);
+        assert!(preview_c.body_spans[2].is_parent_ref);
+
+        // Flat pre-order screenshot cards (`mark_flat_nested_parent_quote_references`) match the
+        // exact same immediate-parent-only invariant before `.into_unit()`.
+        let mut flat = vec![
+            StreamCardSpec::<()> {
+                item_key: 1,
+                raw_depth: 0,
+                hover_target_key: Some("demo:op".to_string()),
+                ..Default::default()
+            },
+            StreamCardSpec::<()> {
+                item_key: 2,
+                raw_depth: 1,
+                hover_target_key: Some("demo:b".to_string()),
+                body_spans: vec![
+                    RichTextSpan::styled(">>OP", RichTextStyle::QuoteLink)
+                        .with_hover_preview_key("demo:op_alias"),
+                ],
+                ..Default::default()
+            },
+            StreamCardSpec::<()> {
+                item_key: 3,
+                raw_depth: 2,
+                hover_target_key: Some("demo:c".to_string()),
+                body_spans: vec![
+                    RichTextSpan::styled(">>OP", RichTextStyle::QuoteLink)
+                        .with_hover_preview_key("demo:op_alias"),
+                    RichTextSpan::styled(">>B", RichTextStyle::QuoteLink)
+                        .with_hover_preview_key("demo:b"),
+                ],
+                ..Default::default()
+            },
+        ];
+        mark_flat_nested_parent_quote_references(&mut flat, &[("demo:op_alias", "demo:op")]);
+        assert!(flat[1].body_spans[0].is_parent_ref);
+        assert!(!flat[2].body_spans[0].is_parent_ref);
+        assert!(flat[2].body_spans[1].is_parent_ref);
     }
 }

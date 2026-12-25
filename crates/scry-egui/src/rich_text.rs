@@ -276,7 +276,7 @@ pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
         }
 
         let underline = if span.underline {
-            Stroke::new(1.0, fg)
+            Stroke::new(if span.is_parent_ref { 1.5 } else { 1.0 }, fg)
         } else {
             Stroke::NONE
         };
@@ -291,6 +291,7 @@ pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
                 background: bg,
                 italics: is_italic,
                 underline,
+                extra_letter_spacing: if span.is_parent_ref { 0.25 } else { 0.0 },
                 ..Default::default()
             },
         );
@@ -1109,6 +1110,50 @@ mod tests {
             assert_eq!(quote_fmt.underline, Stroke::new(1.0, quote_fmt.color));
             assert_eq!(you_fmt.underline, Stroke::new(1.0, you_fmt.color));
             assert_eq!(url_fmt.underline, Stroke::new(1.0, url_fmt.color));
+        }
+    }
+
+    #[test]
+    fn parent_quote_reference_renders_stronger_underline_without_bg_while_match_wins() {
+        use crate::theme::{DARK_PALETTE, LIGHT_PALETTE};
+
+        for palette in [&DARK_PALETTE, &LIGHT_PALETTE] {
+            let spans = vec![
+                RichTextSpan::link(">>100", "parent")
+                    .with_style(RichTextStyle::QuoteLink)
+                    .with_underline(true)
+                    .with_parent_ref(true),
+                RichTextSpan::plain(" "),
+                RichTextSpan::link(">>200", "sibling")
+                    .with_style(RichTextStyle::QuoteLink)
+                    .with_underline(true),
+                RichTextSpan::plain(" "),
+                RichTextSpan::link(">>100", "matched_parent")
+                    .with_style(RichTextStyle::QuoteLink)
+                    .with_underline(true)
+                    .with_parent_ref(true)
+                    .with_highlight(true),
+            ];
+            let (job, _) = build_rich_text_layout_job(
+                &spans,
+                480.0,
+                14.0,
+                palette.text_primary,
+                palette,
+            );
+            let parent_fmt = &job.sections[0].format;
+            let sibling_fmt = &job.sections[2].format;
+            let matched_fmt = &job.sections[4].format;
+
+            assert_eq!(parent_fmt.background, Color32::TRANSPARENT);
+            assert_eq!(parent_fmt.color, rich_quote_link_color(palette));
+            assert_eq!(parent_fmt.underline, Stroke::new(1.5, parent_fmt.color));
+            assert!(parent_fmt.extra_letter_spacing > 0.0);
+
+            assert_eq!(sibling_fmt.background, Color32::TRANSPARENT);
+            assert_eq!(sibling_fmt.underline, Stroke::new(1.0, sibling_fmt.color));
+
+            assert_eq!(matched_fmt.background, palette.match_highlight);
         }
     }
 }

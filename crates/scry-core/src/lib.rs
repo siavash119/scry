@@ -118,6 +118,7 @@ pub use scroll_geometry::{
 pub use stream_page::{
     STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, STREAM_CATALOG_LOAD_MORE_HINT_ID,
     StandardScreenshotJob, StreamCardSpec, StreamCatalogTileItem, StreamChipSpec, StreamEmbedSpec,
+    mark_flat_nested_parent_quote_references,
     StreamEmptyActionSpec, StreamFooterPillSpec, StreamInlineBannerSpec, StreamLoadMoreSpec,
     StreamMediaGridSpec, StreamMediaLayout, StreamMediaPillSpec, StreamMediaTileSpec,
     StreamPageBody, StreamPageSpec, StreamPollSpec, StreamQuotedCardSpec, StreamSubHeaderSpec,

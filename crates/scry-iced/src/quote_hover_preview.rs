@@ -15,12 +15,18 @@ use crate::media::{MediaCache, compute_aspect_fitted_size, handle_pixel_dimensio
 use crate::rich_text::build_iced_rich_text_spans;
 use crate::theme::AppPalette;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteHoverHit {
+    pub target_key: String,
+    pub origin_keys: Vec<String>,
+}
+
 /// Shared per-tab channel connecting descendant hover triggers (`ClickSlopRichText`,
 /// `ReadOnlyEditorGuard`, and [`quote_hover_trigger`]) to an enclosing
 /// [`QuoteHoverPreviewOverlay`] without requiring per-frame plugin message round-trips.
 #[derive(Debug, Default, Clone)]
 pub struct QuoteHoverChannel {
-    slot: Arc<Mutex<Option<String>>>,
+    slot: Arc<Mutex<Option<QuoteHoverHit>>>,
     active_key: Arc<Mutex<Option<String>>>,
 }
 
@@ -41,12 +47,34 @@ impl QuoteHoverChannel {
     /// cursor coordinates so scrolled content offsets never skew popup placement.
     pub fn report_hit(&self, key: String) {
         if let Ok(mut guard) = self.slot.lock() {
-            *guard = Some(key);
+            *guard = Some(QuoteHoverHit {
+                target_key: key,
+                origin_keys: Vec::new(),
+            });
         }
     }
 
-    /// Reads the reported hover key after `child.update(...)` completes.
-    pub fn take_hit(&self) -> Option<String> {
+    /// Returns `true` if a descendant widget has already reported a hover hit during this event.
+    pub fn has_hit(&self) -> bool {
+        self.slot.lock().ok().is_some_and(|g| g.is_some())
+    }
+
+    /// Stamps the originating card's canonical hover keys onto the current hover hit if no
+    /// nearer nested card has already claimed origin ownership.
+    pub fn set_hit_origin_if_unset(&self, origin_keys: &[String]) {
+        if origin_keys.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.slot.lock()
+            && let Some(ref mut hit) = *guard
+            && hit.origin_keys.is_empty()
+        {
+            hit.origin_keys.extend(origin_keys.iter().cloned());
+        }
+    }
+
+    /// Reads the reported [`QuoteHoverHit`] after `child.update(...)` completes.
+    pub fn take_hit(&self) -> Option<QuoteHoverHit> {
         self.slot.lock().ok().and_then(|mut guard| guard.take())
     }
 
@@ -317,6 +345,11 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let is_cursor_move = matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+        );
+        let had_hit_before = is_cursor_move && self.channel.has_hit();
         self.child.update(
             &mut tree.children[0],
             event,
@@ -326,6 +359,9 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             shell,
             viewport,
         );
+        if is_cursor_move && !had_hit_before {
+            self.channel.set_hit_origin_if_unset(&self.target_keys);
+        }
     }
 
     fn mouse_interaction(
@@ -591,7 +627,7 @@ fn peek_preview_thumbnail(
 #[derive(Debug, Default)]
 struct QuoteHoverOverlayState {
     last_tab_id: Option<TabId>,
-    active: Option<(String, Point)>,
+    active: Option<(QuoteHoverHit, Point)>,
     last_reported_key: Option<String>,
     pointer_down: bool,
 }
@@ -650,10 +686,10 @@ impl<'a, Message: 'static> QuoteHoverPreviewOverlay<'a, Message> {
     fn set_active(
         &self,
         state: &mut QuoteHoverOverlayState,
-        next: Option<(String, Point)>,
+        next: Option<(QuoteHoverHit, Point)>,
         shell: &mut iced::advanced::Shell<'_, Message>,
     ) {
-        let next_key = next.as_ref().map(|(k, _)| k.clone());
+        let next_key = next.as_ref().map(|(h, _)| h.target_key.clone());
         let reported_changed = state.last_reported_key != next_key;
         let pos_changed = state.active != next;
         if pos_changed {
@@ -766,7 +802,7 @@ impl<'a, Message: 'static> iced::advanced::Widget<Message, iced::Theme, iced::Re
                     let hit = self
                         .channel
                         .take_hit()
-                        .and_then(|key| cursor.position().map(|pos| (key, pos)));
+                        .and_then(|h| cursor.position().map(|pos| (h, pos)));
                     self.set_active(state, hit, shell);
                 }
             }
@@ -858,12 +894,13 @@ impl<'a, Message: 'static> iced::advanced::Widget<Message, iced::Theme, iced::Re
             return overlays;
         }
         let state = tree.state.downcast_mut::<QuoteHoverOverlayState>();
-        let Some((key, anchor_local)) = state.active.clone() else {
+        let Some((hit, anchor_local)) = state.active.clone() else {
             return overlays;
         };
-        let Some(card) = (self.resolve_card)(&key) else {
+        let Some(raw_card) = (self.resolve_card)(&hit.target_key) else {
             return overlays;
         };
+        let card = raw_card.with_parent_origin_keys(&hit.origin_keys);
         let cached_thumb = peek_preview_thumbnail(&card, self.media_cache);
         let el = build_quote_hover_preview_card(&card, self.palette, self.font_scale, cached_thumb);
         self.preview_el = Some(el);

@@ -107,7 +107,7 @@ pub use plugin::{
 pub use keybind_help::{render_keybind_cheat_sheet_png, show_keybind_help};
 pub use quick_switcher::show_quick_switcher;
 pub use quote_hover_preview::{
-    maybe_paint_quote_hover_target_border, paint_quote_hover_target_border,
+    EguiQuoteHoverHit, maybe_paint_quote_hover_target_border, paint_quote_hover_target_border,
     should_dismiss_quote_hover_this_frame, show_quote_hover_preview, sync_quote_hover_target_key,
 };
 pub use rich_text::{

@@ -189,11 +189,13 @@ pub fn render_selectable_rich_comment_hinted(
     let you_posts_sig = you_posts.keys().fold(you_posts.len() as u64, |acc, &no| {
         acc ^ no.wrapping_mul(0x9E37_79B9_7F4A_7C15)
     });
+    let immediate_parent_no = crate::core::quote_hover::chan_immediate_parent_no(current_path);
     let mut sig_h = std::collections::hash_map::DefaultHasher::new();
     you_posts_sig.hash(&mut sig_h);
     op_no.hash(&mut sig_h);
     clear_epoch.hash(&mut sig_h);
     enable_math_tags.hash(&mut sig_h);
+    immediate_parent_no.hash(&mut sig_h);
     if let Some((q, _)) = search_highlight {
         1u8.hash(&mut sig_h);
         q.hash(&mut sig_h);
@@ -236,7 +238,9 @@ pub fn render_selectable_rich_comment_hinted(
             };
             let annotated = annotate_quote_references(&base_clean, you_posts, op_no);
             let matcher = search_highlight.map(|(_, m)| m);
-            let spans = build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
+            let mut spans =
+                build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
+            crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
             if interactive_quotes && hint_mode.is_some_and(|h| h.active) {
                 let path_key = crate::core::plugin::chan_hint_path_key(current_path);
                 let mut span_idx = 0usize;
@@ -273,10 +277,15 @@ pub fn render_selectable_rich_comment_hinted(
         && let Some(key) = crate::core::quote_hover::chan_quote_hover_key(&target)
         && let Some(tid) = tab_id
     {
+        let origin_keys = crate::egui_view::egui_chan_hover_origin_keys(current_path);
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 crate::egui_view::egui_chan_hover_preview_slot_id(tid),
-                (key, pos),
+                scry_egui::EguiQuoteHoverHit {
+                    target_key: key,
+                    origin_keys,
+                    pointer_pos: pos,
+                },
             );
         });
     }

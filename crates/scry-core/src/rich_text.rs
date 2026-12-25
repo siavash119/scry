@@ -57,6 +57,10 @@ pub struct RichTextSpan<Link> {
     pub bold: bool,
     #[serde(default)]
     pub highlight: bool,
+    /// When `true`, this span is a `ParentQuoteReference` pointing back to the immediate parent
+    /// or originating card of an `InlineReplyTree` node or `QuoteHoverPreview`.
+    #[serde(default)]
+    pub is_parent_ref: bool,
     /// Optional lookup key into `StreamPageSpec::hover_previews` for `QuoteHoverPreview`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hover_preview_key: Option<String>,
@@ -72,6 +76,7 @@ impl<Link> RichTextSpan<Link> {
             underline: false,
             bold: false,
             highlight: false,
+            is_parent_ref: false,
             hover_preview_key: None,
         }
     }
@@ -85,6 +90,7 @@ impl<Link> RichTextSpan<Link> {
             underline: false,
             bold: false,
             highlight: false,
+            is_parent_ref: false,
             hover_preview_key: None,
         }
     }
@@ -98,6 +104,7 @@ impl<Link> RichTextSpan<Link> {
             underline: true,
             bold: false,
             highlight: false,
+            is_parent_ref: false,
             hover_preview_key: None,
         }
     }
@@ -151,13 +158,18 @@ impl<Link> RichTextSpan<Link> {
         self
     }
 
+    pub fn with_parent_ref(mut self, is_parent_ref: bool) -> Self {
+        self.is_parent_ref = is_parent_ref;
+        self
+    }
+
     pub fn with_hover_preview_key(mut self, key: impl Into<String>) -> Self {
         self.hover_preview_key = Some(key.into());
         self
     }
 
     /// Returns a read-only copy of this span with its interactive link and hover preview key
-    /// stripped (for rendering inside `QuoteHoverPreview` cards).
+    /// stripped (for rendering inside catalog tiles or non-interactive snapshots).
     pub fn without_link(&self) -> RichTextSpan<()> {
         RichTextSpan {
             text: self.text.clone(),
@@ -166,7 +178,24 @@ impl<Link> RichTextSpan<Link> {
             underline: self.underline,
             bold: self.bold,
             highlight: self.highlight,
+            is_parent_ref: self.is_parent_ref,
             hover_preview_key: None,
+        }
+    }
+
+    /// Returns a read-only copy of this span with its interactive link stripped while preserving
+    /// `hover_preview_key` (and resetting `is_parent_ref`) so `QuoteHoverPreview` can dynamically
+    /// highlight any `ParentQuoteReference` matching the hovered card's origin key.
+    pub fn without_link_keeping_hover_key(&self) -> RichTextSpan<()> {
+        RichTextSpan {
+            text: self.text.clone(),
+            style: self.style,
+            link: None,
+            underline: self.underline,
+            bold: self.bold,
+            highlight: self.highlight,
+            is_parent_ref: false,
+            hover_preview_key: self.hover_preview_key.clone(),
         }
     }
 
@@ -188,6 +217,7 @@ impl<Link> RichTextSpan<Link> {
             underline: self.underline,
             bold: self.bold,
             highlight: self.highlight || highlight,
+            is_parent_ref: self.is_parent_ref,
             hover_preview_key: self.hover_preview_key.clone(),
         }
     }

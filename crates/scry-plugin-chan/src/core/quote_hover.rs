@@ -11,6 +11,42 @@ use crate::model::api::post::{
 use crate::model::repository::ChanRepository;
 use crate::model::session::TabSession;
 
+/// Returns the immediate parent post key for a nested reply `path` (`path[path.len() - 2]`),
+/// or `None` for root-level posts (`path.len() < 2`).
+pub fn chan_immediate_parent_no(path: &[u64]) -> Option<u64> {
+    (path.len() >= 2).then(|| path[path.len() - 2])
+}
+
+/// Marks any inline quote span in `spans` whose target points back to the immediate parent post
+/// of `current_path` (`chan_immediate_parent_no(current_path)`) as a `ParentQuoteReference`
+/// (`is_parent_ref = true`), matching both local (`>>parent`) and cross-thread (`>>>/board/parent`)
+/// quote targets. Returns `true` if at least one span was marked.
+pub fn chan_mark_parent_ref_spans(
+    spans: &mut [RichTextSpan<QuoteTarget>],
+    current_path: &[u64],
+) -> bool {
+    let Some(parent_no) = chan_immediate_parent_no(current_path) else {
+        return false;
+    };
+    let mut marked = false;
+    for sp in spans {
+        let is_parent = match sp.link {
+            Some(QuoteTarget::Local(n)) => n == parent_no,
+            Some(QuoteTarget::CrossThread {
+                thread_no,
+                post_no,
+                ..
+            }) => post_no.unwrap_or(thread_no) == parent_no,
+            _ => false,
+        };
+        if is_parent {
+            sp.is_parent_ref = true;
+            marked = true;
+        }
+    }
+    marked
+}
+
 /// Encodes a local Chan post/subpost key into a `QuoteHoverPreview` lookup key.
 pub fn chan_local_quote_hover_key(post_no: u64) -> String {
     format!("chan:local:{post_no}")
@@ -402,14 +438,18 @@ fn build_chan_preview_body_spans(
     }
     build_comment_rich_spans(&cleaned, &[])
         .into_iter()
-        .map(|s| RichTextSpan {
-            text: s.text,
-            style: s.style,
-            link: None,
-            underline: s.underline,
-            bold: s.bold,
-            highlight: false,
-            hover_preview_key: None,
+        .map(|s| {
+            let hover_preview_key = s.link.as_ref().and_then(chan_quote_hover_key);
+            RichTextSpan {
+                text: s.text,
+                style: s.style,
+                link: None,
+                underline: s.underline,
+                bold: s.bold,
+                highlight: false,
+                is_parent_ref: false,
+                hover_preview_key,
+            }
         })
         .collect()
 }
@@ -580,5 +620,51 @@ mod tests {
         assert!(spans.iter().any(|s| {
             s.style == scry_core::RichTextStyle::Danger && s.text == "red"
         }));
+    }
+
+    #[test]
+    fn chan_parent_quote_reference_marks_immediate_parent_and_hover_preview_origin() {
+        let mut spans = build_comment_rich_spans(">>100 and >>200 and >>999", &[]);
+        assert!(chan_mark_parent_ref_spans(&mut spans, &[100, 200, 300]));
+        let s100 = spans.iter().find(|s| s.text == ">>100").expect(">>100");
+        let s200 = spans.iter().find(|s| s.text == ">>200").expect(">>200");
+        let s999 = spans.iter().find(|s| s.text == ">>999").expect(">>999");
+        assert!(!s100.is_parent_ref, "higher ancestor >>100 must not be marked");
+        assert!(s200.is_parent_ref, "immediate parent >>200 must be marked");
+        assert!(!s999.is_parent_ref, "unrelated >>999 must not be marked");
+
+        let post = Post {
+            no: 200,
+            resto: 100,
+            name: "Anonymous".to_string(),
+            com: Some("&gt;&gt;100 reply to OP and &gt;&gt;999".to_string()),
+            ..Post::default()
+        };
+        let preview = build_chan_post_preview_card(
+            &post,
+            "g",
+            100,
+            false,
+            &std::collections::HashMap::new(),
+            None,
+            false,
+            TimestampDisplayMode::SystemTime,
+        )
+        .with_parent_origin_key(Some(&chan_local_quote_hover_key(100)));
+        assert!(
+            preview
+                .body_spans
+                .iter()
+                .any(|s| s.text.starts_with(">>100") && s.is_parent_ref),
+            "QuoteHoverPreview must mark >>100 when opened from #100: {:?}",
+            preview.body_spans
+        );
+        assert!(
+            preview
+                .body_spans
+                .iter()
+                .any(|s| s.text == ">>999" && !s.is_parent_ref),
+            "QuoteHoverPreview must not mark unrelated >>999"
+        );
     }
 }
