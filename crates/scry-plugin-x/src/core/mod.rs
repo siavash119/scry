@@ -1659,14 +1659,21 @@ impl XCore {
 
         let canonical_url = self.canonical_post_url(&post);
         let direct_media_or_post_url = if let Some(att) = tile_idx.and_then(|i| post.media.get(i)) {
-            att.video_mp4_url
-                .clone()
-                .or_else(|| {
-                    (!self.settings.prefer_status_url_for_player)
-                        .then(|| att.full_urls.first().cloned())
-                        .flatten()
-                })
-                .unwrap_or_else(|| canonical_url.clone())
+            if att.kind == XMediaKind::Image {
+                att.full_urls
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| canonical_url.clone())
+            } else {
+                att.video_mp4_url
+                    .clone()
+                    .or_else(|| {
+                        (!self.settings.prefer_status_url_for_player)
+                            .then(|| att.full_urls.first().cloned())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| canonical_url.clone())
+            }
         } else if self.settings.prefer_status_url_for_player {
             canonical_url.clone()
         } else if let Some(ref att) = chosen_att {
