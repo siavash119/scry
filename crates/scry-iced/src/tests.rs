@@ -198,6 +198,42 @@ async fn test_fixed_width_archive_and_toolbar_buttons_center_content_horizontall
         112.0,
         "Disabled fixed-width ToolbarItem::Button",
     );
+
+    // Verify `view_toolbar_spec_scaled` scales toolbar height and fixed-width controls with
+    // `ui_font_size` (UI Chrome Font Size) rather than staying locked at 13pt defaults.
+    let make_tb = |ui_pt: u16| {
+        let spec = scry_core::ToolbarSpec::new()
+            .title_with_icon(scry_core::IconId::Folder, "/g/ — Technology")
+            .push_pill("150 threads")
+            .push_left(scry_core::ToolbarItem::Refresh {
+                wave: scry_core::RefreshWave::default(),
+                on_press: "refresh",
+            })
+            .push_right_button(None, "Sort: Bump", "sort");
+        crate::toolbar::view_toolbar_spec_scaled(spec, &DARK_PALETTE, ui_pt)
+    };
+    let mut tb_default = make_tb(scry_core::DEFAULT_UI_FONT_SIZE_PT);
+    let mut tree_default = Tree::empty();
+    tree_default.diff(&mut tb_default);
+    tb_default.layout(&mut tree_default, &renderer, &limits);
+
+    let mut tb_large = make_tb(18);
+    let mut tree_large = Tree::empty();
+    tree_large.diff(&mut tb_large);
+    tb_large.layout(&mut tree_large, &renderer, &limits);
+
+    assert!(
+        tree_large.size.height > tree_default.size.height + 2.0,
+        "18pt UI chrome font size must grow toolbar height above 13pt default (default={:.1}px, large={:.1}px)",
+        tree_default.size.height,
+        tree_large.size.height
+    );
+    let expected_refresh_w =
+        (scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH * scry_core::ui_font_scale(18)).round();
+    assert!(
+        find_button_with_width(&tree_large, expected_refresh_w).is_some(),
+        "18pt UI chrome font size must scale fixed Refresh button width to ~{expected_refresh_w}px"
+    );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

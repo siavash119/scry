@@ -91,8 +91,6 @@ impl PluginView<NotesCore> for NotesIcedView {
     ) -> Element<'a, ViewEvent<NotesMessage, ()>> {
         let p = ctx.palette;
         let font_scale = scry_core::post_font_scale(ctx.post_font_size);
-        let title_pt = scaled_pt(15.0, font_scale);
-        let meta_pt = scaled_pt(11.0, font_scale);
         let para_pt = scaled_pt(14.0, font_scale);
         let link_label_pt = scaled_pt(13.0, font_scale);
         let link_btn_pt = scaled_pt(12.0, font_scale);
@@ -102,22 +100,28 @@ impl PluginView<NotesCore> for NotesIcedView {
             .map(|d| d.title.clone())
             .unwrap_or_else(|| format!("Note: {}", route.slug));
 
-        let mut toolbar = Toolbar::new(&p).push_left(scry_iced::icons::icon_label(
-            scry_core::IconId::NoteSticky,
-            title_pt * 0.9,
-            p.text_primary,
-            title_str,
-            title_pt,
-            p.text_primary,
-        ));
+        let tb_title_pt = scry_iced::toolbar::scaled_toolbar_pt(14.0, ctx.ui_font_size);
+        let tb_pill_pt = scry_iced::toolbar::scaled_toolbar_pt(11.0, ctx.ui_font_size);
+        let tb_btn_icon_pt = scry_iced::toolbar::scaled_toolbar_pt(11.5, ctx.ui_font_size);
+        let tb_btn_label_pt = scry_iced::toolbar::scaled_toolbar_pt(12.0, ctx.ui_font_size);
+        let mut toolbar = Toolbar::new(&p)
+            .ui_font_size(ctx.ui_font_size)
+            .push_left(scry_iced::icons::icon_label(
+                scry_core::IconId::NoteSticky,
+                tb_title_pt,
+                p.text_primary,
+                title_str,
+                tb_title_pt,
+                p.text_primary,
+            ));
         for pill in core.note_toolbar_pills(doc) {
-            toolbar = toolbar.push_left(scaled_note_pill(pill, meta_pt, &p));
+            toolbar = toolbar.push_left(scaled_note_pill(pill, tb_pill_pt, &p));
         }
         toolbar = toolbar.push_right(scry_iced::icons::toolbar_icon_label_button(
             scry_core::IconId::NoteSticky,
-            11.5,
+            tb_btn_icon_pt,
             "Scratchpad",
-            12.0,
+            tb_btn_label_pt,
             &p,
             snap.is_panel_open(QUICK_NOTE_PANEL_KEY).then_some(p.accent),
             ViewEvent::Core(NotesMessage::ToggleScratchpad),

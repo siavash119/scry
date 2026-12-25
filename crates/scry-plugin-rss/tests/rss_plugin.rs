@@ -793,6 +793,7 @@ fn test_headless_rss_iced_view_smoke() {
             window_size: iced::Size::new(1280.0, 800.0),
             sidebar_width: 240.0,
             scale_factor: 1.0,
+            ui_font_size: scry_core::DEFAULT_UI_FONT_SIZE_PT,
             post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
             image_scaling_mode: ImageScalingMode::default(),
             timestamp_display_mode: TimestampDisplayMode::Relative,

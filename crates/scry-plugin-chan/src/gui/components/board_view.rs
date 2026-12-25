@@ -45,7 +45,7 @@ impl BoardView {
         let search_filter = ctx.tab_state.search_filter();
         let focused_idx = ctx.tab_state.focused_idx();
 
-        let toolbar_container = scry_iced::toolbar::view_toolbar_spec(
+        let toolbar_container = scry_iced::toolbar::view_toolbar_spec_scaled(
             project_board_toolbar(
                 ctx.tab_id,
                 board_code,
@@ -54,6 +54,7 @@ impl BoardView {
                 ctx.timestamp_display_mode,
             ),
             palette,
+            ctx.ui_font_size,
         )
         .map(ViewEvent::Core)
         .boxed();

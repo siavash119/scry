@@ -33,6 +33,7 @@ pub struct ViewContext<'a, 'h> {
     pub viewport_height: f32,
     pub max_thumbnail_size: f32,
     pub highlight_matches: Option<&'h [usize]>,
+    pub ui_font_size: u16,
     pub font_scale: f32,
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,

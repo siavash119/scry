@@ -60,8 +60,6 @@ impl PluginView<NotesCore> for NotesEguiView {
     ) {
         let p = ctx.palette;
         let font_scale = scry_core::post_font_scale(ctx.post_font_size);
-        let title_pt = scaled_pt(15.0, font_scale);
-        let meta_pt = scaled_pt(11.0, font_scale);
         let para_pt = scaled_pt(14.0, font_scale);
         let link_label_pt = scaled_pt(13.0, font_scale);
         let link_btn_pt = scaled_pt(12.0, font_scale);
@@ -77,10 +75,11 @@ impl PluginView<NotesCore> for NotesEguiView {
             .stroke(Stroke::new(1.0, p.border_subtle))
             .inner_margin(Margin::symmetric(14, 8))
             .show(ui, |ui| {
+                let (tb_title_pt, _, tb_pill_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("📝 {title_str}"))
-                            .size(title_pt)
+                            .size(tb_title_pt)
                             .strong()
                             .color(p.text_primary),
                     );
@@ -92,7 +91,7 @@ impl PluginView<NotesCore> for NotesEguiView {
                             .inner_margin(Margin::symmetric(7, 2))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new(pill).size(meta_pt).color(p.text_secondary),
+                                    RichText::new(pill).size(tb_pill_pt).color(p.text_secondary),
                                 );
                             });
                     }

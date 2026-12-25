@@ -664,6 +664,7 @@ mod tests {
                 viewport_height: 700.0,
                 max_thumbnail_size: 200.0,
                 highlight_matches: None,
+                ui_font_size: scry_core::DEFAULT_UI_FONT_SIZE_PT,
                 font_scale,
                 op_comment_max_height: 0.0,
                 post_card_width_mode: mode,

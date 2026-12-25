@@ -3,8 +3,7 @@ use iced::{Element, Length, Widget};
 use scry_core::{ContainerViewMode, ShellTabKind, TabId, TabTree, WorkspaceWindow};
 
 use crate::default_views::{
-    UnifiedFeedViewContext, build_container_mode_bar_from_model, view_blank_tab_from_model,
-    view_container_overview_from_rows, view_container_unified_feed,
+    UnifiedFeedViewContext, view_blank_tab_from_model, view_container_unified_feed,
     view_dormant_plugin_tab_from_model, view_unclaimed_url_tab_from_model,
 };
 use crate::dockable_panel::{DockablePanelId, view_detached_panel, view_docked_panel};
@@ -288,6 +287,11 @@ impl BrowserShell {
                     window_size,
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
                     scale_factor: eff_scale_factor,
+                    ui_font_size: self
+                        .core
+                        .settings()
+                        .shell_settings()
+                        .ui_font_size,
                     post_font_size: self
                         .core
                         .settings()
@@ -352,11 +356,12 @@ impl BrowserShell {
                                 ShellMessage::Plugin,
                             )
                         } else if route.is_archive() {
-                            crate::archive_explorer::view_archive_explorer(
+                            crate::archive_explorer::view_archive_explorer_scaled(
                                 self.core.archive_explorer(),
                                 &self.archive_stream,
                                 &self.media_cache,
                                 content_palette,
+                                view_ctx.ui_font_size,
                                 view_ctx.window_size.height,
                                 self.core.settings().smooth_wheel_scrolling,
                                 move |a| ShellMessage::ArchiveExplorer(window_id, a),
@@ -766,12 +771,13 @@ impl BrowserShell {
                 .get(&container_id)
                 .map(|n| n.title.as_str())
                 .unwrap_or("Container");
-            return view_container_overview_from_rows(
+            return crate::default_views::view_container_overview_from_rows_scaled(
                 container_id,
                 folder_title,
                 &rows,
                 None,
                 view_ctx.smooth_wheel_scrolling,
+                view_ctx.ui_font_size,
                 &p,
             )
             .map(ShellMessage::DefaultView)
@@ -779,19 +785,24 @@ impl BrowserShell {
         };
         let Some(surface) = self.core.container_surface_view_model(wid, container_id) else {
             let rows = self.core.folder_overview_rows(wid, container_id);
-            return view_container_overview_from_rows(
+            return crate::default_views::view_container_overview_from_rows_scaled(
                 container_id,
                 "Container",
                 &rows,
                 None,
                 view_ctx.smooth_wheel_scrolling,
+                view_ctx.ui_font_size,
                 &p,
             )
             .map(ShellMessage::DefaultView)
             .boxed();
         };
 
-        let mode_bar = build_container_mode_bar_from_model(&surface.mode_bar, &p);
+        let mode_bar = crate::default_views::build_container_mode_bar_from_model_scaled(
+            &surface.mode_bar,
+            &p,
+            view_ctx.ui_font_size,
+        );
 
         match surface.mode_bar.resolved_mode {
             ContainerViewMode::PluginMerged => {
@@ -816,12 +827,13 @@ impl BrowserShell {
                     .boxed();
                 }
                 let rows = self.core.folder_overview_rows(wid, container_id);
-                view_container_overview_from_rows(
+                crate::default_views::view_container_overview_from_rows_scaled(
                     container_id,
                     &surface.folder_title,
                     &rows,
                     Some(mode_bar),
                     view_ctx.smooth_wheel_scrolling,
+                    view_ctx.ui_font_size,
                     &p,
                 )
                 .map(ShellMessage::DefaultView)
@@ -845,6 +857,7 @@ impl BrowserShell {
                         image_scaling_mode: view_ctx.image_scaling_mode,
                         timestamp_display_mode: view_ctx.timestamp_display_mode,
                         scale_factor: view_ctx.scale_factor,
+                        ui_font_size: view_ctx.ui_font_size,
                         post_font_size: view_ctx.post_font_size,
                         smooth_wheel_scrolling: view_ctx.smooth_wheel_scrolling,
                         card_width_mode: surface.card_width_mode,
@@ -867,12 +880,13 @@ impl BrowserShell {
             }
             ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
                 let rows = self.core.folder_overview_rows(wid, container_id);
-                view_container_overview_from_rows(
+                crate::default_views::view_container_overview_from_rows_scaled(
                     container_id,
                     &surface.folder_title,
                     &rows,
                     Some(mode_bar),
                     view_ctx.smooth_wheel_scrolling,
+                    view_ctx.ui_font_size,
                     &p,
                 )
                 .map(ShellMessage::DefaultView)

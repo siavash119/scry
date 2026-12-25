@@ -2540,7 +2540,11 @@ impl PluginView<XCore> for XIcedView {
             compose_open,
             ctx.timestamp_display_mode,
         );
-        let toolbar_el = scry_iced::toolbar::view_toolbar_spec(page.toolbar, &p)
+        let toolbar_el = scry_iced::toolbar::view_toolbar_spec_scaled(
+            page.toolbar,
+            &p,
+            ctx.ui_font_size,
+        )
             .map(ViewEvent::Core)
             .boxed();
 
@@ -2603,7 +2607,11 @@ impl PluginView<XCore> for XIcedView {
             tab_opt,
             compose_open,
         );
-        let toolbar_el = scry_iced::toolbar::view_toolbar_spec(toolbar_spec, &p)
+        let toolbar_el = scry_iced::toolbar::view_toolbar_spec_scaled(
+            toolbar_spec,
+            &p,
+            ctx.ui_font_size,
+        )
             .map(ViewEvent::Core)
             .boxed();
 

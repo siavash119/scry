@@ -52,6 +52,11 @@ pub fn normalize_ui_font_size(size_pt: u16) -> u16 {
     }
 }
 
+/// Returns the relative UI chrome typography multiplier (`normalize_ui_font_size(pt) / 13.0`).
+pub fn ui_font_scale(pt: u16) -> f32 {
+    f32::from(normalize_ui_font_size(pt)) / f32::from(DEFAULT_UI_FONT_SIZE_PT)
+}
+
 /// Normalizes a sidebar tab font point size into `[MIN_TAB_FONT_SIZE_PT, MAX_TAB_FONT_SIZE_PT]`.
 pub fn normalize_tab_font_size(size_pt: u16) -> u16 {
     if size_pt == 0 {

@@ -153,40 +153,47 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     } else {
         active_section_title(ctx.active_section, ctx.plugins)
     };
+    let ui_pt = ctx.ui_font_size;
+    let tb_title_pt = crate::toolbar::scaled_toolbar_pt(14.0, ui_pt);
+    let tb_input_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_pt);
+    let tb_icon_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_pt);
     let mut tb = Toolbar::new(palette)
+        .ui_font_size(ui_pt)
         .push_left(crate::icons::icon_label(
             scry_core::IconId::Gear,
-            14.0,
+            tb_title_pt,
             p.text_primary,
             "Settings",
-            14.0,
+            tb_title_pt,
             p.text_primary,
         ))
         .push_pill(header_pill);
 
-    let search_w = if use_top_nav { 148.0 } else { 196.0 };
+    let search_w =
+        crate::toolbar::scaled_toolbar_width(if use_top_nav { 148.0 } else { 196.0 }, ui_pt);
     let search_input = text_input("Search settings…", ctx.search_query.to_string())
         .id(settings_search_input_id(ctx.is_standalone_window))
-        .size(12)
+        .size(tb_input_pt)
         .padding([4, 8])
         .width(Length::Fixed(search_w))
         .style(move |_theme, status| text_input_style(&p, status))
         .on_input(move |q| map_shell_msg(ShellSettingsMessage::SetSettingsSearchQuery(q)))
         .on_submit(map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults));
+    let clear_w = crate::toolbar::scaled_toolbar_width(26.0, ui_pt);
     let clear_slot: Element<'a, M> = if !ctx.search_query.is_empty() {
         container(crate::icons::toolbar_icon_button(
             scry_core::IconId::Xmark,
-            11.0,
+            tb_icon_pt,
             &p,
             None,
             "Clear Search",
             map_shell_msg(ShellSettingsMessage::ClearSettingsSearch),
         ))
-        .width(Length::Fixed(26.0))
+        .width(Length::Fixed(clear_w))
         .align_x(iced::alignment::Horizontal::Center)
         .boxed()
     } else {
-        Space::new().width(Length::Fixed(26.0)).boxed()
+        Space::new().width(Length::Fixed(clear_w)).boxed()
     };
     let search_group = row![search_input, clear_slot]
         .spacing(4)
@@ -194,26 +201,24 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     tb = tb.push_right(search_group.boxed());
 
     if let Some((pid, pname)) = ctx.active_plugin {
-        tb = tb.push_right(toolbar_button(
+        tb = tb.push_right_button(
             format!("Reset {pname}…"),
-            &p,
             map_shell_msg(ShellSettingsMessage::RequestResetPluginSettings {
                 plugin_id: pid.to_string(),
                 plugin_name: pname.to_string(),
             }),
-        ));
+        );
     }
-    tb = tb.push_right(toolbar_button(
+    tb = tb.push_right_button(
         "Reset All…",
-        &p,
         map_shell_msg(ShellSettingsMessage::RequestResetAllSettings),
-    ));
+    );
     if ctx.is_standalone_window {
         tb = tb.push_right(crate::icons::toolbar_icon_label_button(
             scry_core::IconId::Xmark,
-            11.0,
+            tb_icon_pt,
             "Close",
-            12.0,
+            tb_input_pt,
             &p,
             None,
             map_shell_msg(ShellSettingsMessage::CloseSettingsWindow),

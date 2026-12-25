@@ -150,10 +150,11 @@ fn ui_responsive_toolbar_titled_inner(
         &p,
         &mut refresh_clicked,
         |row_ui, clicked| {
+            let (title_pt, _, _, _) = ui_chrome_font_sizes(row_ui);
             row_ui.add(
                 egui::Label::new(
                     RichText::new(title)
-                        .size(15.0)
+                        .size(title_pt)
                         .strong()
                         .color(p.text_primary),
                 )
@@ -404,6 +405,10 @@ pub fn ui_toolbar_disabled_button(
     resp
 }
 
+pub(crate) fn scaled_egui_toolbar_width(base: f32, ctrl_pt: f32) -> f32 {
+    (base * (ctrl_pt / 12.0).max(1.0)).round()
+}
+
 /// Renders a fixed-width toolbar `Refresh` button (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH`) driven by a
 /// [`scry_core::RefreshWave`], disabled while active so neighboring controls never shift
 /// horizontally and repeat clicks cannot trigger duplicate request storms.
@@ -427,21 +432,23 @@ pub fn ui_toolbar_refresh_button(
             pad: egui::vec2(8.0, 4.0),
             corner_radius: 4,
         };
+        let min_w = scaled_egui_toolbar_width(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, ctrl_pt);
         crate::icons::egui_toolbar_icon_label_button_sized(
             ui,
             wave.refresh_button_icon(),
             &label,
-            scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
+            min_w,
             ctrl_pt,
             false,
             &style,
         )
     } else {
+        let min_w = scaled_egui_toolbar_width(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, ctrl_pt);
         crate::icons::egui_toolbar_icon_label_button_sized(
             ui,
             wave.refresh_button_icon(),
             &label,
-            scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
+            min_w,
             ctrl_pt,
             true,
             &crate::icons::IconButtonStyle::toolbar(palette, false),
@@ -451,8 +458,8 @@ pub fn ui_toolbar_refresh_button(
     resp
 }
 
-/// Renders a single-line toolbar filter input (`130px` wide) with Escape-to-clear handling and
-/// records its width when inside a toolbar.
+/// Renders a single-line toolbar filter input (`130px` base width, scaled with UI chrome font size)
+/// with Escape-to-clear handling and records its width when inside a toolbar.
 pub fn ui_toolbar_filter_input(
     ui: &mut Ui,
     input_id: Id,
@@ -461,12 +468,13 @@ pub fn ui_toolbar_filter_input(
     palette: &AppPalette,
 ) -> Option<String> {
     let p = *palette;
+    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
     let mut val = current_filter.to_string();
     let resp = ui.add(
         TextEdit::singleline(&mut val)
             .id(input_id)
             .hint_text(hint)
-            .desired_width(130.0)
+            .desired_width(scaled_egui_toolbar_width(130.0, ctrl_pt))
             .text_color(p.text_primary),
     );
     record_toolbar_item_width(ui, resp.rect.width());
@@ -523,7 +531,12 @@ pub fn ui_toolbar_spec<M: Clone>(
                         .show(ui, |pill_ui| {
                             pill_ui.horizontal(|row_ui| {
                                 row_ui.spacing_mut().item_spacing.x = 5.0;
-                                crate::icons::egui_icon(row_ui, *icon_id, 10.5, p.text_muted);
+                                crate::icons::egui_icon(
+                                    row_ui,
+                                    *icon_id,
+                                    (small_pt * 0.95).max(8.0),
+                                    p.text_muted,
+                                );
                                 row_ui.label(
                                     RichText::new(label).size(small_pt).color(p.text_muted),
                                 );
@@ -589,7 +602,12 @@ pub fn ui_toolbar_spec<M: Clone>(
                             b_ui.horizontal(|row_ui| {
                                 row_ui.spacing_mut().item_spacing.x = 4.0;
                                 if let Some(icon_id) = icon {
-                                    crate::icons::egui_icon(row_ui, *icon_id, 10.5, fg);
+                                    crate::icons::egui_icon(
+                                        row_ui,
+                                        *icon_id,
+                                        (small_pt * 0.95).max(8.0),
+                                        fg,
+                                    );
                                 }
                                 row_ui.label(RichText::new(label).size(small_pt).color(fg));
                             });
@@ -607,24 +625,25 @@ pub fn ui_toolbar_spec<M: Clone>(
                 tooltip,
                 on_press,
             } => {
+                let scaled_min_w = min_width.map(|w| scaled_egui_toolbar_width(w, ctrl_pt));
                 let mut resp = if !*enabled || on_press.is_none() {
                     if let Some(icon_id) = icon {
                         let r = crate::icons::egui_toolbar_icon_label_button_sized(
                             ui,
                             *icon_id,
                             label,
-                            min_width.unwrap_or(0.0),
+                            scaled_min_w.unwrap_or(0.0),
                             ctrl_pt,
                             false,
                             &crate::icons::IconButtonStyle::toolbar_disabled(&p),
                         );
                         record_toolbar_item_width(ui, r.rect.width());
                         r
-                    } else if let Some(w) = min_width {
+                    } else if let Some(w) = scaled_min_w {
                         let resp = ui.add_enabled(
                             false,
                             egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
-                                .min_size(Vec2::new(*w, 0.0))
+                                .min_size(Vec2::new(w, 0.0))
                                 .fill(p.bg_input)
                                 .stroke(Stroke::new(1.0, p.border_subtle))
                                 .corner_radius(CornerRadius::same(4)),
@@ -635,12 +654,12 @@ pub fn ui_toolbar_spec<M: Clone>(
                         ui_toolbar_disabled_button(ui, label, &p)
                     }
                 } else if let Some(icon_id) = icon {
-                    if let Some(w) = min_width {
+                    if let Some(w) = scaled_min_w {
                         let r = crate::icons::egui_toolbar_icon_label_button_sized(
                             ui,
                             *icon_id,
                             label,
-                            *w,
+                            w,
                             ctrl_pt,
                             true,
                             &crate::icons::IconButtonStyle::toolbar(&p, *active),
@@ -652,8 +671,8 @@ pub fn ui_toolbar_spec<M: Clone>(
                             ui, *icon_id, label, *active, &p,
                         )
                     }
-                } else if let Some(w) = min_width {
-                    ui_toolbar_toggle_button_sized(ui, label, *active, *w, &p)
+                } else if let Some(w) = scaled_min_w {
+                    ui_toolbar_toggle_button_sized(ui, label, *active, w, &p)
                 } else if *active {
                     ui_toolbar_toggle_button(ui, label, true, &p)
                 } else {

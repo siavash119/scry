@@ -88,6 +88,7 @@ pub struct PluginViewContext<'a> {
     pub window_size: iced::Size,
     pub sidebar_width: f32,
     pub scale_factor: f32,
+    pub ui_font_size: u16,
     pub post_font_size: u16,
     pub image_scaling_mode: scry_core::ImageScalingMode,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,

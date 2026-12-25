@@ -46,12 +46,43 @@ pub fn view_archive_explorer<'a, Message: 'static + Clone>(
     on_action: impl Fn(ArchiveExplorerAction) -> Message + Copy + 'a,
     on_stream: impl Fn(VirtualStreamMessage<()>) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
-    let header = build_header_bar(state, &palette).map(on_action).boxed();
-    let sort_bar = build_sort_and_options_bar(state, &palette)
+    view_archive_explorer_scaled(
+        state,
+        stream_ctrl,
+        media_cache,
+        palette,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        viewport_height,
+        smooth_wheel,
+        on_action,
+        on_stream,
+    )
+}
+
+/// Renders the unified `scry://archive` Explorer with top toolbars scaled to `ui_font_size`.
+#[allow(clippy::too_many_arguments)]
+pub fn view_archive_explorer_scaled<'a, Message: 'static + Clone>(
+    state: &'a ArchiveExplorerState,
+    stream_ctrl: &'a VirtualStreamController<()>,
+    media_cache: &'a MediaCache,
+    palette: AppPalette,
+    ui_font_size: u16,
+    viewport_height: f32,
+    smooth_wheel: bool,
+    on_action: impl Fn(ArchiveExplorerAction) -> Message + Copy + 'a,
+    on_stream: impl Fn(VirtualStreamMessage<()>) -> Message + Copy + 'a,
+) -> Element<'a, Message> {
+    let header = build_header_bar(state, &palette, ui_font_size)
         .map(on_action)
         .boxed();
-    let facet_bar = build_facet_filter_bar(state, &palette).map(|el| el.map(on_action).boxed());
-    let search_bar = build_search_bar(state, &palette).map(on_action).boxed();
+    let sort_bar = build_sort_and_options_bar(state, &palette, ui_font_size)
+        .map(on_action)
+        .boxed();
+    let facet_bar =
+        build_facet_filter_bar(state, &palette, ui_font_size).map(|el| el.map(on_action).boxed());
+    let search_bar = build_search_bar(state, &palette, ui_font_size)
+        .map(on_action)
+        .boxed();
 
     let mut page_children: Vec<Element<'a, Message>> = vec![header, sort_bar];
     if let Some(facets) = facet_bar {
@@ -175,25 +206,29 @@ pub fn view_archive_explorer<'a, Message: 'static + Clone>(
 fn build_header_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let count_pill = state.count_pill_label();
     let mut toolbar = Toolbar::new(palette)
+        .ui_font_size(ui_font_size)
         .title("Archives")
         .push_pill(count_pill)
         .refresh(state.is_loading, ArchiveExplorerAction::Refresh)
-        .push_left(toolbar_toggle_button(
+        .push_left(crate::toolbar::toolbar_toggle_button_scaled(
             "All",
             state.plugin_filter.is_none(),
             palette,
+            ui_font_size,
             ArchiveExplorerAction::SetPluginFilter(None),
         ));
 
     for plugin in &state.available_plugins {
         let is_active = state.plugin_filter.as_deref() == Some(plugin.id.as_str());
-        toolbar = toolbar.push_left(toolbar_toggle_button(
+        toolbar = toolbar.push_left(crate::toolbar::toolbar_toggle_button_scaled(
             plugin.display_name.as_str(),
             is_active,
             palette,
+            ui_font_size,
             ArchiveExplorerAction::SetPluginFilter(Some(plugin.id.clone())),
         ));
     }
@@ -222,35 +257,40 @@ fn build_header_bar<'a>(
 fn build_sort_and_options_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
+    let label_pt = crate::toolbar::scaled_toolbar_pt(11.5, ui_font_size);
     let mut children: Vec<Element<'a, ArchiveExplorerAction>> = Vec::new();
     children.push(
         text("Sort:")
-            .size(11.5)
+            .size(label_pt)
             .wrapping(Wrapping::None)
             .color(p.text_muted)
             .boxed(),
     );
     for order in ArchiveSortOrder::ALL {
-        children.push(toolbar_toggle_button(
+        children.push(crate::toolbar::toolbar_toggle_button_scaled(
             order.label(),
             state.sort_order == order,
             palette,
+            ui_font_size,
             ArchiveExplorerAction::SetSortOrder(order),
         ));
     }
     children.push(Space::new().width(Length::Fixed(8.0)).boxed());
-    children.push(toolbar_toggle_button(
+    children.push(crate::toolbar::toolbar_toggle_button_scaled(
         scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
         state.search_bodies,
         palette,
+        ui_font_size,
         ArchiveExplorerAction::ToggleSearchBodies,
     ));
-    children.push(toolbar_toggle_button(
+    children.push(crate::toolbar::toolbar_toggle_button_scaled(
         "Full Media Only",
         state.full_media_only,
         palette,
+        ui_font_size,
         ArchiveExplorerAction::ToggleFullMediaOnly,
     ));
 
@@ -278,6 +318,7 @@ fn build_sort_and_options_bar<'a>(
 fn build_facet_filter_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Option<Element<'a, ArchiveExplorerAction>> {
     let show_sites = state.show_site_facets();
     let show_containers = state.show_container_facets();
@@ -286,20 +327,22 @@ fn build_facet_filter_bar<'a>(
     }
 
     let p = *palette;
+    let label_pt = crate::toolbar::scaled_toolbar_pt(11.5, ui_font_size);
     let mut children: Vec<Element<'a, ArchiveExplorerAction>> = Vec::new();
 
     if show_sites {
         children.push(
             text("Site:")
-                .size(11.5)
+                .size(label_pt)
                 .wrapping(Wrapping::None)
                 .color(p.text_muted)
                 .boxed(),
         );
-        children.push(toolbar_toggle_button(
+        children.push(crate::toolbar::toolbar_toggle_button_scaled(
             "All Sites",
             state.site_filter.is_none(),
             palette,
+            ui_font_size,
             ArchiveExplorerAction::SetSiteFilter(None),
         ));
         for site in &state.available_sites {
@@ -307,10 +350,11 @@ fn build_facet_filter_bar<'a>(
                 .site_filter
                 .as_deref()
                 .is_some_and(|s| s.eq_ignore_ascii_case(site));
-            children.push(toolbar_toggle_button(
+            children.push(crate::toolbar::toolbar_toggle_button_scaled(
                 site.as_str(),
                 active,
                 palette,
+                ui_font_size,
                 ArchiveExplorerAction::SetSiteFilter(Some(site.clone())),
             ));
         }
@@ -322,15 +366,16 @@ fn build_facet_filter_bar<'a>(
     if show_containers {
         children.push(
             text(state.container_facet_label())
-                .size(11.5)
+                .size(label_pt)
                 .wrapping(Wrapping::None)
                 .color(p.text_muted)
                 .boxed(),
         );
-        children.push(toolbar_toggle_button(
+        children.push(crate::toolbar::toolbar_toggle_button_scaled(
             "All",
             state.container_filter.is_none(),
             palette,
+            ui_font_size,
             ArchiveExplorerAction::SetContainerFilter(None),
         ));
         for container_code in &state.available_containers {
@@ -339,10 +384,11 @@ fn build_facet_filter_bar<'a>(
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case(container_code));
             let display = state.format_container_pill_label(container_code);
-            children.push(toolbar_toggle_button(
+            children.push(crate::toolbar::toolbar_toggle_button_scaled(
                 display,
                 active,
                 palette,
+                ui_font_size,
                 ArchiveExplorerAction::SetContainerFilter(Some(container_code.clone())),
             ));
         }
@@ -378,11 +424,13 @@ pub fn archive_search_input_id() -> iced::widget::Id {
 fn build_search_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
+    ui_font_size: u16,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
     let placeholder = state.search_placeholder();
     let input = text_input(placeholder, &state.query)
         .id(archive_search_input_id())
+        .size(crate::toolbar::scaled_toolbar_pt(13.0, ui_font_size))
         .on_input(ArchiveExplorerAction::SetQuery)
         .padding([8, 10])
         .width(Length::Fill)

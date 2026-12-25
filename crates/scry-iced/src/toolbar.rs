@@ -8,15 +8,32 @@ use iced::{Element, Event, Length, Padding, Rectangle, Size, Vector, Widget};
 
 use crate::theme::{text_input_style, AppPalette};
 
+pub fn scaled_toolbar_pt(base: f32, ui_font_size: u16) -> f32 {
+    (base * scry_core::ui_font_scale(ui_font_size)).clamp(8.0, 40.0)
+}
+
+pub fn scaled_toolbar_width(base: f32, ui_font_size: u16) -> f32 {
+    (base * scry_core::ui_font_scale(ui_font_size).max(1.0)).round()
+}
+
 /// Standard pill badge used in toolbars (e.g. `"Page 1"`, `"50 items"`, `"12 notes"`).
 pub fn toolbar_pill<'a, Message: 'a>(
     label: impl Into<String>,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
+    toolbar_pill_scaled(label, palette, scry_core::DEFAULT_UI_FONT_SIZE_PT)
+}
+
+pub fn toolbar_pill_scaled<'a, Message: 'a>(
+    label: impl Into<String>,
+    palette: &AppPalette,
+    ui_font_size: u16,
+) -> Element<'a, Message> {
     let p = *palette;
+    let sz = scaled_toolbar_pt(12.0, ui_font_size);
     container(
         text(label.into())
-            .size(12)
+            .size(sz)
             .wrapping(Wrapping::None)
             .color(p.text_secondary),
     )
@@ -50,12 +67,31 @@ pub fn toolbar_search_input_with_id<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
+    toolbar_search_input_with_id_scaled(
+        id,
+        placeholder,
+        value,
+        palette,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        on_change,
+    )
+}
+
+pub fn toolbar_search_input_with_id_scaled<'a, Message: 'a + Clone>(
+    id: iced::widget::Id,
+    placeholder: &'a str,
+    value: &'a str,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
     let p = *palette;
     text_input(placeholder, value)
         .id(id)
         .on_input(on_change)
+        .size(scaled_toolbar_pt(13.0, ui_font_size))
         .padding(6)
-        .width(Length::Fixed(180.0))
+        .width(Length::Fixed(scaled_toolbar_width(180.0, ui_font_size)))
         .style(move |_theme, status| text_input_style(&p, status))
         .boxed()
 }
@@ -168,8 +204,18 @@ pub fn toolbar_button<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
+    toolbar_button_scaled(label, palette, scry_core::DEFAULT_UI_FONT_SIZE_PT, on_press)
+}
+
+pub fn toolbar_button_scaled<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_press: Message,
+) -> Element<'a, Message> {
     let p = *palette;
-    button(text(label.into()).size(12).wrapping(Wrapping::None))
+    let sz = scaled_toolbar_pt(12.0, ui_font_size);
+    button(text(label.into()).size(sz).wrapping(Wrapping::None))
         .padding([4, 8])
         .style(move |_theme, status| toolbar_button_style(&p, status))
         .on_press(on_press)
@@ -183,8 +229,25 @@ pub fn toolbar_toggle_button<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
+    toolbar_toggle_button_scaled(
+        label,
+        is_active,
+        palette,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        on_press,
+    )
+}
+
+pub fn toolbar_toggle_button_scaled<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    is_active: bool,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_press: Message,
+) -> Element<'a, Message> {
     let p = *palette;
-    button(text(label.into()).size(12).wrapping(Wrapping::None))
+    let sz = scaled_toolbar_pt(12.0, ui_font_size);
+    button(text(label.into()).size(sz).wrapping(Wrapping::None))
         .padding([4, 8])
         .style(move |_theme, status| toolbar_toggle_button_style(&p, is_active, status))
         .on_press(on_press)
@@ -201,11 +264,30 @@ pub fn toolbar_toggle_button_fixed<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
+    toolbar_toggle_button_fixed_scaled(
+        label,
+        is_active,
+        width_px,
+        palette,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        on_press,
+    )
+}
+
+pub fn toolbar_toggle_button_fixed_scaled<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    is_active: bool,
+    width_px: f32,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_press: Message,
+) -> Element<'a, Message> {
     let p = *palette;
-    let content = container(text(label.into()).size(12).wrapping(Wrapping::None))
+    let sz = scaled_toolbar_pt(12.0, ui_font_size);
+    let content = container(text(label.into()).size(sz).wrapping(Wrapping::None))
         .center_x(Length::Fill);
     button(content)
-        .width(Length::Fixed(width_px))
+        .width(Length::Fixed(scaled_toolbar_width(width_px, ui_font_size)))
         .padding([4, 8])
         .style(move |_theme, status| toolbar_toggle_button_style(&p, is_active, status))
         .on_press(on_press)
@@ -234,6 +316,15 @@ pub fn toolbar_refresh_button_wave<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
+    toolbar_refresh_button_wave_scaled(wave, palette, scry_core::DEFAULT_UI_FONT_SIZE_PT, on_press)
+}
+
+pub fn toolbar_refresh_button_wave_scaled<'a, Message: 'a + Clone>(
+    wave: scry_core::RefreshWave,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_press: Message,
+) -> Element<'a, Message> {
     let p = *palette;
     let is_refreshing = wave.is_active();
     let fg = if is_refreshing {
@@ -243,15 +334,18 @@ pub fn toolbar_refresh_button_wave<'a, Message: 'a + Clone>(
     };
     let content = container(crate::icons::icon_label(
         wave.refresh_button_icon(),
-        11.5,
+        scaled_toolbar_pt(11.5, ui_font_size),
         fg,
         wave.refresh_button_text(),
-        12.0,
+        scaled_toolbar_pt(12.0, ui_font_size),
         fg,
     ))
     .center_x(Length::Fill);
     let btn = button(content)
-        .width(Length::Fixed(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH))
+        .width(Length::Fixed(scaled_toolbar_width(
+            scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH,
+            ui_font_size,
+        )))
         .padding([4, 8])
         .style(move |_theme, status| {
             if is_refreshing {
@@ -516,6 +610,7 @@ impl<Message> AdvancedWidget<Message, iced::Theme, iced::Renderer>
 /// Builder for constructing uniform view toolbars across `scry-iced` views.
 pub struct Toolbar<'a, Message> {
     palette: AppPalette,
+    ui_font_size: u16,
     left_items: Vec<Element<'a, Message>>,
     right_items: Vec<Element<'a, Message>>,
 }
@@ -524,14 +619,20 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     pub fn new(palette: &AppPalette) -> Self {
         Self {
             palette: *palette,
+            ui_font_size: scry_core::DEFAULT_UI_FONT_SIZE_PT,
             left_items: Vec::new(),
             right_items: Vec::new(),
         }
     }
 
+    pub fn ui_font_size(mut self, pt: u16) -> Self {
+        self.ui_font_size = scry_core::normalize_ui_font_size(pt);
+        self
+    }
+
     pub fn title(mut self, title: impl Into<String>) -> Self {
         let t = text(title.into())
-            .size(18)
+            .size(scaled_toolbar_pt(18.0, self.ui_font_size))
             .wrapping(Wrapping::WordOrGlyph)
             .color(self.palette.text_primary);
         self.left_items.push(t.boxed());
@@ -544,7 +645,8 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     }
 
     pub fn push_pill(mut self, label: impl Into<String>) -> Self {
-        self.left_items.push(toolbar_pill(label, &self.palette));
+        self.left_items
+            .push(toolbar_pill_scaled(label, &self.palette, self.ui_font_size));
         self
     }
 
@@ -559,8 +661,14 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         value: &'a str,
         on_change: impl Fn(String) -> Message + 'a,
     ) -> Self {
-        self.right_items
-            .push(toolbar_search_input(placeholder, value, &self.palette, on_change));
+        self.right_items.push(toolbar_search_input_with_id_scaled(
+            iced::widget::Id::new(FILTER_POSTS_INPUT_ID),
+            placeholder,
+            value,
+            &self.palette,
+            self.ui_font_size,
+            on_change,
+        ));
         self
     }
 
@@ -571,24 +679,30 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         value: &'a str,
         on_change: impl Fn(String) -> Message + 'a,
     ) -> Self {
-        self.right_items.push(toolbar_search_input_with_id(
+        self.right_items.push(toolbar_search_input_with_id_scaled(
             filter_posts_input_id(Some(tab_id)),
             placeholder,
             value,
             &self.palette,
+            self.ui_font_size,
             on_change,
         ));
         self
     }
 
     pub fn push_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
-        self.left_items
-            .push(toolbar_button(label, &self.palette, on_press));
+        self.left_items.push(toolbar_button_scaled(
+            label,
+            &self.palette,
+            self.ui_font_size,
+            on_press,
+        ));
         self
     }
 
     fn build_fixed_button(
         palette: AppPalette,
+        ui_font_size: u16,
         label: impl Into<String>,
         width_px: f32,
         on_press: Message,
@@ -596,13 +710,13 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         button(
             container(
                 text(label.into())
-                    .size(12)
+                    .size(scaled_toolbar_pt(12.0, ui_font_size))
                     .wrapping(Wrapping::None)
                     .color(palette.text_primary),
             )
             .center_x(Length::Fill),
         )
-        .width(Length::Fixed(width_px))
+        .width(Length::Fixed(scaled_toolbar_width(width_px, ui_font_size)))
         .padding([4, 8])
         .style(move |_theme, status| toolbar_button_style(&palette, status))
         .on_press(on_press)
@@ -615,8 +729,13 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         width_px: f32,
         on_press: Message,
     ) -> Self {
-        self.left_items
-            .push(Self::build_fixed_button(self.palette, label, width_px, on_press));
+        self.left_items.push(Self::build_fixed_button(
+            self.palette,
+            self.ui_font_size,
+            label,
+            width_px,
+            on_press,
+        ));
         self
     }
 
@@ -626,14 +745,23 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         width_px: f32,
         on_press: Message,
     ) -> Self {
-        self.right_items
-            .push(Self::build_fixed_button(self.palette, label, width_px, on_press));
+        self.right_items.push(Self::build_fixed_button(
+            self.palette,
+            self.ui_font_size,
+            label,
+            width_px,
+            on_press,
+        ));
         self
     }
 
     pub fn push_right_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
-        self.right_items
-            .push(toolbar_button(label, &self.palette, on_press));
+        self.right_items.push(toolbar_button_scaled(
+            label,
+            &self.palette,
+            self.ui_font_size,
+            on_press,
+        ));
         self
     }
 
@@ -643,24 +771,37 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         is_active: bool,
         on_press: Message,
     ) -> Self {
-        self.right_items
-            .push(toolbar_toggle_button(label, is_active, &self.palette, on_press));
+        self.right_items.push(toolbar_toggle_button_scaled(
+            label,
+            is_active,
+            &self.palette,
+            self.ui_font_size,
+            on_press,
+        ));
         self
     }
 
     /// Appends the fixed-width (`104px`) manual refresh button to the left toolbar group so it
     /// sits directly adjacent to the title / `"Refreshed …"` status pill near the left tab bar.
     pub fn refresh(mut self, is_refreshing: bool, on_press: Message) -> Self {
-        self.left_items
-            .push(toolbar_refresh_button(is_refreshing, &self.palette, on_press));
+        self.left_items.push(toolbar_refresh_button_wave_scaled(
+            scry_core::RefreshWave::from_active(is_refreshing),
+            &self.palette,
+            self.ui_font_size,
+            on_press,
+        ));
         self
     }
 
     /// Appends the fixed-width (`104px`) `RefreshWave`-driven manual refresh button to the left
     /// toolbar group next to the title / `"Refreshed …"` status pill.
     pub fn refresh_wave(mut self, wave: scry_core::RefreshWave, on_press: Message) -> Self {
-        self.left_items
-            .push(toolbar_refresh_button_wave(wave, &self.palette, on_press));
+        self.left_items.push(toolbar_refresh_button_wave_scaled(
+            wave,
+            &self.palette,
+            self.ui_font_size,
+            on_press,
+        ));
         self
     }
 
@@ -671,22 +812,40 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
 }
 
 /// Renders a toolkit-free [`scry_core::ToolbarSpec<M>`] through the canonical Iced responsive
-/// toolbar adapter (`Toolbar` + `ResponsiveToolbarRow` + `scry_iced::icons`).
+/// toolbar adapter (`Toolbar` + `ResponsiveToolbarRow` + `scry_iced::icons`) at the default UI
+/// chrome font size.
 pub fn view_toolbar_spec<'a, M: Clone + 'static>(
     spec: scry_core::ToolbarSpec<M>,
     palette: &AppPalette,
 ) -> Element<'a, M> {
+    view_toolbar_spec_scaled(spec, palette, scry_core::DEFAULT_UI_FONT_SIZE_PT)
+}
+
+/// Renders a toolkit-free [`scry_core::ToolbarSpec<M>`] scaled to `ui_font_size` (**UI Chrome
+/// Font Size**).
+pub fn view_toolbar_spec_scaled<'a, M: Clone + 'static>(
+    spec: scry_core::ToolbarSpec<M>,
+    palette: &AppPalette,
+    ui_font_size: u16,
+) -> Element<'a, M> {
     let p = *palette;
-    let mut tb = Toolbar::new(palette);
+    let ui_pt = scry_core::normalize_ui_font_size(ui_font_size);
+    let title_pt = scaled_toolbar_pt(14.0, ui_pt);
+    let btn_pt = scaled_toolbar_pt(12.0, ui_pt);
+    let btn_icon_pt = scaled_toolbar_pt(11.5, ui_pt);
+    let badge_icon_pt = scaled_toolbar_pt(11.0, ui_pt);
+    let pill_icon_pt = scaled_toolbar_pt(10.5, ui_pt);
+    let pill_label_pt = scaled_toolbar_pt(11.0, ui_pt);
+    let mut tb = Toolbar::new(palette).ui_font_size(ui_pt);
 
     if let Some((icon_opt, title)) = spec.title {
         if let Some(icon_id) = icon_opt {
             tb = tb.push_left(crate::icons::icon_label(
                 icon_id,
-                14.0,
+                title_pt,
                 p.text_primary,
                 title,
-                14.0,
+                title_pt,
                 p.text_primary,
             ));
         } else {
@@ -700,16 +859,16 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                 if let Some(icon_id) = icon {
                     Some(crate::icons::icon_label(
                         icon_id,
-                        14.0,
+                        title_pt,
                         p.text_primary,
                         label,
-                        14.0,
+                        title_pt,
                         p.text_primary,
                     ))
                 } else {
                     Some(
                         text(label)
-                            .size(14)
+                            .size(title_pt)
                             .wrapping(Wrapping::None)
                             .color(p.text_primary)
                             .font(iced::Font {
@@ -725,10 +884,10 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                     Some(
                         container(crate::icons::icon_label(
                             icon_id,
-                            10.5,
+                            pill_icon_pt,
                             p.text_muted,
                             label,
-                            11.0,
+                            pill_label_pt,
                             p.text_muted,
                         ))
                         .padding([3, 7])
@@ -744,7 +903,7 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                         .boxed(),
                     )
                 } else {
-                    Some(toolbar_pill(label, &p))
+                    Some(toolbar_pill_scaled(label, &p, ui_pt))
                 }
             }
             scry_core::ToolbarItem::Badge {
@@ -766,10 +925,10 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                     crate::theme::contrast_text_on_color(&p, bg)
                 };
                 let content: Element<'a, M> = if let Some(icon_id) = icon {
-                    crate::icons::icon_label(icon_id, 11.0, fg, label, 12.0, fg)
+                    crate::icons::icon_label(icon_id, badge_icon_pt, fg, label, btn_pt, fg)
                 } else {
                     text(label)
-                        .size(12)
+                        .size(btn_pt)
                         .wrapping(Wrapping::None)
                         .color(fg)
                         .boxed()
@@ -819,14 +978,14 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                     let inner: Element<'a, M> = if let Some(icon_id) = icon {
                         crate::icons::icon_label(
                             icon_id,
-                            11.5,
+                            btn_icon_pt,
                             p.text_muted,
                             label,
-                            12.0,
+                            btn_pt,
                             p.text_muted,
                         )
                     } else {
-                        text(label).size(12).wrapping(Wrapping::None).boxed()
+                        text(label).size(btn_pt).wrapping(Wrapping::None).boxed()
                     };
                     let content: Element<'a, M> = if min_width.is_some() {
                         container(inner).center_x(Length::Fill).boxed()
@@ -837,7 +996,7 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                         .padding([4, 8])
                         .style(move |_theme, _status| toolbar_disabled_button_style(&p));
                     if let Some(w) = min_width {
-                        b = b.width(Length::Fixed(w));
+                        b = b.width(Length::Fixed(scaled_toolbar_width(w, ui_pt)));
                     }
                     b.boxed()
                 } else {
@@ -851,11 +1010,16 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                             };
                             button(
                                 container(crate::icons::icon_label(
-                                    icon_id, 11.5, fg, label, 12.0, fg,
+                                    icon_id,
+                                    btn_icon_pt,
+                                    fg,
+                                    label,
+                                    btn_pt,
+                                    fg,
                                 ))
                                 .center_x(Length::Fill),
                             )
-                            .width(Length::Fixed(w))
+                            .width(Length::Fixed(scaled_toolbar_width(w, ui_pt)))
                             .padding([4, 8])
                             .style(move |_theme, status| {
                                 toolbar_toggle_button_style(&p, active, status)
@@ -864,19 +1028,31 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                             .boxed()
                         } else if active {
                             crate::icons::toolbar_icon_toggle_button(
-                                icon_id, 11.5, label, 12.0, true, &p, msg,
+                                icon_id,
+                                btn_icon_pt,
+                                label,
+                                btn_pt,
+                                true,
+                                &p,
+                                msg,
                             )
                         } else {
                             crate::icons::toolbar_icon_label_button(
-                                icon_id, 11.5, label, 12.0, &p, None, msg,
+                                icon_id,
+                                btn_icon_pt,
+                                label,
+                                btn_pt,
+                                &p,
+                                None,
+                                msg,
                             )
                         }
                     } else if let Some(w) = min_width {
-                        toolbar_toggle_button_fixed(label, active, w, &p, msg)
+                        toolbar_toggle_button_fixed_scaled(label, active, w, &p, ui_pt, msg)
                     } else if active {
-                        toolbar_toggle_button(label, true, &p, msg)
+                        toolbar_toggle_button_scaled(label, true, &p, ui_pt, msg)
                     } else {
-                        toolbar_button(label, &p, msg)
+                        toolbar_button_scaled(label, &p, ui_pt, msg)
                     }
                 };
                 if let Some(tip) = tooltip {
@@ -885,7 +1061,7 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                 Some(el)
             }
             scry_core::ToolbarItem::Refresh { wave, on_press } => {
-                Some(toolbar_refresh_button_wave(wave, &p, on_press))
+                Some(toolbar_refresh_button_wave_scaled(wave, &p, ui_pt, on_press))
             }
             scry_core::ToolbarItem::ArchiveControls {
                 state,
@@ -893,11 +1069,12 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                 has_missing_media,
                 on_toggle_archive,
                 on_archive_full,
-            } => crate::archive_toolbar::view_archive_toolbar_controls(
+            } => crate::archive_toolbar::view_archive_toolbar_controls_scaled(
                 state,
                 is_private,
                 has_missing_media,
                 p,
+                ui_pt,
                 on_toggle_archive,
                 on_archive_full,
             ),
@@ -908,8 +1085,9 @@ pub fn view_toolbar_spec<'a, M: Clone + 'static>(
                     text_input(f.placeholder, f.value)
                         .id(id)
                         .on_input(move |s| cb(s))
+                        .size(scaled_toolbar_pt(13.0, ui_pt))
                         .padding(6)
-                        .width(Length::Fixed(180.0))
+                        .width(Length::Fixed(scaled_toolbar_width(180.0, ui_pt)))
                         .style(move |_theme, status| text_input_style(&p, status))
                         .boxed(),
                 )

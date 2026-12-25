@@ -16,7 +16,7 @@ use crate::media::MediaCache;
 use crate::page_layout::PageLayout;
 use crate::search_bar::TabSearchState;
 use crate::theme::AppPalette;
-use crate::toolbar::{toolbar_button, toolbar_toggle_button};
+use crate::toolbar::toolbar_button;
 use crate::universal_card::UniversalCardSpec;
 use crate::virtual_stream::{
     VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
@@ -317,23 +317,35 @@ pub fn build_container_mode_bar_from_model<'a>(
     model: &ContainerModeBarViewModel,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
+    build_container_mode_bar_from_model_scaled(model, palette, scry_core::DEFAULT_UI_FONT_SIZE_PT)
+}
+
+/// Renders a mode-switcher header bar from a [`ContainerModeBarViewModel`] scaled to `ui_font_size`.
+pub fn build_container_mode_bar_from_model_scaled<'a>(
+    model: &ContainerModeBarViewModel,
+    palette: &AppPalette,
+    ui_font_size: u16,
+) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
+    let label_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let note_pt = crate::toolbar::scaled_toolbar_pt(11.0, ui_font_size);
     let mut bar: iced::widget::Row<Element<'_, DefaultViewMessage>> =
-        row![text("View:").size(12).color(p.text_muted).boxed()]
+        row![text("View:").size(label_pt).color(p.text_muted).boxed()]
             .spacing(6)
             .align_y(Alignment::Center);
 
     for btn in &model.buttons {
-        bar = bar.push(toolbar_toggle_button(
+        bar = bar.push(crate::toolbar::toolbar_toggle_button_scaled(
             btn.label,
             btn.is_selected,
             &p,
+            ui_font_size,
             DefaultViewMessage::SetContainerMode(model.container_id, btn.mode),
         ));
     }
     if let Some(ref note) = model.unprojected_note {
         bar = bar.push(Space::new().width(Length::Fixed(8.0)).boxed());
-        bar = bar.push(text(note.clone()).size(11).color(p.text_muted).boxed());
+        bar = bar.push(text(note.clone()).size(note_pt).color(p.text_muted).boxed());
     }
 
     container(bar)
@@ -593,6 +605,7 @@ pub struct UnifiedFeedViewContext<'a, 'b> {
     pub image_scaling_mode: ImageScalingMode,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub scale_factor: f32,
+    pub ui_font_size: u16,
     pub post_font_size: u16,
     pub smooth_wheel_scrolling: bool,
     pub card_width_mode: CardWidthMode,
@@ -871,7 +884,7 @@ pub fn view_container_unified_feed<'a>(
             },
         )
         .push_right_button(None, "+ New Child Tab", DefaultViewMessage::OpenNewChildTab);
-    let toolbar = crate::toolbar::view_toolbar_spec(toolbar_spec, &p);
+    let toolbar = crate::toolbar::view_toolbar_spec_scaled(toolbar_spec, &p, ctx.ui_font_size);
 
     let body: Element<'a, DefaultViewMessage> = if items.is_empty() {
         let (empty_heading, empty_sub) = if selected_only {
@@ -1071,13 +1084,34 @@ pub fn view_container_overview_from_rows<'a>(
     smooth_wheel_scrolling: bool,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
+    view_container_overview_from_rows_scaled(
+        container_id,
+        folder_title,
+        rows,
+        mode_bar,
+        smooth_wheel_scrolling,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        palette,
+    )
+}
+
+pub fn view_container_overview_from_rows_scaled<'a>(
+    container_id: TabId,
+    folder_title: &str,
+    rows: &[FolderOverviewChildModel],
+    mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    smooth_wheel_scrolling: bool,
+    ui_font_size: u16,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
-    let toolbar = crate::toolbar::view_toolbar_spec(
+    let toolbar = crate::toolbar::view_toolbar_spec_scaled(
         scry_core::ToolbarSpec::new()
             .title_with_icon(scry_core::IconId::Folder, folder_title)
             .push_pill(format!("{} child tabs", rows.len()))
             .push_right_button(None, "+ New Child Tab", DefaultViewMessage::OpenNewChildTab),
         palette,
+        ui_font_size,
     );
 
     let content_body: Element<'a, DefaultViewMessage> = if rows.is_empty() {

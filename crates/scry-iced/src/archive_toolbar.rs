@@ -13,7 +13,8 @@ pub const ARCHIVE_BUTTON_WIDTH: f32 = 92.0;
 pub const ARCHIVE_FULL_BUTTON_WIDTH: f32 = 112.0;
 
 /// Renders the canonical `💾 Archive` / `💾 Archived` + `⬇ Archive Full` / `⬇ Archiving…` /
-/// `✓ Full Media` toolbar button pair from a [`ThreadArchiveState`].
+/// `✓ Full Media` toolbar button pair from a [`ThreadArchiveState`] at the default UI chrome font
+/// size.
 ///
 /// Returns `None` in `PrivateTab`s (strict zero-disk-write invariant).
 pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
@@ -24,9 +25,33 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
     on_toggle_archive: M,
     on_archive_full: M,
 ) -> Option<Element<'a, M>> {
+    view_archive_toolbar_controls_scaled(
+        state,
+        is_private,
+        has_missing_media,
+        p,
+        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        on_toggle_archive,
+        on_archive_full,
+    )
+}
+
+/// Renders the canonical archive toolbar button pair scaled to `ui_font_size`.
+pub fn view_archive_toolbar_controls_scaled<'a, M: Clone + 'a>(
+    state: ThreadArchiveState,
+    is_private: bool,
+    has_missing_media: bool,
+    p: AppPalette,
+    ui_font_size: u16,
+    on_toggle_archive: M,
+    on_archive_full: M,
+) -> Option<Element<'a, M>> {
     if is_private {
         return None;
     }
+
+    let icon_pt = crate::toolbar::scaled_toolbar_pt(11.5, ui_font_size);
+    let label_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
 
     let archive_fg = if state.is_archived {
         crate::theme::contrast_text_on_color(&p, p.accent)
@@ -36,15 +61,18 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
     let archive_btn = button(
         container(crate::icons::icon_label(
             state.archive_button_icon(),
-            11.5,
+            icon_pt,
             archive_fg,
             state.archive_button_text(),
-            12.0,
+            label_pt,
             archive_fg,
         ))
         .center_x(Length::Fill),
     )
-    .width(Length::Fixed(ARCHIVE_BUTTON_WIDTH))
+    .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+        ARCHIVE_BUTTON_WIDTH,
+        ui_font_size,
+    )))
     .padding([4, 8])
     .style(move |_theme, status| {
         crate::toolbar::toolbar_toggle_button_style(&p, state.is_archived, status)
@@ -63,15 +91,18 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
     let mut full_btn = button(
         container(crate::icons::icon_label(
             full_state.icon(),
-            11.5,
+            icon_pt,
             full_fg,
             full_state.text_label(),
-            12.0,
+            label_pt,
             full_fg,
         ))
         .center_x(Length::Fill),
     )
-    .width(Length::Fixed(ARCHIVE_FULL_BUTTON_WIDTH))
+    .width(Length::Fixed(crate::toolbar::scaled_toolbar_width(
+        ARCHIVE_FULL_BUTTON_WIDTH,
+        ui_font_size,
+    )))
     .padding([4, 8])
     .style(move |_theme, status| {
         let hovered = full_state.is_enabled()

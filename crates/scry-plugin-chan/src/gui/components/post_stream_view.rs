@@ -201,7 +201,7 @@ impl PostStreamView {
                 child_thread_count,
             },
         };
-        let toolbar_container = scry_iced::toolbar::view_toolbar_spec(
+        let toolbar_container = scry_iced::toolbar::view_toolbar_spec_scaled(
             project_post_stream_toolbar(
                 ChanPostStreamToolbarInput {
                     tab_id: ctx.tab_id,
@@ -214,6 +214,7 @@ impl PostStreamView {
                 ctx.tab_state,
             ),
             palette,
+            ctx.ui_font_size,
         )
         .map(ViewEvent::Core)
         .boxed();
@@ -226,6 +227,7 @@ impl PostStreamView {
         let is_private = ctx.is_private;
         let media = ctx.media;
         let max_thumbnail_size = ctx.max_thumbnail_size;
+        let ui_font_size = ctx.ui_font_size;
         let font_scale = ctx.font_scale;
         let op_comment_max_height = ctx.op_comment_max_height;
         let post_card_width_mode = ctx.post_card_width_mode;
@@ -256,6 +258,7 @@ impl PostStreamView {
                     viewport_height: body_size.height,
                     max_thumbnail_size,
                     highlight_matches: owned_matches.as_deref(),
+                    ui_font_size,
                     font_scale,
                     op_comment_max_height,
                     post_card_width_mode,

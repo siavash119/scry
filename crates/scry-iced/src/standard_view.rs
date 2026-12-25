@@ -31,7 +31,7 @@ use scry_runtime::ScrollIntent;
 
 use crate::catalog::{CatalogGridViewSpec, CatalogLoadMoreTile, view_catalog_grid};
 use crate::media::{CardMedia, CardMediaKind};
-use crate::toolbar::view_toolbar_spec;
+use crate::toolbar::view_toolbar_spec_scaled;
 use crate::universal_card::{
     universal_card_action_button, universal_card_clickable_pill, universal_card_pill,
 };
@@ -327,7 +327,7 @@ impl StandardIcedView {
         let p = ctx.palette;
         let font_scale = post_font_scale(ctx.post_font_size);
         let prefix = page.plugin_prefix;
-        let toolbar_el = view_toolbar_spec(page.toolbar, &p);
+        let toolbar_el = view_toolbar_spec_scaled(page.toolbar, &p, ctx.ui_font_size);
 
         let on_auth_arc = Arc::new(callbacks.on_auth_action);
         let auth_banner: Option<Element<'a, M>> = page.auth_recovery.as_ref().map(|ar| {
@@ -2169,6 +2169,7 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
         window_size: iced::Size::new(render_width.max(240.0), 900.0),
         sidebar_width: 0.0,
         scale_factor: 1.0,
+        ui_font_size: scry_core::DEFAULT_UI_FONT_SIZE_PT,
         post_font_size: scry_core::normalize_post_font_size(
             (f32::from(scry_core::DEFAULT_POST_FONT_SIZE_PT) * font_scale.clamp(0.5, 3.0)).round()
                 as u16,
