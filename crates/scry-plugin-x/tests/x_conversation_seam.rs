@@ -1314,4 +1314,112 @@ async fn graphql_get_400_with_error_226_326_32_trips_circuit_breaker_without_bun
     );
 }
 
+#[tokio::test]
+async fn test_graphql_404_invalidates_stale_transaction_signer_and_retries() {
+    let key_v1: Vec<u8> = (10u8..42u8).collect();
+    let key_v2: Vec<u8> = (50u8..82u8).collect();
+    let key_v1_b64 = base64::engine::general_purpose::STANDARD.encode(&key_v1);
+    let key_v2_b64 = base64::engine::general_purpose::STANDARD.encode(&key_v2);
+    let svgs = r#"<svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>"#
+        .to_string();
+
+    let rotated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let rotated_c = Arc::clone(&rotated);
+    let key_v1_c = key_v1.clone();
+    let key_v2_c = key_v2.clone();
+    let key_v1_b64_c = key_v1_b64.clone();
+    let key_v2_b64_c = key_v2_b64.clone();
+    let svgs_c = svgs.clone();
+
+    let base = spawn_loopback_http(move |_method, path, headers| {
+        let p = path.split('?').next().unwrap_or(path);
+        let is_rotated = rotated_c.load(std::sync::atomic::Ordering::SeqCst);
+        match p {
+            "/" | "/i/embed" => {
+                let k = if is_rotated { &key_v2_b64_c } else { &key_v1_b64_c };
+                (
+                    200,
+                    vec![("Content-Type".into(), "text/html".into())],
+                    format!(
+                        r#"<html><head><meta name="twitter-site-verification" content="{k}">
+                        <script>"ondemand.s":"0123456789abcdef"</script>
+                        </head><body>{svgs_c}</body></html>"#
+                    ),
+                )
+            }
+            "/responsive-web/client-web/ondemand.s.0123456789abcdefa.js" => (
+                200,
+                vec![("Content-Type".into(), "application/javascript".into())],
+                r#"function s(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_string(),
+            ),
+            _ if p.ends_with("/SearchTimeline") => {
+                let tx_hdr = headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("x-client-transaction-id"))
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("");
+                let decoded = base64::engine::general_purpose::STANDARD_NO_PAD
+                    .decode(tx_hdr)
+                    .unwrap_or_default();
+                let expected_key = if is_rotated { &key_v2_c } else { &key_v1_c };
+                let valid = decoded.len() > expected_key.len() && {
+                    let mask = decoded[0];
+                    decoded[1..1 + expected_key.len()]
+                        .iter()
+                        .zip(expected_key.iter())
+                        .all(|(b, e)| (*b ^ mask) == *e)
+                };
+                if valid {
+                    (
+                        200,
+                        vec![("Content-Type".into(), "application/json".into())],
+                        r#"{"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[]}}}}}"#.to_string(),
+                    )
+                } else {
+                    (404, vec![], String::new())
+                }
+            }
+            _ => (404, vec![], String::new()),
+        }
+    })
+    .await;
+
+    let cookies = XCookieStore::in_memory();
+    cookies.import_from_raw_str("Cookie: auth_token=tok_tx; ct0=csrf_tx", false);
+    let client = XClient::new(
+        XEndpoints::with_loopback_base(&base),
+        cookies,
+        GraphQlOpsRegistry::default(),
+        EndpointRateLimiter::default(),
+    );
+
+    // First call bootstraps and caches key_v1.
+    client
+        .graphql_get(
+            "SearchTimeline",
+            serde_json::json!({"rawQuery": "\"Merry Xmas\"", "count": 20}),
+            false,
+            true,
+        )
+        .await
+        .expect("initial SearchTimeline with key_v1 must succeed");
+
+    // Simulate X rotating its site verification key while the client stays running.
+    rotated.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    // Second call hits 404 "" with stale key_v1, must invalidate signer, re-bootstrap key_v2, and succeed!
+    client
+        .graphql_get(
+            "SearchTimeline",
+            serde_json::json!({"rawQuery": "\"Merry Xmas\"", "count": 20}),
+            false,
+            true,
+        )
+        .await
+        .expect("SearchTimeline after signer key rotation must invalidate stale signer and succeed");
+}
+
 }

@@ -473,6 +473,12 @@ impl XClient {
                 return Err(XClientError::RateLimited);
             }
             if matches!(status, 400 | 404) && attempt == 0 {
+                let signer_invalidated = if status == 404 {
+                    self.signer.invalidate();
+                    true
+                } else {
+                    false
+                };
                 let patched =
                     self.ops
                         .apply_missing_features_error(operation_name, &body_text, is_private);
@@ -486,12 +492,13 @@ impl XClient {
                     )
                     .await
                     .unwrap_or(0);
-                if patched || refreshed > 0 {
+                if patched || refreshed > 0 || signer_invalidated {
                     tracing::info!(
                         operation = operation_name,
                         patched,
                         refreshed,
-                        "self-healed X GraphQL operation metadata; retrying"
+                        signer_invalidated,
+                        "self-healed X GraphQL operation/signer metadata; retrying"
                     );
                     continue;
                 }
@@ -774,6 +781,12 @@ impl XClient {
             }
 
             if matches!(status, 400 | 404) && attempt == 0 {
+                let signer_invalidated = if status == 404 {
+                    self.signer.invalidate();
+                    true
+                } else {
+                    false
+                };
                 let patched =
                     self.ops
                         .apply_missing_features_error(operation_name, &body_text, is_private);
@@ -787,12 +800,13 @@ impl XClient {
                     )
                     .await
                     .unwrap_or(0);
-                if patched || refreshed > 0 {
+                if patched || refreshed > 0 || signer_invalidated {
                     tracing::info!(
                         operation = operation_name,
                         patched,
                         refreshed,
-                        "self-healed X GraphQL operation metadata; retrying"
+                        signer_invalidated,
+                        "self-healed X GraphQL operation/signer metadata; retrying"
                     );
                     continue;
                 }

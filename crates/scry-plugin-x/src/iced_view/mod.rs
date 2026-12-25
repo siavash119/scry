@@ -2423,6 +2423,8 @@ fn render_user_profile_header<'a>(
     .boxed()
 }
 
+const X_TREND_LOCATION_FILTER_INPUT_ID: &str = "x_trend_loc_filter";
+
 fn render_trend_location_picker<'a>(
     tab_id: TabId,
     active_woeid: u32,
@@ -2438,7 +2440,7 @@ fn render_trend_location_picker<'a>(
     );
 
     let filter_input = text_input("Search country, city, or WOEID…", &tab.location_filter_query)
-        .id(Id::from(format!("x_trend_loc_filter_{tab_id}")))
+        .id(Id::new(X_TREND_LOCATION_FILTER_INPUT_ID))
         .on_input(move |q| {
             ViewEvent::Core(XMessage::SetTrendLocationFilter { tab_id, query: q })
         })
@@ -2643,6 +2645,9 @@ impl PluginView<XCore> for XIcedView {
     fn resolve_input_widget_id(&self, role: &PluginInputRole) -> Option<Id> {
         match role {
             PluginInputRole::ComposerBody => Some(Id::new(X_COMPOSER_BODY_INPUT_ID)),
+            PluginInputRole::Custom("trend_location_filter") => {
+                Some(Id::new(X_TREND_LOCATION_FILTER_INPUT_ID))
+            }
             _ => None,
         }
     }

@@ -2781,6 +2781,8 @@ fn render_egui_user_profile_header(
         });
 }
 
+const X_EGUI_TREND_LOCATION_FILTER_ID: &str = "x_egui_trend_loc_filter";
+
 fn render_egui_trend_location_picker(
     ui: &mut egui::Ui,
     tab_id: TabId,
@@ -2813,7 +2815,7 @@ fn render_egui_trend_location_picker(
                             let resp = ui.add_sized(
                                 [260.0, 26.0],
                                 TextEdit::singleline(&mut q)
-                                    .id(Id::unique(("x_egui_trend_loc_filter", tab_id)))
+                                    .id(Id::unique(X_EGUI_TREND_LOCATION_FILTER_ID))
                                     .hint_text("Search country, city, or WOEID…"),
                             );
                             if resp.changed() {
@@ -3000,6 +3002,19 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_focus_target(&mut self, target: &FocusTarget, ctx: &egui::Context) {
+        if let FocusTarget::PluginInput {
+            role: scry_plugin_sdk::PluginInputRole::Custom("trend_location_filter"),
+            select_all,
+        } = target
+        {
+            let id = Id::unique(X_EGUI_TREND_LOCATION_FILTER_ID);
+            if *select_all {
+                scry_egui::focus_and_select_all_text_edit(ctx, id, usize::MAX);
+            } else {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            return;
+        }
         apply_egui_composer_focus(target, ctx);
     }
 
