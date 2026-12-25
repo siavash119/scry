@@ -510,7 +510,7 @@ pub fn settings_danger_button_scaled<'a, M: Clone + 'a>(
     let p = *palette;
     let sz = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
     button(text(label.into()).size(sz).wrapping(Wrapping::None))
-        .padding([4, 10])
+        .padding([4, 8])
         .style(move |_theme, status| {
             let bg = if matches!(
                 status,
@@ -640,7 +640,7 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
         (SettingsButtonKind::Chip, None) => {
             if let Some(icon_id) = icon {
                 button(icon_or_label(icon_id, 10.5, 11.0, palette.text_muted, btn.label))
-                    .padding([3, 7])
+                    .padding([4, 8])
                     .style(move |_theme, _status| toolbar_disabled_button_style(&palette))
                     .boxed()
             } else {
@@ -662,7 +662,7 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
             if let Some(icon_id) = icon {
                 let fg = crate::theme::contrast_text_on_color(&palette, palette.danger);
                 button(icon_or_label(icon_id, 11.5, 12.0, fg, btn.label))
-                    .padding([4, 10])
+                    .padding([4, 8])
                     .style(move |_theme, status| {
                         let hovered = matches!(
                             status,
@@ -700,7 +700,7 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
                     palette.text_secondary,
                     btn.label,
                 ))
-                .padding([3, 7])
+                .padding([4, 8])
                 .style(move |_theme, status| toolbar_button_style(&palette, status))
                 .on_press(wrap_plugin(msg))
                 .boxed()

@@ -87,29 +87,40 @@ const TAB_LIST_SPACING: f32 = 3.0;
 struct SidebarMetrics {
     tab_row_h: f32,
     nav_box_h: f32,
+    tabs_header_h: f32,
     tabs_start_y: f32,
     drag_item_h: f32,
     drag_stride: f32,
 }
 
-fn scaled_sidebar_metrics(tab_font_size: u16) -> SidebarMetrics {
+fn scaled_tabs_header_height(ui_font_size: u16) -> f32 {
+    let tabs_hdr_pt = crate::toolbar::scaled_toolbar_pt(10.0, ui_font_size);
+    (tabs_hdr_pt + 12.0).round().max(TABS_HEADER_HEIGHT)
+}
+
+fn scaled_sidebar_metrics_with_ui_font(tab_font_size: u16, ui_font_size: u16) -> SidebarMetrics {
     let tab_pt = f32::from(scry_core::normalize_tab_font_size(tab_font_size));
+    let ui_pt = f32::from(scry_core::normalize_ui_font_size(ui_font_size));
+    let ui_small_pt = (ui_pt - 2.0).max(8.0);
+    let top_actions_h = (ui_small_pt + 13.0).max(TOP_ACTIONS_HEIGHT);
+    let tabs_header_h = scaled_tabs_header_height(ui_font_size);
     let tab_row_h = (tab_pt + 12.0).max(DRAG_TAB_ROW_HEIGHT);
     let nav_box_h = (tab_pt + 16.0).max(NAV_BOX_HEIGHT);
     let tabs_start_y = 8.0
         + nav_box_h
         + 6.0
-        + TOP_ACTIONS_HEIGHT
+        + top_actions_h
         + 6.0
         + TABS_HEADER_SPACE_TOP
         + 6.0
-        + TABS_HEADER_HEIGHT
+        + tabs_header_h
         + 6.0;
     let drag_item_h = DRAG_TAB_BAR_HEIGHT * 2.0 + tab_row_h;
     let drag_stride = drag_item_h + TAB_LIST_SPACING;
     SidebarMetrics {
         tab_row_h,
         nav_box_h,
+        tabs_header_h,
         tabs_start_y,
         drag_item_h,
         drag_stride,
@@ -117,10 +128,19 @@ fn scaled_sidebar_metrics(tab_font_size: u16) -> SidebarMetrics {
 }
 
 /// Returns the `(top_y, bottom_y)` vertical bounds in sidebar-local logical pixels for visible tab
-/// row `row_idx` at `tab_font_size` (matching both `Sidebar::render_sidebar_spec` and
-/// [`Sidebar::hit_test_drop_target`]).
+/// row `row_idx` at `tab_font_size` and the default UI chrome font size.
 pub fn sidebar_tab_row_y_bounds(row_idx: usize, tab_font_size: u16) -> (f32, f32) {
-    let m = scaled_sidebar_metrics(tab_font_size);
+    sidebar_tab_row_y_bounds_scaled(row_idx, tab_font_size, scry_core::DEFAULT_UI_FONT_SIZE_PT)
+}
+
+/// Returns the `(top_y, bottom_y)` vertical bounds in sidebar-local logical pixels for visible tab
+/// row `row_idx` at `(tab_font_size, ui_font_size)`.
+pub fn sidebar_tab_row_y_bounds_scaled(
+    row_idx: usize,
+    tab_font_size: u16,
+    ui_font_size: u16,
+) -> (f32, f32) {
+    let m = scaled_sidebar_metrics_with_ui_font(tab_font_size, ui_font_size);
     let top = m.tabs_start_y + (row_idx as f32) * m.drag_stride;
     (top, top + m.drag_item_h)
 }
@@ -351,6 +371,22 @@ impl Sidebar {
         cursor_y: f32,
         tab_font_size: u16,
     ) -> Option<DropTarget> {
+        Self::hit_test_drop_target_scaled(
+            tab_tree,
+            dragged_id,
+            cursor_y,
+            tab_font_size,
+            scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        )
+    }
+
+    pub fn hit_test_drop_target_scaled<R: RouteMeta + Clone>(
+        tab_tree: &TabTree<R>,
+        dragged_id: TabId,
+        cursor_y: f32,
+        tab_font_size: u16,
+        ui_font_size: u16,
+    ) -> Option<DropTarget> {
         let visible = tab_tree.flatten_visible();
         let valid_targets: Vec<TabId> = visible
             .iter()
@@ -368,7 +404,7 @@ impl Sidebar {
             };
         }
 
-        let m = scaled_sidebar_metrics(tab_font_size);
+        let m = scaled_sidebar_metrics_with_ui_font(tab_font_size, ui_font_size);
         let tabs_start_y = m.tabs_start_y;
         let item_h = m.drag_item_h;
         let stride = m.drag_stride;
@@ -552,9 +588,10 @@ impl Sidebar {
         let can_go_forward = spec.can_go_forward;
 
         let tab_icon_pt = (tab_pt - 1.0).max(9.0);
-        let metrics = scaled_sidebar_metrics(spec.tab_font_size);
+        let metrics = scaled_sidebar_metrics_with_ui_font(spec.tab_font_size, spec.ui_font_size);
         let tab_row_h = metrics.tab_row_h;
         let nav_box_h = metrics.nav_box_h;
+        let tabs_header_h = metrics.tabs_header_h;
         let drag_item_h = metrics.drag_item_h;
         let drag_before_cutoff = drag_item_h * 0.28;
         let drag_after_cutoff = drag_item_h * 0.72;
@@ -701,7 +738,7 @@ impl Sidebar {
                     };
                     let btn = button(btn_content)
                         .on_press(SidebarMessage::HeaderAction(btn_spec.action.clone()))
-                        .padding([4, 6])
+                        .padding([4, 8])
                         .style(move |_theme, status| {
                             toolbar_toggle_button_style(&p, is_active, status)
                         });
@@ -725,7 +762,7 @@ impl Sidebar {
                         .align_y(Alignment::Center),
                     )
                     .on_press(SidebarMessage::HeaderAction(action.clone()))
-                    .padding([4, 6])
+                    .padding([4, 8])
                     .style(move |_theme, status| {
                         toolbar_toggle_button_style(&p, is_active, status)
                     });
@@ -748,7 +785,7 @@ impl Sidebar {
                         .align_y(Alignment::Center),
                     )
                     .on_press(SidebarMessage::ToggleHistory)
-                    .padding([4, 6])
+                    .padding([4, 8])
                     .style(move |_theme, status| {
                         toolbar_toggle_button_style(&p, is_history_open, status)
                     });
@@ -1778,6 +1815,7 @@ impl Sidebar {
             scry_core::IconId::Plus,
             "New Tab",
             SidebarMessage::NewTab(None),
+            spec.ui_font_size,
             &p,
         );
         let new_container_btn = make_tabs_header_icon_button(
@@ -1785,6 +1823,7 @@ impl Sidebar {
             scry_core::IconId::Folder,
             "New Container Folder",
             SidebarMessage::NewContainer(None),
+            spec.ui_font_size,
             &p,
         );
         let new_private_btn = make_tabs_header_icon_button(
@@ -1792,6 +1831,7 @@ impl Sidebar {
             scry_core::IconId::Mask,
             "New Private Tab",
             SidebarMessage::NewPrivateTab(None),
+            spec.ui_font_size,
             &p,
         );
         let tabs_hdr_pt = crate::toolbar::scaled_toolbar_pt(10.0, spec.ui_font_size);
@@ -1814,7 +1854,7 @@ impl Sidebar {
         let mut tabs_header_row: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
             row![tabs_header_el]
                 .spacing(3)
-                .height(Length::Fixed(TABS_HEADER_HEIGHT))
+                .height(Length::Fixed(tabs_header_h))
                 .width(Length::Fill)
                 .align_y(Alignment::Center);
         if spec.selected_tab_count > 0 {
@@ -1905,18 +1945,22 @@ fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
     icon_id: scry_core::IconId,
     tip_text: &'static str,
     msg: SidebarMessage<A>,
+    ui_font_size: u16,
     palette: &AppPalette,
 ) -> Element<'a, SidebarMessage<A>> {
     let p = *palette;
+    let tabs_header_h = scaled_tabs_header_height(ui_font_size);
+    let icon_pt = crate::toolbar::scaled_toolbar_pt(12.0, ui_font_size);
+    let btn_w = (tabs_header_h + 2.0).max(24.0);
     let btn = container(
         button(
-            container(crate::icons::icon(icon_id, 12.0, p.text_secondary))
+            container(crate::icons::icon(icon_id, icon_pt, p.text_secondary))
                 .center_x(Length::Fill)
                 .center_y(Length::Fill),
         )
         .padding(0)
-        .width(Length::Fixed(24.0))
-        .height(Length::Fixed(TABS_HEADER_HEIGHT))
+        .width(Length::Fixed(btn_w))
+        .height(Length::Fixed(tabs_header_h))
         .style(move |_theme, status| {
             let hovered = matches!(
                 status,
@@ -3388,5 +3432,20 @@ mod tests {
                 "below last row must hit-test RootEnd at font_size={font_size}"
             );
         }
+
+        let (top_default, _) = sidebar_tab_row_y_bounds_scaled(
+            0,
+            scry_core::DEFAULT_TAB_FONT_SIZE_PT,
+            scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        );
+        let (top_large_ui, _) = sidebar_tab_row_y_bounds_scaled(
+            0,
+            scry_core::DEFAULT_TAB_FONT_SIZE_PT,
+            24,
+        );
+        assert!(
+            top_large_ui > top_default + 10.0,
+            "tabs_start_y must shift downward when ui_font_size grows to 24pt: default={top_default}, large={top_large_ui}"
+        );
     }
 }

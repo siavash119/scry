@@ -544,11 +544,12 @@ impl BrowserShell {
                 if (is_mapped_cross_window || switched_window || self.drop_target.is_none())
                     && let Some(target_tree) = self.tab_tree_for_window(target_win_id)
                 {
-                    let candidate = Sidebar::hit_test_drop_target(
+                    let candidate = Sidebar::hit_test_drop_target_scaled(
                         target_tree,
                         dragged_id,
                         local_pos.y,
                         self.core.settings().tab_font_size,
+                        self.core.settings().shell_settings().ui_font_size,
                     );
                     let same_window = self.dragged_source_window == Some(target_win_id);
                     let is_blocked = same_window

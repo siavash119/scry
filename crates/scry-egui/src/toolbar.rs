@@ -234,6 +234,45 @@ pub fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) -> egui::R
     resp
 }
 
+/// Canonical toolbar/control button padding (`8px` horizontal, `4px` vertical), matching
+/// [`crate::icons::IconButtonStyle::toolbar`] and `scry-iced` `[4, 8]` padding.
+pub const TOOLBAR_BUTTON_PAD: Vec2 = Vec2::new(8.0, 4.0);
+
+/// Canonical minimum height for bordered toolbar, sidebar header, and settings control buttons
+/// (`24px` at default `12pt` control size, scaling upward with `font_size`).
+#[inline]
+pub fn toolbar_button_min_height(font_size: f32) -> f32 {
+    (font_size + 12.0).max(24.0)
+}
+
+/// Renders an `egui::Button` with canonical [`TOOLBAR_BUTTON_PAD`] padding,
+/// [`toolbar_button_min_height`] vertical sizing, and `expansion = 0.0` so text-only and
+/// icon+label siblings align without hover inflation.
+pub(crate) fn add_styled_control_button(
+    ui: &mut Ui,
+    btn: egui::Button<'_>,
+    enabled: bool,
+    min_width: f32,
+    font_size: f32,
+) -> egui::Response {
+    let prev_pad = ui.spacing().button_padding;
+    let prev_hov_exp = ui.visuals().widgets.hovered.expansion;
+    let prev_act_exp = ui.visuals().widgets.active.expansion;
+    ui.spacing_mut().button_padding = TOOLBAR_BUTTON_PAD;
+    ui.visuals_mut().widgets.hovered.expansion = 0.0;
+    ui.visuals_mut().widgets.active.expansion = 0.0;
+    let btn = btn.min_size(Vec2::new(min_width.max(0.0), toolbar_button_min_height(font_size)));
+    let resp = if enabled {
+        ui.add(btn)
+    } else {
+        ui.add_enabled(false, btn)
+    };
+    ui.spacing_mut().button_padding = prev_pad;
+    ui.visuals_mut().widgets.hovered.expansion = prev_hov_exp;
+    ui.visuals_mut().widgets.active.expansion = prev_act_exp;
+    resp
+}
+
 /// Renders a themed toolbar action button and records its width when inside a toolbar.
 pub fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui::Response {
     ui_toolbar_button_sized(ui, label, 0.0, palette)
@@ -268,13 +307,10 @@ pub fn ui_toolbar_button_sized(
         w.active.fg_stroke.color = p.text_primary;
         w.active.expansion = 0.0;
     }
-    let mut btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
         .wrap_mode(egui::TextWrapMode::Extend)
         .corner_radius(CornerRadius::same(4));
-    if min_width > 0.0 {
-        btn = btn.min_size(Vec2::new(min_width, 0.0));
-    }
-    let resp = ui.add(btn);
+    let resp = add_styled_control_button(ui, btn, true, min_width, ctrl_pt);
     ui.visuals_mut().widgets = prev_widgets;
     record_toolbar_item_width(ui, resp.rect.width());
     resp
@@ -317,10 +353,12 @@ pub fn ui_toolbar_toggle_button_sized(
             w.hovered.bg_fill = p.accent_hover;
             w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
             w.hovered.fg_stroke.color = hover_fg;
+            w.hovered.expansion = 0.0;
             w.active.weak_bg_fill = p.accent_hover;
             w.active.bg_fill = p.accent_hover;
             w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
             w.active.fg_stroke.color = hover_fg;
+            w.active.expansion = 0.0;
         } else {
             w.inactive.weak_bg_fill = p.bg_card;
             w.inactive.bg_fill = p.bg_card;
@@ -330,19 +368,18 @@ pub fn ui_toolbar_toggle_button_sized(
             w.hovered.bg_fill = p.bg_card_hover;
             w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
             w.hovered.fg_stroke.color = p.text_primary;
+            w.hovered.expansion = 0.0;
             w.active.weak_bg_fill = p.bg_card_hover;
             w.active.bg_fill = p.bg_card_hover;
             w.active.bg_stroke = Stroke::new(1.0, p.accent);
             w.active.fg_stroke.color = p.text_primary;
+            w.active.expansion = 0.0;
         }
     }
-    let mut btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
         .wrap_mode(egui::TextWrapMode::Extend)
         .corner_radius(CornerRadius::same(4));
-    if min_width > 0.0 {
-        btn = btn.min_size(Vec2::new(min_width, 0.0));
-    }
-    let resp = ui.add(btn);
+    let resp = add_styled_control_button(ui, btn, true, min_width, ctrl_pt);
     ui.visuals_mut().widgets = prev_widgets;
     record_toolbar_item_width(ui, resp.rect.width());
     resp
@@ -372,16 +409,17 @@ pub fn ui_primary_button(
         w.hovered.bg_fill = p.accent_hover;
         w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
         w.hovered.fg_stroke.color = hover_fg;
+        w.hovered.expansion = 0.0;
         w.active.weak_bg_fill = p.accent_hover;
         w.active.bg_fill = p.accent_hover;
         w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
         w.active.fg_stroke.color = hover_fg;
+        w.active.expansion = 0.0;
     }
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(font_size))
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .corner_radius(CornerRadius::same(radius)),
-    );
+    let btn = egui::Button::new(RichText::new(label).size(font_size))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(CornerRadius::same(radius));
+    let resp = add_styled_control_button(ui, btn, true, 0.0, font_size);
     ui.visuals_mut().widgets = prev_widgets;
     record_toolbar_item_width(ui, resp.rect.width());
     resp
@@ -393,6 +431,16 @@ pub fn ui_toolbar_disabled_button(
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
+    ui_toolbar_disabled_button_sized(ui, label, 0.0, palette)
+}
+
+/// Renders a disabled toolbar button with an optional fixed `min_width` and records its width.
+pub fn ui_toolbar_disabled_button_sized(
+    ui: &mut Ui,
+    label: &str,
+    min_width: f32,
+    palette: &AppPalette,
+) -> egui::Response {
     let p = *palette;
     let ctrl_pt = ui_chrome_font_sizes(ui).control;
     let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
@@ -400,7 +448,7 @@ pub fn ui_toolbar_disabled_button(
         .fill(p.bg_input)
         .stroke(Stroke::new(1.0, p.border_subtle))
         .corner_radius(CornerRadius::same(4));
-    let resp = ui.add_enabled(false, btn);
+    let resp = add_styled_control_button(ui, btn, false, min_width, ctrl_pt);
     record_toolbar_item_width(ui, resp.rect.width());
     resp
 }
@@ -429,7 +477,7 @@ pub fn ui_toolbar_refresh_button(
             hover_stroke: Stroke::new(1.0, palette.accent),
             fg,
             hover_fg: fg,
-            pad: egui::vec2(8.0, 4.0),
+            pad: TOOLBAR_BUTTON_PAD,
             corner_radius: 4,
         };
         let min_w = scaled_egui_toolbar_width(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, ctrl_pt);
@@ -576,19 +624,19 @@ pub fn ui_toolbar_spec<M: Clone>(
                             hover_stroke: Stroke::NONE,
                             fg,
                             hover_fg: fg,
-                            pad: egui::vec2(8.0, 4.0),
+                            pad: TOOLBAR_BUTTON_PAD,
                             corner_radius: 4,
                         };
                         crate::icons::egui_toolbar_icon_label_button_sized(
                             ui, *icon_id, label, 0.0, ctrl_pt, true, &style,
                         )
                     } else {
-                        ui.add(
-                            egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
-                                .fill(bg)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(4)),
-                        )
+                        let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .fill(bg)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(4));
+                        add_styled_control_button(ui, btn, true, 0.0, ctrl_pt)
                     };
                     record_toolbar_item_width(ui, resp.rect.width());
                     if resp.clicked() {
@@ -641,16 +689,7 @@ pub fn ui_toolbar_spec<M: Clone>(
                         record_toolbar_item_width(ui, r.rect.width());
                         r
                     } else if let Some(w) = scaled_min_w {
-                        let resp = ui.add_enabled(
-                            false,
-                            egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
-                                .min_size(Vec2::new(w, 0.0))
-                                .fill(p.bg_input)
-                                .stroke(Stroke::new(1.0, p.border_subtle))
-                                .corner_radius(CornerRadius::same(4)),
-                        );
-                        record_toolbar_item_width(ui, resp.rect.width());
-                        resp
+                        ui_toolbar_disabled_button_sized(ui, label, w, &p)
                     } else {
                         ui_toolbar_disabled_button(ui, label, &p)
                     }
@@ -871,6 +910,90 @@ mod tests {
                 },
             );
             out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn toolbar_button_variants_share_uniform_height_across_ui_font_sizes() {
+        let ctx = egui::Context::default();
+        for ui_pt in [scry_core::DEFAULT_UI_FONT_SIZE_PT, 18] {
+            let mut heights = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(900.0, 200.0),
+                    )),
+                    predicted_dt: 1.0 / 60.0,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_typography_with_size_to_style(ui.style_mut(), ui_pt);
+                    let ctrl_pt = ui_chrome_font_sizes(ui).control;
+                    ui.horizontal(|ui| {
+                        heights.push(ui_toolbar_button(ui, "Sort", &DARK_PALETTE).rect.height());
+                        heights.push(
+                            ui_toolbar_toggle_button(ui, "Compact", true, &DARK_PALETTE)
+                                .rect
+                                .height(),
+                        );
+                        heights.push(
+                            ui_toolbar_disabled_button(ui, "Disabled", &DARK_PALETTE)
+                                .rect
+                                .height(),
+                        );
+                        heights.push(
+                            ui_primary_button(ui, "Save", ctrl_pt, 4, &DARK_PALETTE)
+                                .rect
+                                .height(),
+                        );
+                        heights.push(
+                            ui_toolbar_refresh_button(
+                                ui,
+                                scry_core::RefreshWave::default(),
+                                &DARK_PALETTE,
+                            )
+                            .rect
+                            .height(),
+                        );
+                        heights.push(
+                            crate::icons::egui_toolbar_icon_toggle_button(
+                                ui,
+                                scry_core::IconId::Image,
+                                "Media",
+                                false,
+                                &DARK_PALETTE,
+                            )
+                            .rect
+                            .height(),
+                        );
+                        heights.push(
+                            crate::icons::egui_toolbar_icon_button(
+                                ui,
+                                scry_core::IconId::ChevronUp,
+                                ctrl_pt,
+                                &DARK_PALETTE,
+                                None,
+                                "Prev",
+                            )
+                            .rect
+                            .height(),
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let first = heights[0];
+            assert!(
+                first >= 24.0,
+                "expected toolbar buttons to be >= 24px tall at ui_pt={ui_pt}, got {first}"
+            );
+            for (idx, h) in heights.iter().enumerate() {
+                assert!(
+                    (h - first).abs() <= 1.0,
+                    "toolbar button #{idx} height {h} diverged from sibling height {first} at ui_pt={ui_pt} (all={heights:?})"
+                );
+            }
         }
     }
 }

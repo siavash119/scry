@@ -164,9 +164,10 @@ pub fn ui_settings_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) 
         w.active.fg_stroke.color = palette.text_primary;
         w.active.expansion = 0.0;
     }
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(ctrl_pt)).corner_radius(CornerRadius::same(4)),
-    );
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(CornerRadius::same(4));
+    let resp = crate::toolbar::add_styled_control_button(ui, btn, true, 0.0, ctrl_pt);
     ui.visuals_mut().widgets = prev_widgets;
     resp
 }
@@ -216,9 +217,10 @@ pub fn ui_settings_toggle_button(
             w.active.expansion = 0.0;
         }
     }
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(ctrl_pt)).corner_radius(CornerRadius::same(4)),
-    );
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(CornerRadius::same(4));
+    let resp = crate::toolbar::add_styled_control_button(ui, btn, true, 0.0, ctrl_pt);
     ui.visuals_mut().widgets = prev_widgets;
     resp
 }
@@ -243,19 +245,23 @@ pub fn ui_settings_danger_button(
         w.hovered.bg_fill = palette.danger_hover;
         w.hovered.bg_stroke = Stroke::new(1.0, palette.danger_hover);
         w.hovered.fg_stroke.color = hover_fg;
+        w.hovered.expansion = 0.0;
         w.active.weak_bg_fill = palette.danger_hover;
         w.active.bg_fill = palette.danger_hover;
         w.active.bg_stroke = Stroke::new(1.0, palette.danger_hover);
         w.active.fg_stroke.color = hover_fg;
+        w.active.expansion = 0.0;
     }
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(ctrl_pt))
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .corner_radius(CornerRadius::same(4)),
-    );
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(CornerRadius::same(4));
+    let resp = crate::toolbar::add_styled_control_button(ui, btn, true, 0.0, ctrl_pt);
     ui.visuals_mut().widgets = prev_widgets;
     resp
 }
+
+/// Canonical compact padding for `SettingsButtonKind::Chip` reset/status chips.
+const SETTINGS_CHIP_PAD: egui::Vec2 = egui::vec2(6.0, 3.0);
 
 /// Renders a compact subtle reset chip button.
 pub fn ui_settings_reset_chip(
@@ -282,9 +288,14 @@ pub fn ui_settings_reset_chip(
         w.active.fg_stroke.color = palette.text_primary;
         w.active.expansion = 0.0;
     }
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = SETTINGS_CHIP_PAD;
     let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(small_pt)).corner_radius(CornerRadius::same(4)),
+        egui::Button::new(RichText::new(label).size(small_pt))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .corner_radius(CornerRadius::same(4)),
     );
+    ui.spacing_mut().button_padding = prev_pad;
     ui.visuals_mut().widgets = prev_widgets;
     resp
 }
@@ -292,21 +303,26 @@ pub fn ui_settings_reset_chip(
 /// Renders a disabled non-interactive chip matching [`ui_settings_reset_chip`] geometry.
 pub fn ui_settings_disabled_chip(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
     let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = SETTINGS_CHIP_PAD;
     let btn = egui::Button::new(RichText::new(label).size(small_pt).color(palette.text_muted))
+        .wrap_mode(egui::TextWrapMode::Extend)
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4));
     ui.add_enabled(false, btn);
+    ui.spacing_mut().button_padding = prev_pad;
 }
 
 /// Renders a disabled non-interactive button.
 pub fn ui_settings_disabled_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
     let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(palette.text_muted))
+        .wrap_mode(egui::TextWrapMode::Extend)
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4));
-    ui.add_enabled(false, btn);
+    let _ = crate::toolbar::add_styled_control_button(ui, btn, false, 0.0, ctrl_pt);
 }
 
 /// Renders a themed settings card (`bg_card`, `1px` `border_color`, `6px` radius, `16px` padding)
@@ -674,15 +690,18 @@ pub fn ui_settings_surface(
                             plugin_name: pname.clone(),
                         });
                     }
+                    let clear_ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
+                    let clear_slot_h = crate::toolbar::toolbar_button_min_height(clear_ctrl_pt);
+                    let clear_slot_w = (clear_ctrl_pt + 16.0).max(28.0);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(26.0, 22.0),
+                        egui::vec2(clear_slot_w, clear_slot_h),
                         Layout::centered_and_justified(egui::Direction::LeftToRight),
                         |ui| {
                             if !search_state.query.is_empty()
                                 && crate::icons::egui_toolbar_icon_button(
                                     ui,
                                     scry_core::IconId::Xmark,
-                                    11.0,
+                                    (clear_ctrl_pt * 0.95).max(10.0),
                                     &p,
                                     None,
                                     "Clear Search",
@@ -1266,20 +1285,40 @@ pub fn ui_settings_button_spec<M: Clone>(
     let (ctrl_pt, small_pt) = (sz.control, sz.small);
     let Some(ref msg) = btn.on_press else {
         if let Some(icon_id) = btn.icon {
-            let text_sz = if btn.kind == SettingsButtonKind::Chip {
-                small_pt
+            if btn.label.is_empty() {
+                let mut style = crate::icons::IconButtonStyle::toolbar_disabled(palette);
+                let (icon_px, min_h) = if btn.kind == SettingsButtonKind::Chip {
+                    style.pad = SETTINGS_CHIP_PAD;
+                    (small_pt.max(8.0), 0.0)
+                } else {
+                    (
+                        (ctrl_pt * 0.95).max(10.0),
+                        crate::toolbar::toolbar_button_min_height(ctrl_pt),
+                    )
+                };
+                crate::icons::egui_icon_button_sized(ui, icon_id, icon_px, min_h, false, &style);
+            } else if btn.kind == SettingsButtonKind::Chip {
+                let mut chip_style = crate::icons::IconButtonStyle::toolbar_disabled(palette);
+                chip_style.pad = SETTINGS_CHIP_PAD;
+                crate::icons::egui_compact_icon_label_pill_enabled(
+                    ui,
+                    icon_id,
+                    &btn.label,
+                    small_pt,
+                    false,
+                    &chip_style,
+                );
             } else {
-                ctrl_pt
-            };
-            crate::icons::egui_toolbar_icon_label_button_sized(
-                ui,
-                icon_id,
-                &btn.label,
-                0.0,
-                text_sz,
-                false,
-                &crate::icons::IconButtonStyle::toolbar_disabled(palette),
-            );
+                crate::icons::egui_toolbar_icon_label_button_sized(
+                    ui,
+                    icon_id,
+                    &btn.label,
+                    0.0,
+                    ctrl_pt,
+                    false,
+                    &crate::icons::IconButtonStyle::toolbar_disabled(palette),
+                );
+            }
         } else if btn.kind == SettingsButtonKind::Chip {
             ui_settings_disabled_chip(ui, &btn.label, palette);
         } else {
@@ -1289,32 +1328,76 @@ pub fn ui_settings_button_spec<M: Clone>(
     };
     let resp = if let Some(icon_id) = btn.icon {
         if btn.label.is_empty() {
-            let mut style = match btn.kind {
-                SettingsButtonKind::Danger => crate::icons::IconButtonStyle::danger(palette),
-                _ => crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
-            };
-            style.pad = egui::vec2(6.0, 3.0);
-            crate::icons::egui_icon_button(ui, icon_id, 11.0, &style)
-        } else {
-            let (text_sz, style) = match btn.kind {
-                SettingsButtonKind::Danger => (ctrl_pt, crate::icons::IconButtonStyle::danger(palette)),
+            match btn.kind {
                 SettingsButtonKind::Chip => {
-                    (small_pt, crate::icons::IconButtonStyle::toolbar(palette, false))
+                    let mut chip_style = crate::icons::IconButtonStyle::toolbar(palette, false);
+                    chip_style.pad = SETTINGS_CHIP_PAD;
+                    crate::icons::egui_icon_button_sized(
+                        ui,
+                        icon_id,
+                        small_pt.max(8.0),
+                        0.0,
+                        true,
+                        &chip_style,
+                    )
                 }
-                SettingsButtonKind::Primary | SettingsButtonKind::Secondary => (
+                SettingsButtonKind::Danger => {
+                    let style = crate::icons::IconButtonStyle::danger(palette);
+                    crate::icons::egui_icon_button_sized(
+                        ui,
+                        icon_id,
+                        (ctrl_pt * 0.95).max(10.0),
+                        crate::toolbar::toolbar_button_min_height(ctrl_pt),
+                        true,
+                        &style,
+                    )
+                }
+                SettingsButtonKind::Primary | SettingsButtonKind::Secondary => {
+                    let style = crate::icons::IconButtonStyle::toolbar(palette, btn.is_active);
+                    crate::icons::egui_icon_button_sized(
+                        ui,
+                        icon_id,
+                        (ctrl_pt * 0.95).max(10.0),
+                        crate::toolbar::toolbar_button_min_height(ctrl_pt),
+                        true,
+                        &style,
+                    )
+                }
+            }
+        } else {
+            match btn.kind {
+                SettingsButtonKind::Chip => {
+                    let mut chip_style = crate::icons::IconButtonStyle::toolbar(palette, false);
+                    chip_style.pad = SETTINGS_CHIP_PAD;
+                    crate::icons::egui_compact_icon_label_pill(
+                        ui,
+                        icon_id,
+                        &btn.label,
+                        small_pt,
+                        &chip_style,
+                    )
+                }
+                SettingsButtonKind::Danger => crate::icons::egui_toolbar_icon_label_button_sized(
+                    ui,
+                    icon_id,
+                    &btn.label,
+                    0.0,
                     ctrl_pt,
-                    crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
+                    true,
+                    &crate::icons::IconButtonStyle::danger(palette),
                 ),
-            };
-            crate::icons::egui_toolbar_icon_label_button_sized(
-                ui,
-                icon_id,
-                &btn.label,
-                0.0,
-                text_sz,
-                true,
-                &style,
-            )
+                SettingsButtonKind::Primary | SettingsButtonKind::Secondary => {
+                    crate::icons::egui_toolbar_icon_label_button_sized(
+                        ui,
+                        icon_id,
+                        &btn.label,
+                        0.0,
+                        ctrl_pt,
+                        true,
+                        &crate::icons::IconButtonStyle::toolbar(palette, btn.is_active),
+                    )
+                }
+            }
         }
     } else {
         match btn.kind {

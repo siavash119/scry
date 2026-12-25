@@ -611,7 +611,7 @@ fn lightbox_bar_icon_button<'a>(
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
     button(content)
-        .padding([4, 10])
+        .padding([4, 8])
         .on_press(message)
         .style(move |_theme, status| toolbar_button_style(&p, status))
         .boxed()

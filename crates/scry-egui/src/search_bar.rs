@@ -131,11 +131,11 @@ pub fn ui_search_bar_for_window(
                     .size(ctrl_pt)
                     .color(contrast_text_on_highlight(&p)),
             )
-            .min_size(egui::vec2(hl_w, 0.0))
+            .wrap_mode(egui::TextWrapMode::Extend)
             .fill(p.match_highlight)
             .stroke(egui::Stroke::new(1.0, p.match_highlight))
             .corner_radius(egui::CornerRadius::same(4));
-            ui.add(hl_btn).clicked()
+            crate::toolbar::add_styled_control_button(ui, hl_btn, true, hl_w, ctrl_pt).clicked()
         } else {
             crate::toolbar::ui_toolbar_toggle_button_sized(ui, hl_label, false, hl_w, &p).clicked()
         };

@@ -236,33 +236,7 @@ pub fn ui_sidebar_for_window(
                                 is_active: bool|
              -> egui::Response {
                 if let Some(id) = icon_id {
-                    let fg = if is_active {
-                        p.accent
-                    } else {
-                        p.text_secondary
-                    };
-                    let stroke = Stroke::new(
-                        1.0,
-                        if is_active {
-                            p.accent
-                        } else {
-                            p.border_color
-                        },
-                    );
-                    let hdr_style = crate::icons::IconButtonStyle {
-                        fill: p.bg_card,
-                        hover_fill: p.bg_card_hover,
-                        stroke,
-                        hover_stroke: Stroke::new(1.0, p.accent),
-                        fg,
-                        hover_fg: if is_active {
-                            p.accent
-                        } else {
-                            p.text_primary
-                        },
-                        pad: egui::vec2(8.0, 4.0),
-                        corner_radius: 4,
-                    };
+                    let hdr_style = crate::icons::IconButtonStyle::toggle(&p, is_active);
                     crate::icons::egui_toolbar_icon_label_button_sized(
                         ui,
                         id,
@@ -482,6 +456,7 @@ pub fn ui_sidebar_for_window(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
+            let mini_icon_pt = crate::ui_chrome_font_sizes(ui).control.max(10.0);
             let mini_btn_style = crate::icons::IconButtonStyle {
                 fill: p.bg_card,
                 hover_fill: p.bg_card_hover,
@@ -489,13 +464,13 @@ pub fn ui_sidebar_for_window(
                 hover_stroke: Stroke::new(1.0, p.border_subtle),
                 fg: p.text_secondary,
                 hover_fg: p.text_primary,
-                pad: egui::vec2(6.0, 4.0),
+                pad: egui::vec2(6.0, 5.0),
                 corner_radius: 3,
             };
             if crate::icons::egui_icon_button(
                 ui,
                 scry_core::IconId::Mask,
-                12.0,
+                mini_icon_pt,
                 &mini_btn_style,
             )
             .on_hover_text("New Private Tab")
@@ -506,7 +481,7 @@ pub fn ui_sidebar_for_window(
             if crate::icons::egui_icon_button(
                 ui,
                 scry_core::IconId::Folder,
-                12.0,
+                mini_icon_pt,
                 &mini_btn_style,
             )
             .on_hover_text("New Container Folder")
@@ -517,7 +492,7 @@ pub fn ui_sidebar_for_window(
             if crate::icons::egui_icon_button(
                 ui,
                 scry_core::IconId::Plus,
-                12.0,
+                mini_icon_pt,
                 &mini_btn_style,
             )
             .on_hover_text("New Tab")
@@ -1496,10 +1471,12 @@ fn render_header_action_button(
             w.hovered.bg_fill = p.accent_hover;
             w.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
             w.hovered.fg_stroke.color = hover_fg;
+            w.hovered.expansion = 0.0;
             w.active.weak_bg_fill = p.accent_hover;
             w.active.bg_fill = p.accent_hover;
             w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
             w.active.fg_stroke.color = hover_fg;
+            w.active.expansion = 0.0;
         } else {
             w.inactive.weak_bg_fill = p.bg_card;
             w.inactive.bg_fill = p.bg_card;
@@ -1509,17 +1486,18 @@ fn render_header_action_button(
             w.hovered.bg_fill = p.bg_card_hover;
             w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
             w.hovered.fg_stroke.color = p.text_primary;
+            w.hovered.expansion = 0.0;
             w.active.weak_bg_fill = p.bg_card_hover;
             w.active.bg_fill = p.bg_card_hover;
             w.active.bg_stroke = Stroke::new(1.0, p.accent);
             w.active.fg_stroke.color = p.text_primary;
+            w.active.expansion = 0.0;
         }
     }
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(font_size))
-            .corner_radius(CornerRadius::same(4))
-            .wrap_mode(egui::TextWrapMode::Extend),
-    );
+    let btn = egui::Button::new(RichText::new(label).size(font_size))
+        .corner_radius(CornerRadius::same(4))
+        .wrap_mode(egui::TextWrapMode::Extend);
+    let resp = crate::toolbar::add_styled_control_button(ui, btn, true, 0.0, font_size);
     ui.visuals_mut().widgets = prev_widgets;
     resp
 }

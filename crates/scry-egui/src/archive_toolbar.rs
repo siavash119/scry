@@ -60,7 +60,7 @@ pub fn ui_archive_toolbar_controls(
         } else {
             p.text_primary
         },
-        pad: egui::vec2(8.0, 4.0),
+        pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
         corner_radius: 4,
     };
     let arch_resp = crate::icons::egui_toolbar_icon_label_button_sized(
@@ -108,7 +108,7 @@ pub fn ui_archive_toolbar_controls(
         hover_stroke: Stroke::new(1.0, p.accent),
         fg: full_fg,
         hover_fg: p.text_primary,
-        pad: egui::vec2(8.0, 4.0),
+        pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
         corner_radius: 4,
     };
     let full_resp = crate::icons::egui_toolbar_icon_label_button_sized(

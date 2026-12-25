@@ -186,8 +186,38 @@ impl IconButtonStyle {
             hover_stroke: Stroke::new(1.0, p.accent),
             fg,
             hover_fg: fg,
-            pad: vec2(8.0, 4.0),
+            pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
             corner_radius: 4,
+        }
+    }
+
+    /// Filled toggle button style (solid `accent` fill with contrast foreground when active;
+    /// `bg_card` + `text_secondary` when inactive), matching `ui_toolbar_toggle_button`.
+    pub fn toggle(p: &AppPalette, active: bool) -> Self {
+        if active {
+            let idle_fg = crate::theme::contrast_text_on_color(p, p.accent);
+            let hover_fg = crate::theme::contrast_text_on_color(p, p.accent_hover);
+            Self {
+                fill: p.accent,
+                hover_fill: p.accent_hover,
+                stroke: Stroke::new(1.0, p.accent),
+                hover_stroke: Stroke::new(1.0, p.accent_hover),
+                fg: idle_fg,
+                hover_fg,
+                pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
+                corner_radius: 4,
+            }
+        } else {
+            Self {
+                fill: p.bg_card,
+                hover_fill: p.bg_card_hover,
+                stroke: Stroke::new(1.0, p.border_color),
+                hover_stroke: Stroke::new(1.0, p.accent),
+                fg: p.text_secondary,
+                hover_fg: p.text_primary,
+                pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
+                corner_radius: 4,
+            }
         }
     }
 
@@ -200,7 +230,7 @@ impl IconButtonStyle {
             hover_stroke: Stroke::new(1.0, p.border_color),
             fg: p.text_muted,
             hover_fg: p.text_muted,
-            pad: vec2(8.0, 4.0),
+            pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
             corner_radius: 4,
         }
     }
@@ -215,7 +245,7 @@ impl IconButtonStyle {
             hover_stroke: Stroke::new(1.0, p.danger_hover),
             fg,
             hover_fg: fg,
-            pad: vec2(8.0, 4.0),
+            pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
             corner_radius: 4,
         }
     }
@@ -229,11 +259,26 @@ pub fn egui_icon_button(
     icon_size: f32,
     style: &IconButtonStyle,
 ) -> Response {
+    egui_icon_button_sized(ui, id, icon_size, 0.0, true, style)
+}
+
+pub(crate) fn egui_icon_button_sized(
+    ui: &mut Ui,
+    id: IconId,
+    icon_size: f32,
+    min_height: f32,
+    enabled: bool,
+    style: &IconButtonStyle,
+) -> Response {
     let icon_px = icon_size.max(8.0);
-    let desired = vec2(icon_px + style.pad.x * 2.0, icon_px + style.pad.y * 2.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let desired = vec2(
+        icon_px + style.pad.x * 2.0,
+        (icon_px + style.pad.y * 2.0).max(min_height),
+    );
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
     if ui.is_rect_visible(rect) {
-        let hot = response.hovered() || response.is_pointer_button_down_on();
+        let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
         let bg = if hot { style.hover_fill } else { style.fill };
         let st = if hot { style.hover_stroke } else { style.stroke };
         if bg != Color32::TRANSPARENT || st.width > 0.0 {
@@ -248,7 +293,11 @@ pub fn egui_icon_button(
         let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_px, icon_px));
         paint_icon(ui, icon_rect, id, if hot { style.hover_fg } else { style.fg });
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Frameless ghost icon button with hover tooltip (matches `scry_iced::icons::ghost_icon_button`).
@@ -268,7 +317,8 @@ pub fn egui_ghost_icon_button(
     }
 }
 
-/// Bordered icon-only toolbar button with hover tooltip (matches `scry_iced::icons::toolbar_icon_button`).
+/// Bordered icon-only toolbar button with hover tooltip (matches `scry_iced::icons::toolbar_icon_button`
+/// and sibling [`crate::toolbar::toolbar_button_min_height`] height).
 pub fn egui_toolbar_icon_button(
     ui: &mut Ui,
     id: IconId,
@@ -277,6 +327,8 @@ pub fn egui_toolbar_icon_button(
     active_color: Option<Color32>,
     tooltip: &str,
 ) -> Response {
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
+    let min_h = crate::toolbar::toolbar_button_min_height(ctrl_pt);
     let fg = active_color.unwrap_or(p.text_primary);
     let border_col = active_color.unwrap_or(p.border_color);
     let style = IconButtonStyle {
@@ -286,10 +338,10 @@ pub fn egui_toolbar_icon_button(
         hover_stroke: Stroke::new(1.0, border_col),
         fg,
         hover_fg: fg,
-        pad: vec2(8.0, 4.0),
+        pad: crate::toolbar::TOOLBAR_BUTTON_PAD,
         corner_radius: 4,
     };
-    let resp = egui_icon_button(ui, id, icon_size, &style);
+    let resp = egui_icon_button_sized(ui, id, icon_size, min_h, true, &style);
     if tooltip.is_empty() {
         resp
     } else {
@@ -308,10 +360,11 @@ pub fn egui_toolbar_icon_label_button_sized(
     style: &IconButtonStyle,
 ) -> Response {
     let icon_px = (text_size * 0.95).max(10.0);
-    egui_icon_label_button_inner(ui, id, label, min_width, 24.0, icon_px, text_size, enabled, style)
+    let min_h = crate::toolbar::toolbar_button_min_height(text_size);
+    egui_icon_label_button_inner(ui, id, label, min_width, min_h, icon_px, text_size, enabled, style)
 }
 
-/// Compact bordered pill button rendering an SVG icon + label without toolbar `24px` min-height.
+/// Compact bordered pill button rendering an SVG icon + label without toolbar min-height.
 pub fn egui_compact_icon_label_pill(
     ui: &mut Ui,
     id: IconId,
@@ -319,7 +372,29 @@ pub fn egui_compact_icon_label_pill(
     text_size: f32,
     style: &IconButtonStyle,
 ) -> Response {
-    egui_icon_label_button_inner(ui, id, label, 0.0, 0.0, text_size.max(8.0), text_size, true, style)
+    egui_compact_icon_label_pill_enabled(ui, id, label, text_size, true, style)
+}
+
+/// Compact bordered pill button rendering an SVG icon + label with explicit `enabled` state.
+pub fn egui_compact_icon_label_pill_enabled(
+    ui: &mut Ui,
+    id: IconId,
+    label: &str,
+    text_size: f32,
+    enabled: bool,
+    style: &IconButtonStyle,
+) -> Response {
+    egui_icon_label_button_inner(
+        ui,
+        id,
+        label,
+        0.0,
+        0.0,
+        text_size.max(8.0),
+        text_size,
+        enabled,
+        style,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

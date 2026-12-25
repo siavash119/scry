@@ -176,8 +176,13 @@ pub fn toolbar_icon_button<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let pal = *p;
     let fg = active_color.unwrap_or(pal.text_primary);
-    let btn = button(icon(id, size, fg))
-        .padding(Padding::from([4.0, 8.0]))
+    let inner_h = (size * 1.3).round().max(size);
+    let btn = button(
+        container(icon(id, size, fg))
+            .height(Length::Fixed(inner_h))
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, 8.0]))
         .style(move |_theme, status| {
             let mut st = toolbar_button_style(&pal, status);
             if let Some(ac) = active_color {
@@ -205,7 +210,7 @@ pub fn toolbar_icon_label_button<'a, Message: 'a + Clone>(
     let pal = *p;
     let fg = active_color.unwrap_or(pal.text_primary);
     button(icon_label(id, icon_size, fg, label, text_size, fg))
-        .padding(Padding::from([4.0, 10.0]))
+        .padding(Padding::from([4.0, 8.0]))
         .style(move |_theme, status| {
             let mut st = toolbar_button_style(&pal, status);
             if let Some(ac) = active_color {

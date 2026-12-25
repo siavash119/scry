@@ -151,7 +151,7 @@ impl SearchBar {
             ui_font_size,
         )))
         .on_press(SearchBarMessage::ToggleHighlight)
-        .padding([3, 8])
+        .padding([4, 8])
         .style(move |_theme, status| {
             if highlight_enabled {
                 iced::widget::button::Style {
