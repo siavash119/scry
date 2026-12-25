@@ -148,7 +148,7 @@ pub use quote_hover_preview::{
 pub use rich_text::{
     build_iced_rich_text_spans, link_yielding_click_area, render_rich_text_spans,
     render_rich_text_spans_with_hover, rich_code_text_color, rich_pinktext_color,
-    rich_quote_link_color,
+    rich_quote_link_color, wrap_snapped_rich_text,
 };
 pub use router::{
     DynPluginMessage, IcedViewTable, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,

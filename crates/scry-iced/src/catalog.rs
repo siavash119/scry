@@ -283,13 +283,13 @@ pub fn view_catalog_tile<'a, Message: 'a + Clone>(
             &p,
             false,
         );
-        text_col = text_col.push(
-            iced::widget::rich_text(spans)
-                .size(metrics.teaser_font_pt)
-                .wrapping(Wrapping::WordOrGlyph)
-                .width(Length::Fill)
-                .boxed(),
-        );
+        text_col = text_col.push(crate::rich_text::wrap_snapped_rich_text(
+            spans,
+            metrics.teaser_font_pt,
+            teaser_color,
+            Wrapping::WordOrGlyph,
+            |w| w.width(Length::Fill).boxed(),
+        ));
     } else if !spec.teaser.trim().is_empty() {
         text_col = text_col.push(
             text(truncate_chars(&spec.teaser, teaser_max_chars))

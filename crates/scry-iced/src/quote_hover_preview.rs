@@ -536,14 +536,13 @@ pub fn build_quote_hover_preview_card<Message: 'static>(
                     &palette,
                     false,
                 );
-                Some(
-                    iced::widget::rich_text(spans)
-                        .size(13.0 * scale)
-                        .color(palette.text_primary)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                        .selectable(false)
-                        .boxed(),
-                )
+                Some(crate::rich_text::wrap_snapped_rich_text(
+                    spans,
+                    13.0 * scale,
+                    palette.text_primary,
+                    iced::widget::text::Wrapping::WordOrGlyph,
+                    |w| w.selectable(false).boxed(),
+                ))
             } else {
                 None
             };

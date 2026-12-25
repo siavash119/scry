@@ -154,6 +154,401 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
     out
 }
 
+/// Computes a physical-pixel-snapped underline quad so every underline renders with identical
+/// crisp vertical thickness across lines, fractional widget Y offsets, and HiDPI display scales.
+///
+/// Upstream `iced::widget::rich_text` draws `1.0` logical-px quads at fractional line baselines
+/// with `Quad::snap = false`, causing lines within the same paragraph to oscillate between crisp
+/// 1px lines and blurry 2px lines whenever `font_size * line_height` or the widget's Y offset is
+/// non-integer. Quantizing both Y and thickness to whole physical pixels eliminates that drift.
+pub(crate) fn snap_underline_quad(
+    bounds: iced::Rectangle,
+    region: iced::Rectangle,
+    baseline_y: f32,
+    scale: f32,
+    clamp_to_bounds_bottom: bool,
+    clip: &iced::Rectangle,
+) -> Option<iced::Rectangle> {
+    let eff_scale = scale.max(0.5);
+    let thickness_phys = (1.0 * eff_scale).round().max(1.0);
+    let thickness = thickness_phys / eff_scale;
+    let left = ((bounds.x + region.x) * eff_scale).floor() / eff_scale;
+    let right = ((bounds.x + region.x + region.width) * eff_scale).ceil() / eff_scale;
+    let width = (right - left).max(0.0);
+    if width <= 0.0 {
+        return None;
+    }
+    let mut y_phys = ((bounds.y + region.y + baseline_y) * eff_scale).round();
+    if clamp_to_bounds_bottom {
+        let min_y_phys = (bounds.y * eff_scale).ceil();
+        let max_y_phys = ((bounds.y + bounds.height) * eff_scale).floor() - thickness_phys;
+        if max_y_phys >= min_y_phys {
+            y_phys = y_phys.clamp(min_y_phys, max_y_phys);
+        }
+    }
+    let quad = iced::Rectangle::new(
+        iced::Point::new(left, y_phys / eff_scale),
+        iced::Size::new(width, thickness),
+    );
+    let clipped = quad.intersection(clip)?;
+    if clipped.width > 0.0 && clipped.height > 0.0 {
+        Some(clipped)
+    } else {
+        None
+    }
+}
+
+/// Wraps an `iced::widget::rich_text` element so underlined spans are drawn using
+/// physical-pixel-snapped quads ([`snap_underline_quad`]) instead of upstream `iced`'s unsnapped
+/// fractional-Y underline quads.
+///
+/// Constructs the base `rich_text(spans).size(font_size).color(default_color).wrapping(wrapping)`
+/// and passes it to `configure` so layout parameters cannot drift between the rendered text and
+/// the snapped underline layout paragraph. When no span has `underline == true`, this is
+/// zero-cost and returns `configure(base)` directly with no wrapper widget.
+pub fn wrap_snapped_rich_text<'a, Link, Message>(
+    mut spans: Vec<text::Span<'a, Link>>,
+    font_size: f32,
+    default_color: Color,
+    wrapping: text::Wrapping,
+    configure: impl FnOnce(text::Rich<'a, Link, Message, iced::Theme>) -> Element<'a, Message>,
+) -> Element<'a, Message>
+where
+    Link: Clone + 'static,
+    Message: 'a,
+{
+    if !spans.iter().any(|sp| sp.underline) {
+        let base = rich_text(spans)
+            .size(font_size)
+            .color(default_color)
+            .wrapping(wrapping);
+        return configure(base);
+    }
+
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    font_size.to_bits().hash(&mut hasher);
+    std::mem::discriminant(&wrapping).hash(&mut hasher);
+
+    let mut span_specs = Vec::with_capacity(spans.len());
+    let mut underlines = Vec::new();
+    for (idx, sp) in spans.iter_mut().enumerate() {
+        let text_owned = sp.text.as_ref().to_string();
+        text_owned.hash(&mut hasher);
+        if let Some(sz) = sp.size {
+            sz.0.to_bits().hash(&mut hasher);
+        }
+        match sp.line_height {
+            Some(text::LineHeight::Relative(r)) => {
+                1u8.hash(&mut hasher);
+                r.to_bits().hash(&mut hasher);
+            }
+            Some(text::LineHeight::Absolute(p)) => {
+                2u8.hash(&mut hasher);
+                p.0.to_bits().hash(&mut hasher);
+            }
+            None => 0u8.hash(&mut hasher),
+        }
+        if let Some(f) = sp.font {
+            format!("{f:?}").hash(&mut hasher);
+        }
+        if sp.underline {
+            sp.underline = false;
+            underlines.push(SnappedUnderlineSpan {
+                index: idx,
+                color: sp.color.unwrap_or(default_color),
+                size: sp.size,
+                line_height: sp.line_height,
+            });
+        }
+        span_specs.push(SnappedLayoutSpan {
+            text: text_owned,
+            size: sp.size,
+            line_height: sp.line_height,
+            font: sp.font,
+        });
+    }
+
+    let base = rich_text(spans)
+        .size(font_size)
+        .color(default_color)
+        .wrapping(wrapping);
+    let child = configure(base);
+    SnappedUnderlineWrapper {
+        child,
+        spec: SnappedUnderlineSpec {
+            content_hash: hasher.finish(),
+            font_size: iced::Pixels(font_size),
+            wrapping,
+            spans: span_specs,
+            underlines,
+        },
+    }
+    .boxed()
+}
+
+struct SnappedLayoutSpan {
+    text: String,
+    size: Option<iced::Pixels>,
+    line_height: Option<text::LineHeight>,
+    font: Option<Font>,
+}
+
+struct SnappedUnderlineSpan {
+    index: usize,
+    color: Color,
+    size: Option<iced::Pixels>,
+    line_height: Option<text::LineHeight>,
+}
+
+struct SnappedUnderlineSpec {
+    content_hash: u64,
+    font_size: iced::Pixels,
+    wrapping: text::Wrapping,
+    spans: Vec<SnappedLayoutSpan>,
+    underlines: Vec<SnappedUnderlineSpan>,
+}
+
+struct SnappedParagraphCache {
+    content_hash: u64,
+    bounds: Size,
+    hint_factor: Option<f32>,
+    paragraph: <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+}
+
+#[derive(Default)]
+struct SnappedUnderlineState {
+    cache: Option<SnappedParagraphCache>,
+}
+
+struct SnappedUnderlineWrapper<'a, Message> {
+    child: Element<'a, Message>,
+    spec: SnappedUnderlineSpec,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for SnappedUnderlineWrapper<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for SnappedUnderlineWrapper<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<SnappedUnderlineState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(SnappedUnderlineState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        iced::advanced::Widget::size(&self.child)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        iced::advanced::Widget::layout(&mut self.child, &mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+
+        use iced::advanced::Renderer as _;
+        use iced::advanced::text::{Paragraph as _, Renderer as _};
+        let child_len = iced::advanced::Widget::size(&self.child);
+        let bounds = limits
+            .width(child_len.width)
+            .height(child_len.height)
+            .bounds();
+        let hint_factor = renderer.hint_factor();
+        let state = tree.state.downcast_mut::<SnappedUnderlineState>();
+        let needs_rebuild = state.cache.as_ref().is_none_or(|c| {
+            c.content_hash != self.spec.content_hash
+                || c.bounds.width.to_bits() != bounds.width.to_bits()
+                || c.bounds.height.to_bits() != bounds.height.to_bits()
+                || c.hint_factor.map(f32::to_bits) != hint_factor.map(f32::to_bits)
+        });
+        if needs_rebuild {
+            let text_spans: Vec<iced::advanced::text::Span<'_, ()>> = self
+                .spec
+                .spans
+                .iter()
+                .map(|s| {
+                    let mut sp = iced::advanced::text::Span::new(s.text.as_str());
+                    if let Some(sz) = s.size {
+                        sp = sp.size(sz);
+                    }
+                    if let Some(lh) = s.line_height {
+                        sp = sp.line_height(lh);
+                    }
+                    if let Some(f) = s.font {
+                        sp = sp.font(f);
+                    }
+                    sp
+                })
+                .collect();
+            let paragraph =
+                <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_spans(
+                    iced::advanced::Text {
+                        content: text_spans.as_slice(),
+                        bounds,
+                        size: self.spec.font_size,
+                        line_height: renderer.line_height(),
+                        font: renderer.font(),
+                        align_x: iced::advanced::text::Alignment::Default,
+                        align_y: iced::alignment::Vertical::Top,
+                        shaping: iced::advanced::text::Shaping::Advanced,
+                        wrapping: self.spec.wrapping,
+                        ellipsis: iced::advanced::text::Ellipsis::None,
+                        hint_factor,
+                    },
+                );
+            state.cache = Some(SnappedParagraphCache {
+                content_hash: self.spec.content_hash,
+                bounds,
+                hint_factor,
+                paragraph,
+            });
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        iced::advanced::Widget::operate(
+            &mut self.child,
+            &mut tree.children[0],
+            layout,
+            viewport,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        iced::advanced::Widget::update(
+            &mut self.child,
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        iced::advanced::Widget::mouse_interaction(
+            &self.child,
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        iced::advanced::Widget::draw(
+            &self.child,
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let state = tree.state.downcast_ref::<SnappedUnderlineState>();
+        let Some(cache) = state.cache.as_ref() else {
+            return;
+        };
+
+        use iced::advanced::Renderer as _;
+        use iced::advanced::text::{Paragraph as _, Renderer as _};
+        let scale = renderer.scale().map(|s| s.total()).unwrap_or(1.0);
+        let default_lh = renderer.line_height();
+        for ul in &self.spec.underlines {
+            let size = ul.size.unwrap_or(self.spec.font_size);
+            let line_height = ul.line_height.unwrap_or(default_lh).to_absolute(size);
+            let baseline_y = size.0 + (line_height.0 - size.0) / 2.0;
+            for region in cache.paragraph.span_bounds(ul.index) {
+                if let Some(clipped) =
+                    snap_underline_quad(bounds, region, baseline_y, scale, false, &clip)
+                {
+                    renderer.fill_quad(
+                        iced::advanced::renderer::Quad {
+                            bounds: clipped,
+                            snap: true,
+                            ..Default::default()
+                        },
+                        ul.color,
+                    );
+                }
+            }
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::Widget::overlay(
+            &mut self.child,
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
 /// Wraps `child` in a real renderer clip layer (`Renderer::with_layer`) intersected with the
 /// incoming `viewport`, so both text glyphs and `fill_quad` decorations (such as `rich_text`
 /// underlines, strikethroughs, and span backgrounds) are strictly clipped to the widget's bounds.
@@ -396,15 +791,19 @@ where
             palette,
             false,
         );
-        let mut rev_widget = rich_text(built_rev)
-            .size(eff_size)
-            .color(default_text_color)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph);
-        if selectable {
-            rev_widget = rev_widget.selectable(true);
-        }
-        Some(rev_widget.boxed())
+        Some(wrap_snapped_rich_text(
+            built_rev,
+            eff_size,
+            default_text_color,
+            text::Wrapping::WordOrGlyph,
+            move |w| {
+                let mut rev_widget = w.width(Length::Fill);
+                if selectable {
+                    rev_widget = rev_widget.selectable(true);
+                }
+                rev_widget.boxed()
+            },
+        ))
     } else {
         None
     };
@@ -445,21 +844,25 @@ where
     };
 
     let built = build_iced_rich_text_spans(spans, default_text_color, palette, !for_screenshot);
-    let mut widget = rich_text(built)
-        .size(eff_size)
-        .color(default_text_color)
-        .width(Length::Fill)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .on_link_click(on_link);
-    if !for_screenshot && selectable {
-        widget = widget.selectable(true);
-    }
+    let widget = wrap_snapped_rich_text(
+        built,
+        eff_size,
+        default_text_color,
+        text::Wrapping::WordOrGlyph,
+        move |w| {
+            let mut w = w.width(Length::Fill).on_link_click(on_link);
+            if !for_screenshot && selectable {
+                w = w.selectable(true);
+            }
+            w.boxed()
+        },
+    );
     if for_screenshot {
-        return widget.boxed();
+        return widget;
     }
     let slop_px = (eff_size * 0.58).clamp(7.5, 11.0);
     ClickSlopRichText {
-        child: widget.boxed(),
+        child: widget,
         revealed_child,
         slop_px,
         selectable,
@@ -1469,7 +1872,7 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme::DARK_PALETTE;
     use iced::advanced::Layout;
@@ -1867,5 +2270,155 @@ mod tests {
             !copied.is_empty(),
             "Dragging +45px from @alice must produce a non-empty text selection"
         );
+    }
+
+    pub(crate) fn measure_underline_bands(
+        wu: u32,
+        hu: u32,
+        rgba_u: &[u8],
+        rgba_n: &[u8],
+    ) -> Vec<(usize, Vec<u8>)> {
+        let mut row_max_diff = vec![0u8; hu as usize];
+        for y in 0..hu {
+            let mut best = 0u8;
+            for x in 40..160.min(wu) {
+                let idx = ((y * wu + x) * 4) as usize;
+                let d = rgba_u[idx]
+                    .abs_diff(rgba_n[idx])
+                    .max(rgba_u[idx + 1].abs_diff(rgba_n[idx + 1]))
+                    .max(rgba_u[idx + 2].abs_diff(rgba_n[idx + 2]));
+                if d > best {
+                    best = d;
+                }
+            }
+            row_max_diff[y as usize] = best;
+        }
+        let mut bands: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut y = 0usize;
+        while y < row_max_diff.len() {
+            if row_max_diff[y] > 4 {
+                let start = y;
+                let mut prof = Vec::new();
+                while y < row_max_diff.len() && row_max_diff[y] > 4 {
+                    prof.push(row_max_diff[y]);
+                    y += 1;
+                }
+                bands.push((start, prof));
+            } else {
+                y += 1;
+            }
+        }
+        bands
+    }
+
+    #[test]
+    fn underline_thickness_is_consistent_across_lines() {
+        use crate::theme::DARK_PALETTE;
+        use iced::widget::{column, container};
+
+        let make_el = |underlined: bool, font_size: f32| -> Element<'static, ()> {
+            let mut spans: Vec<RichTextSpan<String>> = Vec::new();
+            for i in 0..6 {
+                if i > 0 {
+                    spans.push(RichTextSpan::plain("\n"));
+                }
+                spans.push(
+                    RichTextSpan::styled(
+                        format!(">>100000{i} underlined link sample"),
+                        RichTextStyle::QuoteLink,
+                    )
+                    .with_underline(underlined),
+                );
+            }
+            let rt = render_rich_text_spans(
+                &spans,
+                font_size,
+                DARK_PALETTE.text_primary,
+                &DARK_PALETTE,
+                false,
+                true,
+                |_| (),
+            );
+            container(column![rt]).padding(10).boxed()
+        };
+
+        let mut failures = Vec::new();
+        for font_size in [12.0_f32, 13.0, 13.5, 14.0, 15.4, 17.6] {
+            let (wu, hu, rgba_u, _) = crate::screenshot::render_element_to_png(
+                make_el(true, font_size),
+                420.0,
+                &DARK_PALETTE,
+            )
+            .expect("render underlined");
+            let (wn, hn, rgba_n, _) = crate::screenshot::render_element_to_png(
+                make_el(false, font_size),
+                420.0,
+                &DARK_PALETTE,
+            )
+            .expect("render non-underlined");
+            assert_eq!((wu, hu), (wn, hn));
+
+            let bands = measure_underline_bands(wu, hu, &rgba_u, &rgba_n);
+            assert_eq!(
+                bands.len(),
+                6,
+                "font_size={font_size}: expected 6 underline bands, got {:?}",
+                bands
+            );
+            let min_rows = bands.iter().map(|(_, p)| p.len()).min().unwrap_or(0);
+            let max_rows = bands.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
+            let min_peak = bands
+                .iter()
+                .map(|(_, p)| p.iter().copied().max().unwrap_or(0))
+                .min()
+                .unwrap_or(0);
+            let max_peak = bands
+                .iter()
+                .map(|(_, p)| p.iter().copied().max().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            if min_rows != max_rows || max_rows > 1 || max_peak.abs_diff(min_peak) > 5 {
+                failures.push(format!(
+                    "font_size={font_size}: inconsistent underline bands (rows {min_rows}..={max_rows}, peak {min_peak}..={max_peak}): {bands:?}"
+                ));
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "Inconsistent underline rendering detected:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn snap_underline_quad_produces_exact_physical_pixel_alignment_across_scales() {
+        let clip = iced::Rectangle::new(iced::Point::ORIGIN, Size::new(500.0, 500.0));
+        for scale in [1.0_f32, 1.1, 1.25, 1.5, 2.0] {
+            let expected_phys_h = (1.0 * scale).round().max(1.0);
+            for offset_y in [0.0_f32, 0.25, 0.33, 0.5, 0.67, 10.3, 10.5] {
+                let bounds = iced::Rectangle::new(
+                    iced::Point::new(10.25, offset_y),
+                    Size::new(300.0, 200.0),
+                );
+                let region = iced::Rectangle::new(
+                    iced::Point::new(0.0, 18.2 * 3.0),
+                    Size::new(120.4, 22.88),
+                );
+                let quad = snap_underline_quad(bounds, region, 19.6, scale, false, &clip)
+                    .expect("snapped quad");
+                let top_phys = quad.y * scale;
+                let bot_phys = (quad.y + quad.height) * scale;
+                assert!(
+                    (top_phys - top_phys.round()).abs() < 1e-4,
+                    "scale={scale}, offset_y={offset_y}: top_phys={top_phys} must be integer"
+                );
+                assert!(
+                    ((bot_phys - top_phys) - expected_phys_h).abs() < 1e-4,
+                    "scale={scale}, offset_y={offset_y}: phys height={} must equal {expected_phys_h}",
+                    bot_phys - top_phys
+                );
+            }
+        }
     }
 }

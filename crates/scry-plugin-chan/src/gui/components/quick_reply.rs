@@ -1,7 +1,7 @@
 use iced::Widget;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, checkbox, column, container, image as iced_image, pick_list, rich_text, row,
+    button, checkbox, column, container, image as iced_image, pick_list, row,
     scrollable, slider, stack, text, text_editor, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding};
@@ -950,13 +950,13 @@ impl QuickReplyPanel {
                     palette,
                     spec.enable_math_tags,
                 );
-                rich_text(spans)
-                    .on_link_click(iced::never)
-                    .size(12)
-                    .color(p.text_primary)
-                    .width(Length::Fill)
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .boxed()
+                scry_iced::wrap_snapped_rich_text(
+                    spans,
+                    12.0,
+                    p.text_primary,
+                    Wrapping::WordOrGlyph,
+                    |w| w.on_link_click(iced::never).width(Length::Fill).boxed(),
+                )
             };
 
             if let Some(thumb) = media_thumb {

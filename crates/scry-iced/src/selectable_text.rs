@@ -774,24 +774,21 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
         use iced::advanced::Renderer as _;
         use iced::advanced::text::Paragraph as _;
-        let translation = bounds.position() - Point::ORIGIN;
-        let max_local_y = (bounds.height - 1.0).floor().max(0.0);
+        let scale = renderer.scale().map(|s| s.total()).unwrap_or(1.0);
         for &(span_idx, color) in &cache.underline_spans {
             for region in paragraph.span_bounds(span_idx) {
-                let left = region.x.floor();
-                let width = ((region.x + region.width).ceil() - left).max(0.0);
-                let local_y = (region.y + region.height).round().min(max_local_y);
-                let quad_bounds = Rectangle::new(
-                    Point::new(left, local_y) + translation,
-                    Size::new(width, 1.0),
-                );
-                if let Some(clipped) = quad_bounds.intersection(&clip)
-                    && clipped.width > 0.0
-                    && clipped.height > 0.0
-                {
+                if let Some(clipped) = crate::rich_text::snap_underline_quad(
+                    bounds,
+                    region,
+                    region.height,
+                    scale,
+                    true,
+                    &clip,
+                ) {
                     renderer.fill_quad(
                         iced::advanced::renderer::Quad {
                             bounds: clipped,
+                            snap: true,
                             ..Default::default()
                         },
                         color,
@@ -1118,11 +1115,13 @@ pub fn build_unhydrated_body_fallback_highlighted<'a, Message: Clone + 'a, T: 's
     }
 
     let body_el: Element<'a, Message> = if any_styled {
-        iced::widget::rich_text(spans)
-            .on_link_click(iced::never)
-            .size(s_body)
-            .color(p.text_primary)
-            .boxed()
+        crate::rich_text::wrap_snapped_rich_text(
+            spans,
+            s_body,
+            p.text_primary,
+            iced::widget::text::Wrapping::Word,
+            |w| w.on_link_click(iced::never).boxed(),
+        )
     } else {
         text(body_str.to_string())
             .size(s_body)
@@ -1762,6 +1761,107 @@ mod tests {
         assert!(
             url_underline_px >= 40,
             "Expected visible Accent URL underline pixels in iced selectable body, got {url_underline_px}"
+        );
+    }
+
+    #[test]
+    fn selectable_body_underline_thickness_is_consistent_across_lines() {
+        use iced::widget::{Space, column};
+
+        struct AllQuoteHl {
+            enable_underlines: bool,
+        }
+
+        impl BodyLineHighlighter<()> for AllQuoteHl {
+            fn config_hash(&self) -> u64 {
+                u64::from(self.enable_underlines)
+            }
+
+            fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+                if line.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![(0..line.len(), BodyHighlight::QuoteLink)]
+                }
+            }
+
+            fn underline_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+                if self.enable_underlines {
+                    self.highlight_line(line)
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+
+        let body_text = (0..6)
+            .map(|i| format!(">>100000{i} underlined link sample"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut failures = Vec::new();
+        for (top_pad, font_size) in [(0.0_f32, 14.0_f32), (10.5, 14.0), (10.3, 13.5)] {
+            let content_u = text_editor::Content::with_text(&body_text);
+            let content_n = text_editor::Content::with_text(&body_text);
+            let el_u = column![
+                Space::new().height(top_pad),
+                build_selectable_body::<(), ()>(
+                    &content_u,
+                    Some(101),
+                    Arc::new(AllQuoteHl {
+                        enable_underlines: true
+                    }),
+                    SelectableBodyStyle::new(&DARK_PALETTE, 1.0, font_size),
+                    |_| (),
+                ),
+            ]
+            .boxed();
+            let el_n = column![
+                Space::new().height(top_pad),
+                build_selectable_body::<(), ()>(
+                    &content_n,
+                    Some(102),
+                    Arc::new(AllQuoteHl {
+                        enable_underlines: false
+                    }),
+                    SelectableBodyStyle::new(&DARK_PALETTE, 1.0, font_size),
+                    |_| (),
+                ),
+            ]
+            .boxed();
+
+            let (wu, hu, rgba_u, _) =
+                crate::screenshot::render_element_to_png(el_u, 420.0, &DARK_PALETTE)
+                    .expect("render underlined selectable body");
+            let (wn, hn, rgba_n, _) =
+                crate::screenshot::render_element_to_png(el_n, 420.0, &DARK_PALETTE)
+                    .expect("render non-underlined selectable body");
+            assert_eq!((wu, hu), (wn, hn));
+
+            let bands = crate::rich_text::tests::measure_underline_bands(wu, hu, &rgba_u, &rgba_n);
+            assert_eq!(bands.len(), 6, "top_pad={top_pad}, font_size={font_size}: bands={bands:?}");
+            let min_rows = bands.iter().map(|(_, p)| p.len()).min().unwrap_or(0);
+            let max_rows = bands.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
+            let min_peak = bands
+                .iter()
+                .map(|(_, p)| p.iter().copied().max().unwrap_or(0))
+                .min()
+                .unwrap_or(0);
+            let max_peak = bands
+                .iter()
+                .map(|(_, p)| p.iter().copied().max().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            if min_rows != max_rows || max_rows > 1 || max_peak.abs_diff(min_peak) > 5 {
+                failures.push(format!(
+                    "top_pad={top_pad}, font_size={font_size}: rows {min_rows}..={max_rows}, peak {min_peak}..={max_peak}, bands={bands:?}"
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "Inconsistent selectable_body underline rendering:\n{}",
+            failures.join("\n")
         );
     }
 }

@@ -7,7 +7,7 @@ use scry_iced::{
     ViewEvent, build_iced_rich_text_spans, build_selectable_body, render_rich_text_spans,
 };
 use iced::Widget;
-use iced::widget::{Space, column, container, mouse_area, rich_text, row, text};
+use iced::widget::{Space, column, container, mouse_area, row, text};
 use iced::{Element, Length};
 
 use crate::gui::components::{PostStreamMessage, ViewContext};
@@ -397,13 +397,13 @@ fn render_static_rich_spans<'a, Message: 'a>(
         palette,
         false,
     );
-    rich_text(iced_spans)
-        .on_link_click(iced::never)
-        .size(s_body)
-        .color(palette.text_primary)
-        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        .selectable(true)
-        .boxed()
+    scry_iced::wrap_snapped_rich_text(
+        iced_spans,
+        s_body,
+        palette.text_primary,
+        iced::widget::text::Wrapping::WordOrGlyph,
+        |w| w.on_link_click(iced::never).selectable(true).boxed(),
+    )
 }
 
 /// Renders a selectable comment widget for static/preview contexts (e.g. Board Index and Local Archive)
@@ -623,14 +623,17 @@ pub fn render_cleaned_comment_with_clickable_quotes_hover<'a, Message: 'a + Clon
                         scry_iced::rich_quote_link_color(palette)
                     };
                     let hover_key = crate::core::quote_hover::chan_quote_hover_key(&target);
-                    let quote_link = mouse_area(
-                        rich_text([iced::widget::span(t.to_string())
-                            .color(quote_col)
-                            .underline(true)])
-                        .on_link_click(iced::never)
-                        .size(s_body)
-                        .selectable(true),
-                    )
+                    let quote_link = mouse_area(scry_iced::wrap_snapped_rich_text(
+                        vec![
+                            iced::widget::span(t.to_string())
+                                .color(quote_col)
+                                .underline(true),
+                        ],
+                        s_body,
+                        quote_col,
+                        iced::widget::text::Wrapping::Word,
+                        |w| w.on_link_click(iced::never).selectable(true).boxed(),
+                    ))
                     .on_press(map_action(QuoteAction::LeftClicked {
                         path: current_path.to_vec(),
                         target: target.clone(),
@@ -651,14 +654,17 @@ pub fn render_cleaned_comment_with_clickable_quotes_hover<'a, Message: 'a + Clon
                     line_row = line_row.push(quote_el);
                 }
                 CommentToken::Url { text: t, url } => {
-                    let url_link = mouse_area(
-                        rich_text([iced::widget::span(t.to_string())
-                            .color(palette.accent)
-                            .underline(true)])
-                        .on_link_click(iced::never)
-                        .size(s_body)
-                        .selectable(true),
-                    )
+                    let url_link = mouse_area(scry_iced::wrap_snapped_rich_text(
+                        vec![
+                            iced::widget::span(t.to_string())
+                                .color(palette.accent)
+                                .underline(true),
+                        ],
+                        s_body,
+                        palette.accent,
+                        iced::widget::text::Wrapping::Word,
+                        |w| w.on_link_click(iced::never).selectable(true).boxed(),
+                    ))
                     .on_press(map_action(QuoteAction::LeftClicked {
                         path: current_path.to_vec(),
                         target: QuoteTarget::Url(url),
@@ -762,13 +768,13 @@ pub fn render_comment_static_with_math<'a, Message: 'a>(
         palette,
         enable_math_tags,
     );
-    rich_text(spans)
-        .on_link_click(iced::never)
-        .size(s_body)
-        .color(palette.text_primary)
-        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        .selectable(true)
-        .boxed()
+    scry_iced::wrap_snapped_rich_text(
+        spans,
+        s_body,
+        palette.text_primary,
+        iced::widget::text::Wrapping::WordOrGlyph,
+        |w| w.on_link_click(iced::never).selectable(true).boxed(),
+    )
 }
 
 /// Renders reply backlinks row with clickable mouse areas.
