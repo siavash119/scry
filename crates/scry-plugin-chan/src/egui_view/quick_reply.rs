@@ -424,7 +424,7 @@ pub(crate) fn render_quick_reply_panel(
                 // Row 4: Comment header + Sage / Subj on the left, right-aligned Edit / Preview toggles
                 let line_count = spec.comment_line_count;
                 let char_count = spec.comment_char_count;
-                let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+                let ctrl_pt = scry_egui::ui_chrome_font_sizes(ui).control;
                 let btn_pad_x = ui.spacing().button_padding.x * 2.0;
                 let edit_w = ui.fonts_mut(|f| {
                     f.layout_no_wrap(
@@ -2334,7 +2334,7 @@ pub(crate) fn render_delete_confirmation_bar(
                     ui_toolbar_disabled_button(ui, "⏳ Deleting...", &p);
                 } else {
                     let confirm_lbl = if confirm.has_file && image_only_checked {
-                        "🗑 Delete File"
+                        "Delete File"
                     } else {
                         "Delete Post"
                     };

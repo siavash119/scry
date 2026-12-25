@@ -67,7 +67,8 @@ pub fn show_quick_switcher(
             card_frame.show(ui, |ui| {
                 ui.set_width(modal_width);
 
-                let (body_pt, _ctrl_pt, small_pt, title_pt) = crate::ui_chrome_font_sizes(ui);
+                let sz = crate::ui_chrome_font_sizes(ui);
+                let (body_pt, small_pt, title_pt) = (sz.body, sz.small, sz.title);
                 let micro_pt = (small_pt - 0.5).max(8.0);
                 let row_height = (ROW_HEIGHT * (body_pt / 13.0).max(1.0)).round();
                 let mut query_draft = state.query.clone();

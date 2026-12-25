@@ -37,13 +37,14 @@ fn show_keycap_pill(ui: &mut Ui, chord: &str, customized: bool, p: &AppPalette) 
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+            let small_pt = crate::ui_chrome_font_sizes(ui).small;
             ui.label(RichText::new(chord).size(small_pt).color(text_col));
         });
 }
 
 fn show_entry_row(ui: &mut Ui, entry: &KeybindCheatSheetEntry, p: &AppPalette) {
-    let (_, ctrl_pt, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+    let sz = crate::ui_chrome_font_sizes(ui);
+    let (ctrl_pt, small_pt) = (sz.control, sz.small);
     let micro_pt = (small_pt - 1.0).max(8.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -79,7 +80,7 @@ fn show_entry_row(ui: &mut Ui, entry: &KeybindCheatSheetEntry, p: &AppPalette) {
 fn show_group_card(ui: &mut Ui, group: &KeybindCheatSheetGroup, col_width: f32, p: &AppPalette) {
     let accent = section_accent_color(group.section_kind, p);
     let header_fg = contrast_text_on_color(p, accent);
-    let (_, ctrl_pt, _, _) = crate::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::ui_chrome_font_sizes(ui).control;
     Frame::NONE
         .fill(p.bg_card)
         .stroke(Stroke::new(1.0, p.border_color))
@@ -178,7 +179,8 @@ pub fn show_keybind_help(
                     (None, false) => "Scope: Shell + Stream".to_string(),
                 };
 
-                let (body_pt, ctrl_pt, small_pt, title_pt) = crate::ui_chrome_font_sizes(ui);
+                let sz = crate::ui_chrome_font_sizes(ui);
+                let (body_pt, ctrl_pt, small_pt, title_pt) = (sz.body, sz.control, sz.small, sz.title);
                 let modal_title_pt = (title_pt + 2.0).clamp(11.0, 40.0);
                 let input_pt = body_pt;
                 ui.horizontal(|ui| {

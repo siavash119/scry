@@ -303,7 +303,7 @@ pub fn universal_card_pill_scaled(
     palette: &AppPalette,
 ) {
     let p = *palette;
-    let sz = (11.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
+    let sz = scry_core::scaled_font_pt(11.0, font_scale);
     let _ = universal_card_colored_pill(
         ui,
         label,
@@ -335,8 +335,7 @@ pub fn universal_card_clickable_icon_pill_scaled(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let sz = (11.0 * scale).round();
+    let sz = scry_core::scaled_font_pt(11.0, font_scale);
     let style = crate::icons::IconButtonStyle {
         fill: p.bg_card_alt,
         hover_fill: p.bg_card_hover,
@@ -360,7 +359,7 @@ pub fn universal_card_clickable_pill_scaled(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
+    let sz = scry_core::scaled_font_pt(11.0, font_scale);
     let prev_widgets = ui.visuals().widgets.clone();
     let prev_pad = ui.spacing().button_padding;
     {
@@ -381,7 +380,7 @@ pub fn universal_card_clickable_pill_scaled(
         w.active.expansion = 0.0;
     }
     ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
-    let btn = egui::Button::new(RichText::new(label).size((11.0 * scale).round()))
+    let btn = egui::Button::new(RichText::new(label).size(sz))
         .small()
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add(btn);
@@ -410,7 +409,7 @@ pub fn universal_card_action_button_scaled(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let sz = (12.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
+    let sz = scry_core::scaled_font_pt(12.0, font_scale);
     let prev_widgets = ui.visuals().widgets.clone();
     let prev_pad = ui.spacing().button_padding;
     {
@@ -1692,9 +1691,8 @@ pub fn ui_universal_card_badge_row_scaled(
         return;
     }
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let icon_pt = (10.5 * scale).clamp(8.0, 36.0);
-    let label_pt = (11.0 * scale).clamp(8.0, 36.0);
+    let icon_pt = scry_core::scaled_font_pt(10.5, font_scale);
+    let label_pt = scry_core::scaled_font_pt(11.0, font_scale);
     ui.horizontal_wrapped(|row_ui| {
         row_ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
         for b in badges {
@@ -1756,7 +1754,7 @@ pub fn ui_universal_card_action_footer_scaled<M: Clone>(
         return None;
     }
     let p = *palette;
-    let label_pt = (12.0 * font_scale.clamp(0.5, 3.0)).clamp(8.0, 36.0);
+    let label_pt = scry_core::scaled_font_pt(12.0, font_scale);
     let mut fired = None;
     ui.horizontal_wrapped(|row_ui| {
         row_ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);

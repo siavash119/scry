@@ -1518,7 +1518,7 @@ fn ui_poster_id_overlay_chip(
                     color: egui::Color32::from_black_alpha(70),
                 })
                 .show(ui, |ui| {
-                    let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
+                    let small_pt = scry_egui::ui_chrome_font_sizes(ui).small;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
                         let _ = scry_egui::universal_card_colored_pill(

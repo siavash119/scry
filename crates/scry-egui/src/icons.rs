@@ -393,7 +393,7 @@ pub fn egui_toolbar_icon_toggle_button(
     active: bool,
     p: &AppPalette,
 ) -> Response {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let mut style = IconButtonStyle::toolbar(p, active);
     if !active {
         style.fg = p.text_secondary;
@@ -412,7 +412,7 @@ pub fn egui_toolbar_icon_label_button(
     label: &str,
     p: &AppPalette,
 ) -> Response {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let resp = egui_toolbar_icon_label_button_sized(
         ui,
         id,

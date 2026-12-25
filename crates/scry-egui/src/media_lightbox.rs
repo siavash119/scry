@@ -107,7 +107,7 @@ pub fn show_media_lightbox_with_scaling(
                 ui.set_max_size(vec2(inner_w, inner_h));
 
                 // Top bar: lay out fixed right-side controls first so long titles never clip them.
-                let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+                let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
                 let top_bar_h = (ctrl_pt + 18.0).max(TOP_BAR_HEIGHT);
                 ui.allocate_ui_with_layout(
                     vec2(inner_w, top_bar_h),
@@ -215,8 +215,7 @@ pub fn show_media_lightbox_with_scaling(
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(left_ui, |pill_ui| {
-                                        let (_, _, small_pt, _) =
-                                            crate::ui_chrome_font_sizes(pill_ui);
+                                        let small_pt = crate::ui_chrome_font_sizes(pill_ui).small;
                                         pill_ui.label(
                                             RichText::new(counter)
                                                 .size(small_pt)
@@ -227,8 +226,8 @@ pub fn show_media_lightbox_with_scaling(
                             }
 
                             if let Some(item) = current_item {
-                                let (body_pt, _, small_pt, _) =
-                                    crate::ui_chrome_font_sizes(left_ui);
+                                let sz = crate::ui_chrome_font_sizes(left_ui);
+                                let (body_pt, small_pt) = (sz.body, sz.small);
                                 let heading = item.display_title();
                                 if !heading.is_empty() {
                                     left_ui.add(
@@ -344,7 +343,7 @@ pub fn show_media_lightbox_with_scaling(
             .fade_in(false)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0))
             .show(ctx, |ui| {
-                let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+                let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
                 Frame::NONE
                     .fill(palette.bg_card)
                     .stroke(Stroke::new(1.0, palette.border_color))
@@ -397,7 +396,7 @@ fn show_video_stage(
                                 );
                                 badge_ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
-                                    let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                                    let small_pt = crate::ui_chrome_font_sizes(ui).small;
                                     crate::icons::egui_icon(
                                         ui,
                                         scry_core::IconId::Play,
@@ -413,8 +412,9 @@ fn show_video_stage(
                                 });
                             });
 
+                        let sz = crate::ui_chrome_font_sizes(col_ui);
                         let (body_pt, ctrl_pt, small_pt, title_pt) =
-                            crate::ui_chrome_font_sizes(col_ui);
+                            (sz.body, sz.control, sz.small, sz.title);
                         col_ui.add(
                             Label::new(
                                 RichText::new(title_text)
@@ -533,7 +533,7 @@ fn show_image_stage(
             stage_size,
             Layout::centered_and_justified(Direction::LeftToRight),
             |stage_ui| {
-                let (body_pt, _, _, _) = crate::ui_chrome_font_sizes(stage_ui);
+                let body_pt = crate::ui_chrome_font_sizes(stage_ui).body;
                 stage_ui.label(
                     RichText::new("Loading media...")
                         .size(body_pt)

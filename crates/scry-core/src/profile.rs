@@ -81,6 +81,17 @@ pub fn post_font_scale(pt: u16) -> f32 {
     f32::from(normalize_post_font_size(pt)) / f32::from(DEFAULT_POST_FONT_SIZE_PT)
 }
 
+/// Scales a base font size in points by `scale` (clamped to `[0.5, 3.0]`, falling back to `1.0`
+/// on non-finite values), rounded to the nearest integer point with an `8.0pt` floor.
+pub fn scaled_font_pt(base: f32, scale: f32) -> f32 {
+    let clamped = if scale.is_finite() {
+        scale.clamp(0.5, 3.0)
+    } else {
+        1.0
+    };
+    (base * clamped).round().max(8.0)
+}
+
 /// Normalizes a warm media residency budget (in MiB) into `[MIN_MEDIA_WARM_BUDGET_MIB, MAX_MEDIA_WARM_BUDGET_MIB]`.
 pub fn normalize_media_warm_budget_mib(mib: u32) -> u32 {
     if mib == 0 {
@@ -2271,6 +2282,13 @@ mod tests {
         assert_eq!(normalize_post_font_size(40), 28);
         assert!((post_font_scale(13) - 1.0).abs() < 1e-6);
         assert!((post_font_scale(26) - 2.0).abs() < 1e-6);
+        assert_eq!(scaled_font_pt(13.0, 1.0), 13.0);
+        assert_eq!(scaled_font_pt(20.0, 0.1), 10.0);
+        assert_eq!(scaled_font_pt(12.0, 0.1), 8.0);
+        assert_eq!(scaled_font_pt(12.0, 5.0), 36.0);
+        assert_eq!(scaled_font_pt(12.0, f32::NAN), 12.0);
+        assert_eq!(scaled_font_pt(12.0, f32::INFINITY), 12.0);
+        assert_eq!(scaled_font_pt(12.0, f32::NEG_INFINITY), 12.0);
 
         let mut settings = ShellSettings::default();
         assert_eq!(settings.effective_post_font_size(), 13);

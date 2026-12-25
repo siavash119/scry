@@ -15,7 +15,9 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn strip_cfg_test_module(source: &str) -> String {
+/// Yields `(1_based_line_number, line)` for all non-comment production lines before any
+/// `#[cfg(test)]` / `#![cfg(test)]` / `#[cfg(all(test...))]` module boundary.
+fn prod_code_lines(source: &str) -> impl Iterator<Item = (usize, &str)> {
     let before_test = source
         .split("#![cfg(test)]")
         .next()
@@ -28,7 +30,14 @@ fn strip_cfg_test_module(source: &str) -> String {
         .unwrap_or(source);
     before_test
         .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
+        .enumerate()
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .map(|(idx, line)| (idx + 1, line))
+}
+
+fn strip_cfg_test_module(source: &str) -> String {
+    prod_code_lines(source)
+        .map(|(_, line)| line)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1138,40 +1147,78 @@ fn iced_overlays_wrap_draw_in_with_layer() {
     );
 }
 
+fn collect_workspace_prod_rs_files(ws_root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_rs_files(&ws_root.join("src"), &mut files);
+    for entry in std::fs::read_dir(ws_root.join("crates")).expect("read crates dir") {
+        let src_dir = entry.expect("dir entry").path().join("src");
+        if src_dir.is_dir() {
+            collect_rs_files(&src_dir, &mut files);
+        }
+    }
+    files
+}
+
+fn rel_posix_path(ws_root: &Path, path: &Path) -> String {
+    path.strip_prefix(ws_root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Returns `true` if `line` invokes `ident` as a standalone function call (`ident(` or turbofish
+/// `ident::<`), respecting left-hand identifier boundaries so e.g. `wrap_snapped_rich_text(` does
+/// not match `rich_text(`.
+fn contains_ident_call(line: &str, ident: &str) -> bool {
+    let mut search_from = 0;
+    while let Some(pos) = line[search_from..].find(ident) {
+        let abs = search_from + pos;
+        let prev = abs.checked_sub(1).and_then(|i| line.as_bytes().get(i)).copied();
+        let left_ok = !matches!(prev, Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'));
+        let after = &line[abs + ident.len()..];
+        let right_ok = after.starts_with('(') || after.starts_with("::<");
+        if left_ok && right_ok {
+            return true;
+        }
+        search_from = abs + ident.len();
+    }
+    false
+}
+
+fn scan_emoji_violations(rel: &str, source: &str, banned: &[char], violations: &mut Vec<String>) {
+    for (line_no, line) in prod_code_lines(source) {
+        for &ch in banned {
+            if line.contains(ch) {
+                violations.push(format!(
+                    "{rel}:{line_no} contains banned UI-chrome emoji '{ch}' (use IconId SVG instead)"
+                ));
+            }
+        }
+    }
+}
+
 #[test]
 fn shell_chrome_zero_raw_ui_emojis_guard() {
     let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
     // 1. Private-tab sunglasses emoji (`🕶` U+1F576) is strictly banned in all production code.
-    let mut all_prod_files = Vec::new();
-    collect_rs_files(&ws_root.join("src"), &mut all_prod_files);
-    for entry in std::fs::read_dir(ws_root.join("crates")).expect("read crates dir") {
-        let src_dir = entry.expect("dir entry").path().join("src");
-        if src_dir.is_dir() {
-            collect_rs_files(&src_dir, &mut all_prod_files);
-        }
-    }
+    let all_prod_files = collect_workspace_prod_rs_files(ws_root);
 
     let mut violations = Vec::new();
     for path in &all_prod_files {
-        let src = strip_cfg_test_module(&std::fs::read_to_string(path).expect("read rs file"));
-        for (idx, line) in src.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") {
-                continue;
-            }
+        let rel = rel_posix_path(ws_root, path);
+        let src = std::fs::read_to_string(path).expect("read rs file");
+        for (line_no, line) in prod_code_lines(&src) {
             if line.contains('\u{1F576}') {
                 violations.push(format!(
-                    "{}:{} contains banned private-tab sunglasses emoji (use IconId::Mask)",
-                    path.display(),
-                    idx + 1
+                    "{rel}:{line_no} contains banned private-tab sunglasses emoji (use IconId::Mask)"
                 ));
             }
         }
     }
 
-    // 2. Shell chrome, sidebar, toolbar, settings, lightbox, and archive-explorer production
-    //    files must use `IconId` vector SVGs rather than raw UI-chrome emojis.
+    // 2. Shell chrome, sidebar, toolbar, settings, lightbox, archive-explorer, and plugin view
+    //    production files must use `IconId` vector SVGs rather than raw UI-chrome emojis.
     const BANNED_CHROME_EMOJIS: &[char] = &[
         '\u{1F576}', // 🕶
         '\u{2699}',  // ⚙
@@ -1185,6 +1232,7 @@ fn shell_chrome_zero_raw_ui_emojis_guard() {
         '\u{1F4CB}', // 📋
         '\u{1F4E5}', // 📥
         '\u{1F310}', // 🌐
+        '\u{1F4F7}', // 📷
     ];
     let chrome_files = [
         "crates/scry-core/src/workspace.rs",
@@ -1219,19 +1267,109 @@ fn shell_chrome_zero_raw_ui_emojis_guard() {
             path.is_file(),
             "shell_chrome_zero_raw_ui_emojis_guard: chrome_files entry does not exist: {rel}"
         );
-        let src = strip_cfg_test_module(&std::fs::read_to_string(&path).expect("read chrome file"));
-        for (idx, line) in src.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") {
-                continue;
+        let src = std::fs::read_to_string(&path).expect("read chrome file");
+        scan_emoji_violations(rel, &src, BANNED_CHROME_EMOJIS, &mut violations);
+    }
+
+    // Also scan plugin view directories (`crates/scry-plugin-*/src/{gui,iced_view,egui_view}`
+    // and single-file `iced_view.rs` / `egui_view.rs`) so raw UI-chrome emojis cannot leak
+    // into plugin frontends either.
+    let mut plugin_view_files = Vec::new();
+    for entry in std::fs::read_dir(ws_root.join("crates")).expect("read crates dir") {
+        let crate_dir = entry.expect("dir entry").path();
+        let Some(name) = crate_dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("scry-plugin-") || name == "scry-plugin-sdk" {
+            continue;
+        }
+        let src_dir = crate_dir.join("src");
+        for sub in ["gui", "iced_view", "egui_view"] {
+            let sub_dir = src_dir.join(sub);
+            if sub_dir.is_dir() {
+                collect_rs_files(&sub_dir, &mut plugin_view_files);
             }
-            for &ch in BANNED_CHROME_EMOJIS {
-                if line.contains(ch) {
+            let single = src_dir.join(format!("{sub}.rs"));
+            if single.is_file() {
+                plugin_view_files.push(single);
+            }
+        }
+    }
+    for path in plugin_view_files {
+        let rel = rel_posix_path(ws_root, &path);
+        let src = std::fs::read_to_string(&path).expect("read plugin view");
+        scan_emoji_violations(&rel, &src, BANNED_CHROME_EMOJIS, &mut violations);
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Raw UI-chrome emojis found in production code:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn iced_underlined_rich_text_uses_snapped_wrapper_guard() {
+    let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut violations = Vec::new();
+
+    for path in collect_workspace_prod_rs_files(ws_root) {
+        let rel = rel_posix_path(ws_root, &path);
+        if rel == "crates/scry-iced/src/rich_text.rs" {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read rs file");
+        let has_underline = prod_code_lines(&src).any(|(_, line)| line.contains(".underline(true)"));
+        if !has_underline {
+            continue;
+        }
+        // Any production file calling raw `rich_text(` / `rich_text::<...>(...)` alongside
+        // `.underline(true)` risks fractional-Y underline thickness oscillation in `iced`.
+        for (line_no, line) in prod_code_lines(&src) {
+            if contains_ident_call(line, "rich_text") {
+                violations.push(format!(
+                    "{rel}:{line_no} calls raw `rich_text` in a file using `.underline(true)` (use `scry_iced::wrap_snapped_rich_text` instead)"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Raw `rich_text` with `.underline(true)` found in production code:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn iced_production_toolbars_use_scaled_helpers_guard() {
+    let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    const BANNED_UNSCALED: &[(&str, &str)] = &[
+        ("view_toolbar_spec", "view_toolbar_spec_scaled"),
+        (
+            "view_archive_toolbar_controls",
+            "view_archive_toolbar_controls_scaled",
+        ),
+    ];
+
+    let mut violations = Vec::new();
+    for path in collect_workspace_prod_rs_files(ws_root) {
+        let rel = rel_posix_path(ws_root, &path);
+        if matches!(
+            rel.as_str(),
+            "crates/scry-iced/src/toolbar.rs"
+                | "crates/scry-iced/src/archive_toolbar.rs"
+                | "crates/scry-iced/src/tests.rs"
+        ) {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read rs file");
+        for (line_no, line) in prod_code_lines(&src) {
+            for &(banned, replacement) in BANNED_UNSCALED {
+                if contains_ident_call(line, banned) {
                     violations.push(format!(
-                        "{}:{} contains banned UI-chrome emoji '{}' (use IconId SVG instead)",
-                        rel,
-                        idx + 1,
-                        ch
+                        "{rel}:{line_no} calls unscaled `{banned}` in production code (use `{replacement}`)"
                     ));
                 }
             }
@@ -1240,7 +1378,7 @@ fn shell_chrome_zero_raw_ui_emojis_guard() {
 
     assert!(
         violations.is_empty(),
-        "Raw UI-chrome emojis found in production code:\n{}",
+        "Unscaled toolbar helpers found in production code:\n{}",
         violations.join("\n")
     );
 }

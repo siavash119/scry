@@ -220,7 +220,7 @@ pub use profile::{
     normalize_media_warm_budget_mib, normalize_post_font_size, normalize_short_protocol_prefix,
     normalize_short_protocols, normalize_tab_font_size, normalize_ui_font_size, normalize_ui_scale,
     is_agent_bridge_cli_subcommand, parse_shell_cli_args, parse_short_protocols_text,
-    post_font_scale, strip_profile_dir_args, ui_font_scale,
+    post_font_scale, scaled_font_pt, strip_profile_dir_args, ui_font_scale,
     test_process_temp_dir, test_temp_root,
 };
 pub use tab::{

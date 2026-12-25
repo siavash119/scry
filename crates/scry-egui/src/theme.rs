@@ -300,9 +300,23 @@ pub fn apply_typography_with_size_to_style(style: &mut egui::Style, ui_font_size
     );
 }
 
-/// Returns `(body_pt, control_pt, small_pt, title_pt)` derived from `ui`'s active
-/// [`egui::TextStyle::Body`] (`13.0, 12.0, 11.0, 14.0` at the default `13pt` UI Chrome Font Size).
-pub fn ui_chrome_font_sizes(ui: &egui::Ui) -> (f32, f32, f32, f32) {
+/// Named UI chrome font point sizes derived from `ui`'s active [`egui::TextStyle::Body`]
+/// (`body = 13.0, control = 12.0, small = 11.0, title = 14.0` at the default `13pt` UI Chrome Font Size).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiChromeFontSizes {
+    /// Standard chrome body text (`body`, default `13.0`).
+    pub body: f32,
+    /// Toolbar/modal button and control label text (`(body - 1.0).max(8.0)`, default `12.0`).
+    pub control: f32,
+    /// Secondary captions, pills, and compact badges (`(body - 2.0).max(8.0)`, default `11.0`).
+    pub small: f32,
+    /// Modal/section title headers (`body + 1.0`, default `14.0`).
+    pub title: f32,
+}
+
+/// Returns named UI chrome font sizes derived from `ui`'s active [`egui::TextStyle::Body`]
+/// (`body = 13.0, control = 12.0, small = 11.0, title = 14.0` at the default `13pt` UI Chrome Font Size).
+pub fn ui_chrome_font_sizes(ui: &egui::Ui) -> UiChromeFontSizes {
     let body = ui
         .style()
         .text_styles
@@ -310,10 +324,12 @@ pub fn ui_chrome_font_sizes(ui: &egui::Ui) -> (f32, f32, f32, f32) {
         .map_or(f32::from(scry_core::DEFAULT_UI_FONT_SIZE_PT), |f| f.size)
         .round()
         .max(8.0);
-    let control = (body - 1.0).max(8.0);
-    let small = (body - 2.0).max(8.0);
-    let title = body + 1.0;
-    (body, control, small, title)
+    UiChromeFontSizes {
+        body,
+        control: (body - 1.0).max(8.0),
+        small: (body - 2.0).max(8.0),
+        title: body + 1.0,
+    }
 }
 
 /// Applies an [`AppPalette`] onto an [`egui::Style`] in place, initializing default integer-point
@@ -420,6 +436,50 @@ mod tests {
         assert_eq!(
             light_v.interact_cursor,
             Some(egui::CursorIcon::PointingHand)
+        );
+    }
+
+    #[test]
+    fn ui_chrome_font_sizes_returns_named_scaled_fields() {
+        let ctx = egui::Context::default();
+        let raw_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut default_sizes = None;
+        let mut out = ctx.run_ui(raw_input(), |ui| {
+            apply_typography_to_style(ui.style_mut());
+            default_sizes = Some(ui_chrome_font_sizes(ui));
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            default_sizes,
+            Some(UiChromeFontSizes {
+                body: 13.0,
+                control: 12.0,
+                small: 11.0,
+                title: 14.0,
+            })
+        );
+
+        let mut large_sizes = None;
+        let mut out = ctx.run_ui(raw_input(), |ui| {
+            apply_typography_with_size_to_style(ui.style_mut(), 18);
+            large_sizes = Some(ui_chrome_font_sizes(ui));
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            large_sizes,
+            Some(UiChromeFontSizes {
+                body: 18.0,
+                control: 17.0,
+                small: 16.0,
+                title: 19.0,
+            })
         );
     }
 }

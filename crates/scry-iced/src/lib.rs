@@ -222,7 +222,8 @@ pub use sidebar::{
 };
 pub use tab_view_cache::RwLockTabViewCache;
 pub use theme::{
-    AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, checkbox_style, color_to_hex,
+    AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, UiChromeContext, checkbox_style,
+    color_to_hex,
     contrast_text_on_color, contrast_text_on_highlight, hex_to_color, palette_to_iced_theme,
     resolve_palette, text_editor_style, text_input_style, text_selection_color,
     validated_text_input_style,

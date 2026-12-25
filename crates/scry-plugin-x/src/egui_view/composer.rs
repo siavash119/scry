@@ -93,7 +93,7 @@ pub fn ui_composer_panel(
                 );
             });
         if let Some(priv_badge) = spec.private_badge {
-            let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
+            let small_pt = scry_egui::ui_chrome_font_sizes(ui).small;
             Frame::NONE
                 .fill(target_bg)
                 .stroke(Stroke::new(1.0, p.border_subtle))
@@ -146,7 +146,7 @@ pub fn ui_composer_panel(
             });
         }
     } else if let Some(ref err_msg) = lane.status_error {
-        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+        let ctrl_pt = scry_egui::ui_chrome_font_sizes(ui).control;
         Frame::NONE
             .fill(p.bg_input)
             .stroke(Stroke::new(1.0, p.danger))
@@ -203,7 +203,7 @@ pub fn ui_composer_panel(
                 is_private: is_priv,
             });
         }
-        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+        let ctrl_pt = scry_egui::ui_chrome_font_sizes(ui).control;
         ui.label(RichText::new(counter_str).size(ctrl_pt).color(counter_fg));
     });
 
@@ -220,7 +220,7 @@ pub fn ui_composer_panel(
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
-                let (_, _, small_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
+                let small_pt = scry_egui::ui_chrome_font_sizes(ui).small;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
@@ -276,7 +276,7 @@ pub fn ui_composer_panel(
     };
 
     ui.horizontal_wrapped(|ui| {
-        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+        let ctrl_pt = scry_egui::ui_chrome_font_sizes(ui).control;
         let submit_pt = (ctrl_pt + 0.5).clamp(8.0, 36.0);
         ui.spacing_mut().item_spacing.x = 8.0;
         let is_disabled = over_limit || draft.is_empty();

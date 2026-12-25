@@ -75,6 +75,32 @@ impl Default for AppPalette {
     }
 }
 
+/// Shared shell/modal chrome styling context pairing [`AppPalette`] with the active
+/// `ui_font_size` (normalized to `[MIN_UI_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiChromeContext {
+    pub palette: AppPalette,
+    pub ui_font_size: u16,
+}
+
+impl UiChromeContext {
+    /// Creates a chrome styling context with the given `palette` and `ui_font_size`.
+    pub fn new(palette: AppPalette, ui_font_size: u16) -> Self {
+        Self {
+            palette,
+            ui_font_size: scry_core::normalize_ui_font_size(ui_font_size),
+        }
+    }
+
+    /// Creates a chrome styling context using [`scry_core::DEFAULT_UI_FONT_SIZE_PT`].
+    pub fn default_for(palette: AppPalette) -> Self {
+        Self {
+            palette,
+            ui_font_size: scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        }
+    }
+}
+
 /// Parses a hex color string like `"#ffffff"` or `"ffffff"` into an `iced::Color`.
 pub fn hex_to_color(hex: &str) -> Option<Color> {
     let [r, g, b, a] = scry_core::parse_hex_rgba(hex)?;

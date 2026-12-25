@@ -13,9 +13,7 @@ use crate::{
     NOTES_SCROLLABLE_ID, NoteTabState, NotesCore, NotesMessage, QUICK_NOTE_PANEL_KEY, NotesRoute,
 };
 
-fn scaled_pt(base: f32, font_scale: f32) -> f32 {
-    (base * font_scale).round().max(8.0)
-}
+use scry_core::scaled_font_pt;
 
 fn scaled_note_pill<'a, Message: 'a>(
     label: impl Into<String>,
@@ -91,10 +89,10 @@ impl PluginView<NotesCore> for NotesIcedView {
     ) -> Element<'a, ViewEvent<NotesMessage, ()>> {
         let p = ctx.palette;
         let font_scale = scry_core::post_font_scale(ctx.post_font_size);
-        let para_pt = scaled_pt(14.0, font_scale);
-        let link_label_pt = scaled_pt(13.0, font_scale);
-        let link_btn_pt = scaled_pt(12.0, font_scale);
-        let input_pt = scaled_pt(13.0, font_scale);
+        let para_pt = scaled_font_pt(14.0, font_scale);
+        let link_label_pt = scaled_font_pt(13.0, font_scale);
+        let link_btn_pt = scaled_font_pt(12.0, font_scale);
+        let input_pt = scaled_font_pt(13.0, font_scale);
         let doc = core.get_note(&route.slug, ctx.is_private);
         let title_str = doc
             .map(|d| d.title.clone())

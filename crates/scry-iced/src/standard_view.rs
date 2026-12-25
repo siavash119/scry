@@ -85,9 +85,7 @@ pub fn standard_media_id(prefix: &str, tab_id: TabId, item_key: u64) -> Id {
     Id::from(format!("{prefix}_media_{tab_id}_{item_key}"))
 }
 
-fn scaled_pt(base: f32, font_scale: f32) -> f32 {
-    (base * font_scale).clamp(8.0, 48.0)
-}
+use scry_core::scaled_font_pt;
 
 fn tone_color(tone: StreamTone, p: &AppPalette) -> iced::Color {
     match tone {
@@ -348,7 +346,7 @@ impl StandardIcedView {
         let error_banner: Option<Element<'a, M>> = page.error.as_ref().map(|err| {
             let mut err_row = row![
                 text(format!("Error: {err}"))
-                    .size(scaled_pt(12.5, font_scale))
+                    .size(scaled_font_pt(12.5, font_scale))
                     .color(p.danger)
                     .width(Length::Fill)
             ]
@@ -440,7 +438,7 @@ impl StandardIcedView {
                         }
                         banner_col = banner_col.push(
                             text(page.loading_message)
-                                .size(scaled_pt(13.0, font_scale))
+                                .size(scaled_font_pt(13.0, font_scale))
                                 .color(p.text_muted)
                                 .boxed(),
                         );
@@ -601,14 +599,14 @@ impl StandardIcedView {
                     if page.is_loading && roots.is_empty() {
                         list_col = list_col.push(
                             text(page.loading_message)
-                                .size(scaled_pt(13.0, font_scale))
+                                .size(scaled_font_pt(13.0, font_scale))
                                 .color(p.text_muted)
                                 .boxed(),
                         );
                     } else if roots.is_empty() {
                         list_col = list_col.push(
                             text(empty_message)
-                                .size(scaled_pt(13.0, font_scale))
+                                .size(scaled_font_pt(13.0, font_scale))
                                 .color(p.text_muted)
                                 .boxed(),
                         );
@@ -758,7 +756,7 @@ fn centered_empty_state<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let mut col: iced::widget::Column<Element<'a, M>> = column![
         text(msg)
-            .size(scaled_pt(13.5, font_scale))
+            .size(scaled_font_pt(13.5, font_scale))
             .color(p.text_muted)
             .boxed(),
     ]
@@ -808,7 +806,7 @@ fn render_load_more_button<'a, M: Clone + 'a>(
     } else {
         lm.label.clone()
     };
-    let mut btn = button(text(label).size(scaled_pt(12.5, font_scale)).color(p.text_primary))
+    let mut btn = button(text(label).size(scaled_font_pt(12.5, font_scale)).color(p.text_primary))
         .padding([8, 16])
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -993,7 +991,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if !for_screenshot && let Some(ref msg) = spec.on_reveal_stub {
             return card.semantic_border(None).collapsed_stub(stub_spec, msg.clone());
         }
-        let icon_px = scaled_pt(12.0, font_scale);
+        let icon_px = scaled_font_pt(12.0, font_scale);
         let mut compact_pad = padding;
         compact_pad.top = 6.0;
         compact_pad.bottom = 6.0;
@@ -1028,7 +1026,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         let chip_el: Element<'a, M> = if chip.is_pill {
             if let Some(ptone) = chip.pill_tone {
                 let tc = tone_color(ptone, &palette);
-                let sz = scaled_pt(11.0, font_scale);
+                let sz = scaled_font_pt(11.0, font_scale);
                 let mut inner: Vec<Element<'a, M>> = Vec::with_capacity(2);
                 if let Some(ic) = chip.icon {
                     inner.push(crate::icons::icon(ic, sz, tc));
@@ -1094,7 +1092,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             }
         } else {
             let col = tone_color(chip.tone, &palette);
-            let sz = scaled_pt(12.0, font_scale);
+            let sz = scaled_font_pt(12.0, font_scale);
             if !for_screenshot && !chip.highlight_ranges.is_empty() && chip.on_click.is_none() {
                 let mut base = scry_core::RichTextSpan::<iced::Never>::plain(chip.text.clone());
                 base.bold = chip.bold;
@@ -1212,7 +1210,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         } else {
             tone_color(sub_line.tone, &palette)
         };
-        let sz = scaled_pt(11.5, font_scale);
+        let sz = scaled_font_pt(11.5, font_scale);
         let mut parts: Vec<Element<'a, M>> = Vec::with_capacity(2);
         if let Some(ic) = sub_line.icon {
             parts.push(crate::icons::icon(ic, sz, col));
@@ -1264,7 +1262,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         {
             prow.push(
                 text(lbl.clone())
-                    .size(scaled_pt(11.0, font_scale))
+                    .size(scaled_font_pt(11.0, font_scale))
                     .color(palette.text_muted)
                     .boxed(),
             );
@@ -1299,7 +1297,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             .clone()
             .unwrap_or_else(|| "Click to reveal filtered item".to_string());
         let lbl = text(stub_text)
-            .size(scaled_pt(12.0, font_scale))
+            .size(scaled_font_pt(12.0, font_scale))
             .color(palette.text_muted);
         let el: Element<'a, M> = if !for_screenshot && let Some(ref msg) = spec.on_reveal_stub {
             button(lbl)
@@ -1354,7 +1352,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 .color(text_color)
                 .font(title_font)])
             .on_link_click(iced::never)
-            .size(scaled_pt(13.5, font_scale))
+            .size(scaled_font_pt(13.5, font_scale))
             .selectable(!for_screenshot)
             .boxed();
             let title_el: Element<'a, M> = if !for_screenshot && let Some(msg) = on_title_click {
@@ -1385,7 +1383,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             let spans_ref = hinted_spans.as_deref().unwrap_or(&spec.body_spans);
             let rt = crate::rich_text::render_rich_text_spans_with_hover(
                 spans_ref,
-                scaled_pt(13.0, font_scale),
+                scaled_font_pt(13.0, font_scale),
                 text_color,
                 &palette,
                 !for_screenshot,
@@ -1404,7 +1402,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 pcol = pcol.push(
                     container(
                         text(opt.clone())
-                            .size(scaled_pt(12.0, font_scale))
+                            .size(scaled_font_pt(12.0, font_scale))
                             .color(palette.text_primary),
                     )
                     .width(Length::Fill)
@@ -1426,11 +1424,11 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     row![
                         crate::icons::icon(
                             scry_core::IconId::ChartColumn,
-                            scaled_pt(11.0, font_scale),
+                            scaled_font_pt(11.0, font_scale),
                             palette.text_muted,
                         ),
                         text(poll.summary.clone())
-                            .size(scaled_pt(11.0, font_scale))
+                            .size(scaled_font_pt(11.0, font_scale))
                             .color(palette.text_muted)
                             .boxed(),
                     ]
@@ -1455,7 +1453,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             }
             qhdr = qhdr.push(
                 text(q.author_label.clone())
-                    .size(scaled_pt(11.5, font_scale))
+                    .size(scaled_font_pt(11.5, font_scale))
                     .color(palette.text_secondary)
                     .font(iced::Font {
                         weight: iced::font::Weight::Bold,
@@ -1466,7 +1464,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             if !q.timestamp_label.is_empty() {
                 qhdr = qhdr.push(
                     text(q.timestamp_label.clone())
-                        .size(scaled_pt(11.0, font_scale))
+                        .size(scaled_font_pt(11.0, font_scale))
                         .color(palette.text_muted)
                         .boxed(),
                 );
@@ -1482,7 +1480,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 let q_spans_ref = hinted_q_spans.as_deref().unwrap_or(&q.body_spans);
                 qcol = qcol.push(crate::rich_text::render_rich_text_spans_with_hover(
                     q_spans_ref,
-                    scaled_pt(12.0, font_scale),
+                    scaled_font_pt(12.0, font_scale),
                     text_color,
                     &palette,
                     !for_screenshot,
@@ -1496,7 +1494,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             {
                 qcol = qcol.push(
                     text(meta.clone())
-                        .size(scaled_pt(11.0, font_scale))
+                        .size(scaled_font_pt(11.0, font_scale))
                         .color(palette.text_muted)
                         .boxed(),
                 );
@@ -1531,7 +1529,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     palette.text_secondary
                 };
                 let lbl = text(mp.label.clone())
-                    .size(scaled_pt(11.5, font_scale))
+                    .size(scaled_font_pt(11.5, font_scale))
                     .color(col);
                 if !for_screenshot && let Some(ref msg) = mp.on_click {
                     mrow = mrow.push(
@@ -1572,7 +1570,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 row![].spacing(6).align_y(Alignment::Center);
             for (embed_idx, emb) in spec.embeds.iter().enumerate() {
                 let lbl = text(emb.label.clone())
-                    .size(scaled_pt(11.5, font_scale))
+                    .size(scaled_font_pt(11.5, font_scale))
                     .color(palette.accent);
                 if !for_screenshot && let Some(ref msg) = emb.on_click {
                     erow = erow.push(
@@ -1618,7 +1616,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             let mut brow: Vec<Element<'a, M>> = Vec::with_capacity(banner.actions.len() + 1);
             brow.push(
                 text(banner.prompt.clone())
-                    .size(scaled_pt(11.5, font_scale))
+                    .size(scaled_font_pt(11.5, font_scale))
                     .color(bcol)
                     .boxed(),
             );
@@ -1804,7 +1802,7 @@ fn render_iced_stream_pill<'a, M: Clone + 'static>(
     let col = pill
         .active_tone
         .map_or_else(|| tone_color(pill.tone, &p), |at| tone_color(at, &p));
-    let sz = scaled_pt(11.5, font_scale);
+    let sz = scaled_font_pt(11.5, font_scale);
     let mut parts: Vec<Element<'a, M>> = Vec::with_capacity(2);
     if let Some(ic) = pill.icon {
         parts.push(crate::icons::icon(ic, sz, col));

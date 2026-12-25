@@ -10,9 +10,7 @@ use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextEdi
 
 use crate::{NoteTabState, NotesCore, NotesMessage, NotesRoute, QUICK_NOTE_PANEL_KEY};
 
-fn scaled_pt(base: f32, font_scale: f32) -> f32 {
-    (base * font_scale).clamp(8.0, 48.0)
-}
+use scry_core::scaled_font_pt;
 
 #[derive(Debug, Default)]
 struct NotesEguiTabCache {
@@ -60,10 +58,10 @@ impl PluginView<NotesCore> for NotesEguiView {
     ) {
         let p = ctx.palette;
         let font_scale = scry_core::post_font_scale(ctx.post_font_size);
-        let para_pt = scaled_pt(14.0, font_scale);
-        let link_label_pt = scaled_pt(13.0, font_scale);
-        let link_btn_pt = scaled_pt(12.0, font_scale);
-        let input_pt = scaled_pt(13.0, font_scale);
+        let para_pt = scaled_font_pt(14.0, font_scale);
+        let link_label_pt = scaled_font_pt(13.0, font_scale);
+        let link_btn_pt = scaled_font_pt(12.0, font_scale);
+        let input_pt = scaled_font_pt(13.0, font_scale);
         let doc = core.get_note(&route.slug, ctx.is_private);
         let title_str = doc
             .map(|d| d.title.clone())
@@ -75,7 +73,8 @@ impl PluginView<NotesCore> for NotesEguiView {
             .stroke(Stroke::new(1.0, p.border_subtle))
             .inner_margin(Margin::symmetric(14, 8))
             .show(ui, |ui| {
-                let (tb_title_pt, _, tb_pill_pt, _) = scry_egui::ui_chrome_font_sizes(ui);
+                let tb_sz = scry_egui::ui_chrome_font_sizes(ui);
+                let (tb_title_pt, tb_pill_pt) = (tb_sz.body, tb_sz.small);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("📝 {title_str}"))
@@ -322,7 +321,7 @@ impl PluginView<NotesCore> for NotesEguiView {
         let meta = self.panel_meta(core, panel_key, target_tab, snap)?;
         let p = *palette;
 
-        let (_, ctrl_pt, _, _) = scry_egui::ui_chrome_font_sizes(ui);
+        let ctrl_pt = scry_egui::ui_chrome_font_sizes(ui).control;
         ui.label(
             RichText::new("Scratchpad persists across tab switches until committed or cleared.")
                 .size(ctrl_pt)

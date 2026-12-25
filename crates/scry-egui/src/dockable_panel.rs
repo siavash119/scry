@@ -170,7 +170,8 @@ fn render_panel_chrome_bar(
         |ui| {
             ui.set_max_width(avail_w);
             ui.spacing_mut().item_spacing.x = 4.0;
-            let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+            let sz = crate::theme::ui_chrome_font_sizes(ui);
+            let (ctrl_pt, small_pt) = (sz.control, sz.small);
             if !state.is_detached {
                 let r = crate::icons::egui_ghost_icon_button(
                     ui,

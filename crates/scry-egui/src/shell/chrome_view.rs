@@ -577,7 +577,8 @@ impl BrowserShell {
                         .inner_margin(Margin::symmetric(12, 6))
                         .show(toast_ui, |ui| {
                             ui.set_max_width(560.0);
-                            let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+                            let sz = crate::theme::ui_chrome_font_sizes(ui);
+                            let (ctrl_pt, small_pt) = (sz.control, sz.small);
                             ui.horizontal(|row_ui| {
                                 row_ui.spacing_mut().item_spacing.x = 8.0;
                                 crate::icons::egui_icon(row_ui, toast.icon, ctrl_pt, fg);
@@ -625,7 +626,7 @@ impl BrowserShell {
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            let (body_pt, _, _, _) = crate::ui_chrome_font_sizes(ui);
+                            let body_pt = crate::ui_chrome_font_sizes(ui).body;
                             ui.label(
                                 egui::RichText::new(count.to_string())
                                     .monospace()

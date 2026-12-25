@@ -132,7 +132,7 @@ fn ui_settings_colored_pill(
 
 /// Renders a subtle themed pill badge that participates natively in `horizontal_wrapped` layouts.
 pub fn ui_settings_pill(ui: &mut egui::Ui, label: &str, palette: &AppPalette) -> egui::Response {
-    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
     ui_settings_colored_pill(
         ui,
         label,
@@ -145,7 +145,7 @@ pub fn ui_settings_pill(ui: &mut egui::Ui, label: &str, palette: &AppPalette) ->
 
 /// Renders a standard secondary toolbar/settings action button.
 pub fn ui_settings_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) -> egui::Response {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -178,7 +178,7 @@ pub fn ui_settings_toggle_button(
     is_active: bool,
     palette: &AppPalette,
 ) -> egui::Response {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -229,7 +229,7 @@ pub fn ui_settings_danger_button(
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -263,7 +263,7 @@ pub fn ui_settings_reset_chip(
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
-    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -291,7 +291,7 @@ pub fn ui_settings_reset_chip(
 
 /// Renders a disabled non-interactive chip matching [`ui_settings_reset_chip`] geometry.
 pub fn ui_settings_disabled_chip(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
-    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
     let btn = egui::Button::new(RichText::new(label).size(small_pt).color(palette.text_muted))
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
@@ -301,7 +301,7 @@ pub fn ui_settings_disabled_chip(ui: &mut egui::Ui, label: &str, palette: &AppPa
 
 /// Renders a disabled non-interactive button.
 pub fn ui_settings_disabled_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(palette.text_muted))
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
@@ -321,7 +321,8 @@ pub fn ui_settings_card<R>(
     add_body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (bool, R) {
     let p = *palette;
-    let (_, _, small_pt, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+    let sz = crate::theme::ui_chrome_font_sizes(ui);
+    let (small_pt, title_pt) = (sz.small, sz.title);
     let mut reset_clicked = false;
     let frame_out = Frame::NONE
         .fill(p.bg_card)
@@ -392,7 +393,8 @@ fn ui_settings_row_inner<R>(
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let p = *palette;
-    let (body_pt, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let sz = crate::theme::ui_chrome_font_sizes(ui);
+    let (body_pt, small_pt) = (sz.body, sz.small);
     if force_stack || detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
         ui.vertical(|ui| {
             ui.set_min_width(ui.available_width());
@@ -1094,7 +1096,7 @@ pub fn ui_settings_badge_spec(
     let resp = if badge.tone == SettingsTone::Muted && badge.icon.is_none() {
         ui_settings_pill(ui, &badge.label, palette)
     } else {
-        let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+        let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
         let color = match badge.tone {
             SettingsTone::Success => palette.accent_green,
             SettingsTone::Warning => palette.accent_orange,
@@ -1188,7 +1190,7 @@ fn ui_put_fixed_keybind_button(
     enabled: bool,
     p: &AppPalette,
 ) -> (egui::Response, bool) {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     let mut btn_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -1260,7 +1262,8 @@ pub fn ui_settings_button_spec<M: Clone>(
     out_msgs: &mut Vec<M>,
 ) {
     use scry_runtime::SettingsButtonKind;
-    let (_, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let sz = crate::theme::ui_chrome_font_sizes(ui);
+    let (ctrl_pt, small_pt) = (sz.control, sz.small);
     let Some(ref msg) = btn.on_press else {
         if let Some(icon_id) = btn.icon {
             let text_sz = if btn.kind == SettingsButtonKind::Chip {
@@ -2654,7 +2657,7 @@ fn ui_section_nav_btn(
     is_active: bool,
     p: &AppPalette,
 ) -> egui::Response {
-    let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let body_pt = crate::theme::ui_chrome_font_sizes(ui).body;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;

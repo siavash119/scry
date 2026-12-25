@@ -82,7 +82,8 @@ pub fn show_archive_explorer_with_stream(
                 }
 
                 // Inline status banner.
-                let (body_pt, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+                let sz = crate::theme::ui_chrome_font_sizes(ui);
+                let (body_pt, ctrl_pt) = (sz.body, sz.control);
                 if let Some(status) = state.status_message.as_deref()
                     && !status.is_empty()
                 {
@@ -256,7 +257,7 @@ fn ui_header_bar(
         p,
         action,
         |left_ui, action| {
-            let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(left_ui);
+            let body_pt = crate::theme::ui_chrome_font_sizes(left_ui).body;
             left_ui.label(
                 RichText::new("Archives")
                     .size(body_pt + 5.0)
@@ -311,7 +312,7 @@ fn ui_sort_and_options_bar(
     action: &mut Option<ArchiveExplorerAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+        let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
         ui.label(RichText::new("Sort:").size(small_pt).color(p.text_muted));
@@ -357,7 +358,7 @@ fn ui_facet_filter_bar(
     }
 
     ui.horizontal_wrapped(|ui| {
-        let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+        let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
         if show_sites {
@@ -419,7 +420,7 @@ fn ui_empty_scroll_box(ui: &mut Ui, id_salt: &str, message: &str, p: &AppPalette
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
-                        let (_, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+                        let title_pt = crate::theme::ui_chrome_font_sizes(ui).title;
                         ui.label(
                             RichText::new(message)
                                 .size(title_pt)
@@ -512,7 +513,8 @@ fn ui_archive_entry_card(
                 }
 
                 ui.vertical(|ui| {
-                    let (_, ctrl_pt, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+                    let sz = crate::theme::ui_chrome_font_sizes(ui);
+                    let (ctrl_pt, title_pt) = (sz.control, sz.title);
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
 
                     // Top badge row: plugin/site/container pill + optional Full Media badge.
@@ -606,7 +608,8 @@ fn ui_body_hit_card(
             });
 
             // Hit title.
-            let (body_pt, ctrl_pt, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+            let sz = crate::theme::ui_chrome_font_sizes(ui);
+            let (body_pt, ctrl_pt, title_pt) = (sz.body, sz.control, sz.title);
             let title_text = ArchiveExplorerState::body_hit_display_title(hit);
             ui.label(
                 RichText::new(title_text)
@@ -651,7 +654,7 @@ fn ui_pill(
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+            let small_pt = crate::theme::ui_chrome_font_sizes(ui).small;
             ui.label(RichText::new(label).size(small_pt).color(fg));
         });
 }
@@ -661,7 +664,7 @@ fn toggle_pill_button(ui: &mut Ui, label: &str, active: bool, p: &AppPalette) ->
 }
 
 fn accent_button(ui: &mut Ui, label: &str, p: &AppPalette) -> egui::Response {
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
     crate::toolbar::ui_primary_button(ui, label, ctrl_pt, 4, p)
 }
 

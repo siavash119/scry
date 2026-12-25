@@ -185,7 +185,7 @@ pub fn universal_card_pill_scaled<'a, Message: 'a>(
     palette: &AppPalette,
 ) -> Element<'a, Message> {
     let p = *palette;
-    let sz = (11.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
+    let sz = scry_core::scaled_font_pt(11.0, font_scale);
     container(
         text(label.into())
             .size(sz)
@@ -244,8 +244,7 @@ pub fn universal_card_clickable_icon_pill_scaled<'a, Message: Clone + 'a>(
     palette: &AppPalette,
 ) -> Element<'a, Message> {
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let sz = (11.0 * scale).round();
+    let sz = scry_core::scaled_font_pt(11.0, font_scale);
     button(
         row![
             crate::icons::icon(id, sz, p.text_secondary),
@@ -270,10 +269,10 @@ pub fn universal_card_clickable_pill_scaled<'a, Message: Clone + 'a>(
     palette: &AppPalette,
 ) -> Element<'a, Message> {
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
+    let sz = scry_core::scaled_font_pt(11.0, font_scale);
     button(
         text(label.into())
-            .size((11.0 * scale).round())
+            .size(sz)
             .wrapping(iced::widget::text::Wrapping::None),
     )
     .padding([2, 6])
@@ -300,7 +299,7 @@ pub fn universal_card_action_button_scaled<'a, Message: Clone + 'a>(
     palette: &AppPalette,
 ) -> Element<'a, Message> {
     let p = *palette;
-    let sz = (12.0 * font_scale.clamp(0.5, 3.0)).round().max(8.0);
+    let sz = scry_core::scaled_font_pt(12.0, font_scale);
     let mut btn = button(
         text(label.into())
             .size(sz)
@@ -353,7 +352,7 @@ pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
-    let glyph_size = (11.0 * scale).round();
+    let glyph_size = scry_core::scaled_font_pt(11.0, font_scale);
     let pad = (2.0 * scale).round();
     let glyph_slot_w = (glyph_size + 2.0).ceil();
     button(
@@ -1661,9 +1660,8 @@ pub fn universal_card_badge_row_scaled<'a, M: 'a>(
     palette: &AppPalette,
 ) -> Element<'a, M> {
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let icon_pt = (10.5 * scale).clamp(8.0, 36.0);
-    let label_pt = (11.0 * scale).clamp(8.0, 36.0);
+    let icon_pt = scry_core::scaled_font_pt(10.5, font_scale);
+    let label_pt = scry_core::scaled_font_pt(11.0, font_scale);
     let items: Vec<Element<'a, M>> = badges
         .iter()
         .map(|b| {
@@ -1718,9 +1716,8 @@ pub fn universal_card_action_footer_scaled<'a, M: Clone + 'a>(
     palette: &AppPalette,
 ) -> Element<'a, M> {
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let icon_pt = (11.5 * scale).clamp(8.0, 36.0);
-    let label_pt = (12.0 * scale).clamp(8.0, 36.0);
+    let icon_pt = scry_core::scaled_font_pt(11.5, font_scale);
+    let label_pt = scry_core::scaled_font_pt(12.0, font_scale);
     let items: Vec<Element<'a, M>> = actions
         .into_iter()
         .map(|act| {

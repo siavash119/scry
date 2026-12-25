@@ -162,7 +162,7 @@ pub use theme::{
     apply_scroll_settings_to_style, apply_typography_to_style, apply_typography_with_size_to_style,
     body_line_height, color32_to_hex, contrast_text_on_color, contrast_text_on_highlight,
     hex_to_color32, palette_to_visuals, resolve_palette, text_selection_color,
-    ui_chrome_font_sizes,
+    UiChromeFontSizes, ui_chrome_font_sizes,
 };
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsedCardStubSpec,

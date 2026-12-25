@@ -150,7 +150,7 @@ fn ui_responsive_toolbar_titled_inner(
         &p,
         &mut refresh_clicked,
         |row_ui, clicked| {
-            let (title_pt, _, _, _) = ui_chrome_font_sizes(row_ui);
+            let title_pt = ui_chrome_font_sizes(row_ui).body;
             row_ui.add(
                 egui::Label::new(
                     RichText::new(title)
@@ -219,7 +219,7 @@ pub fn ui_responsive_toolbar_titled_with_refresh(
 /// Renders a themed toolbar status/count pill and records its width when inside a toolbar.
 pub fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) -> egui::Response {
     let p = *palette;
-    let (_, _, small_pt, _) = ui_chrome_font_sizes(ui);
+    let small_pt = ui_chrome_font_sizes(ui).small;
     let resp = universal_card_colored_pill(
         ui,
         text,
@@ -249,7 +249,7 @@ pub fn ui_toolbar_button_sized(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
+    let ctrl_pt = ui_chrome_font_sizes(ui).control;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -302,7 +302,7 @@ pub fn ui_toolbar_toggle_button_sized(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
+    let ctrl_pt = ui_chrome_font_sizes(ui).control;
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -394,7 +394,7 @@ pub fn ui_toolbar_disabled_button(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
-    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
+    let ctrl_pt = ui_chrome_font_sizes(ui).control;
     let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
         .wrap_mode(egui::TextWrapMode::Extend)
         .fill(p.bg_input)
@@ -419,7 +419,7 @@ pub fn ui_toolbar_refresh_button(
 ) -> egui::Response {
     let is_active = wave.is_active();
     let label = wave.refresh_button_text();
-    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
+    let ctrl_pt = ui_chrome_font_sizes(ui).control;
     let resp = if is_active {
         let fg = contrast_text_on_color(palette, palette.accent);
         let style = crate::icons::IconButtonStyle {
@@ -468,7 +468,7 @@ pub fn ui_toolbar_filter_input(
     palette: &AppPalette,
 ) -> Option<String> {
     let p = *palette;
-    let (_, ctrl_pt, _, _) = ui_chrome_font_sizes(ui);
+    let ctrl_pt = ui_chrome_font_sizes(ui).control;
     let mut val = current_filter.to_string();
     let resp = ui.add(
         TextEdit::singleline(&mut val)
@@ -502,10 +502,11 @@ pub fn ui_toolbar_spec<M: Clone>(
     let p = *palette;
 
     let render_item = |ui: &mut Ui, item: &scry_core::ToolbarItem<M>, out: &mut Vec<M>| {
-        let (_, ctrl_pt, small_pt, _) = ui_chrome_font_sizes(ui);
+        let sz = ui_chrome_font_sizes(ui);
+        let (ctrl_pt, small_pt) = (sz.control, sz.small);
         match item {
             scry_core::ToolbarItem::Title { icon, label } => {
-                let (title_pt, _, _, _) = ui_chrome_font_sizes(ui);
+                let title_pt = sz.body;
                 let resp = ui
                     .horizontal(|row_ui| {
                         if let Some(icon_id) = icon {
@@ -741,7 +742,7 @@ pub fn ui_toolbar_spec<M: Clone>(
         &mut out,
         |left_ui, out| {
             if let Some((icon_opt, ref title)) = spec.title {
-                let (title_pt, _, _, _) = ui_chrome_font_sizes(left_ui);
+                let title_pt = ui_chrome_font_sizes(left_ui).body;
                 if let Some(icon_id) = icon_opt {
                     crate::icons::egui_icon(left_ui, icon_id, title_pt, p.text_primary);
                 }

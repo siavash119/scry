@@ -18,7 +18,7 @@ Read the target document when your task matches its trigger:
 
 ## 2. Build & Verification Commands
 
-Run from the repository root (the pre-commit hook runs workspace `clippy --all-targets --all-features` and root `--all-features` tests):
+Run from the repository root (the pre-commit hook runs workspace `clippy --all-targets --all-features`, `scry-iced`/`scry-egui` `--lib` unit tests, and root `--all-features` tests):
 
 ```bash
 # Mandatory verification before completing any code task (0 warnings, 100% passing tests)

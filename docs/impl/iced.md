@@ -33,7 +33,17 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 ---
 
-## 3. Offscreen CPU Screenshots (`vello-cpu`)
+## 3. Font Scaling & Underline Routing
+
+| Setting / Helper | Governs | Invariants |
+|---|---|---|
+| `ui_font_size` (`UiChromeContext`, `scaled_toolbar_pt`, `view_toolbar_spec_scaled`) | Toolbars, archive explorer headers, sidebar, settings chrome, modals (`QuickSwitcher`, `OpenTabsSearch`, `KeybindHelp`, `MediaLightbox`), overlays (`SearchBar`, `HintMode`, toast, count-prefix HUD) | Scale fixed row/input/button heights and Zero-Shift widths with `ui_font_size` so labels never clip up to `24pt`. Enforced in production via `iced_production_toolbars_use_scaled_helpers_guard`. |
+| `post_font_size` (`scry_core::post_font_scale`, `scry_core::scaled_font_pt`) | `UniversalCard`, `StandardView`, `Catalog`, `Gallery`, Chan board/thread posts & reply pills, Notes scratchpad | Use `scry_core::scaled_font_pt(base, font_scale)` instead of ad-hoc `.clamp(...)` formulas. |
+| Underlined `rich_text` (`wrap_snapped_rich_text`, `SelectableText`) | All underlined links, quotes, mentions, and hashtags | Never call raw `iced::widget::rich_text(` with `.underline(true)` outside `scry-iced/src/rich_text.rs` (enforced by `iced_underlined_rich_text_uses_snapped_wrapper_guard`). |
+
+---
+
+## 4. Offscreen CPU Screenshots (`vello-cpu`)
 
 - Executed off the UI thread inside `ScreenshotWorkerPool` via `<iced::Renderer as iced::advanced::renderer::Headless>::new(settings, Some("vello-cpu"))` over pre-hydrated RGBA handles (`MediaStore::without_progressive_async()`).
 - Cards rendered with `for_screenshot: true` suppress transient keyboard focus borders (`is_selected = false`) and hover/delete chrome while preserving inline-expanded media, expanded nested replies, collapsed filter stubs, and `(You)` badges.

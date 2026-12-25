@@ -34,7 +34,7 @@ pub fn ui_archive_toolbar_controls(
     }
 
     let mut action = None;
-    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let ctrl_pt = crate::theme::ui_chrome_font_sizes(ui).control;
 
     let arch_fg = if state.is_archived {
         p.accent

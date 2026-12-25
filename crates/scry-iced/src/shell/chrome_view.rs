@@ -360,8 +360,7 @@ impl BrowserShell {
                                 self.core.archive_explorer(),
                                 &self.archive_stream,
                                 &self.media_cache,
-                                content_palette,
-                                view_ctx.ui_font_size,
+                                crate::UiChromeContext::new(content_palette, view_ctx.ui_font_size),
                                 view_ctx.window_size.height,
                                 self.core.settings().smooth_wheel_scrolling,
                                 move |a| ShellMessage::ArchiveExplorer(window_id, a),
@@ -562,6 +561,7 @@ impl BrowserShell {
         }
 
         let shell_ui_pt = self.core.settings().shell_settings().ui_font_size;
+        let shell_chrome = crate::UiChromeContext::new(content_palette, shell_ui_pt);
         if self.core.quick_switcher().is_open
             && self.core.quick_switcher().window_id == runtime_wid
         {
@@ -569,8 +569,7 @@ impl BrowserShell {
                 crate::quick_switcher::view_quick_switcher_with_scroll_scaled(
                     window_id,
                     self.core.quick_switcher(),
-                    content_palette,
-                    shell_ui_pt,
+                    shell_chrome,
                     self.quick_switcher_scroll_y,
                     move |a| ShellMessage::QuickSwitcher(window_id, a),
                     |y| Some(ShellMessage::QuickSwitcherScrolled(y)),
@@ -585,8 +584,7 @@ impl BrowserShell {
                 crate::open_tabs_search::view_open_tabs_search_with_scroll_scaled(
                     window_id,
                     self.core.open_tabs_search(),
-                    content_palette,
-                    shell_ui_pt,
+                    shell_chrome,
                     self.open_tabs_search_scroll_y,
                     move |a| ShellMessage::OpenTabsSearch(window_id, a),
                     |y| Some(ShellMessage::OpenTabsSearchScrolled(y)),
@@ -620,8 +618,7 @@ impl BrowserShell {
                 crate::media_lightbox::view_media_lightbox_with_modifiers_scaled(
                     self.core.media_lightbox(),
                     &self.media_cache,
-                    content_palette,
-                    shell_ui_pt,
+                    shell_chrome,
                     self.current_modifiers,
                     self.core.settings().shell_settings().image_scaling_mode,
                     lightbox_sf,

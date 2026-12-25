@@ -278,7 +278,8 @@ pub fn ui_container_tab(
         .stroke(Stroke::new(1.0, p.border_subtle))
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
-            let (_, ctrl_pt, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+            let sz = crate::ui_chrome_font_sizes(ui);
+            let (ctrl_pt, small_pt) = (sz.control, sz.small);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("View:").size(ctrl_pt).color(p.text_muted));
                 for btn in &surface_vm.mode_bar.buttons {
@@ -585,7 +586,7 @@ fn render_unified_feed(
     let p = view_ctx.palette;
     let is_private = view_ctx.is_private;
     let timestamp_display_mode = view_ctx.timestamp_display_mode;
-    let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let body_pt = crate::theme::ui_chrome_font_sizes(ui).body;
     let ui_font_scale = body_pt / 13.0;
     let post_font_scale = scry_core::post_font_scale(view_ctx.post_font_size);
 
@@ -1181,7 +1182,7 @@ fn render_folder_overview(
         p,
         &mut toolbar_state,
         |ui, _| {
-            let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+            let body_pt = crate::theme::ui_chrome_font_sizes(ui).body;
             crate::icons::egui_icon(ui, scry_core::IconId::Folder, body_pt + 1.0, p.text_primary);
             ui.label(
                 RichText::new(folder_title)
@@ -1214,7 +1215,8 @@ fn render_folder_overview(
             Frame::NONE
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
-                    let (body_pt, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+                    let sz = crate::theme::ui_chrome_font_sizes(ui);
+                    let (body_pt, ctrl_pt, small_pt) = (sz.body, sz.control, sz.small);
 
                     if child_rows.is_empty() {
                         ui.label(

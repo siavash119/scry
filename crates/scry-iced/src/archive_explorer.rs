@@ -47,8 +47,7 @@ pub fn view_archive_explorer<'a, Message: 'static + Clone>(
         state,
         stream_ctrl,
         media_cache,
-        palette,
-        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        crate::UiChromeContext::default_for(palette),
         viewport_height,
         smooth_wheel,
         on_action,
@@ -56,19 +55,20 @@ pub fn view_archive_explorer<'a, Message: 'static + Clone>(
     )
 }
 
-/// Renders the unified `scry://archive` Explorer with top toolbars scaled to `ui_font_size`.
+/// Renders the unified `scry://archive` Explorer with top toolbars scaled via [`crate::UiChromeContext`].
 #[allow(clippy::too_many_arguments)]
 pub fn view_archive_explorer_scaled<'a, Message: 'static + Clone>(
     state: &'a ArchiveExplorerState,
     stream_ctrl: &'a VirtualStreamController<()>,
     media_cache: &'a MediaCache,
-    palette: AppPalette,
-    ui_font_size: u16,
+    chrome: crate::UiChromeContext,
     viewport_height: f32,
     smooth_wheel: bool,
     on_action: impl Fn(ArchiveExplorerAction) -> Message + Copy + 'a,
     on_stream: impl Fn(VirtualStreamMessage<()>) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
+    let palette = chrome.palette;
+    let ui_font_size = chrome.ui_font_size;
     let header = build_header_bar(state, &palette, ui_font_size)
         .map(on_action)
         .boxed();

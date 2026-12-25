@@ -67,8 +67,7 @@ pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
     view_quick_switcher_with_scroll_scaled(
         window_id,
         state,
-        palette,
-        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        crate::UiChromeContext::default_for(palette),
         scroll_y,
         map_action,
         on_scroll,
@@ -78,13 +77,13 @@ pub fn view_quick_switcher_with_scroll<'a, M: Clone + 'static>(
 pub fn view_quick_switcher_with_scroll_scaled<'a, M: Clone + 'static>(
     window_id: impl Into<Option<iced::window::Id>>,
     state: &'a QuickSwitcherState,
-    palette: AppPalette,
-    ui_font_size: u16,
+    chrome: crate::UiChromeContext,
     scroll_y: f32,
     map_action: impl Fn(QuickSwitcherAction) -> M + Copy + 'static,
     on_scroll: impl Fn(f32) -> Option<M> + 'a,
 ) -> Element<'a, M> {
-    let p = palette;
+    let p = chrome.palette;
+    let ui_font_size = chrome.ui_font_size;
     let wid = window_id.into();
     let input = text_input(
         "Search tabs, bookmarks, history, archives, commands...",

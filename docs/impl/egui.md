@@ -36,7 +36,16 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 ---
 
-## 4. Headless `wgpu` Offscreen Screenshots (`render_egui_offscreen_with_options`)
+## 4. Font Scaling Routing
+
+| Setting / Helper | Governs | Invariants |
+|---|---|---|
+| `ui_font_size` (`UiChromeFontSizes` via `scry_egui::ui_chrome_font_sizes(ui)`) | Toolbars, archive explorer headers, sidebar, settings chrome, modals (`QuickSwitcher`, `OpenTabsSearch`, `KeybindHelp`, `MediaLightbox`), overlays (`SearchBar`, `HintMode`, toast, count-prefix HUD), composers | Always access named fields (`body`, `control`, `small`, `title`) on `UiChromeFontSizes` and scale fixed modal row/input/button heights up to `24pt`. |
+| `post_font_size` (`scry_core::post_font_scale`, `scry_core::scaled_font_pt`) | `UniversalCard`, `StandardEguiView`, `Catalog`, `Gallery`, Chan board/thread posts & reply pills, Notes scratchpad | Use `scry_core::scaled_font_pt(base, font_scale)` instead of ad-hoc `.clamp(...)` formulas. |
+
+---
+
+## 5. Headless `wgpu` Offscreen Screenshots (`render_egui_offscreen_with_options`)
 
 - Available when `scry-egui` is built with the default `wgpu` feature (returns a clean capability diagnostic when built with `glow`-only or when no `wgpu` adapter is present).
 - Constructs its offscreen `MediaStore` via `MediaStore::with_shared_private_bytes(...).without_progressive_async()` so local and private images decode synchronously into `ephemeral_capture_scope` without rendering `"Loading..."` placeholders or mutating live caches.

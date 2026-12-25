@@ -28,7 +28,7 @@ pub fn paint_hint_corner_badge(
     } else {
         palette.accent_orange
     };
-    let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+    let small_pt = crate::ui_chrome_font_sizes(ui).small;
     let micro_pt = (small_pt - 0.5).max(8.0);
     let galley = ui.painter().layout_no_wrap(
         badge.label.to_string(),
@@ -60,7 +60,7 @@ pub fn ui_inline_hint_badge(ui: &mut egui::Ui, badge: HintBadgeView<'_>, palette
     } else {
         contrast_text_on_color(palette, bg)
     };
-    let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+    let small_pt = crate::ui_chrome_font_sizes(ui).small;
     let micro_pt = (small_pt - 0.5).max(8.0);
     let mut rt = RichText::new(badge.label).size(micro_pt).color(fg);
     if !badge.is_dimmed {
@@ -114,7 +114,8 @@ pub fn show_hint_mode_status_pill(
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
-                    let (_, ctrl_pt, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                    let sz = crate::ui_chrome_font_sizes(ui);
+                    let (ctrl_pt, small_pt) = (sz.control, sz.small);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(prefix_label)

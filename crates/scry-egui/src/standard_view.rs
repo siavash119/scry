@@ -95,9 +95,7 @@ fn show_hoverable_link_label<M: Clone>(
     }
 }
 
-fn scaled_pt(base: f32, font_scale: f32) -> f32 {
-    (base * font_scale).clamp(8.0, 48.0)
-}
+use scry_core::scaled_font_pt;
 
 fn tone_color(tone: StreamTone, p: &AppPalette) -> egui::Color32 {
     match tone {
@@ -345,7 +343,7 @@ impl StandardEguiView {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!("Error: {err}"))
-                        .size(scaled_pt(12.5, font_scale))
+                        .size(scaled_font_pt(12.5, font_scale))
                         .color(p.danger),
                 );
                 if let Some(act) = empty_action.take()
@@ -704,7 +702,7 @@ fn show_egui_load_more_button<M: Clone>(
     };
     let btn = egui::Button::new(
         RichText::new(label)
-            .size(scaled_pt(12.5, font_scale))
+            .size(scaled_font_pt(12.5, font_scale))
             .color(p.text_primary),
     )
     .fill(p.bg_card)
@@ -738,7 +736,7 @@ fn show_egui_standard_header<M: Clone>(
             if chip.is_pill {
                 if let Some(ptone) = chip.pill_tone {
                     let tc = tone_color(ptone, p);
-                    let pt = scaled_pt(11.0, font_scale);
+                    let pt = scaled_font_pt(11.0, font_scale);
                     let resp = Frame::NONE
                         .fill(p.bg_card_alt)
                         .stroke(Stroke::new(1.0, tc))
@@ -780,7 +778,7 @@ fn show_egui_standard_header<M: Clone>(
                 continue;
             }
             let col = tone_color(chip.tone, p);
-            let pt = scaled_pt(12.0, font_scale);
+            let pt = scaled_font_pt(12.0, font_scale);
             if !for_screenshot && !chip.highlight_ranges.is_empty() && chip.on_click.is_none() {
                 let spans = scry_core::split_spans_with_match_ranges(
                     vec![scry_core::RichTextSpan::<()>::plain(chip.text.clone())],
@@ -898,16 +896,16 @@ fn show_egui_empty_state<M>(
     emitted: &mut Vec<M>,
 ) {
     let estimated_content_h = if empty_action.is_some() {
-        scaled_pt(58.0, font_scale)
+        scaled_font_pt(58.0, font_scale)
     } else {
-        scaled_pt(22.0, font_scale)
+        scaled_font_pt(22.0, font_scale)
     };
     let top_pad = ((ui.available_height() - estimated_content_h) * 0.5).max(24.0);
     ui.add_space(top_pad);
     ui.vertical_centered(|ui| {
         ui.label(
             RichText::new(empty_message)
-                .size(scaled_pt(13.5, font_scale))
+                .size(scaled_font_pt(13.5, font_scale))
                 .color(p.text_muted),
         );
         if let Some(action) = empty_action {
@@ -1018,7 +1016,7 @@ fn show_egui_standard_body<M: Clone>(
             .as_deref()
             .unwrap_or("Click to reveal filtered item");
         let rt = RichText::new(label)
-            .size(scaled_pt(12.0, font_scale))
+            .size(scaled_font_pt(12.0, font_scale))
             .color(p.text_muted);
         if !for_screenshot && let Some(ref msg) = spec.on_reveal_stub {
             if ui.button(rt).clicked() {
@@ -1040,7 +1038,7 @@ fn show_egui_standard_body<M: Clone>(
         && !title.is_empty()
     {
         let rt = RichText::new(title)
-            .size(scaled_pt(13.5, font_scale))
+            .size(scaled_font_pt(13.5, font_scale))
             .strong()
             .color(if spec.dimmed {
                 p.text_muted
@@ -1070,7 +1068,7 @@ fn show_egui_standard_body<M: Clone>(
         show_egui_rich_text_spans(
             ui,
             &spec.body_spans,
-            scaled_pt(13.0, font_scale),
+            scaled_font_pt(13.0, font_scale),
             spec.dimmed,
             p,
             prefix,
@@ -1097,7 +1095,7 @@ fn show_egui_standard_body<M: Clone>(
                     ui.set_min_width(ui.available_width());
                     ui.label(
                         RichText::new(opt)
-                            .size(scaled_pt(12.0, font_scale))
+                            .size(scaled_font_pt(12.0, font_scale))
                             .color(p.text_primary),
                     );
                 });
@@ -1109,12 +1107,12 @@ fn show_egui_standard_body<M: Clone>(
                 crate::icons::egui_icon(
                     ui,
                     scry_core::IconId::ChartColumn,
-                    scaled_pt(11.0, font_scale),
+                    scaled_font_pt(11.0, font_scale),
                     p.text_muted,
                 );
                 ui.label(
                     RichText::new(&poll.summary)
-                        .size(scaled_pt(11.0, font_scale))
+                        .size(scaled_font_pt(11.0, font_scale))
                         .color(p.text_muted),
                 );
             });
@@ -1140,14 +1138,14 @@ fn show_egui_standard_body<M: Clone>(
                     }
                     ui.label(
                         RichText::new(&q.author_label)
-                            .size(scaled_pt(11.5, font_scale))
+                            .size(scaled_font_pt(11.5, font_scale))
                             .strong()
                             .color(p.text_secondary),
                     );
                     if !q.timestamp_label.is_empty() {
                         ui.label(
                             RichText::new(&q.timestamp_label)
-                                .size(scaled_pt(11.0, font_scale))
+                                .size(scaled_font_pt(11.0, font_scale))
                                 .color(p.text_muted),
                         );
                     }
@@ -1156,7 +1154,7 @@ fn show_egui_standard_body<M: Clone>(
                     show_egui_rich_text_spans(
                         ui,
                         &q.body_spans,
-                        scaled_pt(12.0, font_scale),
+                        scaled_font_pt(12.0, font_scale),
                         spec.dimmed,
                         p,
                         prefix,
@@ -1173,7 +1171,7 @@ fn show_egui_standard_body<M: Clone>(
                 {
                     ui.label(
                         RichText::new(meta)
-                            .size(scaled_pt(11.0, font_scale))
+                            .size(scaled_font_pt(11.0, font_scale))
                             .color(p.text_muted),
                     );
                 }
@@ -1197,7 +1195,7 @@ fn show_egui_standard_body<M: Clone>(
                     p.text_secondary
                 };
                 let rt = RichText::new(&mp.label)
-                    .size(scaled_pt(11.5, font_scale))
+                    .size(scaled_font_pt(11.5, font_scale))
                     .color(col);
                 if !for_screenshot && let Some(ref msg) = mp.on_click {
                     if ui
@@ -1222,7 +1220,7 @@ fn show_egui_standard_body<M: Clone>(
         ui.horizontal_wrapped(|ui| {
             for (embed_idx, emb) in spec.embeds.iter().enumerate() {
                 let rt = RichText::new(&emb.label)
-                    .size(scaled_pt(11.5, font_scale))
+                    .size(scaled_font_pt(11.5, font_scale))
                     .color(p.accent);
                 if !for_screenshot && let Some(ref msg) = emb.on_click {
                     if ui
@@ -1260,7 +1258,7 @@ fn show_egui_standard_body<M: Clone>(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(
                         RichText::new(&banner.prompt)
-                            .size(scaled_pt(11.5, font_scale))
+                            .size(scaled_font_pt(11.5, font_scale))
                             .color(bcol),
                     );
                     for act in &banner.actions {
@@ -1298,7 +1296,7 @@ fn show_egui_stream_pill<M: Clone>(
     let col = pill
         .active_tone
         .map_or_else(|| tone_color(pill.tone, p), |at| tone_color(at, p));
-    let pt = scaled_pt(11.5, font_scale);
+    let pt = scaled_font_pt(11.5, font_scale);
     let make_label_rt = |color: egui::Color32| {
         let rt = RichText::new(&pill.label).size(pt).color(color);
         if pill.is_parent_ref { rt.strong() } else { rt }
@@ -1725,7 +1723,7 @@ fn render_egui_standard_card_inner<M: Clone>(
         let sub_active = sub_line.is_active;
         let sub_click = sub_line.on_click.clone();
         card = card.push_sub_header(move |ui| {
-            let pt = scaled_pt(11.5, font_scale);
+            let pt = scaled_font_pt(11.5, font_scale);
             let show_inner = |ui: &mut egui::Ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -1779,7 +1777,7 @@ fn render_egui_standard_card_inner<M: Clone>(
                 {
                     ui.label(
                         RichText::new(lbl)
-                            .size(scaled_pt(11.0, font_scale))
+                            .size(scaled_font_pt(11.0, font_scale))
                             .color(p.text_muted),
                     );
                 }

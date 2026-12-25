@@ -43,7 +43,8 @@ pub fn ui_search_bar_for_window(
     let mut submitted_enter = false;
 
     let input_id = bottom_search_input_id(wid);
-    let (body_pt, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let sz = crate::theme::ui_chrome_font_sizes(ui);
+    let (body_pt, ctrl_pt) = (sz.body, sz.control);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         crate::icons::egui_icon(ui, scry_core::IconId::MagnifyingGlass, body_pt, p.text_muted);

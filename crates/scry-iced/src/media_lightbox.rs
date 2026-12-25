@@ -51,8 +51,7 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     view_media_lightbox_with_modifiers_scaled(
         state,
         media,
-        theme,
-        scry_core::DEFAULT_UI_FONT_SIZE_PT,
+        crate::UiChromeContext::default_for(theme),
         modifiers,
         image_scaling_mode,
         scale_factor,
@@ -60,18 +59,17 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn view_media_lightbox_with_modifiers_scaled<'a>(
     state: &'a MediaLightboxState,
     media: &'a MediaCache,
-    theme: AppPalette,
-    ui_font_size: u16,
+    chrome: crate::UiChromeContext,
     modifiers: iced::keyboard::Modifiers,
     image_scaling_mode: scry_core::ImageScalingMode,
     scale_factor: f32,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
-    let p = theme;
+    let p = chrome.palette;
+    let ui_font_size = chrome.ui_font_size;
 
     let backdrop = mouse_area(
         container(Space::new())

@@ -52,7 +52,8 @@ pub fn show_open_tabs_search(
 
                 ui.horizontal(|ui| {
                     let toggle_w = if state.is_private_window { 0.0 } else { 96.0 };
-                    let (_, ctrl_pt, _, title_pt) = crate::ui_chrome_font_sizes(ui);
+                    let sz = crate::ui_chrome_font_sizes(ui);
+                    let (ctrl_pt, title_pt) = (sz.control, sz.title);
                     let scaled_toggle_w = if state.is_private_window {
                         0.0
                     } else {
@@ -90,7 +91,8 @@ pub fn show_open_tabs_search(
                 ui.separator();
                 ui.add_space(6.0);
 
-                let (body_pt, ctrl_pt, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                let sz = crate::ui_chrome_font_sizes(ui);
+                let (body_pt, ctrl_pt, small_pt) = (sz.body, sz.control, sz.small);
                 let micro_pt = (small_pt - 1.0).max(8.0);
                 let row_height = (ROW_HEIGHT * (body_pt / 13.0).max(1.0)).round();
                 if state.query.trim().is_empty() {

@@ -325,9 +325,9 @@ pub fn ui_sidebar_for_window(
             .inner_margin(Margin::same(6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let ctrl_pt = crate::ui_chrome_font_sizes(ui).control;
                     if hist.is_private_scope {
                         ui.horizontal(|ui| {
-                            let (_, ctrl_pt, _, _) = crate::ui_chrome_font_sizes(ui);
                             ui.spacing_mut().item_spacing.x = 5.0;
                             crate::icons::egui_icon(
                                 ui,
@@ -343,7 +343,6 @@ pub fn ui_sidebar_for_window(
                             );
                         });
                     } else {
-                        let (_, ctrl_pt, _, _) = crate::ui_chrome_font_sizes(ui);
                         ui.label(
                             RichText::new(hist.header_label)
                                 .size(ctrl_pt)
@@ -362,14 +361,15 @@ pub fn ui_sidebar_for_window(
                     });
                 });
                 if hist.is_empty() {
-                    let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                    let small_pt = crate::ui_chrome_font_sizes(ui).small;
                     ui.label(
                         RichText::new("No closed tabs or windows.")
                             .size(small_pt)
                             .color(p.text_muted),
                     );
                 } else {
-                    let (body_pt, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+                    let sz = crate::ui_chrome_font_sizes(ui);
+                    let (body_pt, small_pt) = (sz.body, sz.small);
                     let hist_btn_h = (body_pt + 7.0).max(20.0);
                     let hist_icon_pt = (small_pt - 1.0).max(8.0);
                     for entry in &hist.tabs {
@@ -441,7 +441,7 @@ pub fn ui_sidebar_for_window(
     // 3. Tabs Section Header (`TABS` + `+` / `📁` / `🕶️` sibling creation buttons)
     let tab_style = sb_model.tab_style;
     ui.horizontal(|ui| {
-        let (_, _, small_pt, _) = crate::ui_chrome_font_sizes(ui);
+        let small_pt = crate::ui_chrome_font_sizes(ui).small;
         let micro_pt = (small_pt - 1.0).max(8.0);
         if sb_model.is_private_window {
             crate::icons::egui_icon_label(
