@@ -294,7 +294,7 @@ mod linux_ksni {
             }
         }
 
-        fn activate(&mut self, _x: i32, _y: i32) {
+        fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
             self.emit(SystemTrayEvent::ToggleVisibility);
         }
 
@@ -304,7 +304,7 @@ mod linux_ksni {
             vec![
                 StandardItem {
                     label: toggle_visibility_menu_label(self.snapshot.is_hidden).to_string(),
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _xdg_token: Option<String>| {
                         this.emit(SystemTrayEvent::ToggleVisibility);
                     }),
                     ..Default::default()
@@ -312,7 +312,7 @@ mod linux_ksni {
                 .into(),
                 StandardItem {
                     label: "Open Settings".to_string(),
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _xdg_token: Option<String>| {
                         this.emit(SystemTrayEvent::OpenSettings);
                     }),
                     ..Default::default()
@@ -321,7 +321,7 @@ mod linux_ksni {
                 ksni::MenuItem::Separator,
                 StandardItem {
                     label: "Quit".to_string(),
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _xdg_token: Option<String>| {
                         this.emit(SystemTrayEvent::QuitApplication);
                     }),
                     ..Default::default()
