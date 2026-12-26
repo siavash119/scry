@@ -1612,6 +1612,28 @@ pub fn nested_card_surface(palette: &AppPalette, is_alt: bool) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// Renders the unified inline nested-reply close (`×`) button shared across plugins:
+/// calm neutral card fill + `border_subtle` + `text_muted` icon at rest, transitioning to
+/// `bg_card_hover` + `danger` border + `danger` icon on hover/press.
+pub fn egui_nested_card_close_button(
+    ui: &mut egui::Ui,
+    icon_px: f32,
+    palette: &AppPalette,
+) -> egui::Response {
+    let style = crate::icons::IconButtonStyle {
+        fill: palette.bg_card,
+        hover_fill: palette.bg_card_hover,
+        stroke: Stroke::new(1.0, palette.border_subtle),
+        hover_stroke: Stroke::new(1.0, palette.danger),
+        fg: palette.text_muted,
+        hover_fg: palette.danger,
+        pad: Vec2::new(6.0, 3.0),
+        corner_radius: 4,
+    };
+    crate::icons::egui_icon_button(ui, scry_core::IconId::Xmark, icon_px, &style)
+        .on_hover_text("Close")
+}
+
 /// Renders an inline nested reply card indented by [`NESTED_CARD_RAIL_INDENT`] with a vertical
 /// connector rail (`palette.accent` when `is_focused && !for_screenshot`, `palette.border_subtle`
 /// otherwise).

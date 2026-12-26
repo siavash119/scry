@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, mouse_area, row, text};
+use iced::widget::{container, mouse_area, row, text};
 use iced::{Element, Length, Widget};
 use scry_iced::universal_card_nested_rail_with_indent;
 
@@ -529,40 +529,17 @@ fn chan_unnest_close_button<'a>(
     unnest_path: Vec<u64>,
     quoted_no: u64,
     badge_font: f32,
-    badge_h_pad: f32,
+    _badge_h_pad: f32,
     p: scry_iced::AppPalette,
 ) -> Element<'a, ChanIcedEvent> {
-    let rest_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger);
-    let hover_fg = scry_iced::theme::contrast_text_on_color(&p, p.danger_hover);
-    let btn = button(scry_iced::icons::hover_icon(
-        scry_core::IconId::Xmark,
+    scry_iced::nested_card_close_button(
         badge_font,
-        rest_fg,
-        hover_fg,
-    ))
-    .on_press(post_stream_event(PostStreamMessage::QuoteLeftClicked {
-        path: unnest_path,
-        target: QuoteTarget::Local(quoted_no),
-    }))
-    .padding([2.0, badge_h_pad * 0.5])
-    .style(move |_theme, status| {
-        let hovered = matches!(
-            status,
-            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
-        );
-        let bg = if hovered { p.danger_hover } else { p.danger };
-        iced::widget::button::Style {
-            background: Some(bg.into()),
-            text_color: scry_iced::theme::contrast_text_on_color(&p, bg),
-            border: iced::Border {
-                radius: 3.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    })
-    .boxed();
-    scry_iced::icons::with_tooltip(btn, "Close", &p)
+        &p,
+        post_stream_event(PostStreamMessage::QuoteLeftClicked {
+            path: unnest_path,
+            target: QuoteTarget::Local(quoted_no),
+        }),
+    )
 }
 
 #[cfg(test)]

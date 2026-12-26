@@ -1905,21 +1905,8 @@ pub(crate) fn push_comment_interaction_message(
 fn egui_nested_unnest_btn(
     ui: &mut egui::Ui,
     font_size: f32,
-    h_pad: f32,
+    _h_pad: f32,
     p: &AppPalette,
 ) -> egui::Response {
-    let idle_fg = contrast_text_on_color(p, p.danger);
-    let hover_fg = contrast_text_on_color(p, p.danger_hover);
-    let style = scry_egui::icons::IconButtonStyle {
-        fill: p.danger,
-        hover_fill: p.danger_hover,
-        stroke: Stroke::NONE,
-        hover_stroke: Stroke::NONE,
-        fg: idle_fg,
-        hover_fg,
-        pad: egui::vec2(h_pad, 2.0),
-        corner_radius: 3,
-    };
-    scry_egui::icons::egui_icon_button(ui, scry_core::IconId::Xmark, font_size, &style)
-        .on_hover_text("Close")
+    scry_egui::egui_nested_card_close_button(ui, font_size, p)
 }

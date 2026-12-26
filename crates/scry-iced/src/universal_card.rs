@@ -1419,6 +1419,54 @@ pub fn nested_card_surface(palette: &AppPalette, is_alt: bool) -> Color {
     Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
 }
 
+/// Renders the unified inline nested-reply close (`×`) button shared across plugins:
+/// calm neutral card fill + `border_subtle` + `text_muted` icon at rest, transitioning to
+/// `bg_card_hover` + `danger` border + `danger` icon on hover/press.
+pub fn nested_card_close_button<'a, Message: 'a + Clone>(
+    icon_px: f32,
+    palette: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let p_copy = *palette;
+    let btn = iced::widget::button(crate::icons::hover_icon(
+        scry_core::IconId::Xmark,
+        icon_px,
+        p_copy.text_muted,
+        p_copy.danger,
+    ))
+    .padding([3, 6])
+    .style(move |_theme, status| {
+        let hov = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        iced::widget::button::Style {
+            background: Some(
+                if hov {
+                    p_copy.bg_card_hover
+                } else {
+                    p_copy.bg_card
+                }
+                .into(),
+            ),
+            text_color: if hov { p_copy.danger } else { p_copy.text_muted },
+            border: iced::Border {
+                color: if hov {
+                    p_copy.danger
+                } else {
+                    p_copy.border_subtle
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(on_press)
+    .boxed();
+    crate::icons::with_tooltip(btn, "Close", palette)
+}
+
 /// Wraps an inline nested reply card in a depth-indented (`NESTED_CARD_RAIL_INDENT`) vertical
 /// connector rail that shrinks cleanly inside unbounded vertical `Scrollable` limits.
 pub fn universal_card_nested_rail<'a, Message: 'a>(
