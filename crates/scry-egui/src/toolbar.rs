@@ -506,6 +506,28 @@ pub fn ui_toolbar_refresh_button(
     resp
 }
 
+fn ui_toolbar_singleline_input(
+    ui: &mut Ui,
+    input_id: Id,
+    current_value: &str,
+    hint: &str,
+    base_width_px: f32,
+    palette: &AppPalette,
+) -> (egui::Response, Option<String>) {
+    let ctrl_pt = ui_chrome_font_sizes(ui).control;
+    let mut val = current_value.to_string();
+    let resp = ui.add(
+        TextEdit::singleline(&mut val)
+            .id(input_id)
+            .hint_text(hint)
+            .desired_width(scaled_egui_toolbar_width(base_width_px, ctrl_pt))
+            .text_color(palette.text_primary),
+    );
+    record_toolbar_item_width(ui, resp.rect.width());
+    let changed = (val != current_value).then_some(val);
+    (resp, changed)
+}
+
 /// Renders a single-line toolbar filter input (`130px` base width, scaled with UI chrome font size)
 /// with Escape-to-clear handling and records its width when inside a toolbar.
 pub fn ui_toolbar_filter_input(
@@ -515,21 +537,15 @@ pub fn ui_toolbar_filter_input(
     hint: &str,
     palette: &AppPalette,
 ) -> Option<String> {
-    let p = *palette;
-    let ctrl_pt = ui_chrome_font_sizes(ui).control;
-    let mut val = current_filter.to_string();
-    let resp = ui.add(
-        TextEdit::singleline(&mut val)
-            .id(input_id)
-            .hint_text(hint)
-            .desired_width(scaled_egui_toolbar_width(130.0, ctrl_pt))
-            .text_color(p.text_primary),
-    );
-    record_toolbar_item_width(ui, resp.rect.width());
-    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !val.is_empty() {
+    let (resp, changed) =
+        ui_toolbar_singleline_input(ui, input_id, current_filter, hint, 130.0, palette);
+    if resp.lost_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && !current_filter.is_empty()
+    {
         return Some(String::new());
     }
-    (val != current_filter).then_some(val)
+    changed
 }
 
 /// Canonical `egui::Id` used by [`ui_toolbar_spec`] for a tab's `ToolbarItem::FilterInput`.
@@ -758,14 +774,30 @@ pub fn ui_toolbar_spec<M: Clone>(
                 }
             }
             scry_core::ToolbarItem::FilterInput(f) => {
-                let input_id = match f.tab_id {
-                    Some(tid) => toolbar_filter_input_id(tid),
-                    None => ui.make_persistent_id("scry_toolbar_filter_anon"),
+                let input_id = match (f.custom_id, f.tab_id) {
+                    (Some(cid), _) => Id::unique(cid),
+                    (None, Some(tid)) => toolbar_filter_input_id(tid),
+                    (None, None) => ui.make_persistent_id("scry_toolbar_filter_anon"),
                 };
                 if f.focus_requested {
                     ui.memory_mut(|m| m.request_focus(input_id));
                 }
-                if let Some(next) =
+                if let Some(ref submit_msg) = f.on_submit {
+                    let (resp, changed) = ui_toolbar_singleline_input(
+                        ui,
+                        input_id,
+                        &f.value,
+                        &f.placeholder,
+                        180.0,
+                        &p,
+                    );
+                    if let Some(next) = changed {
+                        out.push((f.on_change)(next));
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        out.push(submit_msg.clone());
+                    }
+                } else if let Some(next) =
                     ui_toolbar_filter_input(ui, input_id, &f.value, &f.placeholder, &p)
                 {
                     out.push((f.on_change)(next));

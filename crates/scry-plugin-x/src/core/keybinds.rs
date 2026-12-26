@@ -11,11 +11,11 @@ use scry_plugin_sdk::{
 };
 
 use super::{
-    ACTION_ACTIVATE_QUOTED, ACTION_LOAD_MORE_FOCAL, ACTION_LOAD_MORE_SELECTED, ACTION_NEXT_SUBTAB,
-    ACTION_PREV_SUBTAB, ACTION_TOGGLE_HIDE_BEFORE_OP, ACTION_TOGGLE_HIDE_REPOSTS,
-    ACTION_TOGGLE_LOCATION_PICKER, ACTION_TOGGLE_THREAD_MODE, XCore, XMessage, XTabSession,
-    card_spec,
-    nested_replies,
+    ACTION_ACTIVATE_QUOTED, ACTION_FOCUS_X_SEARCH, ACTION_LOAD_MORE_FOCAL,
+    ACTION_LOAD_MORE_SELECTED, ACTION_NEXT_SUBTAB, ACTION_OPEN_FOCUSED_AUTHOR,
+    ACTION_OPEN_FOCUSED_AUTHOR_BACKGROUND, ACTION_PREV_SUBTAB, ACTION_TOGGLE_HIDE_BEFORE_OP,
+    ACTION_TOGGLE_HIDE_REPOSTS, ACTION_TOGGLE_LOCATION_PICKER, ACTION_TOGGLE_THREAD_MODE, XCore,
+    XMessage, XTabSession, card_spec, nested_replies,
 };
 use crate::model::post::{XNestedPath, XPost, XStreamItem, XSubKey};
 use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
@@ -1195,6 +1195,48 @@ impl XCore {
                     })
                 ) {
                     return self.update(ctx, state, XMessage::ToggleTrendLocationPicker(tab_id));
+                }
+                PluginOutcome::none()
+            }
+            ACTION_OPEN_FOCUSED_AUTHOR => {
+                if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
+                    return self.update(
+                        ctx,
+                        state,
+                        XMessage::ActivateMention {
+                            tab_id,
+                            handle: post.author.handle,
+                        },
+                    );
+                }
+                PluginOutcome::none()
+            }
+            ACTION_OPEN_FOCUSED_AUTHOR_BACKGROUND => {
+                if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
+                    return self.update(
+                        ctx,
+                        state,
+                        XMessage::ActivateMentionBackground {
+                            tab_id,
+                            handle: post.author.handle,
+                        },
+                    );
+                }
+                PluginOutcome::none()
+            }
+            ACTION_FOCUS_X_SEARCH => {
+                if matches!(
+                    state.route(tab_id),
+                    Some(XRoute::Search { .. } | XRoute::Trends { .. })
+                ) {
+                    return PluginOutcome::none().with_focus_target(
+                        scry_plugin_sdk::FocusTarget::PluginInput {
+                            role: scry_plugin_sdk::PluginInputRole::Custom(
+                                crate::core::X_LIVE_SEARCH_INPUT_ROLE,
+                            ),
+                            select_all: true,
+                        },
+                    );
                 }
                 PluginOutcome::none()
             }

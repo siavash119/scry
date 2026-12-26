@@ -455,7 +455,9 @@ pub fn render_iced_post_footer<'a>(
     is_own: bool,
     is_private: bool,
     is_post_pinned: bool,
+    is_author_filtered: bool,
     is_downloading_player: bool,
+    for_screenshot: bool,
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -582,6 +584,26 @@ pub fn render_iced_post_footer<'a>(
             status_id: post.status_id,
         }),
     ));
+    if !for_screenshot
+        && let Some(clean_handle) = crate::core::normalize_x_handle(&post.author.handle)
+    {
+        let tip = if is_author_filtered {
+            format!("Remove local filter for @{clean_handle}")
+        } else {
+            format!("Filter @{clean_handle} (local)")
+        };
+        items.push(scry_iced::icons::ghost_icon_button(
+            scry_core::IconId::EyeSlash,
+            icon_px,
+            p,
+            is_author_filtered.then_some(p.accent_orange),
+            tip,
+            ViewEvent::Core(XMessage::ToggleFilterAuthor {
+                tab_id,
+                handle: clean_handle.to_string(),
+            }),
+        ));
+    }
     if is_own {
         items.push(scry_iced::icons::ghost_icon_button(
             scry_core::IconId::Trash,

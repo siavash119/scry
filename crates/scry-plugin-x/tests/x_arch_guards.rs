@@ -182,6 +182,13 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         ("toggle_location_picker", "Alt+Shift+t", scry_core::KeybindScope::Tab),
         ("quote_focused_post", "Q", scry_core::KeybindScope::Tab),
         ("like_focused_post", "f", scry_core::KeybindScope::Tab),
+        ("open_focused_author", "Alt+u", scry_core::KeybindScope::Tab),
+        (
+            "open_focused_author_background",
+            "Alt+Shift+u",
+            scry_core::KeybindScope::Tab,
+        ),
+        ("focus_x_search", "Alt+/", scry_core::KeybindScope::Tab),
         ("bookmark_focused_post", "s", scry_core::KeybindScope::Tab),
         ("repost_focused_post", "R", scry_core::KeybindScope::Tab),
         ("toggle_pin_post", "p", scry_core::KeybindScope::Tab),

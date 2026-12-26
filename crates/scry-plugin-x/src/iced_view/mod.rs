@@ -1373,6 +1373,80 @@ fn x_status_pill<'a, M: 'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_iced_author_handle_link<'a>(
+    tab_id: TabId,
+    handle: &str,
+    size: f32,
+    hint_badge: Option<scry_core::HintBadgeView<'_>>,
+    modifiers: iced::keyboard::Modifiers,
+    for_screenshot: bool,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let raw_clean = handle.trim().trim_start_matches('@');
+    let display = format!("@{raw_clean}");
+    let Some(clean) = (!for_screenshot)
+        .then(|| crate::core::normalize_x_handle(handle))
+        .flatten()
+    else {
+        return text(display).size(size).color(p.text_secondary).boxed();
+    };
+    let p_copy = *p;
+    let primary_msg = if modifiers.control() || modifiers.command() {
+        XMessage::ActivateMentionBackground {
+            tab_id,
+            handle: clean.to_string(),
+        }
+    } else {
+        XMessage::ActivateMention {
+            tab_id,
+            handle: clean.to_string(),
+        }
+    };
+    let bg_msg = XMessage::ActivateMentionBackground {
+        tab_id,
+        handle: clean.to_string(),
+    };
+    let btn = button(
+        text(display)
+            .size(size)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding(0)
+    .style(move |_theme, status| {
+        let hov = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        );
+        iced::widget::button::Style {
+            background: None,
+            text_color: if hov {
+                p_copy.accent
+            } else {
+                p_copy.text_secondary
+            },
+            border: iced::Border::default(),
+            ..Default::default()
+        }
+    })
+    .on_press(ViewEvent::Core(primary_msg));
+
+    let link_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> =
+        iced::widget::mouse_area(btn)
+            .on_middle_press(ViewEvent::Core(bg_msg))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .boxed();
+
+    if let Some(badge) = hint_badge {
+        row![scry_iced::hint_mode::view_hint_badge(badge, p), link_el]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .boxed()
+    } else {
+        link_el
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_iced_post_card<'a>(
     rcx: &IcedXCardRenderCtx<'_>,
     idx: usize,
@@ -1435,6 +1509,13 @@ fn render_iced_post_card<'a>(
         card = card.semantic_border(Some((p.accent_green, 1.5)));
     }
 
+    let author_hint = (!rcx.for_screenshot)
+        .then(|| {
+            rcx.view_ctx
+                .hint_mode
+                .and_then(|hm| hm.badge_for(&crate::core::author_hint_id(post.status_id)))
+        })
+        .flatten();
     card = card
         .push_header_item(render_iced_author_name(
             &post.author.name,
@@ -1443,12 +1524,15 @@ fn render_iced_post_card<'a>(
             (13.5 * scale).round(),
             p,
         ))
-        .push_header_item(
-            text(format!("@{}", post.author.handle))
-                .size((12.5 * scale).round())
-                .color(p.text_secondary)
-                .boxed(),
-        );
+        .push_header_item(render_iced_author_handle_link(
+            tab_id,
+            &post.author.handle,
+            (12.5 * scale).round(),
+            author_hint,
+            rcx.view_ctx.modifiers,
+            rcx.for_screenshot,
+            p,
+        ));
 
     let ts_display = format_x_post_timestamp(post, rcx.view_ctx.timestamp_display_mode);
     if !ts_display.is_empty() {
@@ -1497,12 +1581,28 @@ fn render_iced_post_card<'a>(
 
     if let Some(ref reposter) = post.reposted_by {
         let repost_sz = (11.5 * scale).round();
+        let reposter_hint = (!rcx.for_screenshot)
+            .then(|| {
+                rcx.view_ctx
+                    .hint_mode
+                    .and_then(|hm| hm.badge_for(&crate::core::reposter_hint_id(post.status_id)))
+            })
+            .flatten();
         card = card.push_sub_header(
             row![
                 scry_iced::icons::icon(scry_core::IconId::Retweet, repost_sz, p.text_secondary),
-                text(format!("Reposted by {} (@{})", reposter.name, reposter.handle))
+                text(format!("Reposted by {}", reposter.name))
                     .size(repost_sz)
                     .color(p.text_secondary),
+                render_iced_author_handle_link(
+                    tab_id,
+                    &reposter.handle,
+                    repost_sz,
+                    reposter_hint,
+                    rcx.view_ctx.modifiers,
+                    rcx.for_screenshot,
+                    p,
+                ),
             ]
             .spacing(5)
             .align_y(Alignment::Center)
@@ -1644,6 +1744,7 @@ fn render_iced_post_card<'a>(
             rcx.view_ctx.timestamp_display_mode,
             (rcx.settings.card_width_mode == CardWidthMode::Tight).then_some(inner_w),
             p,
+            rcx.view_ctx.modifiers,
             rcx.for_screenshot,
             rcx.view_ctx.hint_mode,
         ));
@@ -1656,6 +1757,8 @@ fn render_iced_post_card<'a>(
 
     let is_own = rcx.is_own_post(post);
     let is_post_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
+    let is_author_filtered =
+        crate::core::is_author_handle_filtered(&rcx.settings.filter_rules, &post.author.handle);
     let is_dl_play = !rcx.for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
     let active_media_tile = usize::from(tab.active_tile_for_root_post(post.status_id, post.media.len()));
     card = card.footer(render_iced_post_footer(
@@ -1665,7 +1768,9 @@ fn render_iced_post_card<'a>(
         is_own,
         rcx.view_ctx.is_private,
         is_post_pinned,
+        is_author_filtered,
         is_dl_play,
+        rcx.for_screenshot,
         scale,
         p,
     ));
@@ -1881,6 +1986,13 @@ fn render_iced_nested_nodes_with_widths<'a>(
             continue;
         };
 
+        let nested_author_hint = (!for_screenshot)
+            .then(|| {
+                rcx.view_ctx.hint_mode.and_then(|hm| {
+                    hm.badge_for(&crate::core::nested_author_hint_id(node.path.as_slice()))
+                })
+            })
+            .flatten();
         let mut card = UniversalCard::new(depth, p)
             .width(card_w_len)
             .background_override(Some(bg_color))
@@ -1894,12 +2006,15 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 (13.0 * scale).round(),
                 p,
             ))
-            .push_header_item(
-                text(format!("@{}", post.author.handle))
-                    .size((12.0 * scale).round())
-                    .color(p.text_secondary)
-                    .boxed(),
-            );
+            .push_header_item(render_iced_author_handle_link(
+                tab_id,
+                &post.author.handle,
+                (12.0 * scale).round(),
+                nested_author_hint,
+                rcx.view_ctx.modifiers,
+                for_screenshot,
+                p,
+            ));
         if !for_screenshot {
             card = card
                 .id(x_nested_card_id(tab_id, node.path.as_slice()))
@@ -2093,6 +2208,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 rcx.view_ctx.timestamp_display_mode,
                 (width_mode == CardWidthMode::Tight).then_some(child_inner_w),
                 p,
+                rcx.view_ctx.modifiers,
                 for_screenshot,
                 rcx.view_ctx.hint_mode,
             ));
@@ -2106,6 +2222,8 @@ fn render_iced_nested_nodes_with_widths<'a>(
 
         let is_own = rcx.is_own_post(post);
         let is_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
+        let is_author_filtered =
+            crate::core::is_author_handle_filtered(&rcx.settings.filter_rules, &post.author.handle);
         let is_dl_play = !for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
         let nested_media_tile = match tab.stream.sub_focus {
             Some(XSubKey::NestedPost { path, media_tile }) if path == node.path => media_tile,
@@ -2123,7 +2241,9 @@ fn render_iced_nested_nodes_with_widths<'a>(
             is_own,
             rcx.view_ctx.is_private,
             is_pinned,
+            is_author_filtered,
             is_dl_play,
+            for_screenshot,
             scale,
             p,
         ));
@@ -2183,6 +2303,7 @@ fn render_quoted_post_element<'a>(
     timestamp_display_mode: TimestampDisplayMode,
     tight_max_w: Option<f32>,
     p: &AppPalette,
+    modifiers: iced::keyboard::Modifiers,
     for_screenshot: bool,
     hint_mode: Option<&scry_core::HintModeState>,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -2213,12 +2334,22 @@ fn render_quoted_post_element<'a>(
         (12.0 * scale).round(),
         p,
     ));
-    header_items.push(
-        text(format!("@{}", qp.author.handle))
-            .size((11.5 * scale).round())
-            .color(p.text_secondary)
-            .boxed(),
-    );
+    let qauthor_hint = (!for_screenshot)
+        .then(|| {
+            hint_mode.and_then(|hm| {
+                hm.badge_for(&crate::core::quoted_author_hint_id(origin_status_id))
+            })
+        })
+        .flatten();
+    header_items.push(render_iced_author_handle_link(
+        tab_id,
+        &qp.author.handle,
+        (11.5 * scale).round(),
+        qauthor_hint,
+        modifiers,
+        for_screenshot,
+        p,
+    ));
     let qp_ts = format_x_post_timestamp(qp, timestamp_display_mode);
     if !qp_ts.is_empty() {
         header_items.push(
@@ -2274,11 +2405,14 @@ fn render_quoted_post_element<'a>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_user_profile_header<'a>(
     tab_id: TabId,
     prof: &XUserProfile,
     tab: &XTabSession,
     media_cache: &MediaCache,
+    is_author_filtered: bool,
+    ui_font_size: u16,
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -2313,24 +2447,43 @@ fn render_user_profile_header<'a>(
             .boxed()
         };
 
+    let mut header_row_items: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
+        render_iced_author_name(
+            &model.display_name,
+            model.is_verified,
+            model.is_protected,
+            (16.0 * scale).round(),
+            p,
+        ),
+        text(model.handle_label)
+            .size((13.5 * scale).round())
+            .color(p.text_secondary)
+            .boxed(),
+    ];
+    if let Some(clean_prof_handle) = crate::core::normalize_x_handle(&prof.handle) {
+        let filter_lbl = if is_author_filtered {
+            "Filtered".to_string()
+        } else {
+            format!("Filter @{clean_prof_handle}")
+        };
+        header_row_items.push(scry_iced::toolbar::toolbar_toggle_button_scaled(
+            filter_lbl,
+            is_author_filtered,
+            p,
+            ui_font_size,
+            ViewEvent::Core(XMessage::ToggleFilterAuthor {
+                tab_id,
+                handle: clean_prof_handle.to_string(),
+            }),
+        ));
+    }
+
     let mut info_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
-        row![
-            render_iced_author_name(
-                &model.display_name,
-                model.is_verified,
-                model.is_protected,
-                (16.0 * scale).round(),
-                p,
-            ),
-            text(model.handle_label)
-                .size((13.5 * scale).round())
-                .color(p.text_secondary)
-                .boxed(),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .wrap()
-        .boxed(),
+        row(header_row_items)
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .wrap()
+            .boxed(),
         text(model.stats_label)
             .size((12.0 * scale).round())
             .color(p.text_muted)
@@ -2561,6 +2714,8 @@ impl PluginView<XCore> for XIcedView {
                 prof,
                 tab,
                 snap.media,
+                core.is_author_filtered(&prof.handle),
+                ctx.ui_font_size,
                 scale,
                 &p,
             ));
@@ -2647,6 +2802,9 @@ impl PluginView<XCore> for XIcedView {
             PluginInputRole::ComposerBody => Some(Id::new(X_COMPOSER_BODY_INPUT_ID)),
             PluginInputRole::Custom("trend_location_filter") => {
                 Some(Id::new(X_TREND_LOCATION_FILTER_INPUT_ID))
+            }
+            PluginInputRole::Custom(crate::core::X_LIVE_SEARCH_INPUT_ROLE) => {
+                Some(Id::new(crate::core::X_LIVE_SEARCH_INPUT_ID))
             }
             _ => None,
         }

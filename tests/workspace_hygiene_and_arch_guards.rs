@@ -894,7 +894,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         }
     }
 
-    // Verify all 42 canonical ShellCommands are documented in docs/spec/04-*.md.
+    // Verify all canonical ShellCommands are documented in docs/spec/04-*.md.
     for cmd in scry_core::ShellCommand::ALL {
         let action_id = cmd.action_name();
         assert!(
@@ -903,7 +903,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         );
     }
 
-    // Verify all 57 canonical SharedKeybinds are documented in docs/spec/04-*.md.
+    // Verify all canonical SharedKeybinds are documented in docs/spec/04-*.md.
     for spec in scry_core::default_stream_keybind_specs() {
         assert!(
             keybinds_spec_text.contains(&spec.action_id),
@@ -949,7 +949,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "qr_toggle_detach",
         "refresh_all_threads",
         "scroll_post_body_bottom",
-        // X (16)
+        // X (19)
         "activate_quoted_post",
         "toggle_hide_reposts",
         "toggle_hide_before_op",
@@ -959,6 +959,9 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "prev_subtab",
         "next_subtab",
         "toggle_location_picker",
+        "open_focused_author",
+        "open_focused_author_background",
+        "focus_x_search",
         "quote_focused_post",
         "like_focused_post",
         "bookmark_focused_post",

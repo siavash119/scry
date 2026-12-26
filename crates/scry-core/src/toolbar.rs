@@ -19,20 +19,24 @@ pub enum ToolbarBadgeTone {
 /// Declarative filter/search text input embedded in a [`ToolbarSpec`].
 pub struct ToolbarFilterSpec<M> {
     pub tab_id: Option<TabId>,
+    pub custom_id: Option<&'static str>,
     pub placeholder: String,
     pub value: String,
     pub focus_requested: bool,
     pub on_change: Arc<dyn Fn(String) -> M + Send + Sync>,
+    pub on_submit: Option<M>,
 }
 
-impl<M> Clone for ToolbarFilterSpec<M> {
+impl<M: Clone> Clone for ToolbarFilterSpec<M> {
     fn clone(&self) -> Self {
         Self {
             tab_id: self.tab_id,
+            custom_id: self.custom_id,
             placeholder: self.placeholder.clone(),
             value: self.value.clone(),
             focus_requested: self.focus_requested,
             on_change: Arc::clone(&self.on_change),
+            on_submit: self.on_submit.clone(),
         }
     }
 }
@@ -41,9 +45,11 @@ impl<M> std::fmt::Debug for ToolbarFilterSpec<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolbarFilterSpec")
             .field("tab_id", &self.tab_id)
+            .field("custom_id", &self.custom_id)
             .field("placeholder", &self.placeholder)
             .field("value", &self.value)
             .field("focus_requested", &self.focus_requested)
+            .field("has_on_submit", &self.on_submit.is_some())
             .finish()
     }
 }
@@ -254,10 +260,31 @@ impl<M> ToolbarSpec<M> {
     ) -> Self {
         self.push_right(ToolbarItem::FilterInput(ToolbarFilterSpec {
             tab_id,
+            custom_id: None,
             placeholder: placeholder.into(),
             value: value.into(),
             focus_requested,
             on_change: Arc::new(on_change),
+            on_submit: None,
+        }))
+    }
+
+    pub fn push_right_search_input(
+        self,
+        custom_id: &'static str,
+        placeholder: impl Into<String>,
+        value: impl Into<String>,
+        on_change: impl Fn(String) -> M + Send + Sync + 'static,
+        on_submit: M,
+    ) -> Self {
+        self.push_right(ToolbarItem::FilterInput(ToolbarFilterSpec {
+            tab_id: None,
+            custom_id: Some(custom_id),
+            placeholder: placeholder.into(),
+            value: value.into(),
+            focus_requested: false,
+            on_change: Arc::new(on_change),
+            on_submit: Some(on_submit),
         }))
     }
 }

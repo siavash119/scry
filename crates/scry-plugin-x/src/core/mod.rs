@@ -89,6 +89,54 @@ pub use self::composer::{
 pub const X_PLUGIN_ID: &str = "x";
 
 pub const ACTION_ACTIVATE_QUOTED: &str = "activate_quoted_post";
+pub const ACTION_OPEN_FOCUSED_AUTHOR: &str = "open_focused_author";
+pub const ACTION_OPEN_FOCUSED_AUTHOR_BACKGROUND: &str = "open_focused_author_background";
+pub const ACTION_FOCUS_X_SEARCH: &str = "focus_x_search";
+pub const X_LIVE_SEARCH_INPUT_ID: &str = "x_live_search_input";
+pub const X_LIVE_SEARCH_INPUT_ROLE: &str = "x_live_search";
+
+pub fn normalize_x_handle(handle: &str) -> Option<&str> {
+    let clean = handle.trim().trim_start_matches('@');
+    (!clean.is_empty() && clean != "unknown").then_some(clean)
+}
+
+pub fn matches_handle_filter_rule(rule: &XFilterRule, clean_handle: &str) -> bool {
+    rule.enabled
+        && rule.kind == XFilterKind::Handle
+        && rule
+            .pattern
+            .trim()
+            .trim_start_matches('@')
+            .eq_ignore_ascii_case(clean_handle)
+}
+
+pub fn is_author_handle_filtered(rules: &[XFilterRule], handle: &str) -> bool {
+    let Some(clean) = normalize_x_handle(handle) else {
+        return false;
+    };
+    rules.iter().any(|r| matches_handle_filter_rule(r, clean))
+}
+
+pub fn author_hint_id(status_id: u64) -> String {
+    format!("x:author:{status_id}")
+}
+
+pub fn reposter_hint_id(status_id: u64) -> String {
+    format!("x:reposter:{status_id}")
+}
+
+pub fn quoted_author_hint_id(origin_status_id: u64) -> String {
+    format!("x:qauthor:{origin_status_id}")
+}
+
+pub fn nested_author_hint_id(path: &[u64]) -> String {
+    let path_key = path
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join("_");
+    format!("x:nauthor:{path_key}")
+}
 pub const ACTION_TOGGLE_HIDE_REPOSTS: &str = "toggle_hide_reposts";
 pub const ACTION_TOGGLE_THREAD_MODE: &str = "toggle_thread_mode";
 pub const ACTION_PREV_SUBTAB: &str = "prev_subtab";
@@ -194,6 +242,15 @@ pub enum XMessage {
     ActivateTrend {
         tab_id: TabId,
         query: String,
+    },
+    SetLiveSearchDraft {
+        tab_id: TabId,
+        query: String,
+    },
+    SubmitLiveSearch(TabId),
+    ToggleFilterAuthor {
+        tab_id: TabId,
+        handle: String,
     },
     ExpandReplyCursor {
         tab_id: TabId,
@@ -1273,6 +1330,7 @@ impl XCore {
             }
             XRoute::Search { query, tab: stab } => {
                 tab.loading = true;
+                tab.live_search_draft = None;
                 if !is_bg {
                     tab.error_message = None;
                 }
@@ -1599,6 +1657,10 @@ impl XCore {
             .collect()
     }
 
+
+    pub fn is_author_filtered(&self, handle: &str) -> bool {
+        is_author_handle_filtered(&self.settings.filter_rules, handle)
+    }
 
     fn canonical_post_url(&self, post: &XPost) -> String {
         if !post.author.handle.is_empty() && post.author.handle != "unknown" {
@@ -3423,5 +3485,534 @@ mod tests {
             !out.scroll_intents.is_empty(),
             "Cycling `}}` onto an already-expanded tile must emit a scroll intent"
         );
+    }
+
+    fn make_test_workspace(
+        core: &XCore,
+        entries: &[(TabId, XRoute)],
+    ) -> scry_plugin_sdk::ShellWorkspace {
+        let mut tree = scry_core::TabTree::new();
+        for (idx, (tid, route)) in entries.iter().enumerate() {
+            let pr = scry_plugin_sdk::PluginRoute::from_typed(
+                X_PLUGIN_ID,
+                core.route_meta(route),
+                route,
+            )
+            .expect("plugin route");
+            let mut node = scry_core::TabNode::new(
+                *tid,
+                None,
+                route.default_title(),
+                scry_core::ShellTabKind::View(pr),
+            );
+            node.is_private = false;
+            tree.nodes.insert(*tid, node);
+            tree.root_tabs.push(*tid);
+            if idx == 0 {
+                tree.active_tab_id = Some(*tid);
+            }
+        }
+        let mut ws = scry_plugin_sdk::ShellWorkspace::new();
+        let _ = ws.open_window(
+            scry_plugin_sdk::RuntimeWindowId::unique(),
+            tree,
+            scry_core::WindowGeometry::default(),
+            true,
+        );
+        ws
+    }
+
+    #[test]
+    fn x_open_focused_author_keybinds_open_foreground_and_background_profile() {
+        use scry_plugin_sdk::{MediaStore, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let ws = ShellWorkspace::new();
+        let tab_id: TabId = 101;
+        let post = XPost {
+            status_id: 9001,
+            author: XAuthor {
+                name: "Alice".to_string(),
+                handle: "alice_dev".to_string(),
+                ..Default::default()
+            },
+            text: "hello".to_string(),
+            ..Default::default()
+        };
+        tabs.entry_or_default(tab_id, false).timeline = Some(TimelineData {
+            posts: vec![post],
+            ..Default::default()
+        });
+
+        let fg = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..Default::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(ACTION_OPEN_FOCUSED_AUTHOR.to_string()),
+        );
+        assert!(matches!(
+            fg.nav_actions.as_slice(),
+            [(
+                Some(101),
+                NavAction::OpenNew {
+                    route: XRoute::UserProfile {
+                        handle,
+                        tab: UserProfileTab::Posts
+                    },
+                    ..
+                }
+            )] if handle == "alice_dev"
+        ));
+
+        let bg = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..Default::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(ACTION_OPEN_FOCUSED_AUTHOR_BACKGROUND.to_string()),
+        );
+        assert!(matches!(
+            bg.nav_actions.as_slice(),
+            [(
+                Some(101),
+                NavAction::OpenBackground {
+                    route: XRoute::UserProfile {
+                        handle,
+                        tab: UserProfileTab::Posts
+                    },
+                    ..
+                }
+            )] if handle == "alice_dev"
+        ));
+    }
+
+    #[test]
+    fn x_focus_live_search_keybind_focuses_on_search_and_trends_only() {
+        use scry_plugin_sdk::{FocusTarget, MediaStore, PluginInputRole, PluginTopology};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let search_tab: TabId = 201;
+        let trends_tab: TabId = 202;
+        let home_tab: TabId = 203;
+        let ws = make_test_workspace(
+            &core,
+            &[
+            (
+                search_tab,
+                XRoute::Search {
+                    query: "rust".to_string(),
+                    tab: SearchTab::Top,
+                },
+            ),
+            (
+                trends_tab,
+                XRoute::Trends {
+                    woeid: 1,
+                    explore_tab: None,
+                },
+            ),
+            (
+                home_tab,
+                XRoute::HomeTimeline {
+                    mode: HomeTimelineMode::Following,
+                },
+            ),
+        ],
+        );
+
+        for tid in [search_tab, trends_tab] {
+            let out = core.on_event(
+                PluginUpdateContext {
+                    active_tab: Some(tid),
+                    ..Default::default()
+                },
+                PluginStateRef {
+                    tabs: &mut tabs,
+                    topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                    media: &mut media,
+                },
+                PluginEvent::KeybindAction(ACTION_FOCUS_X_SEARCH.to_string()),
+            );
+            assert_eq!(
+                out.focus_target,
+                Some(FocusTarget::PluginInput {
+                    role: PluginInputRole::Custom(X_LIVE_SEARCH_INPUT_ROLE),
+                    select_all: true,
+                })
+            );
+        }
+
+        let home_out = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(home_tab),
+                ..Default::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(home_tab), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(ACTION_FOCUS_X_SEARCH.to_string()),
+        );
+        assert_eq!(home_out.focus_target, None);
+    }
+
+    #[test]
+    fn x_submit_live_search_replaces_on_search_and_opens_new_on_trends() {
+        use scry_plugin_sdk::{MediaStore, PluginTopology};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let search_tab: TabId = 301;
+        let trends_tab: TabId = 302;
+        let ws = make_test_workspace(
+            &core,
+            &[
+            (
+                search_tab,
+                XRoute::Search {
+                    query: "old".to_string(),
+                    tab: SearchTab::Latest,
+                },
+            ),
+            (
+                trends_tab,
+                XRoute::Trends {
+                    woeid: 1,
+                    explore_tab: None,
+                },
+            ),
+        ],
+        );
+
+        // Clearing the draft on Search preserves "" in the toolbar (never snaps back to route query).
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(search_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SetLiveSearchDraft {
+                tab_id: search_tab,
+                query: String::new(),
+            },
+        );
+        let search_route = XRoute::Search {
+            query: "old".to_string(),
+            tab: SearchTab::Latest,
+        };
+        let cleared_tb = crate::core::page_spec::build_x_toolbar_spec(
+            &core,
+            search_tab,
+            &search_route,
+            tabs.get(search_tab),
+            false,
+            false,
+            scry_core::TimestampDisplayMode::default(),
+        );
+        let cleared_input_val = cleared_tb.right.iter().find_map(|item| match item {
+            scry_core::ToolbarItem::FilterInput(f)
+                if f.custom_id == Some(X_LIVE_SEARCH_INPUT_ID) =>
+            {
+                Some(f.value.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(
+            cleared_input_val.as_deref(),
+            Some(""),
+            "Clearing live search input must not snap back to route query"
+        );
+
+        // Empty/whitespace draft is ignored.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(search_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SetLiveSearchDraft {
+                tab_id: search_tab,
+                query: "   ".to_string(),
+            },
+        );
+        let empty_out = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(search_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SubmitLiveSearch(search_tab),
+        );
+        assert!(empty_out.route_updates.is_empty());
+        assert!(empty_out.nav_actions.is_empty());
+
+        // On Search route: replaces active tab preserving SearchTab::Latest.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(search_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SetLiveSearchDraft {
+                tab_id: search_tab,
+                query: "  scry browser  ".to_string(),
+            },
+        );
+        let search_out = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(search_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SubmitLiveSearch(search_tab),
+        );
+        assert!(matches!(
+            search_out.route_updates.as_slice(),
+            [scry_plugin_sdk::RouteInPlaceUpdate {
+                tab_id,
+                route: XRoute::Search {
+                    query,
+                    tab: SearchTab::Latest
+                },
+                new_title: Some(_),
+                record_history: true,
+            }] if *tab_id == search_tab && query == "scry browser"
+        ));
+
+        // On Trends route: opens a new child Search(Top) tab.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(trends_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SetLiveSearchDraft {
+                tab_id: trends_tab,
+                query: "rustlang".to_string(),
+            },
+        );
+        let trends_out = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(trends_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SubmitLiveSearch(trends_tab),
+        );
+        assert!(matches!(
+            trends_out.nav_actions.as_slice(),
+            [(
+                Some(tid),
+                NavAction::OpenNew {
+                    route: XRoute::Search {
+                        query,
+                        tab: SearchTab::Top
+                    },
+                    ..
+                }
+            )] if *tid == trends_tab && query == "rustlang"
+        ));
+    }
+
+    #[test]
+    fn x_toggle_filter_author_adds_and_removes_handle_rule_case_insensitively() {
+        use scry_plugin_sdk::{MediaStore, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let ws = ShellWorkspace::new();
+        let tab_id: TabId = 55;
+
+        assert!(!core.is_author_filtered("spam_bot"));
+
+        let added = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            XMessage::ToggleFilterAuthor {
+                tab_id,
+                handle: "@Spam_Bot".to_string(),
+            },
+        );
+        assert!(core.is_author_filtered("spam_bot"));
+        assert!(core.is_author_filtered("@SPAM_BOT"));
+        assert!(!added.tab_toasts.is_empty());
+        assert_eq!(core.settings.filter_rules.len(), 1);
+        assert_eq!(core.settings.filter_rules[0].kind, XFilterKind::Handle);
+        assert_eq!(
+            core.settings.filter_rules[0].action,
+            XFilterAction::CollapseStub
+        );
+
+        let removed = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            XMessage::ToggleFilterAuthor {
+                tab_id,
+                handle: "SPAM_BOT".to_string(),
+            },
+        );
+        assert!(!core.is_author_filtered("spam_bot"));
+        assert!(!removed.tab_toasts.is_empty());
+        assert!(core.settings.filter_rules.is_empty());
+    }
+
+    #[test]
+    fn x_hint_candidates_include_authors_reposter_quoted_nested_and_trends() {
+        use scry_plugin_sdk::{MediaStore, PluginSnapshot, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let ws = ShellWorkspace::new();
+        let tab_id: TabId = 88;
+        let route = XRoute::HomeTimeline {
+            mode: HomeTimelineMode::Following,
+        };
+        let quoted = XPost {
+            status_id: 2002,
+            author: XAuthor {
+                name: "Quoter".to_string(),
+                handle: "quoted_user".to_string(),
+                ..Default::default()
+            },
+            text: "quoted body".to_string(),
+            ..Default::default()
+        };
+        let root_post = XPost {
+            status_id: 1001,
+            author: XAuthor {
+                name: "Root".to_string(),
+                handle: "root_author".to_string(),
+                ..Default::default()
+            },
+            reposted_by: Some(XAuthor {
+                name: "Booster".to_string(),
+                handle: "reposter_u".to_string(),
+                ..Default::default()
+            }),
+            quoted_post: Some(Box::new(quoted)),
+            text: "main post".to_string(),
+            ..Default::default()
+        };
+        let reply_post = XPost {
+            status_id: 1002,
+            author: XAuthor {
+                name: "Replier".to_string(),
+                handle: "nested_user".to_string(),
+                ..Default::default()
+            },
+            in_reply_to_status_id: Some(1001),
+            text: "reply body".to_string(),
+            ..Default::default()
+        };
+        {
+            let tab = tabs.entry_or_default(tab_id, false);
+            tab.timeline = Some(TimelineData {
+                posts: vec![root_post, reply_post],
+                trends: vec![crate::XTrendItem {
+                    rank: 1,
+                    name: "#RustLang".to_string(),
+                    query: "\"#RustLang\"".to_string(),
+                    tweet_volume: Some(12_000),
+                    domain_context: Some("Technology".to_string()),
+                }],
+                ..Default::default()
+            });
+            let _ = tab
+                .stream
+                .reply_tree
+                .toggle_single(XNestedPath::root(1001).as_slice().to_vec(), 1002);
+        }
+
+        let snap = PluginSnapshot {
+            tabs: &tabs,
+            topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+            media: &media,
+        };
+        let hints = core.collect_visible_hint_targets(tab_id, &route, false, 1200.0, 900.0, snap);
+        let ids: Vec<&str> = hints.iter().map(|h| h.id.as_str()).collect();
+        assert!(
+            ids.contains(&"x:author:1001"),
+            "missing root author hint: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"x:reposter:1001"),
+            "missing reposter hint: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"x:qauthor:1001"),
+            "missing quoted author hint: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"x:nauthor:1001_1002"),
+            "missing nested author hint: {ids:?}"
+        );
+        assert!(
+            hints.iter().any(|h| matches!(
+                &h.action,
+                scry_core::HintTargetAction::PluginAction { target_id, .. }
+                    if target_id == "trend:\"#RustLang\""
+            )),
+            "missing trend hint candidate: {hints:?}"
+        );
+
+        let activated = core.activate_hint_target(
+            tab_id,
+            &route,
+            false,
+            "trend:\"#RustLang\"",
+            scry_core::HintActivationKind::Primary,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+        );
+        assert!(matches!(
+            activated.nav_actions.as_slice(),
+            [(
+                Some(88),
+                NavAction::OpenNew {
+                    route: XRoute::Search {
+                        query,
+                        tab: SearchTab::Top
+                    },
+                    ..
+                }
+            )] if query == "\"#RustLang\""
+        ));
     }
 }

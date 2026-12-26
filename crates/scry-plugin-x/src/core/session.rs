@@ -94,6 +94,10 @@ pub struct XTabSession {
     pub trend_locations: Vec<TrendLocation>,
     pub location_picker_open: bool,
     pub location_filter_query: String,
+    /// Draft query text for the toolbar `"Search X…"` input on `Search` and `Trends` tabs.
+    /// `None` displays the active `XRoute::Search.query` (or empty on `Trends`); `Some("")`
+    /// preserves an intentionally cleared box so Backspace/Delete never snaps back.
+    pub live_search_draft: Option<String>,
     pub archive_state: ThreadArchiveState,
     pub pending_full_media_downloads: usize,
     pub pinned_post_ids: HashSet<u64>,
@@ -148,6 +152,7 @@ impl Default for XTabSession {
             trend_locations: Vec::new(),
             location_picker_open: false,
             location_filter_query: String::new(),
+            live_search_draft: None,
             archive_state: ThreadArchiveState::new(),
             pending_full_media_downloads: 0,
             pinned_post_ids: HashSet::new(),

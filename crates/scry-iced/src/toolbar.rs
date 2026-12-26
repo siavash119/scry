@@ -1079,18 +1079,22 @@ pub fn view_toolbar_spec_scaled<'a, M: Clone + 'static>(
                 on_archive_full,
             ),
             scry_core::ToolbarItem::FilterInput(f) => {
-                let id = filter_posts_input_id(f.tab_id);
+                let id = match f.custom_id {
+                    Some(cid) => iced::widget::Id::new(cid),
+                    None => filter_posts_input_id(f.tab_id),
+                };
                 let cb = f.on_change;
-                Some(
-                    text_input(f.placeholder, f.value)
-                        .id(id)
-                        .on_input(move |s| cb(s))
-                        .size(scaled_toolbar_pt(13.0, ui_pt))
-                        .padding(6)
-                        .width(Length::Fixed(scaled_toolbar_width(180.0, ui_pt)))
-                        .style(move |_theme, status| text_input_style(&p, status))
-                        .boxed(),
-                )
+                let mut input = text_input(f.placeholder, f.value)
+                    .id(id)
+                    .on_input(move |s| cb(s))
+                    .size(scaled_toolbar_pt(13.0, ui_pt))
+                    .padding(6)
+                    .width(Length::Fixed(scaled_toolbar_width(180.0, ui_pt)))
+                    .style(move |_theme, status| text_input_style(&p, status));
+                if let Some(submit_msg) = f.on_submit {
+                    input = input.on_submit(submit_msg);
+                }
+                Some(input.boxed())
             }
         }
     };

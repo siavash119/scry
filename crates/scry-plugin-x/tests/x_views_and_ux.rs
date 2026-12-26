@@ -2174,7 +2174,10 @@ async fn x_inline_rich_text_links_quoted_links_galley_cache_and_search_highlight
                 let pt = iced::Point::new(x, y);
                 let msgs = probe_click_messages(&shell, &renderer, pt);
                 let dbg = format!("{msgs:?}");
-                if found_mention_pt.is_none() && dbg.contains("ActivateMention") {
+                if found_mention_pt.is_none()
+                    && dbg.contains("ActivateMention")
+                    && dbg.contains("rustlang")
+                {
                     found_mention_pt = Some(pt);
                 }
                 if found_hashtag_pt.is_none() && dbg.contains("ActivateHashtag") {

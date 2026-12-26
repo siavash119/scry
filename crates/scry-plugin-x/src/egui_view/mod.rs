@@ -1087,6 +1087,59 @@ fn render_egui_author_name(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_egui_author_handle_link(
+    ui: &mut egui::Ui,
+    tab_id: TabId,
+    handle: &str,
+    size: f32,
+    hint_badge: Option<scry_core::HintBadgeView<'_>>,
+    for_screenshot: bool,
+    p: &AppPalette,
+    on_emit: &mut dyn FnMut(XMessage),
+) {
+    let raw_clean = handle.trim().trim_start_matches('@');
+    let display = format!("@{raw_clean}");
+    let Some(clean) = (!for_screenshot)
+        .then(|| crate::core::normalize_x_handle(handle))
+        .flatten()
+    else {
+        ui.label(RichText::new(display).size(size).color(p.text_secondary));
+        return;
+    };
+    if let Some(badge) = hint_badge {
+        scry_egui::hint_mode::ui_inline_hint_badge(ui, badge, p);
+    }
+    let font_id = egui::FontId::proportional(size);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(display, font_id, egui::Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    if !ui.is_sizing_pass() && ui.is_rect_visible(rect) {
+        let color = if resp.hovered() {
+            p.accent
+        } else {
+            p.text_secondary
+        };
+        ui.painter().galley(rect.left_top(), galley, color);
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    note_inner_response_consumption(ui.ctx(), &resp);
+    if resp.middle_clicked()
+        || (resp.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command))
+    {
+        on_emit(XMessage::ActivateMentionBackground {
+            tab_id,
+            handle: clean.to_string(),
+        });
+    } else if resp.clicked() {
+        on_emit(XMessage::ActivateMention {
+            tab_id,
+            handle: clean.to_string(),
+        });
+    }
+}
+
 fn egui_reply_action_pill_style(
     rest_bg: egui::Color32,
     p: &AppPalette,
@@ -1427,7 +1480,14 @@ fn render_egui_post_card(
         card = card.semantic_border(Some((p.accent_green, 1.5)));
     }
 
-    card = card.header_left(|ui| {
+    let author_hint = (!for_screenshot)
+        .then(|| {
+            rcx.hint_mode
+                .and_then(|hm| hm.badge_for(&crate::core::author_hint_id(post.status_id)))
+        })
+        .flatten();
+    let row_emits_hdr = &row_emits;
+    card = card.header_left(move |ui| {
         render_egui_author_name(
             ui,
             &post.author.name,
@@ -1436,10 +1496,15 @@ fn render_egui_post_card(
             (13.5 * scale).round(),
             p,
         );
-        ui.label(
-            RichText::new(format!("@{}", post.author.handle))
-                .size((12.5 * scale).round())
-                .color(p.text_secondary),
+        render_egui_author_handle_link(
+            ui,
+            tab_id,
+            &post.author.handle,
+            (12.5 * scale).round(),
+            author_hint,
+            for_screenshot,
+            p,
+            &mut |msg| row_emits_hdr.borrow_mut().push(msg),
         );
         let ts_display = format_x_post_timestamp(post, rcx.timestamp_display_mode);
         if !ts_display.is_empty() {
@@ -1499,18 +1564,39 @@ fn render_egui_post_card(
     });
 
     if let Some(ref reposter) = post.reposted_by {
-        let r_txt = format!("Reposted by {} (@{})", reposter.name, reposter.handle);
+        let reposter_name = reposter.name.clone();
+        let reposter_handle = reposter.handle.clone();
         let repost_sz = (11.5 * scale).round();
+        let reposter_hint = (!for_screenshot)
+            .then(|| {
+                rcx.hint_mode
+                    .and_then(|hm| hm.badge_for(&crate::core::reposter_hint_id(post.status_id)))
+            })
+            .flatten();
+        let row_emits_rep = &row_emits;
         card = card.push_sub_header(move |ui| {
-            scry_egui::icons::egui_icon_label(
-                ui,
-                scry_core::IconId::Retweet,
-                repost_sz,
-                p.text_secondary,
-                &r_txt,
-                repost_sz,
-                p.text_secondary,
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                scry_egui::icons::egui_icon_label(
+                    ui,
+                    scry_core::IconId::Retweet,
+                    repost_sz,
+                    p.text_secondary,
+                    &format!("Reposted by {reposter_name}"),
+                    repost_sz,
+                    p.text_secondary,
+                );
+                render_egui_author_handle_link(
+                    ui,
+                    tab_id,
+                    &reposter_handle,
+                    repost_sz,
+                    reposter_hint,
+                    for_screenshot,
+                    p,
+                    &mut |msg| row_emits_rep.borrow_mut().push(msg),
+                );
+            });
         });
     }
     if let Some(ref r_handle) = post.in_reply_to_handle {
@@ -1779,6 +1865,8 @@ fn render_egui_post_card(
 
     let is_own = rcx.is_own_post(post);
     let is_post_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
+    let is_author_filtered =
+        crate::core::is_author_handle_filtered(&rcx.settings.filter_rules, &post.author.handle);
     let is_dl_play = !for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
     let active_media_tile =
         usize::from(tab.active_tile_for_root_post(post.status_id, post.media.len()));
@@ -1793,7 +1881,9 @@ fn render_egui_post_card(
             is_own,
             rcx.is_private,
             is_post_pinned,
+            is_author_filtered,
             is_dl_play,
+            for_screenshot,
             scale,
             p,
             &mut footer_msgs,
@@ -2028,6 +2118,16 @@ fn render_egui_nested_nodes_with_widths(
                     } else {
                         "x_egui_nested_card"
                     };
+                    let nested_author_hint = (!for_screenshot)
+                        .then(|| {
+                            rcx.hint_mode.and_then(|hm| {
+                                hm.badge_for(&crate::core::nested_author_hint_id(
+                                    path_copy.as_slice(),
+                                ))
+                            })
+                        })
+                        .flatten();
+                    let inner_hdr_ref = &inner_emits;
                     let mut card = UniversalCard::new(depth, p)
                         .id(Id::unique((id_tag, tab_id, path_copy)))
                         .width_mode(width_mode, max_card_w, None)
@@ -2036,7 +2136,7 @@ fn render_egui_nested_nodes_with_widths(
                         .padding([8.0, 12.0])
                         .font_scale(scale)
                         .for_screenshot(for_screenshot)
-                        .header_left(|ui| {
+                        .header_left(move |ui| {
                             render_egui_author_name(
                                 ui,
                                 &post.author.name,
@@ -2045,10 +2145,15 @@ fn render_egui_nested_nodes_with_widths(
                                 (13.0 * scale).round(),
                                 p,
                             );
-                            ui.label(
-                                RichText::new(format!("@{}", post.author.handle))
-                                    .size((12.0 * scale).round())
-                                    .color(p.text_secondary),
+                            render_egui_author_handle_link(
+                                ui,
+                                tab_id,
+                                &post.author.handle,
+                                (12.0 * scale).round(),
+                                nested_author_hint,
+                                for_screenshot,
+                                p,
+                                &mut |msg| inner_hdr_ref.borrow_mut().push(msg),
                             );
                             let ts_display =
                                 format_x_post_timestamp(post, rcx.timestamp_display_mode);
@@ -2386,6 +2491,10 @@ fn render_egui_nested_nodes_with_widths(
                         nested_media_tile,
                         post.media.len(),
                     ));
+                    let is_author_filtered = crate::core::is_author_handle_filtered(
+                        &rcx.settings.filter_rules,
+                        &post.author.handle,
+                    );
                     let inner_ref = &inner_emits;
                     card = card.footer(move |ui| {
                         let mut footer_msgs = Vec::new();
@@ -2397,7 +2506,9 @@ fn render_egui_nested_nodes_with_widths(
                             is_own,
                             rcx.is_private,
                             is_pinned,
+                            is_author_filtered,
                             is_dl_play,
+                            for_screenshot,
                             scale,
                             p,
                             &mut footer_msgs,
@@ -2546,6 +2657,7 @@ fn render_egui_quoted_post(
     hint_mode: Option<&scry_core::HintModeState>,
     on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
 ) -> bool {
+    let mut on_emit = on_emit;
     let tab_id_opt = on_emit.as_ref().map(|(tid, _)| *tid);
     let consumed_before = was_card_pointer_consumed(ui.ctx());
     let mut clicked = false;
@@ -2574,11 +2686,33 @@ fn render_egui_quoted_post(
                         (12.0 * scale).round(),
                         p,
                     );
-                    ui.label(
-                        RichText::new(format!("@{}", qp.author.handle))
-                            .size((11.5 * scale).round())
-                            .color(p.text_secondary),
-                    );
+                    let qauthor_hint = (!for_screenshot)
+                        .then(|| {
+                            hint_mode.and_then(|hm| {
+                                hm.badge_for(&crate::core::quoted_author_hint_id(
+                                    origin_status_id,
+                                ))
+                            })
+                        })
+                        .flatten();
+                    if let Some((tid, ref mut emit_fn)) = on_emit {
+                        render_egui_author_handle_link(
+                            ui,
+                            tid,
+                            &qp.author.handle,
+                            (11.5 * scale).round(),
+                            qauthor_hint,
+                            for_screenshot,
+                            p,
+                            *emit_fn,
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!("@{}", qp.author.handle))
+                                .size((11.5 * scale).round())
+                                .color(p.text_secondary),
+                        );
+                    }
                     let qp_ts = format_x_post_timestamp(qp, timestamp_display_mode);
                     if !qp_ts.is_empty() {
                         ui.label(
@@ -2661,6 +2795,7 @@ fn render_egui_user_profile_header(
     prof: &XUserProfile,
     tab: &XTabSession,
     rich_cache: &RichTextCache<u64, XRichLink>,
+    is_author_filtered: bool,
     scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(XMessage),
@@ -2723,6 +2858,28 @@ fn render_egui_user_profile_header(
                                         .size((13.5 * scale).round())
                                         .color(p.text_secondary),
                                 );
+                                if let Some(clean_prof_handle) =
+                                    crate::core::normalize_x_handle(&prof.handle)
+                                {
+                                    let filter_lbl = if is_author_filtered {
+                                        "Filtered".to_string()
+                                    } else {
+                                        format!("Filter @{clean_prof_handle}")
+                                    };
+                                    if scry_egui::toolbar::ui_toolbar_toggle_button(
+                                        ui,
+                                        &filter_lbl,
+                                        is_author_filtered,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        emit(XMessage::ToggleFilterAuthor {
+                                            tab_id,
+                                            handle: clean_prof_handle.to_string(),
+                                        });
+                                    }
+                                }
                             });
 
                             ui.label(
@@ -2900,6 +3057,7 @@ impl PluginView<XCore> for XEguiView {
                 prof,
                 tab,
                 &rich_cache,
+                core.is_author_filtered(&prof.handle),
                 scale,
                 &p,
                 emit,
@@ -3008,6 +3166,19 @@ impl PluginView<XCore> for XEguiView {
         } = target
         {
             let id = Id::unique(X_EGUI_TREND_LOCATION_FILTER_ID);
+            if *select_all {
+                scry_egui::focus_and_select_all_text_edit(ctx, id, usize::MAX);
+            } else {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            return;
+        }
+        if let FocusTarget::PluginInput {
+            role: scry_plugin_sdk::PluginInputRole::Custom(crate::core::X_LIVE_SEARCH_INPUT_ROLE),
+            select_all,
+        } = target
+        {
+            let id = Id::unique(crate::core::X_LIVE_SEARCH_INPUT_ID);
             if *select_all {
                 scry_egui::focus_and_select_all_text_edit(ctx, id, usize::MAX);
             } else {

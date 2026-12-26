@@ -157,7 +157,18 @@ pub fn build_x_toolbar_spec(
                 );
             }
         }
-        XRoute::Search { tab: stab, .. } => {
+        XRoute::Search { query, tab: stab } => {
+            let draft = tab_opt
+                .and_then(|t| t.live_search_draft.as_deref())
+                .unwrap_or(query.as_str())
+                .to_string();
+            tb = tb.push_right_search_input(
+                crate::core::X_LIVE_SEARCH_INPUT_ID,
+                "Search X…",
+                draft,
+                move |q| XMessage::SetLiveSearchDraft { tab_id, query: q },
+                XMessage::SubmitLiveSearch(tab_id),
+            );
             for (s_val, lbl) in [
                 (SearchTab::Top, "Top"),
                 (SearchTab::Latest, "Latest"),
@@ -173,6 +184,17 @@ pub fn build_x_toolbar_spec(
             }
         }
         XRoute::Trends { woeid, explore_tab } => {
+            let draft = tab_opt
+                .and_then(|t| t.live_search_draft.as_deref())
+                .unwrap_or_default()
+                .to_string();
+            tb = tb.push_right_search_input(
+                crate::core::X_LIVE_SEARCH_INPUT_ID,
+                "Search X…",
+                draft,
+                move |q| XMessage::SetLiveSearchDraft { tab_id, query: q },
+                XMessage::SubmitLiveSearch(tab_id),
+            );
             if explore_tab.is_none() {
                 let loc_name = tab_opt
                     .and_then(|t| {
@@ -438,16 +460,10 @@ pub fn project_x_trend_stream_card(
     max_width_px: u32,
     for_screenshot: bool,
 ) -> StreamCardSpec<XMessage> {
-    let mut header_chips = Vec::with_capacity(3);
+    let mut header_chips = Vec::with_capacity(2);
     header_chips.push(StreamChipSpec {
         text: format!("#{}", trend.rank),
         tone: StreamTone::Muted,
-        ..Default::default()
-    });
-    header_chips.push(StreamChipSpec {
-        text: trend.name.clone(),
-        tone: StreamTone::Accent,
-        bold: true,
         ..Default::default()
     });
     if let Some(vol) = trend.tweet_volume {
@@ -469,6 +485,7 @@ pub fn project_x_trend_stream_card(
         item_key,
         header_chips,
         sub_headers,
+        title: Some((trend.name.clone(), None)),
         is_focused: !for_screenshot && is_focused,
         is_selected: !for_screenshot && is_selected,
         is_matched: !for_screenshot && is_matched,

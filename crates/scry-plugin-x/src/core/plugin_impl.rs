@@ -188,6 +188,24 @@ impl PluginCore for XCore {
                 ["Alt+Shift+t"],
                 CAT,
             ),
+            PluginKeybindSpec::tab(
+                ACTION_OPEN_FOCUSED_AUTHOR,
+                "Open Focused Post Author Profile",
+                ["Alt+u"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(
+                ACTION_OPEN_FOCUSED_AUTHOR_BACKGROUND,
+                "Open Focused Post Author Profile in Background",
+                ["Alt+Shift+u"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(
+                ACTION_FOCUS_X_SEARCH,
+                "Focus Live X Search Input (Search / Explore)",
+                ["Alt+/"],
+                CAT,
+            ),
         ];
         specs.extend(composer_keybind_specs());
         specs
@@ -1342,6 +1360,97 @@ impl PluginCore for XCore {
                 };
                 let title = route.default_title();
                 PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
+            }
+            XMessage::SetLiveSearchDraft { tab_id, query } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.live_search_draft = Some(query);
+                PluginOutcome::none()
+            }
+            XMessage::SubmitLiveSearch(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                let current_route = state.route(tab_id).cloned();
+                let raw_query = state
+                    .tab(tab_id)
+                    .and_then(|t| t.live_search_draft.as_deref())
+                    .or(match current_route.as_ref() {
+                        Some(XRoute::Search { query, .. }) => Some(query.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if raw_query.is_empty() {
+                    return PluginOutcome::none();
+                }
+                match current_route {
+                    Some(XRoute::Search { tab: stab, .. }) => {
+                        let new_route = XRoute::Search {
+                            query: raw_query,
+                            tab: stab,
+                        };
+                        let title = new_route.default_title();
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.live_search_draft = None;
+                        tab.set_timeline(None);
+                        tab.set_thread(None);
+                        tab.last_refreshed_unix = None;
+                        tab.stream.focused_idx = 0;
+                        tab.stream.scroll_y = 0.0;
+                        let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
+                        PluginOutcome::from_task(task).with_route_update(
+                            tab_id,
+                            new_route,
+                            Some(title),
+                            true,
+                        )
+                    }
+                    _ => {
+                        let route = XRoute::Search {
+                            query: raw_query,
+                            tab: SearchTab::Top,
+                        };
+                        let title = route.default_title();
+                        PluginOutcome::none()
+                            .with_nav(Some(tab_id), NavAction::OpenNew { title, route })
+                    }
+                }
+            }
+            XMessage::ToggleFilterAuthor { tab_id, handle } => {
+                let Some(clean) = crate::core::normalize_x_handle(&handle) else {
+                    return PluginOutcome::none();
+                };
+                let clean = clean.to_string();
+                let existed = self.is_author_filtered(&clean);
+                let toast = if existed {
+                    self.settings
+                        .filter_rules
+                        .retain(|r| !crate::core::matches_handle_filter_rule(r, &clean));
+                    scry_core::TabToast::info(format!("Removed filter for @{clean}"))
+                } else {
+                    let rule = XFilterRule::new(
+                        XFilterKind::Handle,
+                        clean.clone(),
+                        XFilterAction::CollapseStub,
+                    );
+                    rule.precompile();
+                    self.settings.filter_rules.push(rule);
+                    scry_core::TabToast::info(format!("Filtered @{clean} (collapsed)"))
+                };
+                self.sync_filter_rules_text();
+                let tids = state.tabs.live_ids();
+                for tid in tids {
+                    if let Some(t) = state.tab_mut(tid) {
+                        self.clamp_tab_focus_after_filter_change(t);
+                    }
+                }
+                let mut outcome = PluginOutcome::none().with_save_settings();
+                outcome.push_tab_toast(
+                    tab_id,
+                    toast,
+                    Some(std::time::Duration::from_secs(2)),
+                );
+                outcome
             }
             XMessage::ExpandReplyCursor { tab_id, cursor } => {
                 let is_priv = state.is_tab_private(tab_id);
@@ -4386,6 +4495,41 @@ impl PluginCore for XCore {
         }
 
         let items = tab.projected_items_with_settings(&self.settings);
+
+        // Emit HintMode candidates for visible Trends cards on Explore/Trends routes.
+        let trend_items: Vec<(u64, &crate::XTrendItem)> = items
+            .iter()
+            .filter_map(|it| match it {
+                XStreamItem::Trend { trend } => Some((it.stream_key(), trend)),
+                _ => None,
+            })
+            .collect();
+        if !trend_items.is_empty() {
+            let range =
+                scry_core::visible_stream_hint_range(&tab.stream, trend_items.len(), vp_h, 150.0);
+            for &(item_key, trend) in &trend_items[range] {
+                let query = if trend.query.trim().is_empty() {
+                    trend.name.clone()
+                } else {
+                    trend.query.clone()
+                };
+                let copy_url = Some(
+                    XRoute::Search {
+                        query: query.clone(),
+                        tab: SearchTab::Top,
+                    }
+                    .canonical_url(),
+                );
+                out.push(scry_core::HintCandidate::plugin_action(
+                    scry_core::stream_card_hint_id("x", item_key),
+                    self.id(),
+                    tab_id,
+                    format!("trend:{query}"),
+                    copy_url,
+                ));
+            }
+        }
+
         let posts: Vec<&XPost> = items
             .iter()
             .filter_map(|it| match it {
@@ -4394,12 +4538,58 @@ impl PluginCore for XCore {
             })
             .collect();
         if posts.is_empty() {
-            return Vec::new();
+            return out;
         }
         let range = scry_core::visible_stream_hint_range(&tab.stream, posts.len(), vp_h, 150.0);
 
+        let (by_id, backlinks_map) = nested_replies::build_tab_reply_index_filtered(
+            tab,
+            self.settings.hide_posts_before_op,
+        );
+        fn push_profile_hint(
+            out: &mut Vec<scry_core::HintCandidate>,
+            id: String,
+            handle: &str,
+        ) {
+            if let Some(clean) = crate::core::normalize_x_handle(handle) {
+                let url = XRoute::UserProfile {
+                    handle: clean.to_string(),
+                    tab: UserProfileTab::Posts,
+                }
+                .canonical_url();
+                out.push(scry_core::HintCandidate::open_url(id, url));
+            }
+        }
+        fn push_nested_author_hints(
+            nodes: &[crate::core::nested_replies::ProjectedXNestedNode],
+            out: &mut Vec<scry_core::HintCandidate>,
+        ) {
+            for node in nodes {
+                if let Some(ref post) = node.post {
+                    push_profile_hint(
+                        out,
+                        crate::core::nested_author_hint_id(node.path.as_slice()),
+                        &post.author.handle,
+                    );
+                }
+                push_nested_author_hints(&node.children, out);
+            }
+        }
+
         for post in &posts[range] {
             let sid = post.status_id;
+            if let Some(ref reposter) = post.reposted_by {
+                push_profile_hint(
+                    &mut out,
+                    crate::core::reposter_hint_id(sid),
+                    &reposter.handle,
+                );
+            }
+            push_profile_hint(
+                &mut out,
+                crate::core::author_hint_id(sid),
+                &post.author.handle,
+            );
             let mut link_idx = 0usize;
             for span in crate::build_x_rich_spans(&post.text, &[]) {
                 if let Some(link) = span.link {
@@ -4429,6 +4619,11 @@ impl PluginCore for XCore {
                 }
             }
             if let Some(ref qp) = post.quoted_post {
+                push_profile_hint(
+                    &mut out,
+                    crate::core::quoted_author_hint_id(sid),
+                    &qp.author.handle,
+                );
                 let copy_url = Some(
                     XRoute::ConversationThread {
                         status_id: qp.status_id,
@@ -4444,6 +4639,10 @@ impl PluginCore for XCore {
                     copy_url,
                 ));
             }
+            // Expanded inline nested reply authors under this root post.
+            let nested_nodes =
+                nested_replies::project_x_nested_replies(tab, sid, &by_id, &backlinks_map);
+            push_nested_author_hints(&nested_nodes, &mut out);
         }
         out
     }
@@ -4466,6 +4665,29 @@ impl PluginCore for XCore {
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, XMessage::LoadMoreFocal(tab_id));
+        }
+        if let Some(query) = target_id.strip_prefix("trend:") {
+            let bg = matches!(
+                kind,
+                scry_core::HintActivationKind::Secondary | scry_core::HintActivationKind::Background
+            );
+            let target_route = XRoute::Search {
+                query: query.to_string(),
+                tab: SearchTab::Top,
+            };
+            let title = target_route.default_title();
+            let nav = if bg {
+                scry_core::NavAction::OpenBackground {
+                    route: target_route,
+                    title,
+                }
+            } else {
+                scry_core::NavAction::OpenNew {
+                    route: target_route,
+                    title,
+                }
+            };
+            return PluginOutcome::none().with_nav(Some(tab_id), nav);
         }
         if let Some(sid_str) = target_id
             .strip_prefix("cat:")
