@@ -2222,11 +2222,20 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
         quote_hover_preview: false,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
+    let mctx = IcedCardMeasureCtx {
+        viewport_height: 0.0,
+        font_scale,
+        for_screenshot: true,
+        media_cache: media_cache.as_ref(),
+    };
     let mut rendered: Vec<Element<'_, M>> = Vec::with_capacity(roots.len());
+    let mut max_rendered_outer_w = 0.0_f32;
     for node in &roots {
+        let width_tree = resolve_iced_nested_widths(node, avail_w, max_visual_depth, mctx);
+        max_rendered_outer_w = max_rendered_outer_w.max(width_tree.outer_width);
         rendered.push(render_standard_nested_node(
             node,
-            None,
+            Some(&width_tree),
             prefix,
             0,
             0,
@@ -2241,8 +2250,18 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
             None,
         ));
     }
-    let root =
-        wrap_screenshot_card_column(rendered, width_mode, max_card_width, render_width, &palette);
+    let effective_outer_w = if crop_to_content_width && max_rendered_outer_w > 0.0 {
+        max_rendered_outer_w
+    } else {
+        max_card_width
+    };
+    let root = wrap_screenshot_card_column(
+        rendered,
+        width_mode,
+        effective_outer_w,
+        render_width,
+        &palette,
+    );
     render_element_to_rendered_screenshot(root, render_width, crop_to_content_width, &palette)
 }
 

@@ -205,4 +205,45 @@ mod tests {
         assert!(shot.height > 30);
         assert!(shot.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
+
+    #[test]
+    fn tight_standard_screenshot_crops_to_actual_card_width_not_max_card_width() {
+        let card = scry_core::StreamCardSpec::<()> {
+            key: "x:post:1".to_string(),
+            item_key: 1,
+            width_mode: CardWidthMode::Tight,
+            max_width_px: 900,
+            header_chips: vec![
+                scry_core::StreamChipSpec {
+                    text: "Alice".to_string(),
+                    ..Default::default()
+                },
+                scry_core::StreamChipSpec {
+                    text: "@alice".to_string(),
+                    ..Default::default()
+                },
+            ],
+            body_spans: vec![scry_core::RichTextSpan::plain("Short post.")],
+            ..Default::default()
+        };
+
+        let job = scry_core::StandardScreenshotJob {
+            plugin_prefix: "x",
+            cards: vec![card],
+            max_visual_depth: 4,
+            width_mode: CardWidthMode::Tight,
+            max_card_width: 900.0,
+            render_width: 1200.0,
+            font_scale: 1.0,
+            crop_to_content_width: true,
+            effective_theme: CustomColors::default(),
+        };
+        let shot = crate::render_standard_screenshot_job(&job, &SharedPrivateBytes::default())
+            .expect("tight standard screenshot should render");
+        assert!(
+            shot.width < 500,
+            "Tight screenshot of a short post must crop tightly around the card (got {}px instead of <500px; max_card_width was 900px)",
+            shot.width
+        );
+    }
 }
