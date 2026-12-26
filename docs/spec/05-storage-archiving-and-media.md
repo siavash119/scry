@@ -144,10 +144,10 @@ Decoded bitmaps and animated frames are managed by a central `MediaStore` with s
 
 ## 6. Offscreen `StreamScreenshot` & `ScreenshotFilenameConfig`
 
-Streams across `chan`, `x`, `reddit`, and `rss` support deterministic offscreen PNG rendering (`P` focused/selected cards, `Ctrl+Shift+p` entire stream, `Alt+Shift+p` Save As, plus CLI `screenshot`):
+Streams across `chan`, `x`, `reddit`, `rss`, `hn`, `forum`, and `UnifiedFeed` support deterministic offscreen PNG rendering (`P` focused/selected cards, `Ctrl+Shift+p` entire stream, `Alt+Shift+p` Save As, plus CLI `screenshot`):
 
-- **Render Width:** `240..=4096 px`, default `960 px` (`screenshot_render_width` or `--width`).
-- **Fidelity:** Uses the exact same `UniversalCardSpec`, `CardMediaGrid`, theme tokens, and `RichTextSpan` layout rules as the live stream view.
+- **Render Width & Content-Width Cropping:** `240..=4096 px`, default `960 px` (`screenshot_render_width` or `--width`). When card width mode is `Tight` or `Fixed` and no explicit render width override (`screenshot_render_width` or CLI `--width`) is set, the output PNG crops horizontally to the actual measured card content width (plus symmetric outer padding); when `Expand` is active or an explicit render width is specified, the output renders at the requested render width (centering `Fixed` cards horizontally within the canvas).
+- **Fidelity:** Uses the exact same `UniversalCardSpec`, `CardMediaGrid`, theme tokens, global `post_font_size`, `timestamp_display_mode`, inline `Replies:` backlinks, community-note callouts, quote-post media strips, and `RichTextSpan` layout rules as the live stream view.
 - **Output Targets:**
   - `screenshot_copy_to_clipboard` (default `true`): Copies rendered PNG to OS clipboard.
   - `screenshot_save_to_disk` (default `true`): Writes PNG via `write_atomic_0600` to either:

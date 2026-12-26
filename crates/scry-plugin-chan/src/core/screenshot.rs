@@ -83,6 +83,7 @@ pub struct ChanScreenshotJob {
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
@@ -217,6 +218,7 @@ impl ChanScreenshotJob {
             render_width,
             render_height,
             font_scale: core.settings.effective_post_font_scale(),
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
             op_comment_max_height: core.settings.op_comment_max_height,
             post_card_width_mode,
             post_card_max_width,
@@ -231,6 +233,7 @@ impl ChanScreenshotJob {
 
     /// Prepares a [`scry_plugin_sdk::PreparedStreamScreenshot`] snapshot for centralized
     /// `ShellCore` screenshot orchestration (`S`, `Ctrl+Shift+S`, `Alt+Shift+S`, and toolbar buttons).
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_for_shell(
         core: &mut ChanCore,
         tabs: &mut PluginTabStore<TabSession>,
@@ -238,6 +241,8 @@ impl ChanScreenshotJob {
         tab_id: TabId,
         scope: scry_core::ScreenshotCaptureScope,
         render_width_override: Option<u32>,
+        font_scale: f32,
+        timestamp_display_mode: scry_core::TimestampDisplayMode,
         effective_theme: CustomColors,
     ) -> Result<scry_plugin_sdk::PreparedStreamScreenshot, String> {
         let chan_scope = match scope {
@@ -248,7 +253,10 @@ impl ChanScreenshotJob {
         if let Some(w) = render_width_override {
             job.render_width = (w as f32).clamp(240.0, 4096.0);
             job.session.set_viewport_size(job.render_width, job.render_height);
+            job.crop_to_content_width = false;
         }
+        job.font_scale = font_scale.clamp(0.5, 3.0);
+        job.timestamp_display_mode = timestamp_display_mode;
         job.effective_theme = effective_theme;
         job.save_dest = None;
         job.copy_to_clipboard = false;
@@ -359,8 +367,11 @@ impl ChanScreenshotJob {
 
     /// Constructs a toolkit-free [`ChanScreenshotJob`] from a prepared CLI screenshot request.
     pub fn from_cli_request(prep: &crate::cli::PreparedScreenshotInput) -> Result<Self, String> {
-        let render_width = prep.width as f32;
-        let font_scale = prep.settings.effective_post_font_scale();
+        let render_width = (prep.width as f32).clamp(240.0, 4096.0);
+        let font_scale = prep
+            .post_font_size
+            .map(scry_core::post_font_scale)
+            .unwrap_or_else(|| prep.settings.effective_post_font_scale());
         let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
 
         let site_id = &prep.repo.site().id;
@@ -413,6 +424,14 @@ impl ChanScreenshotJob {
             )
         }));
 
+        let explicit_width =
+            prep.width_explicit || prep.width != scry_plugin_sdk::DEFAULT_CLI_SCREENSHOT_WIDTH;
+        let post_card_width_mode = prep.settings.post_card_width_mode;
+        let post_card_max_width = prep.settings.effective_post_card_max_width();
+        let crop_to_content_width = post_card_width_mode != PostCardWidthMode::Expand
+            && plan.view_mode != ThreadViewMode::Gallery
+            && !explicit_width;
+
         Ok(Self {
             tab_id: 0,
             tab_kind,
@@ -424,12 +443,13 @@ impl ChanScreenshotJob {
             render_width,
             render_height: 900.0,
             font_scale,
+            timestamp_display_mode: prep.timestamp_display_mode,
             op_comment_max_height: 0.0,
-            post_card_width_mode: PostCardWidthMode::Expand,
-            post_card_max_width: render_width,
+            post_card_width_mode,
+            post_card_max_width,
             gallery_layout_mode: prep.settings.gallery_layout_mode,
             show_flag_names: prep.settings.show_flag_names,
-            crop_to_content_width: false,
+            crop_to_content_width,
             effective_theme: prep.effective_theme.clone(),
             save_dest,
             copy_to_clipboard: prep.clipboard,

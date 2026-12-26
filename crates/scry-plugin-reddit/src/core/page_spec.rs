@@ -206,6 +206,7 @@ pub fn reddit_card_to_stream_card(
             timestamp_label: q.timestamp_label.clone(),
             body_spans: map_spans(tab_id, &q.body_spans),
             meta_label: q.meta_label.clone(),
+            media_tiles: Vec::new(),
             on_click: None,
         })
     });

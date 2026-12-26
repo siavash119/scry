@@ -506,6 +506,9 @@ impl ShellProfile {
             screenshot_filename_config: shell_settings.screenshot_filename_config.clone(),
             screenshot_save_to_disk: shell_settings.screenshot_save_to_disk,
             screenshot_copy_to_clipboard: shell_settings.screenshot_copy_to_clipboard,
+            post_font_size: shell_settings.post_font_size,
+            timestamp_display_mode: shell_settings.timestamp_display_mode,
+            card_layout: shell_settings.card_layout,
         }
     }
 }
@@ -542,9 +545,15 @@ pub struct PluginContext {
     pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
     pub screenshot_save_to_disk: bool,
     pub screenshot_copy_to_clipboard: bool,
+    pub post_font_size: u16,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
+    pub card_layout: scry_core::CardLayoutSettings,
 }
 
 impl PluginContext {
+    pub fn effective_post_font_scale(&self) -> f32 {
+        scry_core::post_font_scale(self.post_font_size)
+    }
     pub fn default_data_subdir(&self, subdir: &str) -> PathBuf {
         self.plugin_data_dir.join(subdir)
     }

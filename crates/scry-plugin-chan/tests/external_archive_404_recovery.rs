@@ -58,6 +58,7 @@ async fn test_builtin_external_archive_registry_crud_reorder_interval_override_a
         current_window: None,
         modifiers: scry_core::KeyModifiers::EMPTY,
         window_size: scry_core::Size2D::new(1280.0, 840.0),
+        ..Default::default()
     };
 
     let send_msg = |core: &mut ChanCore, msg: Message| -> ChanOutcome {
@@ -710,6 +711,7 @@ async fn test_direct_archive_url_routing_cold_404_fallback_foolfuuka_subposts_an
                     current_window: Some(win_id),
                     window_size: scry_core::Size2D::new(1280.0, 840.0),
                     modifiers: scry_core::KeyModifiers::EMPTY,
+                    ..Default::default()
                 },
                 &mut media,
                 rmsg,
@@ -1120,6 +1122,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
                         current_window: Some(win_id),
                         window_size: scry_core::Size2D::new(1280.0, 840.0),
                         modifiers: scry_core::KeyModifiers::EMPTY,
+                        ..Default::default()
                     },
                     media,
                     rmsg,
@@ -1215,6 +1218,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             current_window: Some(win_id),
             window_size: scry_core::Size2D::new(1280.0, 840.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         },
         &mut media,
         CHAN_PLUGIN_ID,
@@ -1265,6 +1269,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             current_window: Some(win_id),
             window_size: scry_core::Size2D::new(1280.0, 840.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         },
         &mut media,
         CHAN_PLUGIN_ID,
@@ -1304,6 +1309,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             current_window: Some(win_id),
             window_size: scry_core::Size2D::new(1280.0, 840.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         },
         &mut media,
         CHAN_PLUGIN_ID,
@@ -1349,6 +1355,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             current_window: Some(win_id),
             window_size: scry_core::Size2D::new(1280.0, 840.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         },
         &mut media,
         CHAN_PLUGIN_ID,
@@ -1371,6 +1378,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             current_window: Some(win_id),
             window_size: scry_core::Size2D::new(1280.0, 840.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         },
         &mut media,
         CHAN_PLUGIN_ID,
@@ -1515,6 +1523,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             current_window: Some(priv_win),
             window_size: scry_core::Size2D::new(1280.0, 840.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         },
         &mut media,
         CHAN_PLUGIN_ID,
@@ -1667,6 +1676,7 @@ fn test_sandboxed_chan_core_never_leaks_non_loopback_external_archives_across_up
                 current_window: Some(win_id),
                 window_size: scry_core::Size2D::new(1280.0, 840.0),
                 modifiers: scry_core::KeyModifiers::EMPTY,
+                ..Default::default()
             },
             &mut media,
             PluginEvent::WindowResized {
@@ -1821,6 +1831,7 @@ async fn test_quote_right_click_deadlink_resolves_post_index_asynchronously_off_
         current_window: Some(win_id),
         window_size: scry_core::Size2D::new(1280.0, 840.0),
         modifiers: scry_core::KeyModifiers::EMPTY,
+        ..Default::default()
     };
 
     let right_click_out = core.update(
@@ -2134,6 +2145,7 @@ async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves
                             current_window: Some(win_id),
                             window_size: scry_core::Size2D::new(1280.0, 840.0),
                             modifiers: scry_core::KeyModifiers::EMPTY,
+                            ..Default::default()
                         },
                         media,
                         rmsg,
@@ -2194,6 +2206,7 @@ async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves
                     current_window: Some(win_id),
                     window_size: scry_core::Size2D::new(1280.0, 840.0),
                     modifiers: scry_core::KeyModifiers::EMPTY,
+                    ..Default::default()
                 },
                 media,
                 scry_runtime::PluginEvent::KeybindAction("refresh_stream".to_string()),
@@ -2892,7 +2905,12 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         let png_bytes = std::fs::read(&shot_out_path).expect("read screenshot PNG");
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let decoded = image::load_from_memory(&png_bytes).expect("decode screenshot PNG");
-        assert!(decoded.width() >= 900 && decoded.height() >= 250);
+        assert!(
+            (300..=960).contains(&decoded.width()) && decoded.height() >= 250,
+            "tight-cropped CLI screenshot should fit content width: {}x{}",
+            decoded.width(),
+            decoded.height()
+        );
     }
     #[cfg(not(feature = "egui-wgpu"))]
     {
@@ -3129,7 +3147,12 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     let png_bytes = std::fs::read(&shot_out_path).expect("read iced screenshot PNG");
     assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded = image::load_from_memory(&png_bytes).expect("decode iced screenshot PNG");
-    assert!(decoded.width() >= 900 && decoded.height() >= 250);
+    assert!(
+        (300..=960).contains(&decoded.width()) && decoded.height() >= 250,
+        "tight-cropped CLI screenshot should fit content width: {}x{}",
+        decoded.width(),
+        decoded.height()
+    );
 }
 
 #[cfg(feature = "iced")]

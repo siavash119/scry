@@ -60,6 +60,7 @@ pub struct CliScreenshotArgs {
     pub posts: Vec<String>,
     pub mode: Option<String>,
     pub width: u32,
+    pub width_explicit: bool,
     pub expand_images: bool,
     pub output: Option<PathBuf>,
     pub clipboard: bool,
@@ -72,6 +73,7 @@ impl Default for CliScreenshotArgs {
             posts: Vec::new(),
             mode: None,
             width: DEFAULT_CLI_SCREENSHOT_WIDTH,
+            width_explicit: false,
             expand_images: false,
             output: None,
             clipboard: false,
@@ -177,6 +179,7 @@ pub fn parse_cli_screenshot_args_or_help(
         }
         if let Some(val) = arg.strip_prefix("--width=") {
             parsed.width = parse_width_value(val)?;
+            parsed.width_explicit = true;
             i += 1;
             continue;
         }
@@ -215,6 +218,7 @@ pub fn parse_cli_screenshot_args_or_help(
                     return Err("Missing pixel width after --width".to_string());
                 };
                 parsed.width = parse_width_value(next)?;
+                parsed.width_explicit = true;
                 i += 1;
             }
             "--output" | "-o" => {

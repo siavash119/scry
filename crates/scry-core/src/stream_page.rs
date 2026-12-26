@@ -304,14 +304,31 @@ impl<M> StreamMediaGridSpec<M> {
     }
 }
 
+/// Compact read-only media thumbnail tile inside a [`StreamQuotedCardSpec`].
+#[derive(Debug, Clone)]
+pub struct StreamQuotedMediaTileSpec {
+    pub thumbnail: Option<MediaKey>,
+    pub is_video: bool,
+    pub sensitive_blurred: bool,
+}
+
 /// Embedded quoted post or crosspost preview card inside a [`StreamCardSpec`].
 #[derive(Debug, Clone)]
 pub struct StreamQuotedCardSpec<M> {
     pub author_label: String,
     pub timestamp_label: String,
     pub body_spans: Vec<RichTextSpan<M>>,
+    pub media_tiles: Vec<StreamQuotedMediaTileSpec>,
     pub meta_label: Option<String>,
     pub on_click: Option<M>,
+}
+
+/// Bordered supplemental context callout (e.g., X `CommunityNote`) inside a [`StreamCardSpec`].
+#[derive(Debug, Clone)]
+pub struct StreamCalloutSpec {
+    pub icon: Option<crate::IconId>,
+    pub title: String,
+    pub body_spans: Vec<RichTextSpan<()>>,
 }
 
 /// Compact inline media toggle pill inside a [`StreamCardSpec`].
@@ -346,6 +363,8 @@ pub struct StreamCardSpec<M> {
     /// Optional interactive pill strip rendered above the body (e.g. reply backlinks and reply-tree expansion).
     pub pills_row: Vec<StreamFooterPillSpec<M>>,
     pub body_spans: Vec<RichTextSpan<M>>,
+    /// Optional bordered context callout (e.g., X `CommunityNote`).
+    pub callout: Option<StreamCalloutSpec>,
     /// Optional poll results block rendered below body text.
     pub poll: Option<StreamPollSpec>,
     pub media_grid: Option<StreamMediaGridSpec<M>>,
@@ -400,6 +419,7 @@ impl<M> Default for StreamCardSpec<M> {
             pills_row_label: None,
             pills_row: Vec::new(),
             body_spans: Vec::new(),
+            callout: None,
             poll: None,
             media_grid: None,
             quoted_card: None,
@@ -597,10 +617,14 @@ impl<M> StreamCardSpec<M> {
         header_items.extend(self.header_chips.iter().map(|chip| HeaderItemSpec {
             label: Cow::Owned(chip.text.clone()),
             font_size: header_pt,
-            horizontal_padding: if chip.is_pill {
+            horizontal_padding: (if chip.is_pill {
                 16.0
             } else if chip.on_click.is_some() && !for_screenshot {
                 8.0
+            } else {
+                0.0
+            }) + if chip.icon.is_some() {
+                header_pt + 4.0
             } else {
                 0.0
             },
@@ -696,8 +720,19 @@ impl<M> StreamCardSpec<M> {
             }
             footer_min_width = w;
         }
-        if !for_screenshot && !self.pills_row.is_empty() {
+        if !self.pills_row.is_empty() {
             footer_min_width = footer_min_width.max(260.0);
+        }
+        if let Some(ref callout) = self.callout {
+            let title_w = (callout.title.chars().count() as f32) * (header_pt * 0.60) + 44.0;
+            let body_w = callout
+                .body_spans
+                .iter()
+                .map(|s| s.text.chars().count() as f32)
+                .sum::<f32>()
+                * (body_pt * 0.56)
+                + 24.0;
+            footer_min_width = footer_min_width.max(title_w.max(body_w.min(480.0)).max(280.0));
         }
         if let Some(ref poll) = self.poll
             && !poll.options.is_empty()
@@ -714,8 +749,15 @@ impl<M> StreamCardSpec<M> {
             let media_floor = if grid.tiles.len() >= 2 { 340.0 } else { 260.0 };
             footer_min_width = footer_min_width.max(media_floor);
         }
-        if self.quoted_card.is_some() {
-            footer_min_width = footer_min_width.max(300.0);
+        if let Some(ref q) = self.quoted_card {
+            let q_media_floor = match q.media_tiles.len().min(4) {
+                0 => 0.0,
+                1 => 216.0,
+                2 => 314.0,
+                3 => 348.0,
+                _ => 454.0,
+            };
+            footer_min_width = footer_min_width.max(300.0_f32.max(q_media_floor));
         }
         if mono_max_line_w > footer_min_width {
             footer_min_width = mono_max_line_w;
@@ -822,6 +864,16 @@ impl<M> StreamCardSpec<M> {
         }
     }
 
+    /// Returns `true` when this card carries any image/media tiles (in `media_grid` or
+    /// `quoted_card.media_tiles`) that require a `MediaCache`/`MediaStore` during rendering.
+    pub fn has_any_media(&self) -> bool {
+        self.media_grid.is_some()
+            || self
+                .quoted_card
+                .as_ref()
+                .is_some_and(|q| !q.media_tiles.is_empty())
+    }
+
     /// Strips interactive message payloads (`M` → `()`) for chrome-free offscreen screenshots.
     pub fn into_unit(self) -> StreamCardSpec<()> {
         StreamCardSpec {
@@ -854,8 +906,25 @@ impl<M> StreamCardSpec<M> {
                     on_click: None,
                 })
                 .collect(),
-            pills_row_label: None,
-            pills_row: Vec::new(),
+            pills_row_label: self.pills_row_label,
+            pills_row: self
+                .pills_row
+                .into_iter()
+                .map(|p| StreamFooterPillSpec {
+                    icon: p.icon,
+                    label: p.label,
+                    tone: p.tone,
+                    active_tone: p.active_tone,
+                    ghost: p.ghost,
+                    show_in_screenshot: p.show_in_screenshot,
+                    is_parent_ref: p.is_parent_ref,
+                    tooltip: None,
+                    on_click: None,
+                    on_middle_click: None,
+                    hint_id: None,
+                    hover_preview_key: None,
+                })
+                .collect(),
             body_spans: self
                 .body_spans
                 .into_iter()
@@ -870,6 +939,7 @@ impl<M> StreamCardSpec<M> {
                     hover_preview_key: None,
                 })
                 .collect(),
+            callout: self.callout,
             poll: self.poll,
             media_grid: self.media_grid.map(|g| StreamMediaGridSpec {
                 tiles: g
@@ -915,6 +985,7 @@ impl<M> StreamCardSpec<M> {
                             hover_preview_key: None,
                         })
                         .collect(),
+                    media_tiles: q.media_tiles,
                     meta_label: q.meta_label,
                     on_click: None,
                 })
@@ -1401,6 +1472,55 @@ fn collect_node_hints<M>(
     }
 }
 
+/// Selects item indices for `ScreenshotCaptureScope::SelectedOrFocused` on flat streams that
+/// interleave expanded inline reply children (`is_inline_nested == true`) immediately after their
+/// root card. When any item is selected, collects each selected item plus any immediately following
+/// inline children (deduplicated in stream order); otherwise falls back to `focused_idx` (clamped)
+/// plus its inline children.
+pub fn collect_selected_or_focused_with_inline_children<T, FSel, FInline>(
+    items: &[T],
+    focused_idx: usize,
+    mut is_selected: FSel,
+    mut is_inline_nested: FInline,
+) -> Vec<usize>
+where
+    FSel: FnMut(&T) -> bool,
+    FInline: FnMut(&T) -> bool,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut picked = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_with_inline = |start_idx: usize| {
+        if seen.insert(start_idx) {
+            picked.push(start_idx);
+        }
+        if !is_inline_nested(&items[start_idx]) {
+            let mut j = start_idx + 1;
+            while j < items.len() && is_inline_nested(&items[j]) {
+                if seen.insert(j) {
+                    picked.push(j);
+                }
+                j += 1;
+            }
+        }
+    };
+
+    let mut any_selected = false;
+    for (idx, item) in items.iter().enumerate() {
+        if is_selected(item) {
+            any_selected = true;
+            push_with_inline(idx);
+        }
+    }
+    if !any_selected {
+        let idx = focused_idx.min(items.len().saturating_sub(1));
+        push_with_inline(idx);
+    }
+    picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1499,6 +1619,7 @@ mod tests {
                     "https://www.reddit.com/r/rust/comments/orig1/".to_string(),
                 )],
                 meta_label: None,
+                media_tiles: Vec::new(),
                 on_click: Some("https://www.reddit.com/r/rust/comments/orig1/card".to_string()),
             })),
             media_pills: Vec::new(),
@@ -1839,5 +1960,44 @@ mod tests {
         assert!(flat[1].body_spans[0].is_parent_ref);
         assert!(!flat[2].body_spans[0].is_parent_ref);
         assert!(flat[2].body_spans[1].is_parent_ref);
+    }
+
+    #[test]
+    fn test_into_unit_preserves_pills_row_callout_and_has_any_media() {
+        let card: StreamCardSpec<String> = StreamCardSpec {
+            pills_row_label: Some("Replies:".to_string()),
+            pills_row: vec![StreamFooterPillSpec {
+                label: "↪ @alice".to_string(),
+                is_parent_ref: true,
+                show_in_screenshot: true,
+                on_click: Some("click".to_string()),
+                ..Default::default()
+            }],
+            callout: Some(StreamCalloutSpec {
+                icon: Some(crate::IconId::NoteSticky),
+                title: "Context".to_string(),
+                body_spans: vec![RichTextSpan::plain("Note body")],
+            }),
+            quoted_card: Some(Box::new(StreamQuotedCardSpec {
+                author_label: "Dave".to_string(),
+                timestamp_label: String::new(),
+                body_spans: Vec::new(),
+                media_tiles: vec![StreamQuotedMediaTileSpec {
+                    thumbnail: Some(MediaKey::ephemeral("q1")),
+                    is_video: false,
+                    sensitive_blurred: false,
+                }],
+                meta_label: None,
+                on_click: Some("open".to_string()),
+            })),
+            ..Default::default()
+        };
+        assert!(card.has_any_media());
+        let unit = card.into_unit();
+        assert_eq!(unit.pills_row_label.as_deref(), Some("Replies:"));
+        assert_eq!(unit.pills_row.len(), 1);
+        assert!(unit.pills_row[0].is_parent_ref);
+        assert!(unit.callout.is_some());
+        assert!(unit.has_any_media());
     }
 }

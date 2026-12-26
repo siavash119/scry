@@ -1255,7 +1255,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         card = card.push_sub_header(el);
     }
 
-    if !for_screenshot && !spec.pills_row.is_empty() {
+    if !spec.pills_row.is_empty() {
         let mut prow: Vec<Element<'a, M>> = Vec::with_capacity(spec.pills_row.len() + 1);
         if let Some(ref lbl) = spec.pills_row_label
             && !lbl.is_empty()
@@ -1268,7 +1268,8 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
             );
         }
         for pill in &spec.pills_row {
-            if let Some(ref hid) = pill.hint_id
+            if !for_screenshot
+                && let Some(ref hid) = pill.hint_id
                 && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
             {
                 prow.push(crate::hint_mode::view_hint_badge(badge, &palette));
@@ -1277,7 +1278,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 pill,
                 pill_bg,
                 font_scale,
-                false,
+                for_screenshot,
                 &palette,
                 hover_channel,
             ));
@@ -1328,6 +1329,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if card_hint_badge.is_some()
             || spec.title.is_some()
             || !spec.body_spans.is_empty()
+            || spec.callout.is_some()
             || spec.poll.is_some()
             || spec.quoted_card.is_some()
             || !spec.media_pills.is_empty()
@@ -1392,6 +1394,67 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                 |m: M| m,
             );
             body_col = body_col.push(rt);
+        }
+        if let Some(ref callout) = spec.callout {
+            let hdr_sz = scaled_font_pt(11.5, font_scale);
+            let mut chdr: iced::widget::Row<Element<'a, M>> =
+                row![].spacing(6).align_y(Alignment::Center);
+            if let Some(icon_id) = callout.icon {
+                chdr = chdr.push(crate::icons::icon(icon_id, hdr_sz, palette.accent));
+            }
+            chdr = chdr.push(
+                text(callout.title.clone())
+                    .size(hdr_sz)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    })
+                    .color(palette.text_secondary)
+                    .boxed(),
+            );
+            let mut ccol: iced::widget::Column<Element<'a, M>> =
+                column![chdr.boxed()].spacing(4).width(Length::Fill);
+            if !callout.body_spans.is_empty() {
+                let mapped: Vec<scry_core::RichTextSpan<M>> = callout
+                    .body_spans
+                    .iter()
+                    .map(|s| scry_core::RichTextSpan {
+                        text: s.text.clone(),
+                        style: s.style,
+                        bold: s.bold,
+                        underline: s.underline,
+                        highlight: s.highlight,
+                        is_parent_ref: s.is_parent_ref,
+                        link: None,
+                        hover_preview_key: None,
+                    })
+                    .collect();
+                ccol = ccol.push(crate::rich_text::render_rich_text_spans_with_hover(
+                    &mapped,
+                    scaled_font_pt(12.0, font_scale),
+                    text_color,
+                    &palette,
+                    false,
+                    for_screenshot,
+                    None,
+                    |m: M| m,
+                ));
+            }
+            let cbox = container(ccol)
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(move |_| container::Style {
+                    background: Some(palette.bg_input.into()),
+                    text_color: Some(palette.text_primary),
+                    border: iced::Border {
+                        color: palette.border_color,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed();
+            body_col = body_col.push(cbox);
         }
         if let Some(ref poll) = spec.poll
             && !poll.options.is_empty()
@@ -1488,6 +1551,110 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
                     hover_channel.cloned(),
                     |m: M| m,
                 ));
+            }
+            if !q.media_tiles.is_empty() {
+                let count = q.media_tiles.len().min(4);
+                let tile_w = match count {
+                    1 => 180.0_f32,
+                    2 => 136.0_f32,
+                    _ => 100.0_f32,
+                };
+                let tile_h = 110.0_f32;
+                let mut mrow: Vec<Element<'a, M>> = Vec::with_capacity(count);
+                for mt in q.media_tiles.iter().take(4) {
+                    let placeholder = |content: Element<'a, M>| {
+                        container(content)
+                            .width(Length::Fixed(tile_w))
+                            .height(Length::Fixed(tile_h))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(move |_| container::Style {
+                                background: Some(palette.bg_input.into()),
+                                border: iced::Border {
+                                    color: palette.border_subtle,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            })
+                            .boxed()
+                    };
+                    let tile_el: Element<'a, M> = if mt.sensitive_blurred {
+                        placeholder(
+                            row![
+                                crate::icons::icon(
+                                    scry_core::IconId::EyeSlash,
+                                    13.0,
+                                    palette.text_muted
+                                ),
+                                text("Sensitive")
+                                    .size(scaled_font_pt(11.0, font_scale))
+                                    .color(palette.text_muted),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center)
+                            .boxed(),
+                        )
+                    } else if let (Some(tk), Some(mc)) =
+                        (mt.thumbnail.as_ref(), media_ctx.as_ref())
+                    {
+                        let handle = if for_screenshot {
+                            mc.media_cache.resolve_handle_ref(tk)
+                        } else {
+                            mc.media_cache.resolve_handle_ref_nonblocking(tk)
+                        };
+                        let img_el: Element<'a, M> = iced::widget::image(handle)
+                            .width(Length::Fixed(tile_w))
+                            .height(Length::Fixed(tile_h))
+                            .content_fit(iced::ContentFit::Cover)
+                            .boxed();
+                        if mt.is_video {
+                            iced::widget::stack![
+                                img_el,
+                                container(
+                                    container(crate::icons::icon(
+                                        scry_core::IconId::Play,
+                                        12.0,
+                                        iced::Color::WHITE,
+                                    ))
+                                    .padding([4, 6])
+                                    .style(|_| container::Style {
+                                        background: Some(
+                                            iced::Color::from_rgba(0.0, 0.0, 0.0, 0.65).into()
+                                        ),
+                                        border: iced::Border {
+                                            radius: 12.0.into(),
+                                            ..Default::default()
+                                        },
+                                        ..Default::default()
+                                    }),
+                                )
+                                .width(Length::Fixed(tile_w))
+                                .height(Length::Fixed(tile_h))
+                                .align_x(Alignment::Center)
+                                .align_y(Alignment::Center),
+                            ]
+                            .boxed()
+                        } else {
+                            img_el
+                        }
+                    } else {
+                        let icon_id = if mt.is_video {
+                            scry_core::IconId::Play
+                        } else {
+                            scry_core::IconId::Image
+                        };
+                        placeholder(crate::icons::icon(icon_id, 14.0, palette.text_muted))
+                    };
+                    mrow.push(tile_el);
+                }
+                qcol = qcol.push(
+                    row(mrow)
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .wrap()
+                        .boxed(),
+                );
             }
             if let Some(ref meta) = q.meta_label
                 && !meta.is_empty()
@@ -2193,11 +2360,11 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
     font_scale: f32,
     private_bytes: &crate::SharedPrivateBytes,
 ) -> Result<RenderedScreenshot, String> {
-    let avail_w = (render_width - 32.0).max(240.0);
+    let avail_w = (render_width - 24.0).max(216.0);
     let roots = scry_core::build_nested_card_tree(cards.iter().enumerate().map(|(i, spec)| {
         (i, spec.item_key, spec.raw_depth, spec.clone())
     }));
-    let has_media = cards.iter().any(|c| c.media_grid.is_some());
+    let has_media = cards.iter().any(StreamCardSpec::has_any_media);
     let media_cache = has_media.then(|| {
         MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async()
     });
@@ -2222,6 +2389,44 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
         quote_hover_preview: false,
         modifiers: iced::keyboard::Modifiers::empty(),
     };
+    fn max_overflow_subtree_width<M>(
+        node: &NestedCardNode<StreamCardSpec<M>>,
+        tree: Option<&NestedCardWidthTree>,
+        visual_depth: u16,
+        max_visual_depth: u16,
+        avail_w: f32,
+        mctx: IcedCardMeasureCtx<'_>,
+    ) -> f32 {
+        let mut best = tree.map_or(0.0_f32, |t| t.outer_width);
+        let can_indent = visual_depth < max_visual_depth;
+        if can_indent {
+            for (idx, child) in node.children.iter().enumerate() {
+                let child_tree = tree.and_then(|t| t.children.get(idx));
+                best = best.max(max_overflow_subtree_width(
+                    child,
+                    child_tree,
+                    visual_depth + 1,
+                    max_visual_depth,
+                    avail_w,
+                    mctx,
+                ));
+            }
+        } else {
+            for child in &node.children {
+                let child_tree = resolve_iced_nested_widths(child, avail_w, 0, mctx);
+                best = best.max(child_tree.outer_width);
+                best = best.max(max_overflow_subtree_width(
+                    child,
+                    Some(&child_tree),
+                    max_visual_depth,
+                    max_visual_depth,
+                    avail_w,
+                    mctx,
+                ));
+            }
+        }
+        best
+    }
     let mctx = IcedCardMeasureCtx {
         viewport_height: 0.0,
         font_scale,
@@ -2232,7 +2437,15 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
     let mut max_rendered_outer_w = 0.0_f32;
     for node in &roots {
         let width_tree = resolve_iced_nested_widths(node, avail_w, max_visual_depth, mctx);
-        max_rendered_outer_w = max_rendered_outer_w.max(width_tree.outer_width);
+        let subtree_w = max_overflow_subtree_width(
+            node,
+            Some(&width_tree),
+            0,
+            max_visual_depth,
+            avail_w,
+            mctx,
+        );
+        max_rendered_outer_w = max_rendered_outer_w.max(subtree_w);
         rendered.push(render_standard_nested_node(
             node,
             Some(&width_tree),
@@ -2252,16 +2465,29 @@ pub fn render_standard_cards_to_screenshot_with_media<M: Clone + 'static>(
     }
     let effective_outer_w = if crop_to_content_width && max_rendered_outer_w > 0.0 {
         max_rendered_outer_w
+    } else if width_mode == CardWidthMode::Tight {
+        0.0
     } else {
         max_card_width
     };
-    let root = wrap_screenshot_card_column(
+    let mut root = wrap_screenshot_card_column(
         rendered,
         width_mode,
         effective_outer_w,
         render_width,
         &palette,
     );
+    if !crop_to_content_width && width_mode == CardWidthMode::Fixed {
+        let bg = palette.bg_base;
+        root = container(root)
+            .width(Length::Fixed(render_width))
+            .align_x(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(bg.into()),
+                ..Default::default()
+            })
+            .boxed();
+    }
     render_element_to_rendered_screenshot(root, render_width, crop_to_content_width, &palette)
 }
 

@@ -117,6 +117,7 @@ impl PluginUpdateContext {
             current_window: self.current_window,
             window_size: Size2D::new(self.window_size.width, self.window_size.height),
             modifiers: modifiers_to_core(self.modifiers),
+            ..Default::default()
         }
     }
 }

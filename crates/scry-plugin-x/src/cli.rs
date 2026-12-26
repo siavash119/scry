@@ -1018,6 +1018,24 @@ pub fn prepare_x_cli_screenshot_from_parsed(
                             );
                         }
                     }
+                    if let Some(ref qp) = post.quoted_post {
+                        for att in qp.media.iter().take(4) {
+                            if !tab_state.media_thumbs.contains_key(&att.media_id)
+                                && !att.thumb_url.trim().is_empty()
+                                && let Some((bytes, _)) = fetch_verified_image_bytes(
+                                    &client,
+                                    std::slice::from_ref(&att.thumb_url),
+                                    RequestPriority::Interactive,
+                                )
+                                .await
+                            {
+                                let key =
+                                    MediaKey::ephemeral(format!("x_cli_qthumb_{}", att.media_id));
+                                private_media_store.store_private_bytes(&key, bytes);
+                                tab_state.media_thumbs.insert(att.media_id.clone(), key);
+                            }
+                        }
+                    }
                 }
 
                 Ok((tab_state, captured_items, private_bytes, own_author_ids))
@@ -1142,7 +1160,8 @@ pub fn prepare_x_cli_screenshot_from_parsed(
         base_dir.join(filename)
     };
 
-    let crop_to_content_width = settings.card_width_mode != CardWidthMode::Expand;
+    let crop_to_content_width =
+        settings.card_width_mode != CardWidthMode::Expand && !parsed.width_explicit;
     let job = XScreenshotJob {
         tab_id: 1,
         tab_state,
@@ -1152,7 +1171,8 @@ pub fn prepare_x_cli_screenshot_from_parsed(
         is_private: false,
         render_width,
         render_height,
-        font_scale: 1.0,
+        font_scale: ctx.effective_post_font_scale(),
+        timestamp_display_mode: ctx.timestamp_display_mode,
         crop_to_content_width,
         effective_theme: ctx.effective_theme.clone(),
     };

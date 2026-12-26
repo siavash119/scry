@@ -115,6 +115,14 @@ pub struct PluginUpdateContext {
     pub current_window: Option<RuntimeWindowId>,
     pub window_size: Size2D,
     pub modifiers: KeyModifiers,
+    pub post_font_size: u16,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
+}
+
+impl PluginUpdateContext {
+    pub fn effective_post_font_scale(&self) -> f32 {
+        scry_core::post_font_scale(self.post_font_size)
+    }
 }
 
 impl Default for PluginUpdateContext {
@@ -125,6 +133,8 @@ impl Default for PluginUpdateContext {
             current_window: None,
             window_size: Size2D::new(1280.0, 840.0),
             modifiers: KeyModifiers::EMPTY,
+            post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         }
     }
 }
@@ -1659,6 +1669,7 @@ pub struct UnifiedFeedScreenshotJob {
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub card_width_mode: scry_core::CardWidthMode,
     pub max_card_width: f32,
     pub crop_to_content_width: bool,

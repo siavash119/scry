@@ -192,6 +192,7 @@ mod tests {
             render_width: 720.0,
             render_height: 600.0,
             font_scale: 1.0,
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
             card_width_mode: CardWidthMode::Fixed,
             max_card_width: 680.0,
             crop_to_content_width: false,

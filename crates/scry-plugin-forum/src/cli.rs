@@ -3,10 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use scry_core::{
-    CardLayoutSettings, CardWidthMode, PluginCliSubcommand, ScreenshotCaptureScope,
-    TimestampDisplayMode,
-};
+use scry_core::{CardWidthMode, PluginCliSubcommand, ScreenshotCaptureScope};
 use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
 use scry_plugin_sdk::{
     CliScreenshotCapabilities, PluginContext, SharedCookieStore, clamp_cli_screenshot_width,
@@ -236,12 +233,15 @@ pub fn prepare_forum_cli_screenshot_from_args(
         }
     }
 
-    let global_layout = CardLayoutSettings::default();
+    let global_layout = ctx.card_layout;
     let cards: Vec<_> = session
-        .project_cards(&settings, global_layout, TimestampDisplayMode::Relative)
+        .project_cards(&settings, global_layout, ctx.timestamp_display_mode)
         .into_iter()
         .map(|(_, s)| s)
         .collect();
+    if cards.is_empty() {
+        return Err("No forum cards available to render".to_string());
+    }
     let card_count = cards.len();
     let render_width = clamp_cli_screenshot_width(parsed.width) as f32;
     let output_path = if let Some(ref p) = parsed.output {
@@ -252,15 +252,18 @@ pub fn prepare_forum_cli_screenshot_from_args(
             &session,
             ScreenshotCaptureScope::FullStream,
         );
-        let now_str = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
-        let slug = scry_core::sanitize_filename_slug(&meta.title);
-        let slug = if slug.is_empty() {
-            "forum".to_string()
+        let base_dir = if ctx.screenshot_storage_mode
+            == scry_core::ScreenshotStorageMode::RelativeToArchive
+            && let Some(site) = session.route.site_id()
+        {
+            ctx.plugin_data_dir.join("screenshots").join(site)
         } else {
-            slug
+            ctx.screenshots_directory.clone()
         };
-        let filename = format!("{now_str}-forum-{slug}.png");
-        ctx.screenshots_directory.join(filename)
+        let filename = ctx
+            .screenshot_filename_config
+            .format_filename_utc(&meta, chrono::Utc::now().timestamp());
+        base_dir.join(filename)
     };
     let width_mode = settings.effective_card_width_mode(global_layout);
 
@@ -268,11 +271,12 @@ pub fn prepare_forum_cli_screenshot_from_args(
         job: ForumScreenshotJob {
             tab_id: 0,
             captured_cards: cards,
+            expanded_media_urls: session.expanded_media_urls,
             settings,
             global_card_layout: global_layout,
             render_width,
-            font_scale: 1.0,
-            crop_to_content_width: width_mode != CardWidthMode::Expand,
+            font_scale: ctx.effective_post_font_scale(),
+            crop_to_content_width: width_mode != CardWidthMode::Expand && !parsed.width_explicit,
             effective_theme: ctx.effective_theme.clone(),
         },
         output_path,

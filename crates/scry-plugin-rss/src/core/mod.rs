@@ -195,6 +195,7 @@ pub struct RssScreenshotJob {
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub crop_to_content_width: bool,
     pub effective_theme: CustomColors,
 }
@@ -221,7 +222,7 @@ impl RssScreenshotJob {
                     &self.tab_state,
                     width_mode,
                     max_card_w,
-                    scry_core::TimestampDisplayMode::SystemTime,
+                    self.timestamp_display_mode,
                     false,
                     false,
                     self.full_article,
@@ -2227,8 +2228,9 @@ impl PluginCore for RssCore {
         tab_state.stream.viewport_width = render_width;
         tab_state.stream.viewport_height = render_height;
 
-        let crop_to_content_width =
-            !full_article && self.settings.card_width_mode != CardWidthMode::Expand;
+        let crop_to_content_width = !full_article
+            && self.settings.card_width_mode != CardWidthMode::Expand
+            && render_width_override.is_none();
 
         let job = RssScreenshotJob {
             tab_id,
@@ -2239,7 +2241,8 @@ impl PluginCore for RssCore {
             is_private,
             render_width,
             render_height,
-            font_scale: 1.0,
+            font_scale: ctx.effective_post_font_scale(),
+            timestamp_display_mode: ctx.timestamp_display_mode,
             crop_to_content_width,
             effective_theme,
         };

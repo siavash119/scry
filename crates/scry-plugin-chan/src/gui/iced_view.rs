@@ -1508,7 +1508,7 @@ impl PluginView<ChanCore> for ChanIcedView {
     }
 
     fn render_screenshot(&self) -> Option<scry_iced::OffscreenScreenshotRenderer> {
-        Some(std::sync::Arc::new(|payload, private_bytes, palette| {
+        Some(std::sync::Arc::new(|payload, private_bytes, _palette| {
             let Some(core_job) = payload.downcast_ref::<ChanScreenshotJob>() else {
                 return Err("Invalid screenshot payload for ChanIcedView".to_string());
             };
@@ -1522,7 +1522,6 @@ impl PluginView<ChanCore> for ChanIcedView {
             if job_empty && fb_nonempty {
                 render_job.repo.bind_private_bytes(private_bytes.clone());
             }
-            render_job.palette = palette;
             render_job.save_dest = None;
             let out = render_job.execute()?;
             Ok(RuntimeRenderedScreenshot {

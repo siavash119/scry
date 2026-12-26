@@ -207,7 +207,7 @@ pub fn prepare_rss_cli_screenshot_from_args(
 
     let entry_count = captured_entries.len();
     let crop_to_content_width =
-        !full_article && settings.card_width_mode != CardWidthMode::Expand;
+        !full_article && settings.card_width_mode != CardWidthMode::Expand && !parsed.width_explicit;
 
     let job = RssScreenshotJob {
         tab_id: 0,
@@ -218,7 +218,8 @@ pub fn prepare_rss_cli_screenshot_from_args(
         is_private: false,
         render_width,
         render_height,
-        font_scale: 1.0,
+        font_scale: ctx.effective_post_font_scale(),
+        timestamp_display_mode: ctx.timestamp_display_mode,
         crop_to_content_width,
         effective_theme: ctx.effective_theme.clone(),
     };

@@ -248,6 +248,7 @@ impl LoopbackChanHarness {
             current_window: Some(self.win_id),
             window_size: Size2D::new(1280.0, 840.0),
             modifiers: KeyModifiers::EMPTY,
+            ..Default::default()
         }
     }
 
@@ -1017,6 +1018,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         current_window: Some(priv_win),
         window_size: Size2D::new(1280.0, 840.0),
         modifiers: KeyModifiers::EMPTY,
+        ..Default::default()
     };
     for po in p_outs {
         for rmsg in po.tasks.collect_all().await {
@@ -1102,6 +1104,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         current_window: Some(priv_win),
         window_size: Size2D::new(1280.0, 840.0),
         modifiers: KeyModifiers::EMPTY,
+        ..Default::default()
     };
     for pbo in pb_outs {
         for rmsg in pbo.tasks.collect_all().await {
@@ -1291,6 +1294,7 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
         current_window: Some(win_id),
         window_size: Size2D::new(1280.0, 840.0),
         modifiers: KeyModifiers::EMPTY,
+        ..Default::default()
     };
     for rmsg in stale_msgs {
         let _ = router.update_plugin(&workspace, ctx, &mut media, rmsg);

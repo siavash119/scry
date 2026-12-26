@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use scry_core::{
     ArchiveSettings, CardWidthMode, MediaExpansionMode, PluginCliSubcommand,
-    ScreenshotCaptureScope, ScreenshotStorageMode, TimestampDisplayMode,
+    ScreenshotCaptureScope, ScreenshotStorageMode,
 };
 use scry_plugin_sdk::cookies::SharedCookieStore;
 use scry_plugin_sdk::{
@@ -356,6 +356,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
     let settings_cloned = settings.clone();
     let expand_images = parsed.expand_images;
     let post_ids = parsed.posts.clone();
+    let timestamp_display_mode = ctx.timestamp_display_mode;
 
     struct PreparedWorkerPayload {
         tab_state: RedditTabSession,
@@ -422,7 +423,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
 
             let all_cards = sess.project_cards_unfiltered_by_selection(
                 &settings_cloned,
-                TimestampDisplayMode::SystemTime,
+                timestamp_display_mode,
             );
 
             let mut captured: Vec<(String, crate::core::card_spec::RedditCardSpec)> =
@@ -551,7 +552,8 @@ pub fn prepare_reddit_cli_screenshot_from_args(
     };
 
     let card_count = captured_cards.len();
-    let crop_to_content_width = settings.card_width_mode != CardWidthMode::Expand;
+    let crop_to_content_width =
+        settings.card_width_mode != CardWidthMode::Expand && !parsed.width_explicit;
 
     let job = RedditScreenshotJob {
         tab_id: 0,
@@ -561,7 +563,7 @@ pub fn prepare_reddit_cli_screenshot_from_args(
         is_private: false,
         render_width,
         render_height,
-        font_scale: 1.0,
+        font_scale: ctx.effective_post_font_scale(),
         crop_to_content_width,
         effective_theme: ctx.effective_theme.clone(),
     };

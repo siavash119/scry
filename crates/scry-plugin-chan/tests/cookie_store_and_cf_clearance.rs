@@ -1096,6 +1096,7 @@ fn test_cli_raw_flag_sqlite_file_default_path_isolation_bare_tokens_and_strict_d
         current_window: Some(wid),
         window_size: scry_core::Size2D::new(1280.0, 800.0),
         modifiers: scry_core::KeyModifiers::EMPTY,
+        ..Default::default()
     };
     let _ = router.send_plugin_message::<ChanCore>(
         &ws,
@@ -1222,6 +1223,7 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
         current_window: Some(priv_wid),
         window_size: scry_core::Size2D::new(1280.0, 800.0),
         modifiers: KeyModifiers::EMPTY,
+        ..Default::default()
     };
 
     // Deliver CloudflareChallenge error to `priv_tid`

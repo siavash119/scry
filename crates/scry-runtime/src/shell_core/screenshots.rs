@@ -337,8 +337,8 @@ where
             stream: uf_stream,
             render_width,
             render_height,
-            font_scale: self.settings.ui_scale
-                * self.settings.shell_settings().effective_post_font_scale(),
+            font_scale: self.settings.shell_settings().effective_post_font_scale(),
+            timestamp_display_mode: self.settings.shell_settings().timestamp_display_mode,
             card_width_mode,
             max_card_width,
             crop_to_content_width,

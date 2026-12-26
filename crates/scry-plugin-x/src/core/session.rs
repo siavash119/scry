@@ -732,6 +732,7 @@ pub struct XScreenshotJob {
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub crop_to_content_width: bool,
     pub effective_theme: CustomColors,
 }

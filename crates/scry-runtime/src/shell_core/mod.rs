@@ -2461,6 +2461,8 @@ where
             current_window: eff_wid,
             window_size,
             modifiers: self.current_modifiers,
+            post_font_size: self.settings.shell_settings().post_font_size,
+            timestamp_display_mode: self.settings.shell_settings().timestamp_display_mode,
         }
     }
 

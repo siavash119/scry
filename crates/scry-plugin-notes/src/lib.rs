@@ -1448,6 +1448,7 @@ mod core_tests {
             current_window: Some(wid),
             window_size: Size2D::new(1024.0, 768.0),
             modifiers: KeyModifiers::EMPTY,
+            ..Default::default()
         };
         let _ = router.send_plugin_message::<NotesPlugin>(
             &ws,
@@ -1814,6 +1815,7 @@ mod core_tests {
             modifiers: KeyModifiers::EMPTY,
             current_window: Some(wid),
             window_size: Size2D::new(1280.0, 800.0),
+            ..Default::default()
         };
 
         // Matches are at paragraph indices [1, 3, 5] (ordinals 0, 1, 2)
@@ -2029,6 +2031,7 @@ mod core_tests {
             modifiers: KeyModifiers::EMPTY,
             current_window: Some(wid),
             window_size: Size2D::new(1280.0, 800.0),
+            ..Default::default()
         };
 
         // 1. j steps 0 -> 1 -> 2 -> 3 and clamps at 3

@@ -1218,6 +1218,7 @@ async fn test_runtime_router_plugin_core_lifecycle_tasks_intents_subscriptions_a
         current_window: Some(wid),
         window_size: Size2D::new(1280.0, 800.0),
         modifiers: KeyModifiers::EMPTY,
+        ..Default::default()
     };
     let async_out = router.update_plugin(
         &ws,

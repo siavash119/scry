@@ -1188,10 +1188,10 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         find_text_center(&out_err, "Image only").expect("Image only checkbox in delete bar");
     let out_after_toggle = click_at(&mut shell, &ctx, screen, img_only_pos);
     assert!(
-        contains_rendered_substr(&out_after_toggle, "🗑 Delete File"),
-        "Checking 'Image only' must switch primary button label to '🗑 Delete File'"
+        contains_rendered_substr(&out_after_toggle, "Delete File"),
+        "Checking 'Image only' must switch primary button label to 'Delete File'"
     );
-    let confirm_pos = find_text_center(&out_after_toggle, "🗑 Delete File")
+    let confirm_pos = find_text_center(&out_after_toggle, "Delete File")
         .expect("Confirm delete button in delete bar");
     // Press + release on "🗑 Delete File" -> dispatches ConfirmDelete { image_only: true } (sets is_deleting = true before async task drains)
     shell.run_headless_frame(

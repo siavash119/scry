@@ -329,6 +329,7 @@ async fn test_open_video_in_private_tab_stages_ephemeral_media_and_purges_on_clo
                     current_window: Some(win),
                     window_size: Size2D::new(1280.0, 840.0),
                     modifiers: KeyModifiers::EMPTY,
+                    ..Default::default()
                 };
                 queue.push(router.update_plugin(ws, ctx, media, rmsg));
             }
@@ -346,6 +347,7 @@ async fn test_open_video_in_private_tab_stages_ephemeral_media_and_purges_on_clo
             current_window: Some(win_id),
             window_size: Size2D::new(1280.0, 840.0),
             modifiers: KeyModifiers::EMPTY,
+            ..Default::default()
         }
     };
 

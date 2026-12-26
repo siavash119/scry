@@ -1665,6 +1665,8 @@ impl PluginCore for ChanCore {
         render_width_override: Option<u32>,
         effective_theme: scry_core::CustomColors,
     ) -> Result<scry_plugin_sdk::PreparedStreamScreenshot, String> {
+        let font_scale = ctx.effective_post_font_scale();
+        let timestamp_display_mode = ctx.timestamp_display_mode;
         self.sync_update_ctx(ctx, state.media);
         crate::core::screenshot::ChanScreenshotJob::prepare_for_shell(
             self,
@@ -1673,6 +1675,8 @@ impl PluginCore for ChanCore {
             tab_id,
             scope,
             render_width_override,
+            font_scale,
+            timestamp_display_mode,
             effective_theme,
         )
     }
@@ -2127,6 +2131,7 @@ impl PluginCore for ChanCore {
                 current_window: None,
                 window_size: scry_core::Size2D::new(1200.0, 800.0),
                 modifiers: scry_core::KeyModifiers::default(),
+                ..Default::default()
             };
             return self.update(ctx, state, msg);
         }

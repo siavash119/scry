@@ -2,10 +2,7 @@
 
 use std::path::PathBuf;
 
-use scry_core::{
-    CardLayoutSettings, CardWidthMode, PluginCliSubcommand, ScreenshotCaptureScope,
-    TimestampDisplayMode,
-};
+use scry_core::{CardWidthMode, PluginCliSubcommand, ScreenshotCaptureScope};
 use scry_plugin_sdk::{
     CliScreenshotArgs, CliScreenshotCapabilities, PluginContext, clamp_cli_screenshot_width,
 };
@@ -151,8 +148,8 @@ pub fn prepare_hn_cli_screenshot_from_args(
         }
     }
 
-    let global_layout = CardLayoutSettings::default();
-    let cards = sess.project_cards(&settings, global_layout, TimestampDisplayMode::SystemTime);
+    let global_layout = ctx.card_layout;
+    let cards = sess.project_cards(&settings, global_layout, ctx.timestamp_display_mode);
     if cards.is_empty() {
         return Err("No Hacker News cards available to render".to_string());
     }
@@ -166,11 +163,19 @@ pub fn prepare_hn_cli_screenshot_from_args(
     } else {
         let meta =
             build_screenshot_filename_context(&route, &sess, ScreenshotCaptureScope::FullStream);
-        let now_str = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
-        let slug = scry_core::sanitize_filename_slug(&meta.title);
-        let slug = if slug.is_empty() { "hn".to_string() } else { slug };
-        let filename = format!("{now_str}-hn-{slug}.png");
-        ctx.screenshots_directory.join(filename)
+        let base_dir = if ctx.screenshot_storage_mode
+            == scry_core::ScreenshotStorageMode::RelativeToArchive
+            && let HnRoute::Item { id } = &route
+            && store.load_thread(*id).is_some_and(|r| r.archived)
+        {
+            store.thread_screenshots_dir(*id)
+        } else {
+            ctx.screenshots_directory.clone()
+        };
+        let filename = ctx
+            .screenshot_filename_config
+            .format_filename_utc(&meta, chrono::Utc::now().timestamp());
+        base_dir.join(filename)
     };
 
     let job = HnScreenshotJob {
@@ -182,8 +187,9 @@ pub fn prepare_hn_cli_screenshot_from_args(
         is_private: false,
         render_width,
         render_height: 720.0,
-        font_scale: 1.0,
-        crop_to_content_width: layout.card_width_mode != CardWidthMode::Expand,
+        font_scale: ctx.effective_post_font_scale(),
+        crop_to_content_width: layout.card_width_mode != CardWidthMode::Expand
+            && !parsed.width_explicit,
         effective_theme: ctx.effective_theme.clone(),
     };
 

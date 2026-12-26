@@ -4424,9 +4424,9 @@ impl PluginCore for RedditCore {
             .unwrap_or_else(|| sess.route.clone());
 
         let base_cards =
-            sess.project_cards_unfiltered_by_selection(&self.settings, TimestampDisplayMode::SystemTime);
+            sess.project_cards_unfiltered_by_selection(&self.settings, ctx.timestamp_display_mode);
         let visible_cards =
-            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+            sess.project_cards(&self.settings, ctx.timestamp_display_mode);
 
         let mut captured_cards: Vec<(String, RedditCardSpec)> = match scope {
             ScreenshotCaptureScope::SelectedOrFocused => {
@@ -4516,7 +4516,8 @@ impl PluginCore for RedditCore {
         tab_state.stream.viewport_width = render_width;
         tab_state.stream.viewport_height = render_height;
 
-        let crop_to_content_width = self.settings.card_width_mode != CardWidthMode::Expand;
+        let crop_to_content_width = self.settings.card_width_mode != CardWidthMode::Expand
+            && render_width_override.is_none();
 
         let job = RedditScreenshotJob {
             tab_id,
@@ -4526,7 +4527,7 @@ impl PluginCore for RedditCore {
             is_private,
             render_width,
             render_height,
-            font_scale: 1.0,
+            font_scale: ctx.effective_post_font_scale(),
             crop_to_content_width,
             effective_theme,
         };
@@ -4738,6 +4739,7 @@ impl PluginCore for RedditCore {
             current_window: None,
             window_size: scry_core::Size2D::new(1200.0, 800.0),
             modifiers: scry_core::KeyModifiers::default(),
+            ..Default::default()
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, RedditMessage::LoadMoreListing(tab_id));

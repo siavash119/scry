@@ -4129,7 +4129,14 @@ impl PluginCore for XCore {
             }
             ScreenshotCaptureScope::FullStream => visible_items
                 .iter()
-                .filter(|item| matches!(item, XStreamItem::Post { .. } | XStreamItem::Trend { .. }))
+                .filter(|item| {
+                    matches!(
+                        item,
+                        XStreamItem::Post { .. }
+                            | XStreamItem::Trend { .. }
+                            | XStreamItem::CollapsedFilterStub { .. }
+                    )
+                })
                 .cloned()
                 .collect(),
         };
@@ -4284,7 +4291,9 @@ impl PluginCore for XCore {
         tab_state.stream.viewport_width = render_width;
         tab_state.stream.viewport_height = render_height;
 
-        let crop_to_content_width = self.settings.card_width_mode != CardWidthMode::Expand;
+        let crop_to_content_width =
+            self.settings.card_width_mode != CardWidthMode::Expand
+                && render_width_override.is_none();
 
         let job = XScreenshotJob {
             tab_id,
@@ -4295,7 +4304,8 @@ impl PluginCore for XCore {
             is_private,
             render_width,
             render_height,
-            font_scale: 1.0,
+            font_scale: ctx.effective_post_font_scale(),
+            timestamp_display_mode: ctx.timestamp_display_mode,
             crop_to_content_width,
             effective_theme,
         };
@@ -4696,6 +4706,7 @@ impl PluginCore for XCore {
             current_window: None,
             window_size: scry_core::Size2D::new(1200.0, 800.0),
             modifiers: scry_core::KeyModifiers::default(),
+            ..Default::default()
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, XMessage::LoadMoreFocal(tab_id));

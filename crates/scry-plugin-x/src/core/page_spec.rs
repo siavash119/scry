@@ -9,9 +9,10 @@ use std::collections::HashSet;
 use scry_core::{
     AuthRecoveryState, CardWidthMode, DEFAULT_MAX_INLINE_REPLY_DEPTH, IconId, ListingViewMode,
     MAX_CARD_MEDIA_GRID_TILES, MediaExpansionMode, RefreshWave, RichTextSpan, RichTextStyle,
-    StandardScreenshotJob, StreamCardSpec, StreamChipSpec, StreamFooterPillSpec,
+    StandardScreenshotJob, StreamCalloutSpec, StreamCardSpec, StreamChipSpec, StreamFooterPillSpec,
     StreamMediaGridSpec, StreamMediaTileSpec, StreamPollSpec, StreamQuotedCardSpec,
-    StreamSubHeaderSpec, StreamTone, TabId, TimestampDisplayMode, ToolbarItem, ToolbarSpec,
+    StreamQuotedMediaTileSpec, StreamSubHeaderSpec, StreamTone, TabId, TimestampDisplayMode,
+    ToolbarItem, ToolbarSpec,
 };
 
 use crate::core::card_spec::{
@@ -19,7 +20,7 @@ use crate::core::card_spec::{
     is_renderable_inline_orig_key,
 };
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, build_tab_reply_index_filtered, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
 use crate::core::{XCore, XMessage, XScreenshotJob, XStreamItem, XTabSession};
 use crate::model::post::{XNestedPath, XPost, XSubKey};
@@ -661,15 +662,18 @@ pub fn project_x_post_stream_card_static(
 
     let mut sub_headers = Vec::new();
     if let Some(ref reposter) = post.reposted_by {
-        let who = if !reposter.name.trim().is_empty() {
-            reposter.name.clone()
-        } else {
-            format!("@{}", reposter.handle)
+        let name = reposter.name.trim();
+        let handle = reposter.handle.trim();
+        let who = match (!name.is_empty(), !handle.is_empty()) {
+            (true, true) => format!("{name} @{handle}"),
+            (true, false) => name.to_string(),
+            (false, true) => format!("@{handle}"),
+            (false, false) => "Unknown".to_string(),
         };
         sub_headers.push(StreamSubHeaderSpec {
             icon: Some(IconId::Retweet),
             text: format!("Reposted by {who}"),
-            tone: StreamTone::Success,
+            tone: StreamTone::Secondary,
             ..Default::default()
         });
     }
@@ -724,13 +728,16 @@ pub fn project_x_post_stream_card_static(
                 let ti = idx.min(u8::MAX as usize) as u8;
                 let (media_item_key, media_sub_key) = match nested_media_key {
                     Some((root_id, path)) => (
-                        root_id,
+                        scry_core::clamp_stream_item_key(root_id),
                         XSubKey::NestedPost {
                             path,
                             media_tile: Some(ti),
                         },
                     ),
-                    None => (post.status_id, XSubKey::MediaTile(ti)),
+                    None => (
+                        scry_core::clamp_stream_item_key(post.status_id),
+                        XSubKey::MediaTile(ti),
+                    ),
                 };
                 let exp = tab.map_or(MediaExpansionMode::Thumbnail, |t| {
                     t.stream
@@ -788,6 +795,23 @@ pub fn project_x_post_stream_card_static(
         None
     };
 
+    let callout = if settings.is_none_or(|s| s.show_community_notes) {
+        post.community_note.as_ref().map(|note| {
+            let title = if note.subtitle.trim().is_empty() {
+                "Readers added context".to_string()
+            } else {
+                note.subtitle.clone()
+            };
+            StreamCalloutSpec {
+                icon: Some(IconId::NoteSticky),
+                title,
+                body_spans: tokenize_x_body_spans_static(&note.text),
+            }
+        })
+    } else {
+        None
+    };
+
     let quoted_card = post.quoted_post.as_ref().map(|q| {
         let q_author = if !q.author.name.trim().is_empty() {
             format!("{} @{}", q.author.name, q.author.handle)
@@ -803,11 +827,28 @@ pub fn project_x_post_stream_card_static(
         } else {
             String::new()
         };
+        let q_blur = q.possibly_sensitive && settings.is_none_or(|s| s.blur_sensitive_media);
+        let media_tiles = q
+            .media
+            .iter()
+            .take(MAX_CARD_MEDIA_GRID_TILES)
+            .map(|att| StreamQuotedMediaTileSpec {
+                thumbnail: tab
+                    .and_then(|t| t.media_thumbs.get(&att.media_id).cloned())
+                    .or_else(|| att.thumb_key.clone()),
+                is_video: matches!(
+                    att.kind,
+                    crate::model::post::XMediaKind::Video | crate::model::post::XMediaKind::Gif
+                ),
+                sensitive_blurred: q_blur,
+            })
+            .collect();
         Box::new(StreamQuotedCardSpec {
             author_label: q_author,
             timestamp_label: q_ts,
             body_spans: tokenize_x_body_spans_static(&q.text),
             meta_label: None,
+            media_tiles,
             on_click: None,
         })
     });
@@ -867,6 +908,7 @@ pub fn project_x_post_stream_card_static(
         body_spans,
         poll,
         media_grid,
+        callout,
         quoted_card,
         footer_pills,
         raw_depth: u16::from(depth),
@@ -883,6 +925,39 @@ pub fn project_x_post_stream_card_static(
 /// Converts an [`XScreenshotJob`] into a canonical [`StandardScreenshotJob`] renderable
 /// identically by every frontend's standard offscreen screenshot renderer.
 pub fn project_x_screenshot_job(job: &XScreenshotJob) -> StandardScreenshotJob {
+    fn attach_reply_pills(
+        card: &mut StreamCardSpec<()>,
+        tab: &XTabSession,
+        parent_path: XNestedPath,
+        backlinks: &[XReplyBacklink],
+    ) {
+        if backlinks.is_empty() {
+            return;
+        }
+        let immediate_parent_sid = parent_path.immediate_parent_id();
+        card.pills_row_label = Some("Replies:".to_string());
+        card.pills_row = backlinks
+            .iter()
+            .map(|bl| {
+                let is_open = tab.is_nested_open(parent_path, bl.status_id);
+                let is_parent_ref = immediate_parent_sid == Some(bl.status_id);
+                let icon = if bl.is_quote { "❝" } else { "↪" };
+                StreamFooterPillSpec {
+                    label: format!("{icon} @{}", bl.author_handle),
+                    tone: if is_open || is_parent_ref {
+                        StreamTone::Accent
+                    } else {
+                        StreamTone::Secondary
+                    },
+                    active_tone: is_open.then_some(StreamTone::Accent),
+                    is_parent_ref,
+                    show_in_screenshot: true,
+                    ..Default::default()
+                }
+            })
+            .collect();
+    }
+
     fn push_nested_nodes(
         root_id: u64,
         nodes: &[ProjectedXNestedNode],
@@ -893,7 +968,7 @@ pub fn project_x_screenshot_job(job: &XScreenshotJob) -> StandardScreenshotJob {
         for node in nodes {
             let d = base_depth.saturating_add(1);
             if let Some(ref post) = node.post {
-                out.push(project_x_post_stream_card_static(
+                let mut card = project_x_post_stream_card_static(
                     post,
                     d,
                     false,
@@ -903,8 +978,10 @@ pub fn project_x_screenshot_job(job: &XScreenshotJob) -> StandardScreenshotJob {
                     Some(&job.own_author_ids),
                     Some((root_id, node.path)),
                     None,
-                    TimestampDisplayMode::SystemTime,
-                ));
+                    job.timestamp_display_mode,
+                );
+                attach_reply_pills(&mut card, &job.tab_state, node.path, &node.backlinks);
+                out.push(card);
                 push_nested_nodes(root_id, &node.children, d, job, out);
             }
         }
@@ -931,13 +1008,31 @@ pub fn project_x_screenshot_job(job: &XScreenshotJob) -> StandardScreenshotJob {
                     .into_unit(),
                 );
             }
+            XStreamItem::CollapsedFilterStub {
+                post,
+                matched_rule_label,
+                depth,
+            } => {
+                cards.push(StreamCardSpec {
+                    key: format!("x:stub:{}", post.status_id),
+                    item_key: post.status_id,
+                    raw_depth: u16::from(*depth),
+                    is_filtered_stub: true,
+                    filtered_stub_label: Some(format!("post by @{}", post.author.handle)),
+                    filtered_stub_reason: Some(matched_rule_label.clone()),
+                    width_mode: job.settings.card_width_mode,
+                    max_width_px: job.settings.max_card_width,
+                    padding_override: Some(card_padding_for_depth(*depth)),
+                    ..Default::default()
+                });
+            }
             XStreamItem::Post {
                 post,
                 depth,
                 is_focal,
                 is_ancestor,
             } => {
-                cards.push(project_x_post_stream_card_static(
+                let mut card = project_x_post_stream_card_static(
                     post,
                     *depth,
                     *is_focal,
@@ -947,8 +1042,17 @@ pub fn project_x_screenshot_job(job: &XScreenshotJob) -> StandardScreenshotJob {
                     Some(&job.own_author_ids),
                     None,
                     None,
-                    TimestampDisplayMode::SystemTime,
-                ));
+                    job.timestamp_display_mode,
+                );
+                if let Some(backlinks) = backlinks_map.get(&post.status_id) {
+                    attach_reply_pills(
+                        &mut card,
+                        &job.tab_state,
+                        XNestedPath::root(post.status_id),
+                        backlinks,
+                    );
+                }
+                cards.push(card);
                 let nested = project_x_nested_replies(
                     &job.tab_state,
                     post.status_id,
@@ -1104,5 +1208,127 @@ mod tests {
             grid.tiles[0].natural_dims, None,
             "zero dimensions must be filtered out"
         );
+    }
+
+    #[test]
+    fn test_x_screenshot_job_preserves_community_note_quoted_media_repost_replies_and_stubs() {
+        let mut tab = XTabSession::default();
+        let reply = XPost {
+            status_id: 201,
+            in_reply_to_status_id: Some(200),
+            author: crate::model::post::XAuthor {
+                name: "Bob".to_string(),
+                handle: "bob".to_string(),
+                ..Default::default()
+            },
+            text: "Nice!".to_string(),
+            ..Default::default()
+        };
+        let post = XPost {
+            status_id: 200,
+            author: crate::model::post::XAuthor {
+                name: "Alice".to_string(),
+                handle: "alice".to_string(),
+                ..Default::default()
+            },
+            reposted_by: Some(crate::model::post::XAuthor {
+                name: "Carol".to_string(),
+                handle: "carol".to_string(),
+                ..Default::default()
+            }),
+            community_note: Some(crate::model::post::XCommunityNote {
+                subtitle: "Readers added context".to_string(),
+                text: "Verified context note.".to_string(),
+            }),
+            quoted_post: Some(Box::new(XPost {
+                status_id: 199,
+                author: crate::model::post::XAuthor {
+                    name: "Dave".to_string(),
+                    handle: "dave".to_string(),
+                    ..Default::default()
+                },
+                text: "Quoted post".to_string(),
+                media: vec![crate::model::post::XMediaAttachment {
+                    media_id: "qm1".to_string(),
+                    kind: crate::model::post::XMediaKind::Video,
+                    thumb_url: String::new(),
+                    full_urls: Vec::new(),
+                    video_mp4_url: None,
+                    alt_text: None,
+                    width: Some(640),
+                    height: Some(360),
+                    thumb_key: Some(scry_core::MediaKey::ephemeral("qthumb_1")),
+                    full_key: None,
+                }],
+                ..Default::default()
+            })),
+            text: "Main post".to_string(),
+            ..Default::default()
+        };
+        tab.thread = Some(crate::model::post::ConversationThreadData {
+            focal_status_id: 200,
+            ancestors: Vec::new(),
+            focal_post: Some(post.clone()),
+            replies: vec![(reply, 0)],
+            reply_cursors: Vec::new(),
+            bottom_cursor: None,
+        });
+        let stub_post = XPost {
+            status_id: 202,
+            author: crate::model::post::XAuthor {
+                handle: "filtered".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let job = XScreenshotJob {
+            tab_id: 1,
+            tab_state: tab,
+            captured_items: vec![
+                XStreamItem::Post {
+                    post: Box::new(post),
+                    depth: 0,
+                    is_focal: true,
+                    is_ancestor: false,
+                },
+                XStreamItem::CollapsedFilterStub {
+                    post: Box::new(stub_post),
+                    matched_rule_label: "Muted keyword".to_string(),
+                    depth: 0,
+                },
+            ],
+            settings: XSettings::default(),
+            own_author_ids: HashSet::new(),
+            is_private: false,
+            render_width: 960.0,
+            render_height: 720.0,
+            font_scale: 1.25,
+            timestamp_display_mode: TimestampDisplayMode::Relative,
+            crop_to_content_width: true,
+            effective_theme: scry_core::CustomColors::default(),
+        };
+
+        let std_job = project_x_screenshot_job(&job);
+        assert_eq!(std_job.cards.len(), 2);
+        let c0 = &std_job.cards[0];
+        assert!(
+            c0.sub_headers
+                .iter()
+                .any(|s| s.text == "Reposted by Carol @carol" && s.tone == StreamTone::Secondary),
+            "repost attribution must include name + @handle in Secondary tone"
+        );
+        let note = c0.callout.as_ref().expect("community note callout");
+        assert_eq!(note.title, "Readers added context");
+        let q = c0.quoted_card.as_ref().expect("quoted card");
+        assert_eq!(q.media_tiles.len(), 1);
+        assert!(q.media_tiles[0].is_video);
+        assert!(c0.has_any_media());
+        assert_eq!(c0.pills_row_label.as_deref(), Some("Replies:"));
+        assert_eq!(c0.pills_row.len(), 1);
+        assert!(c0.pills_row[0].label.contains("@bob"));
+
+        let c1 = &std_job.cards[1];
+        assert!(c1.is_filtered_stub);
+        assert_eq!(c1.filtered_stub_reason.as_deref(), Some("Muted keyword"));
     }
 }

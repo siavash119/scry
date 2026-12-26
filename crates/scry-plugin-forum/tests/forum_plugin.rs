@@ -554,6 +554,7 @@ async fn two_tier_sqlite_store_retention_policies_and_private_tab_isolation() {
         current_window: None,
         window_size: scry_core::Size2D::new(1200.0, 800.0),
         modifiers: scry_core::KeyModifiers::EMPTY,
+        ..Default::default()
     };
     let _ = core.on_event(
         uctx,
@@ -679,6 +680,7 @@ async fn agent_bridge_and_dual_frontend_offscreen_screenshots() {
     let job = ForumScreenshotJob {
         tab_id: 1,
         captured_cards: cards,
+        expanded_media_urls: std::collections::HashSet::new(),
         settings,
         global_card_layout: layout,
         render_width: 900.0,
@@ -867,6 +869,7 @@ fn private_tab_probe_isolation_search_status_and_nested_keybinds() {
         current_window: None,
         window_size: scry_core::Size2D::new(1200.0, 800.0),
         modifiers: scry_core::KeyModifiers::EMPTY,
+        ..Default::default()
     };
 
     // 1. PrivateTab ProbeCompleted must NOT persist to site_registry or set save_settings
@@ -1155,6 +1158,7 @@ fn catalog_grid_navigation_supports_linear_jk_and_vim_grid_hjkl_with_toggle() {
         current_window: None,
         window_size: scry_core::Size2D::new(1100.0, 800.0),
         modifiers: scry_core::KeyModifiers::EMPTY,
+        ..Default::default()
     };
 
     let mut dispatch_focus = |action: scry_core::SharedStreamAction| -> usize {

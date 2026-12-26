@@ -690,6 +690,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
                 current_window: Some(win_id),
                 modifiers: scry_core::KeyModifiers::EMPTY,
                 window_size: scry_core::Size2D::new(1280.0, 840.0),
+                ..Default::default()
             };
             let out = core.update(
                 ctx,

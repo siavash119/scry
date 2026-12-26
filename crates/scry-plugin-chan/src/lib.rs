@@ -58,6 +58,9 @@ fn build_cli_execution_options(ctx: &scry_plugin_sdk::PluginContext) -> cli::Cli
         screenshots_directory: Some(ctx.screenshots_directory.clone()),
         screenshot_storage_mode: ctx.screenshot_storage_mode,
         screenshot_filename_config: ctx.screenshot_filename_config.clone(),
+        timestamp_display_mode: ctx.timestamp_display_mode,
+        post_font_size: Some(ctx.post_font_size),
+        width_explicit: false,
     }
 }
 
@@ -125,10 +128,12 @@ pub fn execute_cli_with_context(
                 .enable_all()
                 .build()
                 .map_err(|e| format!("Failed to initialize async runtime for CLI: {e}"))?;
+            let mut prep_opts = cli_opts.clone();
+            prep_opts.width_explicit = parsed.width_explicit;
             let mut prep = rt.block_on(cli::prepare_cli_screenshot_with_options(
                 cli_args,
                 fallback_settings,
-                &cli_opts,
+                &prep_opts,
             ))?;
             prep.effective_theme = ctx.effective_theme.clone();
             let mut job = core::screenshot::ChanScreenshotJob::from_cli_request(&prep)?;

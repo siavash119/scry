@@ -1119,6 +1119,64 @@ fn show_egui_standard_body<M: Clone>(
         }
     }
 
+    if let Some(ref callout) = spec.callout {
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(p.bg_input)
+            .stroke(Stroke::new(1.0, p.border_color))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 2.0).max(100.0));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let hdr_sz = scaled_font_pt(11.5, font_scale);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if let Some(icon_id) = callout.icon {
+                            crate::icons::egui_icon(ui, icon_id, hdr_sz, p.accent);
+                        }
+                        ui.label(
+                            RichText::new(&callout.title)
+                                .size(hdr_sz)
+                                .strong()
+                                .color(p.text_secondary),
+                        );
+                    });
+                    if !callout.body_spans.is_empty() {
+                        let mapped: Vec<scry_core::RichTextSpan<M>> = callout
+                            .body_spans
+                            .iter()
+                            .map(|s| scry_core::RichTextSpan {
+                                text: s.text.clone(),
+                                style: s.style,
+                                bold: s.bold,
+                                underline: s.underline,
+                                highlight: s.highlight,
+                                is_parent_ref: s.is_parent_ref,
+                                link: None,
+                                hover_preview_key: None,
+                            })
+                            .collect();
+                        show_egui_rich_text_spans(
+                            ui,
+                            &mapped,
+                            scaled_font_pt(12.0, font_scale),
+                            spec.dimmed,
+                            p,
+                            prefix,
+                            tab_id,
+                            card_hover_origin_key(spec),
+                            for_screenshot,
+                            None,
+                            |_| String::new(),
+                            emit,
+                        );
+                    }
+                });
+            });
+    }
+
     if let Some(ref q) = spec.quoted_card {
         ui.add_space(4.0);
         let qresp = Frame::new()
@@ -1165,6 +1223,73 @@ fn show_egui_standard_body<M: Clone>(
                         |q_link_idx| stream_quoted_span_hint_id(prefix, spec.item_key, q_link_idx),
                         emit,
                     );
+                }
+                if !q.media_tiles.is_empty() {
+                    let count = q.media_tiles.len().min(4);
+                    let tile_w = match count {
+                        1 => 180.0_f32,
+                        2 => 136.0_f32,
+                        _ => 100.0_f32,
+                    };
+                    let tile_sz = egui::Vec2::new(tile_w, 110.0);
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
+                        let paint_ph = |ui: &mut egui::Ui, label: &str| {
+                            let (rect, _) = ui.allocate_exact_size(tile_sz, egui::Sense::hover());
+                            if !ui.is_sizing_pass() && ui.is_rect_visible(rect) {
+                                ui.painter().rect(
+                                    rect,
+                                    CornerRadius::same(4),
+                                    p.bg_input,
+                                    Stroke::new(1.0, p.border_subtle),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    egui::FontId::proportional(scaled_font_pt(11.0, font_scale)),
+                                    p.text_muted,
+                                );
+                            }
+                        };
+                        for mt in q.media_tiles.iter().take(4) {
+                            if mt.sensitive_blurred {
+                                paint_ph(ui, "Sensitive");
+                            } else if let Some(ref tk) = mt.thumbnail {
+                                let uri = crate::media::media_key_to_uri(tk);
+                                let resp = ui.add(
+                                    egui::Image::from_uri(uri)
+                                        .texture_options(
+                                            crate::media::trilinear_mipmap_texture_options(),
+                                        )
+                                        .fit_to_exact_size(tile_sz)
+                                        .corner_radius(CornerRadius::same(4)),
+                                );
+                                if mt.is_video && !ui.is_sizing_pass() && ui.is_rect_visible(resp.rect) {
+                                    let c = resp.rect.center();
+                                    ui.painter().circle_filled(
+                                        c,
+                                        13.0,
+                                        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 165),
+                                    );
+                                    let tri = vec![
+                                        egui::pos2(c.x - 4.0, c.y - 5.5),
+                                        egui::pos2(c.x - 4.0, c.y + 5.5),
+                                        egui::pos2(c.x + 6.0, c.y),
+                                    ];
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        tri,
+                                        egui::Color32::WHITE,
+                                        Stroke::NONE,
+                                    ));
+                                }
+                            } else {
+                                paint_ph(ui, if mt.is_video { "Video" } else { "Image" });
+                            }
+                        }
+                    });
                 }
                 if let Some(ref meta) = q.meta_label
                     && !meta.is_empty()
@@ -1763,7 +1888,7 @@ fn render_egui_standard_card_inner<M: Clone>(
         });
     }
 
-    if !for_screenshot && !spec.pills_row.is_empty() {
+    if !spec.pills_row.is_empty() {
         card = card.pills_row(move |ui| {
             let mut push = |m: M| {
                 if let Ok(mut q) = pending_ref.try_borrow_mut() {
@@ -1782,7 +1907,8 @@ fn render_egui_standard_card_inner<M: Clone>(
                     );
                 }
                 for pill in &spec.pills_row {
-                    if let Some(ref hid) = pill.hint_id
+                    if !for_screenshot
+                        && let Some(ref hid) = pill.hint_id
                         && let Some(badge) = hint_mode.and_then(|hm| hm.badge_for(hid))
                     {
                         crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
@@ -1792,7 +1918,7 @@ fn render_egui_standard_card_inner<M: Clone>(
                         pill,
                         pill_bg,
                         font_scale,
-                        false,
+                        for_screenshot,
                         prefix,
                         tab_id,
                         card_hover_origin_key(spec),
@@ -2230,6 +2356,8 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     prefix: &str,
     cards: &[StreamCardSpec<M>],
     max_visual_depth: u16,
+    width_mode: CardWidthMode,
+    max_card_width: f32,
     width_px: u32,
     crop_to_content_width: bool,
     palette: AppPalette,
@@ -2239,38 +2367,68 @@ pub fn render_standard_cards_to_screenshot<M: Clone + 'static>(
     let nodes = scry_core::build_nested_card_tree(cards.iter().enumerate().map(|(i, spec)| {
         (i, spec.item_key, spec.raw_depth, spec.clone())
     }));
-    let avail_w = (width_px as f32 - 24.0).max(240.0);
+    let avail_w = (width_px as f32 - 24.0).max(216.0);
     let mut opts = OffscreenRenderOptions::new(width_px, palette.bg_base);
     opts.palette = Some(palette);
     opts.crop_to_content_width = crop_to_content_width;
-    let has_media = cards.iter().any(|c| c.media_grid.is_some());
+    let has_media = cards.iter().any(StreamCardSpec::has_any_media);
     let media_store = has_media.then(|| {
         scry_runtime::MediaStore::with_shared_private_bytes(private_bytes.clone())
             .without_progressive_async()
     });
     render_egui_offscreen_with_options(&opts, private_bytes, |ui| {
         let mut sink = |_m: M| {};
-        for node in &nodes {
-            let _ = render_egui_standard_nested_node(
-                ui,
-                node,
-                None,
-                prefix,
-                0,
-                0,
-                max_visual_depth,
-                avail_w,
-                0.0,
-                font_scale,
-                true,
-                &palette,
-                None,
-                media_store.as_ref(),
-                scry_core::ImageScalingMode::TiledCpu,
-                &mut sink,
-            );
-            ui.add_space(6.0);
-        }
+        let mut render_nodes = |ui: &mut egui::Ui, inner_w: f32| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            for node in &nodes {
+                let _ = render_egui_standard_nested_node(
+                    ui,
+                    node,
+                    None,
+                    prefix,
+                    0,
+                    0,
+                    max_visual_depth,
+                    inner_w,
+                    0.0,
+                    font_scale,
+                    true,
+                    &palette,
+                    None,
+                    media_store.as_ref(),
+                    scry_core::ImageScalingMode::TiledCpu,
+                    &mut sink,
+                );
+            }
+        };
+        egui::Frame::NONE
+            .fill(palette.bg_base)
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                if !crop_to_content_width && width_mode == CardWidthMode::Fixed && max_card_width > 0.0
+                {
+                    let col_w = max_card_width.min(avail_w);
+                    let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
+                    ui.set_min_width(avail_w);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if side_pad > 0.0 {
+                            ui.add_space(side_pad);
+                        }
+                        ui.allocate_ui(egui::Vec2::new(col_w, 0.0), |ui| {
+                            ui.set_min_width(col_w);
+                            ui.set_max_width(col_w);
+                            render_nodes(ui, col_w);
+                        });
+                    });
+                } else {
+                    if !crop_to_content_width {
+                        ui.set_min_width(avail_w);
+                    }
+                    ui.set_max_width(avail_w);
+                    render_nodes(ui, avail_w);
+                }
+            });
     })
 }
 
@@ -2288,6 +2446,8 @@ pub fn render_standard_screenshot_job(
         job.plugin_prefix,
         &job.cards,
         job.max_visual_depth,
+        job.width_mode,
+        job.max_card_width,
         (job.render_width.round() as u32).clamp(240, 8192),
         job.crop_to_content_width,
         palette,

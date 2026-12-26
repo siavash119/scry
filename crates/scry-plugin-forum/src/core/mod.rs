@@ -688,6 +688,7 @@ pub enum ForumMessage {
 pub struct ForumScreenshotJob {
     pub tab_id: TabId,
     pub captured_cards: Vec<ForumCardSpec>,
+    pub expanded_media_urls: HashSet<String>,
     pub settings: ForumSettings,
     pub global_card_layout: CardLayoutSettings,
     pub render_width: f32,
@@ -713,7 +714,7 @@ impl ForumScreenshotJob {
                     false,
                     false,
                     false,
-                    None,
+                    Some(&self.expanded_media_urls),
                 )
             })
             .collect();
@@ -2774,49 +2775,59 @@ impl PluginCore for ForumCore {
 
     fn prepare_screenshot(
         &mut self,
-        _ctx: PluginUpdateContext,
+        ctx: PluginUpdateContext,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
         tab_id: TabId,
         scope: ScreenshotCaptureScope,
         render_width_override: Option<u32>,
         effective_theme: CustomColors,
     ) -> Result<PreparedStreamScreenshot, String> {
-        let is_private = state.topology.is_tab_private(tab_id);
+        let is_private = ctx.is_private || state.is_tab_private(tab_id);
         let sess = state
             .tab(tab_id)
             .ok_or_else(|| format!("Forum tab {tab_id:?} not found"))?;
         let all_cards = sess.project_cards(
             &self.settings,
             self.global_card_layout,
-            TimestampDisplayMode::SystemTime,
+            ctx.timestamp_display_mode,
         );
         if all_cards.is_empty() {
             return Err("No forum cards available to capture".to_string());
         }
-        let captured_cards: Vec<ForumCardSpec> = match scope {
+        let mut captured_cards: Vec<ForumCardSpec> = match scope {
             ScreenshotCaptureScope::SelectedOrFocused => {
-                let selected: Vec<ForumCardSpec> = all_cards
-                    .iter()
-                    .filter(|(k, _)| sess.stream.selection.contains(*k))
-                    .map(|(_, spec)| spec.clone())
-                    .collect();
-                if selected.is_empty() {
-                    let idx = sess.stream.focused_idx.min(all_cards.len().saturating_sub(1));
-                    vec![all_cards[idx].1.clone()]
-                } else {
-                    selected
-                }
+                scry_core::collect_selected_or_focused_with_inline_children(
+                    &all_cards,
+                    sess.stream.focused_idx,
+                    |(k, _)| sess.stream.selection.contains(*k),
+                    |(_, spec)| spec.is_inline_nested,
+                )
+                .into_iter()
+                .map(|idx| all_cards[idx].1.clone())
+                .collect()
             }
             ScreenshotCaptureScope::FullStream => {
                 all_cards.into_iter().map(|(_, s)| s).collect()
             }
         };
+        if scope == ScreenshotCaptureScope::SelectedOrFocused && !captured_cards.is_empty() {
+            let min_raw = captured_cards
+                .iter()
+                .map(|c| c.raw_depth)
+                .min()
+                .unwrap_or(0);
+            if min_raw > 0 {
+                for c in &mut captured_cards {
+                    c.raw_depth = c.raw_depth.saturating_sub(min_raw);
+                }
+            }
+        }
         let render_width = if let Some(w) = render_width_override {
-            (w as f32).clamp(320.0, 2400.0)
-        } else if sess.stream.viewport_width >= 320.0 {
-            sess.stream.viewport_width.clamp(320.0, 2400.0)
+            (w as f32).clamp(240.0, 4096.0)
+        } else if sess.stream.viewport_width >= 240.0 {
+            sess.stream.viewport_width.clamp(240.0, 4096.0)
         } else {
-            920.0
+            960.0
         };
         let layout = self
             .settings
@@ -2832,11 +2843,13 @@ impl PluginCore for ForumCore {
         let job = ForumScreenshotJob {
             tab_id,
             captured_cards,
+            expanded_media_urls: sess.expanded_media_urls.clone(),
             settings: self.settings.clone(),
             global_card_layout: self.global_card_layout,
             render_width,
-            font_scale: 1.0,
-            crop_to_content_width: layout.card_width_mode != CardWidthMode::Expand,
+            font_scale: ctx.effective_post_font_scale(),
+            crop_to_content_width: layout.card_width_mode != CardWidthMode::Expand
+                && render_width_override.is_none(),
             effective_theme,
         };
         Ok(PreparedStreamScreenshot {
@@ -3009,6 +3022,7 @@ impl PluginCore for ForumCore {
             current_window: None,
             window_size: scry_core::Size2D::new(1200.0, 800.0),
             modifiers: scry_core::KeyModifiers::EMPTY,
+            ..Default::default()
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, ForumMessage::LoadNextPage(tab_id));

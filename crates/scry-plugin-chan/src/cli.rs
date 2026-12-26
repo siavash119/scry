@@ -52,6 +52,9 @@ pub struct CliExecutionOptions {
     pub screenshots_directory: Option<PathBuf>,
     pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
     pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
+    pub post_font_size: Option<u16>,
+    pub width_explicit: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +147,9 @@ pub struct PreparedScreenshotInput {
     pub screenshots_directory: PathBuf,
     pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
     pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
+    pub post_font_size: Option<u16>,
+    pub width_explicit: bool,
     pub effective_theme: scry_core::CustomColors,
     pub board: String,
     pub thread_no: u64,
@@ -882,6 +888,9 @@ pub async fn prepare_cli_screenshot_with_options(
         screenshots_directory,
         screenshot_storage_mode: opts.screenshot_storage_mode,
         screenshot_filename_config,
+        timestamp_display_mode: opts.timestamp_display_mode,
+        post_font_size: opts.post_font_size,
+        width_explicit: opts.width_explicit,
         effective_theme: scry_core::ThemePreset::Dark.colors(),
         board: clean_board,
         thread_no,

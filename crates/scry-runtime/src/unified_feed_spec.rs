@@ -816,6 +816,7 @@ pub fn project_unified_feed_stream_card_live(
                     vec![RichTextSpan::plain(q.body_text.clone())]
                 },
                 meta_label: None,
+                media_tiles: Vec::new(),
                 on_click: (!for_screenshot)
                     .then_some(UnifiedFeedCardAction::OpenQuotedUrl(target_url)),
             })
@@ -928,7 +929,7 @@ pub fn project_unified_feed_screenshot_job(
                 &job.stream,
                 job.card_width_mode,
                 job.max_card_width,
-                TimestampDisplayMode::SystemTime,
+                job.timestamp_display_mode,
                 true,
             )
         })
@@ -939,9 +940,9 @@ pub fn project_unified_feed_screenshot_job(
         max_visual_depth: 0,
         width_mode: job.card_width_mode,
         max_card_width: job.max_card_width,
-        render_width: job.render_width.max(320.0),
+        render_width: job.render_width.max(240.0),
         font_scale: job.font_scale.clamp(0.5, 3.0),
-        crop_to_content_width: job.card_width_mode != CardWidthMode::Expand,
+        crop_to_content_width: job.crop_to_content_width,
         effective_theme: job.effective_theme.clone(),
     }
 }

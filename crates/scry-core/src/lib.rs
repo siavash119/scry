@@ -117,13 +117,15 @@ pub use scroll_geometry::{
 };
 pub use stream_page::{
     STANDARD_NESTED_CARD_PADDING, STANDARD_ROOT_CARD_PADDING, STREAM_CATALOG_LOAD_MORE_HINT_ID,
-    StandardScreenshotJob, StreamCardSpec, StreamCatalogTileItem, StreamChipSpec, StreamEmbedSpec,
-    mark_flat_nested_parent_quote_references,
+    StandardScreenshotJob, StreamCalloutSpec, StreamCardSpec, StreamCatalogTileItem,
+    StreamChipSpec, StreamEmbedSpec, mark_flat_nested_parent_quote_references,
     StreamEmptyActionSpec, StreamFooterPillSpec, StreamInlineBannerSpec, StreamLoadMoreSpec,
     StreamMediaGridSpec, StreamMediaLayout, StreamMediaPillSpec, StreamMediaTileSpec,
-    StreamPageBody, StreamPageSpec, StreamPollSpec, StreamQuotedCardSpec, StreamSubHeaderSpec,
-    StreamTone, stream_card_hint_id, stream_catalog_tile_hint_id, stream_embed_hint_id,
-    stream_quoted_card_hint_id, stream_quoted_span_hint_id, stream_span_hint_id,
+    StreamPageBody, StreamPageSpec, StreamPollSpec, StreamQuotedCardSpec,
+    StreamQuotedMediaTileSpec, StreamSubHeaderSpec, StreamTone,
+    collect_selected_or_focused_with_inline_children, stream_card_hint_id,
+    stream_catalog_tile_hint_id, stream_embed_hint_id, stream_quoted_card_hint_id,
+    stream_quoted_span_hint_id, stream_span_hint_id,
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,

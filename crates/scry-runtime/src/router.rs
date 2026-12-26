@@ -3845,6 +3845,8 @@ impl RuntimeRouter {
                 current_window: eff_wid,
                 window_size,
                 modifiers,
+                post_font_size: shell_settings.post_font_size,
+                timestamp_display_mode: shell_settings.timestamp_display_mode,
             }
         };
 

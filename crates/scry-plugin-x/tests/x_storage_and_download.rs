@@ -2016,6 +2016,9 @@ async fn unified_archive_inheritance_shared_keybinds_and_unarchive_semantics() {
         screenshot_filename_config: Default::default(),
         screenshot_save_to_disk: true,
         screenshot_copy_to_clipboard: false,
+        post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+        card_layout: scry_core::CardLayoutSettings::default(),
     };
     let init_task = core.init(&ctx, XSettings::default(), &mut tabs);
     let store = core.store().cloned().expect("store");

@@ -668,6 +668,7 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
         current_window: Some(win_id),
         window_size: Size2D::new(1280.0, 840.0),
         modifiers: KeyModifiers::EMPTY,
+        ..Default::default()
     };
     let mut phase2_tasks = Vec::new();
     for m in phase1_msgs {
