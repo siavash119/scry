@@ -128,14 +128,14 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 - `Alt+s` / `Ctrl+Alt+s` / `Alt+Shift+v` manages per-tab `StreamSelection`, and `P` / `Ctrl+Shift+p` / `Alt+Shift+p` captures chrome-free offscreen `StreamScreenshot`s across `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, `HnPlugin`, `ForumPlugin`, and `UnifiedFeed`.
 - `j` / `k` selects next/prev post; `g` / `G` jumps to top/bottom; `{` / `}` (or `Shift+ArrowLeft` / `Shift+ArrowRight`) cycles multi-attachment media tiles (with sliding 4-tile paging for >4-image galleries across Reddit, UnifiedFeed, Chan, X, Forum, and RSS); numeric `CountPrefix` (`[N]j`/`k`, `[N]g`/`G`, `[N]e`/`z`/`Z`) repeats motions or targets 1-based items/attachments; `Ctrl+o` / `Ctrl+i` steps back/forward in the stream jump list; `y` / `Y` / `Alt+y` copies post text, media, or URL.
 - In `ChanPlugin`: `c` / `C` expands/collapses nested replies, `J` / `K` steps through nested reply trees, `}` / `{` cycles multi-file post attachments (`Alt+e` expands all attachments on a post), `I` / `Alt+Shift+i` / `<` / `>` highlights, filters, and steps through `PosterId`s, `i` toggles images-only mode, `v` toggles gallery grid, `Alt+Shift+y` toggles `(You)`, and `q` / `a` opens Quick Reply.
-- In `XPlugin`: `{` / `}` or `[N]e`/`z`/`Z` selects/expands media grid tiles, `v` toggles `Nested` vs `Flat` chronological conversation view, `f` likes, `s` bookmarks, `R` reposts/quotes, `Alt+Shift+t` opens the 467-WOEID trend location picker, and `a` / `q` / `Q` opens the X post composer (`Ctrl+Enter` submits).
+- In `XPlugin`: `{` / `}` or `[N]e`/`z`/`Z` selects/expands media grid tiles, `v` toggles `Nested` vs `Flat` chronological conversation view, `Alt+u` / `Alt+Shift+u` opens the focused post's author profile (or click any `@handle` / use `HintMode`), `Alt+/` focuses the live `"Search X…"` toolbar input on `Search` and `Trends`, `f` likes, `s` bookmarks, `R` reposts/quotes, `Alt+Shift+t` opens the 467-WOEID trend location picker, and `a` / `q` / `Q` opens the X post composer (`Ctrl+Enter` submits).
 - `/` opens the in-page regex search bar (`n` next match, `N` previous match); `F1` or `?` opens the live searchable `KeybindCheatSheet` overlay (with `Export PNG` and `Edit in Settings`); `Ctrl+l` focuses the URL bar; `Ctrl+,` opens Settings.
 
-## Keyboard Shortcuts Cheat Sheet
+## Keyboard Shortcuts Reference
 
-Press **`F1`** or **`?`** inside scry at any time for a live, searchable cheat sheet reflecting your active plugin and custom bindings (or run `scry keybinds --png keybinds.png`).
+Press **`F1`** or **`?`** inside scry at any time for a live, searchable cheat sheet reflecting your active plugin and custom bindings (or export an image with `scry keybinds --png keybinds.png --all --theme tokyo-night`).
 
-![scry keyboard shortcuts cheat sheet](docs/keybinds.png)
+For the full searchable shortcut reference, see **[docs/KEYBINDS.md](docs/KEYBINDS.md)**.
 
 ## Known Limitations
 

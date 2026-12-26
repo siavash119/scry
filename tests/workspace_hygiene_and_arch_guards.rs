@@ -894,20 +894,37 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         }
     }
 
-    // Verify all canonical ShellCommands are documented in docs/spec/04-*.md.
+    let user_keybinds_doc_path = ws_root.join("docs/KEYBINDS.md");
+    assert!(
+        user_keybinds_doc_path.is_file(),
+        "User-facing searchable keybind reference must exist at docs/KEYBINDS.md"
+    );
+    let user_keybinds_doc_text =
+        std::fs::read_to_string(&user_keybinds_doc_path).expect("read docs/KEYBINDS.md");
+
+    // Verify all canonical ShellCommands are documented in docs/spec/04-*.md and docs/KEYBINDS.md.
     for cmd in scry_core::ShellCommand::ALL {
         let action_id = cmd.action_name();
         assert!(
             keybinds_spec_text.contains(action_id),
             "ShellCommand `{action_id}` is missing from docs/spec/04-keybindings-count-prefix-and-filters.md"
         );
+        assert!(
+            user_keybinds_doc_text.contains(action_id),
+            "ShellCommand `{action_id}` is missing from docs/KEYBINDS.md"
+        );
     }
 
-    // Verify all canonical SharedKeybinds are documented in docs/spec/04-*.md.
+    // Verify all canonical SharedKeybinds are documented in docs/spec/04-*.md and docs/KEYBINDS.md.
     for spec in scry_core::default_stream_keybind_specs() {
         assert!(
             keybinds_spec_text.contains(&spec.action_id),
             "SharedKeybind `{}` is missing from docs/spec/04-keybindings-count-prefix-and-filters.md",
+            spec.action_id
+        );
+        assert!(
+            user_keybinds_doc_text.contains(&spec.action_id),
+            "SharedKeybind `{}` is missing from docs/KEYBINDS.md",
             spec.action_id
         );
     }
@@ -991,6 +1008,10 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         assert!(
             keybinds_spec_text.contains(action_id),
             "Plugin-specific keybind `{action_id}` is missing from docs/spec/04-keybindings-count-prefix-and-filters.md"
+        );
+        assert!(
+            user_keybinds_doc_text.contains(action_id),
+            "Plugin-specific keybind `{action_id}` is missing from docs/KEYBINDS.md"
         );
     }
 
