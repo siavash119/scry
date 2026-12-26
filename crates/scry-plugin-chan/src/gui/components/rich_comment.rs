@@ -253,6 +253,9 @@ pub fn render_selectable_comment_with_you<'a>(
             Some(matcher),
             enable_math_tags,
         ));
+        if ctx.tab_state.is_post_spoiler_revealed(post_no) {
+            scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spans);
+        }
         crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         if spans.iter().any(|s| s.highlight) {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
@@ -290,6 +293,9 @@ pub fn render_selectable_comment_with_you<'a>(
             &[],
             enable_math_tags,
         ));
+        if ctx.tab_state.is_post_spoiler_revealed(post_no) {
+            scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spans);
+        }
         let has_parent_ref =
             crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         let rendered_changed = spans.iter().map(|s| s.text.len()).sum::<usize>() != annotated.len();
@@ -428,6 +434,9 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
         let annotated = resolve_annotated();
         let mut spans =
             build_comment_rich_spans_with_matcher(&annotated, Some(matcher), enable_math_tags);
+        if ctx.tab_state.is_post_spoiler_revealed(post_no) {
+            scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spans);
+        }
         crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         if spans.iter().any(|s| s.highlight) {
             return render_static_rich_spans(spans, base_font_size, ctx.font_scale, ctx.palette);
@@ -440,6 +449,9 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     {
         let annotated = resolve_annotated();
         let mut spans = build_comment_rich_spans_with_math(&annotated, &[], enable_math_tags);
+        if ctx.tab_state.is_post_spoiler_revealed(post_no) {
+            scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spans);
+        }
         let has_parent_ref =
             crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         let rendered_changed = spans.iter().map(|s| s.text.len()).sum::<usize>() != annotated.len();

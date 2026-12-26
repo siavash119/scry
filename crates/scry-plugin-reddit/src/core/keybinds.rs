@@ -284,6 +284,29 @@ impl RedditCore {
                 }
                 return out;
             }
+            scry_core::ACTION_TOGGLE_POST_SPOILERS => {
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    if let Some((key, _)) = cards.get(sess.stream.focused_idx) {
+                        let sk = reddit_card_stream_key(key);
+                        let revealed = sess.stream.toggle_spoiler_revealed(sk);
+                        if let Some(sub_id) = key.strip_prefix("sub:") {
+                            if revealed {
+                                sess.revealed_sensitive.insert(sub_id.to_string());
+                            } else {
+                                sess.revealed_sensitive.remove(sub_id);
+                            }
+                        }
+                    }
+                }
+                return out;
+            }
+            scry_core::ACTION_TOGGLE_ALL_SPOILERS => {
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    sess.stream.toggle_all_spoilers();
+                }
+                return out;
+            }
             _ => {}
         }
 

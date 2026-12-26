@@ -761,6 +761,7 @@ pub fn render_stream_post_card(
                     !for_screenshot,
                     env.hint_mode,
                     enable_math_tags,
+                    env.session.is_post_spoiler_revealed(post.no),
                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                 {
                     push_comment_interaction_message(act, &mut g);
@@ -1453,6 +1454,7 @@ fn render_projected_nested_replies(
                                     !for_screenshot,
                                     env.hint_mode,
                                     enable_math_tags,
+                                    env.session.is_post_spoiler_revealed(quoted_post.no),
                                 ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                                 {
                                     push_comment_interaction_message(act, &mut g);

@@ -466,6 +466,13 @@ impl ForumTabSession {
         if self.selected_only_filter && !self.stream.selection.is_empty() {
             cards.retain(|(k, _)| self.stream.selection.contains(*k));
         }
+        for (_, spec) in &mut cards {
+            if let Some(pid) = spec.post_id
+                && self.stream.is_spoiler_revealed(pid)
+            {
+                scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spec.body_spans);
+            }
+        }
         cards
     }
 

@@ -1694,6 +1694,21 @@ impl TabSession {
             .and_then(|(post, _, _)| post.normalized_poster_id().map(str::to_string))
     }
 
+    /// Returns `true` when spoiler text on `post_no` is keyboard-revealed in this tab.
+    pub fn is_post_spoiler_revealed(&self, post_no: u64) -> bool {
+        self.stream.is_spoiler_revealed(post_no)
+    }
+
+    /// Toggles keyboard spoiler reveal for `post_no` and returns the new effective state.
+    pub fn toggle_post_spoiler_revealed(&mut self, post_no: u64) -> bool {
+        self.stream.toggle_spoiler_revealed(post_no)
+    }
+
+    /// Toggles tab-wide keyboard spoiler reveal and returns the new effective state.
+    pub fn toggle_all_spoilers(&mut self) -> bool {
+        self.stream.toggle_all_spoilers()
+    }
+
     /// Toggles highlight on `poster_id` (clearing highlight + filter if already active for the same ID).
     pub fn toggle_poster_id_highlight(&mut self, poster_id: &str) {
         let trimmed = poster_id.trim();

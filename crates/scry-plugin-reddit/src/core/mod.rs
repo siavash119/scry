@@ -632,6 +632,17 @@ impl RedditTabSession {
                 }
             }
         }
+        for (key, spec) in &mut out {
+            let sk = reddit_card_stream_key(key);
+            if self.stream.is_spoiler_revealed(sk) {
+                scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spec.body_spans);
+                if self.stream.reveal_all_spoilers
+                    && let Some(grid) = spec.media_grid.as_mut()
+                {
+                    grid.sensitive_blurred = false;
+                }
+            }
+        }
         out
     }
 
@@ -2713,7 +2724,7 @@ impl PluginCore for RedditCore {
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        vec![
+        let mut specs = vec![
             PluginKeybindSpec::tab(
                 "toggle_thread_mode",
                 "Toggle Threaded / Flat Chronological View",
@@ -2750,7 +2761,9 @@ impl PluginCore for RedditCore {
                 ["m"],
                 Some("Reddit"),
             ),
-        ]
+        ];
+        specs.extend(scry_core::spoiler_reveal_keybind_specs(Some("Reddit")));
+        specs
     }
 
     fn supports_shared_stream_keybinds(&self) -> bool {

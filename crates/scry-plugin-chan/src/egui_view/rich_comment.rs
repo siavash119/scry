@@ -161,6 +161,7 @@ pub fn render_selectable_rich_comment(
         interactive_quotes,
         None,
         enable_math_tags,
+        false,
     )
 }
 
@@ -183,6 +184,7 @@ pub fn render_selectable_rich_comment_hinted(
     interactive_quotes: bool,
     hint_mode: Option<&scry_core::HintModeState>,
     enable_math_tags: bool,
+    reveal_spoilers: bool,
 ) -> Option<CommentSpanInteraction> {
     let scale = font_scale.clamp(0.5, 3.0);
     let font_size = (base_font_size * scale).round().max(9.0);
@@ -195,6 +197,7 @@ pub fn render_selectable_rich_comment_hinted(
     op_no.hash(&mut sig_h);
     clear_epoch.hash(&mut sig_h);
     enable_math_tags.hash(&mut sig_h);
+    reveal_spoilers.hash(&mut sig_h);
     immediate_parent_no.hash(&mut sig_h);
     if let Some((q, _)) = search_highlight {
         1u8.hash(&mut sig_h);
@@ -240,6 +243,9 @@ pub fn render_selectable_rich_comment_hinted(
             let matcher = search_highlight.map(|(_, m)| m);
             let mut spans =
                 build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
+            if reveal_spoilers {
+                scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut spans);
+            }
             crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
             if interactive_quotes && hint_mode.is_some_and(|h| h.active) {
                 let path_key = crate::core::plugin::chan_hint_path_key(current_path);

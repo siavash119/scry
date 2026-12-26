@@ -2654,6 +2654,31 @@ impl SharedStreamAction {
     }
 }
 
+/// Canonical plugin-scoped action ID for toggling spoiler text/content reveal on the focused post.
+pub const ACTION_TOGGLE_POST_SPOILERS: &str = "toggle_post_spoilers";
+/// Canonical plugin-scoped action ID for toggling spoiler text/content reveal across the active tab.
+pub const ACTION_TOGGLE_ALL_SPOILERS: &str = "toggle_all_spoilers";
+
+/// Canonical `KeybindScope::Tab` keybind specifications for spoiler-capable content plugins
+/// (`chan`, `reddit`, `forum`), sharing `Alt+r` (focused post) and `Alt+Shift+r` (entire tab)
+/// without colliding with non-spoiler plugins (such as `x`, which binds `Alt+r` to repost hiding).
+pub fn spoiler_reveal_keybind_specs(category: Option<&str>) -> [PluginKeybindSpec; 2] {
+    [
+        PluginKeybindSpec::tab(
+            ACTION_TOGGLE_POST_SPOILERS,
+            "Toggle Spoiler Reveal on Focused Post",
+            ["Alt+r"],
+            category,
+        ),
+        PluginKeybindSpec::tab(
+            ACTION_TOGGLE_ALL_SPOILERS,
+            "Toggle Reveal All Spoilers in Tab",
+            ["Alt+Shift+r"],
+            category,
+        ),
+    ]
+}
+
 /// Canonical 54-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
 /// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.

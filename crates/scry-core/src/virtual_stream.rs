@@ -1610,6 +1610,8 @@ pub struct VirtualStream<SubKey = ()> {
     pub expanded_bodies: HashSet<StreamItemKey<SubKey>>,
     pub revealed_sensitive_media: HashSet<StreamItemKey<SubKey>>,
     pub expanded_filter_stubs: BTreeSet<u64>,
+    pub revealed_spoiler_items: BTreeSet<u64>,
+    pub reveal_all_spoilers: bool,
 }
 
 impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
@@ -1634,6 +1636,8 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
             && self.expanded_bodies == other.expanded_bodies
             && self.revealed_sensitive_media == other.revealed_sensitive_media
             && self.expanded_filter_stubs == other.expanded_filter_stubs
+            && self.revealed_spoiler_items == other.revealed_spoiler_items
+            && self.reveal_all_spoilers == other.reveal_all_spoilers
     }
 }
 
@@ -1667,6 +1671,8 @@ impl<SubKey> VirtualStream<SubKey> {
             expanded_bodies: HashSet::new(),
             revealed_sensitive_media: HashSet::new(),
             expanded_filter_stubs: BTreeSet::new(),
+            revealed_spoiler_items: BTreeSet::new(),
+            reveal_all_spoilers: false,
         }
     }
 
@@ -2199,6 +2205,27 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         self.revealed_sensitive_media.clear();
     }
 
+    /// Returns `true` when spoiler text/blocks on `item_key` are keyboard-revealed (either via
+    /// per-item toggle or tab-wide [`Self::reveal_all_spoilers`] unless individually re-hidden).
+    pub fn is_spoiler_revealed(&self, item_key: u64) -> bool {
+        self.reveal_all_spoilers ^ self.revealed_spoiler_items.contains(&item_key)
+    }
+
+    /// Toggles spoiler reveal state for `item_key` and returns the new effective revealed state.
+    pub fn toggle_spoiler_revealed(&mut self, item_key: u64) -> bool {
+        if !self.revealed_spoiler_items.remove(&item_key) {
+            self.revealed_spoiler_items.insert(item_key);
+        }
+        self.is_spoiler_revealed(item_key)
+    }
+
+    /// Toggles tab-wide spoiler reveal, clearing per-item overrides, and returns the new state.
+    pub fn toggle_all_spoilers(&mut self) -> bool {
+        self.reveal_all_spoilers = !self.reveal_all_spoilers;
+        self.revealed_spoiler_items.clear();
+        self.reveal_all_spoilers
+    }
+
     /// Prunes `active_attachments`, `expanded_media`, `zoomed_media`, `expanded_bodies`, and
     /// `revealed_sensitive_media` for any nested path starting with `prefix` (where `map_sub_path`
     /// extracts the nested path from `SubKey`).
@@ -2231,6 +2258,7 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         let tree_h = self.reply_tree.state_hash();
         let att_empty = self.active_attachments.is_empty();
         let stubs_empty = self.expanded_filter_stubs.is_empty();
+        let spoilers_default = !self.reveal_all_spoilers && self.revealed_spoiler_items.is_empty();
         if self.expanded_media.is_empty()
             && self.zoomed_media.is_empty()
             && self.expanded_bodies.is_empty()
@@ -2239,6 +2267,7 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
             && tree_h == 0
             && att_empty
             && stubs_empty
+            && spoilers_default
         {
             return 0;
         }
@@ -2285,6 +2314,19 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
             sh.finish()
         };
 
+        let spoilers_h = if spoilers_default {
+            0u64
+        } else {
+            let mut sph = std::collections::hash_map::DefaultHasher::new();
+            9u8.hash(&mut sph);
+            self.reveal_all_spoilers.hash(&mut sph);
+            self.revealed_spoiler_items.len().hash(&mut sph);
+            for &sid in &self.revealed_spoiler_items {
+                sid.hash(&mut sph);
+            }
+            sph.finish()
+        };
+
         let media_h = hash_set_order_independent(1, &self.expanded_media);
         let body_h = hash_set_order_independent(2, &self.expanded_bodies);
         let zoom_h = hash_set_order_independent(3, &self.zoomed_media);
@@ -2297,6 +2339,7 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         sel_h.hash(&mut combined);
         tree_h.hash(&mut combined);
         stubs_h.hash(&mut combined);
+        spoilers_h.hash(&mut combined);
         self.active_attachments.len().hash(&mut combined);
         att_xor.hash(&mut combined);
         att_sum.hash(&mut combined);
@@ -5091,5 +5134,37 @@ mod tests {
         vs_jump.focused_idx = 25;
         let r3 = visible_stream_hint_range(&vs_jump, 50, 800.0, 140.0);
         assert!(r3.contains(&25), "jump target #25 must be covered even if scroll_y lags: {r3:?}");
+    }
+
+    #[test]
+    fn spoiler_reveal_per_item_and_tab_wide_toggle_and_hash_invalidation() {
+        let mut vs: VirtualStream<()> = VirtualStream::new();
+        assert!(!vs.is_spoiler_revealed(10));
+        assert_eq!(vs.expansion_state_hash(), 0);
+
+        // Per-item toggle on
+        assert!(vs.toggle_spoiler_revealed(10));
+        assert!(vs.is_spoiler_revealed(10));
+        assert!(!vs.is_spoiler_revealed(20));
+        let h1 = vs.expansion_state_hash();
+        assert_ne!(h1, 0);
+
+        // Tab-wide reveal on clears per-item overrides and reveals everything
+        assert!(vs.toggle_all_spoilers());
+        assert!(vs.is_spoiler_revealed(10));
+        assert!(vs.is_spoiler_revealed(20));
+        let h2 = vs.expansion_state_hash();
+        assert_ne!(h2, h1);
+
+        // Per-item toggle while tab-wide is active re-hides just that item
+        assert!(!vs.toggle_spoiler_revealed(10));
+        assert!(!vs.is_spoiler_revealed(10));
+        assert!(vs.is_spoiler_revealed(20));
+
+        // Tab-wide reveal off resets all to concealed and hash returns to 0
+        assert!(!vs.toggle_all_spoilers());
+        assert!(!vs.is_spoiler_revealed(10));
+        assert!(!vs.is_spoiler_revealed(20));
+        assert_eq!(vs.expansion_state_hash(), 0);
     }
 }

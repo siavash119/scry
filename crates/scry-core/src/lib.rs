@@ -152,7 +152,8 @@ pub use keybind::{
     CountPrefix, DomainKey, DomainKeyCode, DomainNamedKey, KEYBIND_CONTROL_HEIGHT,
     KEYBIND_ROW_HEIGHT, KEYBIND_TRACK_GAP, KEYBIND_TRACK2_WIDTH, KEYBIND_TRACK3_GAP,
     KEYBIND_TRACK3_RECORD_WIDTH, KEYBIND_TRACK3_RESET_WIDTH, KEYBIND_TRACK3_WIDTH, KeyModifiers,
-    KeyPressInput, KeySequenceScope, KeySequenceState, KeybindAction, KeybindChord,
+    ACTION_TOGGLE_ALL_SPOILERS, ACTION_TOGGLE_POST_SPOILERS, KeyPressInput, KeySequenceScope,
+    KeySequenceState, KeybindAction, KeybindChord,
     KeybindCollision, KeybindScope, KeybindSequence, MAX_KEYBIND_COUNT_PREFIX, PluginKeybindSpec,
     SETTINGS_CARD_HEADER_HEIGHT, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM,
     STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
@@ -185,7 +186,7 @@ pub use keybind::{
     format_keybind_for_os, format_keybind_for_platform,
     extract_candidate_chords, is_editing_chord_blocked_in_input, parse_action_with_compiled,
     parse_keybind_sequence_csv, parse_plugin_sequence_csv, parse_shell_chord_csv,
-    shell_command_category,
+    shell_command_category, spoiler_reveal_keybind_specs,
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, nested_card_surface_rgba, parse_hex_rgba,

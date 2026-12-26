@@ -186,9 +186,9 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | 60 | `toggle_catalog` | Toggle Catalog View | Tab | `V` |
 | 61 | `toggle_catalog_navigation_mode` | Toggle Catalog Grid Navigation | Tab | `Alt+Shift+g` |
 
-### Plugin-Specific Keybinds (61 Actions Across 7 Plugins, Collision-Free with Shell & Shared)
+### Plugin-Specific Keybinds (67 Actions Across 7 Plugins, Collision-Free with Shell & Shared)
 
-#### `chan` Plugin (25 Actions)
+#### `chan` Plugin (27 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | Post & Thread Navigation | `jump_to_new_posts` | Tab | `Alt+n` | Jump to first unread post in active thread |
@@ -204,6 +204,8 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | View Modes, Media & Appearance | `toggle_gallery` | Tab | `v` | Toggle Thread / Container Gallery mode |
 | View Modes, Media & Appearance | `toggle_video_playback` | Tab | `Space` | Launch / toggle video playback |
 | View Modes, Media & Appearance | `toggle_video_mute` | Tab | `m` | Toggle video mute |
+| View Modes, Media & Appearance | `toggle_post_spoilers` | Tab | `Alt+r` | Toggle spoiler text reveal on focused post (or focused nested reply) |
+| View Modes, Media & Appearance | `toggle_all_spoilers` | Tab | `Alt+Shift+r` | Toggle revealing all spoiler text across the active tab |
 | Posting & (You) | `toggle_quick_reply` | Tab (input-allowed) | `Q` | Open/close tab-scoped `QuickReply` / `NewThread` panel |
 | Posting & (You) | `toggle_post_you` | Tab | `Alt+Shift+y` | Toggle `(You)` ownership tracking in `archive.db` (`user_posts`) |
 | Quick Reply Panel | `toggle_post_preview` | Panel(`quick_reply`, input-allowed) | `Ctrl+p` | Toggle Edit / Preview in `QuickReply` |
@@ -241,7 +243,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | X Composer Panel | `toggle_composer_long_form` | Panel(`x_composer`, input-allowed) | `Alt+m` | Toggle 280-char standard vs. 25,000-char long-form mode |
 | X Composer Panel | `reset_composer_to_new_post` | Panel(`x_composer`, input-allowed) | `Alt+Shift+n` | Reset an open Reply/Quote composer target back to a standalone New Post |
 
-#### `reddit` Plugin (6 Actions)
+#### `reddit` Plugin (8 Actions)
 | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|
 | `toggle_thread_mode` | Tab | `v` | Toggle `RedditCommentTree` between `Threaded` and `Flat` chronological view |
@@ -250,6 +252,8 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | `prev_subtab` | Tab | `[` | Previous User profile tab (`Overview`/`Submitted`/`Comments`) |
 | `next_subtab` | Tab | `]` | Next User profile tab |
 | `load_more_listing` | Tab | `m` | Load next listing page |
+| `toggle_post_spoilers` | Tab | `Alt+r` | Toggle spoiler text (and blurred spoiler submission media) reveal on focused post/comment |
+| `toggle_all_spoilers` | Tab | `Alt+Shift+r` | Toggle revealing all spoilers across the active tab |
 
 #### `rss` Plugin (4 Actions)
 | Action ID | Scope | Default Sequences | Behavior |
@@ -278,6 +282,8 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | `forum_next_page` | Tab | `]` | Load or jump to the next page of a forum listing or thread |
 | `forum_prev_page` | Tab | `[` | Load or jump to the previous page of a forum thread |
 | `forum_archive_all_pages` | Tab | `gA` | Fetch and archive remaining pages of the active forum thread (up to the page cap) |
+| `toggle_post_spoilers` | Tab | `Alt+r` | Toggle spoiler text and BBCode spoiler blocks on focused post |
+| `toggle_all_spoilers` | Tab | `Alt+Shift+r` | Toggle revealing all spoilers across the active forum thread |
 
 ### Built-In Surface Shortcuts (`ArchiveExplorer`, `Container`, & `MediaLightbox`)
 - **`ArchiveExplorer` (`scry://archive`):** Supports `SharedKeybind`s (`j`/`k`/`g`/`G`/`ArrowUp`/`ArrowDown`/`PageUp`/`PageDown`/`Ctrl+o`/`Ctrl+i`/`t`/`b`, `Ctrl+f` & `/` focus search, `i` Full Media Only, `Ctrl+e` Open Folder, `Enter`/`o` open or confirm pending delete, `Alt+o`/`Ctrl+Alt+o`/`Alt+Shift+o`, `D` request delete, `Escape` cancel pending delete, `Alt+y` copy URL, `w` open in browser, `r` refresh) plus `[` / `]` (cycle plugin filter), `{` / `}` (cycle site filter), `Alt+[` / `Alt+]` (cycle board/container filter), `s` (cycle sort order), `v` (toggle `Search Bodies`), and `Alt+r` (rescan archive).

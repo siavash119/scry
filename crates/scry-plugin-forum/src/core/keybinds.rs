@@ -32,11 +32,13 @@ pub fn default_forum_keybind_specs() -> Vec<PluginKeybindSpec> {
         category: Some("Forums".to_string()),
         scope: KeybindScope::Tab,
     };
-    vec![
+    let mut specs = vec![
         make(ACTION_NEXT_PAGE, "Next Forum Page", "]"),
         make(ACTION_PREV_PAGE, "Previous Forum Page", "["),
         make(ACTION_ARCHIVE_ALL_PAGES, "Archive All Thread Pages", "gA"),
-    ]
+    ];
+    specs.extend(scry_core::spoiler_reveal_keybind_specs(Some("Forums")));
+    specs
 }
 
 fn resolve_forum_attachment_idx(
@@ -81,6 +83,55 @@ impl ForumCore {
             }
             ACTION_ARCHIVE_ALL_PAGES => {
                 return self.update(ctx, state, ForumMessage::ArchiveAllPages(tab_id));
+            }
+            scry_core::ACTION_TOGGLE_POST_SPOILERS => {
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    let cards = sess.project_cards(
+                        &self.settings,
+                        self.global_card_layout,
+                        TimestampDisplayMode::SystemTime,
+                    );
+                    if let Some((_, spec)) = cards.get(sess.stream.focused_idx)
+                        && let Some(post_id) = spec.post_id
+                    {
+                        sess.stream.toggle_spoiler_revealed(post_id);
+                        if let Some(ref th) = sess.thread
+                            && let Some(post) = th
+                                .all_posts()
+                                .into_iter()
+                                .find(|p| p.post_id == post_id)
+                            && !post.spoilers.is_empty()
+                        {
+                            let all_open = (0..post.spoilers.len())
+                                .all(|idx| sess.revealed_spoilers.contains(&(post_id, idx)));
+                            for idx in 0..post.spoilers.len() {
+                                if all_open {
+                                    sess.revealed_spoilers.remove(&(post_id, idx));
+                                } else {
+                                    sess.revealed_spoilers.insert((post_id, idx));
+                                }
+                            }
+                        }
+                    }
+                }
+                return outcome;
+            }
+            scry_core::ACTION_TOGGLE_ALL_SPOILERS => {
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    let reveal = sess.stream.toggle_all_spoilers();
+                    if let Some(ref th) = sess.thread {
+                        for post in th.all_posts() {
+                            for idx in 0..post.spoilers.len() {
+                                if reveal {
+                                    sess.revealed_spoilers.insert((post.post_id, idx));
+                                } else {
+                                    sess.revealed_spoilers.remove(&(post.post_id, idx));
+                                }
+                            }
+                        }
+                    }
+                }
+                return outcome;
             }
             _ => {}
         }

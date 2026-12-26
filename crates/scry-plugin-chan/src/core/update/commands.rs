@@ -1580,6 +1580,24 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
+            ChanCommand::TogglePostSpoilers => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    if let Some((post, _, _)) =
+                        state.focused_post_with_context(&tab_kind, &self.compiled_filters)
+                    {
+                        let post_no = post.no;
+                        state.toggle_post_spoiler_revealed(post_no);
+                    }
+                }
+            }
+            ChanCommand::ToggleAllSpoilers => {
+                if let Some(id) = active_id {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    tabs.entry_or_default(id, is_priv).toggle_all_spoilers();
+                }
+            }
             ChanCommand::JumpToNewPosts => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let node_unread = Self::tab_unread_count(topo, id);

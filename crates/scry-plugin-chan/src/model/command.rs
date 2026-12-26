@@ -121,6 +121,8 @@ pub enum ChanCommand {
     TogglePosterIdFilter,
     NavigateNextPosterId,
     NavigatePrevPosterId,
+    TogglePostSpoilers,
+    ToggleAllSpoilers,
     JumpToNewPosts,
     TogglePostSelection,
     ClearPostSelection,
@@ -156,6 +158,8 @@ impl ChanCommand {
                 ChanCommand::ToggleGallery,
                 ChanCommand::ToggleVideoPlayback,
                 ChanCommand::ToggleVideoMute,
+                ChanCommand::TogglePostSpoilers,
+                ChanCommand::ToggleAllSpoilers,
             ],
         },
         KeybindSection {
@@ -262,6 +266,8 @@ impl ChanCommand {
             ChanCommand::TogglePosterIdFilter,
             ChanCommand::NavigateNextPosterId,
             ChanCommand::NavigatePrevPosterId,
+            ChanCommand::TogglePostSpoilers,
+            ChanCommand::ToggleAllSpoilers,
             ChanCommand::JumpToNewPosts,
             ChanCommand::TogglePostSelection,
             ChanCommand::ClearPostSelection,
@@ -461,6 +467,8 @@ impl ChanCommand {
             ChanCommand::TogglePosterIdFilter => "toggle_poster_id_filter",
             ChanCommand::NavigateNextPosterId => "navigate_next_poster_id",
             ChanCommand::NavigatePrevPosterId => "navigate_prev_poster_id",
+            ChanCommand::TogglePostSpoilers => scry_core::ACTION_TOGGLE_POST_SPOILERS,
+            ChanCommand::ToggleAllSpoilers => scry_core::ACTION_TOGGLE_ALL_SPOILERS,
             ChanCommand::JumpToNewPosts => "jump_to_new_posts",
             ChanCommand::TogglePostSelection => STREAM_ACTION_TOGGLE_SELECTION,
             ChanCommand::ClearPostSelection => STREAM_ACTION_CLEAR_SELECTION,
@@ -554,6 +562,8 @@ impl ChanCommand {
             ChanCommand::TogglePosterIdFilter => "Filter Only Focused / Active Poster ID",
             ChanCommand::NavigateNextPosterId => "Jump to Next Post by Poster ID",
             ChanCommand::NavigatePrevPosterId => "Jump to Prev Post by Poster ID",
+            ChanCommand::TogglePostSpoilers => "Toggle Spoiler Reveal on Focused Post",
+            ChanCommand::ToggleAllSpoilers => "Toggle Reveal All Spoilers in Tab",
             ChanCommand::JumpToNewPosts => "Jump to First New Post",
             ChanCommand::TogglePostSelection => "Mark / Unmark Focused Card",
             ChanCommand::ClearPostSelection => "Clear Marked Cards",
@@ -647,6 +657,8 @@ impl ChanCommand {
             "toggle_poster_id_filter" => Some(ChanCommand::TogglePosterIdFilter),
             "navigate_next_poster_id" => Some(ChanCommand::NavigateNextPosterId),
             "navigate_prev_poster_id" => Some(ChanCommand::NavigatePrevPosterId),
+            scry_core::ACTION_TOGGLE_POST_SPOILERS => Some(ChanCommand::TogglePostSpoilers),
+            scry_core::ACTION_TOGGLE_ALL_SPOILERS => Some(ChanCommand::ToggleAllSpoilers),
             "jump_to_new_posts" => Some(ChanCommand::JumpToNewPosts),
             STREAM_ACTION_TOGGLE_SELECTION => Some(ChanCommand::TogglePostSelection),
             STREAM_ACTION_CLEAR_SELECTION => Some(ChanCommand::ClearPostSelection),
@@ -767,6 +779,14 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["<".to_string()],
     );
     m.insert("jump_to_new_posts".to_string(), vec!["Alt+n".to_string()]);
+    m.insert(
+        scry_core::ACTION_TOGGLE_POST_SPOILERS.to_string(),
+        vec!["Alt+r".to_string()],
+    );
+    m.insert(
+        scry_core::ACTION_TOGGLE_ALL_SPOILERS.to_string(),
+        vec!["Alt+Shift+r".to_string()],
+    );
     for seqs in m.values_mut() {
         *seqs = deduplicate_keybind_sequences(seqs);
     }

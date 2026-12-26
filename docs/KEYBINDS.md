@@ -201,6 +201,8 @@ Shared across Imageboards (`chan`), X (`x`), Reddit (`reddit`), RSS (`rss`), Hac
 | `v` | Toggle Thread / Container Gallery Mode | `toggle_gallery` |
 | `Space` | Launch / Toggle Video Playback | `toggle_video_playback` |
 | `m` | Toggle Video Mute | `toggle_video_mute` |
+| `Alt+r` | Toggle Spoiler Reveal on Focused Post | `toggle_post_spoilers` |
+| `Alt+Shift+r` | Toggle Reveal All Spoilers in Tab | `toggle_all_spoilers` |
 | `Q` | Toggle Quick Reply / New Thread Panel | `toggle_quick_reply` |
 | `Alt+Shift+y` | Toggle `(You)` Ownership on Post | `toggle_post_you` |
 | `R` | Refresh All Live Open Thread Tabs | `refresh_all_threads` |
@@ -249,6 +251,8 @@ Shared across Imageboards (`chan`), X (`x`), Reddit (`reddit`), RSS (`rss`), Hac
 | `[` | Previous User Profile Sub-Tab | `prev_subtab` |
 | `]` | Next User Profile Sub-Tab | `next_subtab` |
 | `m` | Load Next Listing Page | `load_more_listing` |
+| `Alt+r` | Toggle Spoiler Reveal on Focused Post | `toggle_post_spoilers` |
+| `Alt+Shift+r` | Toggle Reveal All Spoilers in Tab | `toggle_all_spoilers` |
 
 ### RSS (`rss`)
 
@@ -275,6 +279,8 @@ Shared across Imageboards (`chan`), X (`x`), Reddit (`reddit`), RSS (`rss`), Hac
 | `]` | Next Page of Forum Listing / Thread | `forum_next_page` |
 | `[` | Previous Page of Forum Thread | `forum_prev_page` |
 | `gA` | Fetch & Archive All Remaining Pages of Thread | `forum_archive_all_pages` |
+| `Alt+r` | Toggle Spoiler Reveal on Focused Post | `toggle_post_spoilers` |
+| `Alt+Shift+r` | Toggle Reveal All Spoilers in Tab | `toggle_all_spoilers` |
 
 ### Notes (`notes`)
 

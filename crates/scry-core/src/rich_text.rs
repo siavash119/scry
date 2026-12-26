@@ -138,6 +138,15 @@ impl<Link> RichTextSpan<Link> {
         Self::styled(text, RichTextStyle::Spoiler { revealed })
     }
 
+    /// Marks every concealed [`RichTextStyle::Spoiler`] span in `spans` as `revealed: true`.
+    pub fn reveal_spoilers_in_spans(spans: &mut [Self]) {
+        for span in spans {
+            if matches!(span.style, RichTextStyle::Spoiler { revealed: false }) {
+                span.style = RichTextStyle::Spoiler { revealed: true };
+            }
+        }
+    }
+
     pub fn with_style(mut self, style: RichTextStyle) -> Self {
         self.style = style;
         self
