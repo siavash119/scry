@@ -604,6 +604,24 @@ pub fn render_egui_post_footer(
             });
         }
 
+        if !for_screenshot && post.status_id > 0 {
+            let quotes_btn = scry_egui::icons::egui_ghost_icon_button(
+                ui,
+                scry_core::IconId::QuoteRight,
+                icon_px,
+                p,
+                None,
+                "View Quotes",
+            );
+            note_inner_response_consumption(ui.ctx(), &quotes_btn);
+            if quotes_btn.clicked() {
+                out_msgs.push(XMessage::ViewPostQuotes {
+                    tab_id,
+                    status_id: post.status_id,
+                });
+            }
+        }
+
         if !for_screenshot
             && let Some(clean_handle) = crate::core::normalize_x_handle(&post.author.handle)
         {

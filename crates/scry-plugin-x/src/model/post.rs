@@ -227,6 +227,14 @@ pub struct XAuthor {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XCommunityNote {
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct XPost {
     pub status_id: u64,
     pub author: XAuthor,
@@ -242,6 +250,8 @@ pub struct XPost {
     pub media: Vec<XMediaAttachment>,
     pub quoted_post: Option<Box<XPost>>,
     pub poll: Option<XPoll>,
+    #[serde(default)]
+    pub community_note: Option<XCommunityNote>,
     pub reply_count: u64,
     pub repost_count: u64,
     pub like_count: u64,

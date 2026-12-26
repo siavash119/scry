@@ -142,7 +142,22 @@ pub fn build_x_toolbar_spec(
                     },
                 );
         }
-        XRoute::UserProfile { tab: ptab, .. } => {
+        XRoute::UserProfile { handle, tab: ptab } => {
+            let draft = tab_opt
+                .and_then(|t| t.live_search_draft.as_deref())
+                .unwrap_or_default()
+                .to_string();
+            let placeholder = match crate::core::normalize_x_handle(handle) {
+                Some(clean) => format!("Search @{clean}…"),
+                None => "Search X…".to_string(),
+            };
+            tb = tb.push_right_search_input(
+                crate::core::X_LIVE_SEARCH_INPUT_ID,
+                placeholder,
+                draft,
+                move |q| XMessage::SetLiveSearchDraft { tab_id, query: q },
+                XMessage::SubmitLiveSearch(tab_id),
+            );
             for (t_val, lbl) in [
                 (UserProfileTab::Posts, "Posts"),
                 (UserProfileTab::Replies, "Replies"),

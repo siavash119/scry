@@ -220,7 +220,8 @@ Shared across Imageboards (`chan`), X (`x`), Reddit (`reddit`), RSS (`rss`), Hac
 |---|---|---|
 | `Alt+u` | Open Focused Post's Author Profile (New Tab) | `open_focused_author` |
 | `Alt+Shift+u` | Open Focused Post's Author Profile (Background Tab) | `open_focused_author_background` |
-| `Alt+/` | Focus `"Search X…"` Toolbar Input (`Search` & `Trends`) | `focus_x_search` |
+| `Alt+/` | Focus Live `"Search X…"` / `"Search @handle…"` Toolbar Input (`Search`, `Trends`, `Profile`) | `focus_x_search` |
+| `Alt+Shift+q` | View Quotes of Focused Post (`quoted_tweet_id:<id>`) | `view_post_quotes` |
 | `Alt+q` | Activate / Jump to Quoted Post | `activate_quoted_post` |
 | `Alt+r` | Toggle Hide Reposts | `toggle_hide_reposts` |
 | `B` | Toggle Hide Replies Before OP (Ad Filter) | `toggle_hide_before_op` |

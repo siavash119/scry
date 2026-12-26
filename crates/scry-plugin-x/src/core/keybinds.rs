@@ -1227,7 +1227,11 @@ impl XCore {
             ACTION_FOCUS_X_SEARCH => {
                 if matches!(
                     state.route(tab_id),
-                    Some(XRoute::Search { .. } | XRoute::Trends { .. })
+                    Some(
+                        XRoute::Search { .. }
+                            | XRoute::Trends { .. }
+                            | XRoute::UserProfile { .. }
+                    )
                 ) {
                     return PluginOutcome::none().with_focus_target(
                         scry_plugin_sdk::FocusTarget::PluginInput {
@@ -1235,6 +1239,21 @@ impl XCore {
                                 crate::core::X_LIVE_SEARCH_INPUT_ROLE,
                             ),
                             select_all: true,
+                        },
+                    );
+                }
+                PluginOutcome::none()
+            }
+            crate::core::ACTION_VIEW_POST_QUOTES => {
+                if let Some(post) = self.focused_post_in_tab(&state, tab_id)
+                    && post.status_id > 0
+                {
+                    return self.update(
+                        ctx,
+                        state,
+                        XMessage::ViewPostQuotes {
+                            tab_id,
+                            status_id: post.status_id,
                         },
                     );
                 }

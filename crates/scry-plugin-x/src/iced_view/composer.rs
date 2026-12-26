@@ -584,6 +584,19 @@ pub fn render_iced_post_footer<'a>(
             status_id: post.status_id,
         }),
     ));
+    if !for_screenshot && post.status_id > 0 {
+        items.push(scry_iced::icons::ghost_icon_button(
+            scry_core::IconId::QuoteRight,
+            icon_px,
+            p,
+            None,
+            "View Quotes",
+            ViewEvent::Core(XMessage::ViewPostQuotes {
+                tab_id,
+                status_id: post.status_id,
+            }),
+        ));
+    }
     if !for_screenshot
         && let Some(clean_handle) = crate::core::normalize_x_handle(&post.author.handle)
     {

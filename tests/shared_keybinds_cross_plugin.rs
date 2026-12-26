@@ -151,6 +151,7 @@ fn make_x_post(
         media,
         quoted_post: None,
         poll: None,
+        community_note: None,
         reply_count: 0,
         repost_count: 0,
         like_count: 0,

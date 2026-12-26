@@ -535,6 +535,15 @@ impl XCore {
                             self.settings.blur_sensitive_media,
                             XMessage::ToggleBlurSensitive,
                         ),
+                        SettingsControlSpec::toggle(
+                            "Show Community Notes",
+                            Some(
+                                "Display X Community Notes context callouts on posts that include them."
+                                    .to_string(),
+                            ),
+                            self.settings.show_community_notes,
+                            XMessage::ToggleShowCommunityNotes,
+                        ),
                         SettingsControlSpec::TextInput {
                             label: "Default Trend Location".to_string(),
                             description: Some(format!(

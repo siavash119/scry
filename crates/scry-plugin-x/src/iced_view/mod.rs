@@ -833,6 +833,7 @@ impl XIcedView {
         pin_xor.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
+        core.settings.show_community_notes.hash(&mut h);
         tab.stream.layout_geometry_hash().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         // NOTE: Do NOT hash `tab.media_thumbs.len()` here — incoming thumbnails must never wipe
@@ -1731,22 +1732,26 @@ fn render_iced_post_card<'a>(
         card = card.card_media_grid(grid.build(rcx.media_cache, p));
     }
 
+    if rcx.settings.show_community_notes
+        && let Some(ref note) = post.community_note
+    {
+        card = card.push_extra_child(render_iced_community_note(
+            tab_id,
+            note,
+            scale,
+            rcx.for_screenshot,
+            p,
+        ));
+    }
     if let Some(ref poll) = post.poll {
         card = card.push_extra_child(render_poll_element(poll, scale, p));
     }
     if let Some(ref qp) = post.quoted_post {
         card = card.push_extra_child(render_quoted_post_element(
-            tab_id,
+            rcx,
             post.status_id,
             qp,
-            rcx.search_matcher,
-            scale,
-            rcx.view_ctx.timestamp_display_mode,
             (rcx.settings.card_width_mode == CardWidthMode::Tight).then_some(inner_w),
-            p,
-            rcx.view_ctx.modifiers,
-            rcx.for_screenshot,
-            rcx.view_ctx.hint_mode,
         ));
     }
     if !rcx.for_screenshot
@@ -1884,7 +1889,6 @@ fn render_iced_nested_nodes_with_widths<'a>(
     widths: &[NestedCardWidthTree],
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p = rcx.palette;
-    let p_copy = *p;
     let scale = rcx.scale;
     let tab_id = rcx.tab_id;
     let tab = rcx.tab;
@@ -1904,43 +1908,14 @@ fn render_iced_nested_nodes_with_widths<'a>(
                 Some(XSubKey::NestedPost { path, .. }) if path == node.path
             );
         let make_unnest_btn = || {
-            let btn = button(scry_iced::icons::hover_icon(
-                scry_core::IconId::Xmark,
+            scry_iced::nested_card_close_button(
                 (11.0 * scale).round(),
-                p_copy.text_muted,
-                p_copy.danger,
-            ))
-            .padding([3, 6])
-            .style(move |_theme, status| {
-                let hov = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(
-                        if hov {
-                            p_copy.bg_card_hover
-                        } else {
-                            p_copy.bg_card
-                        }
-                        .into(),
-                    ),
-                    text_color: if hov { p_copy.danger } else { p_copy.text_muted },
-                    border: iced::Border {
-                        color: if hov {
-                            p_copy.danger
-                        } else {
-                            p_copy.border_subtle
-                        },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ViewEvent::Core(XMessage::UnnestPath {
-                tab_id,
-                path: node.path,
-            }))
-            .boxed();
-            scry_iced::icons::with_tooltip(btn, "Close", p)
+                p,
+                ViewEvent::Core(XMessage::UnnestPath {
+                    tab_id,
+                    path: node.path,
+                }),
+            )
         };
 
         let Some(ref post) = node.post else {
@@ -2195,22 +2170,26 @@ fn render_iced_nested_nodes_with_widths<'a>(
             card = card.card_media_grid(grid.build(rcx.media_cache, p));
         }
 
+        if rcx.settings.show_community_notes
+            && let Some(ref note) = post.community_note
+        {
+            card = card.push_extra_child(render_iced_community_note(
+                tab_id,
+                note,
+                scale,
+                for_screenshot,
+                p,
+            ));
+        }
         if let Some(ref poll) = post.poll {
             card = card.push_extra_child(render_poll_element(poll, scale, p));
         }
         if let Some(ref qp) = post.quoted_post {
             card = card.push_extra_child(render_quoted_post_element(
-                tab_id,
+                rcx,
                 post.status_id,
                 qp,
-                rcx.search_matcher,
-                scale,
-                rcx.view_ctx.timestamp_display_mode,
                 (width_mode == CardWidthMode::Tight).then_some(child_inner_w),
-                p,
-                rcx.view_ctx.modifiers,
-                for_screenshot,
-                rcx.view_ctx.hint_mode,
             ));
         }
         if !for_screenshot
@@ -2293,20 +2272,167 @@ fn render_iced_nested_nodes_with_widths<'a>(
         .boxed()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_quoted_post_element<'a>(
+fn render_iced_community_note<'a>(
     tab_id: TabId,
+    note: &crate::model::post::XCommunityNote,
+    scale: f32,
+    for_screenshot: bool,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let p_copy = *p;
+    let hdr_sz = (11.5 * scale).round();
+    let heading = if note.subtitle.trim().is_empty() {
+        "Readers added context"
+    } else {
+        note.subtitle.as_str()
+    };
+    let header = row![
+        scry_iced::icons::icon(scry_core::IconId::NoteSticky, hdr_sz, p.accent),
+        text(heading.to_string())
+            .size(hdr_sz)
+            .font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            })
+            .color(p.text_secondary),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let body = render_clickable_body(tab_id, &note.text, None, scale * 0.94, p, for_screenshot);
+    container(column![header, body].spacing(4).width(Length::Fill))
+        .padding([7, 10])
+        .width(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p_copy.bg_input.into()),
+            text_color: Some(p_copy.text_primary),
+            border: iced::Border {
+                color: p_copy.border_color,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
+}
+
+fn render_iced_quoted_media_strip<'a>(
+    rcx: &IcedXCardRenderCtx<'_>,
+    qp: &XPost,
+) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
+    if qp.media.is_empty() {
+        return None;
+    }
+    let p = rcx.palette;
+    let p_copy = *p;
+    let blurred = qp.possibly_sensitive && rcx.settings.blur_sensitive_media;
+    let count = qp.media.len().min(4);
+    let (tile_w, tile_h) = crate::core::quoted_media_tile_dims(count);
+    let placeholder_tile = |content: Element<'a, ViewEvent<XMessage, XIcedViewMsg>>| {
+        container(content)
+            .width(Length::Fixed(tile_w))
+            .height(Length::Fixed(tile_h))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_t| iced::widget::container::Style {
+                background: Some(p_copy.bg_input.into()),
+                border: iced::Border {
+                    color: p_copy.border_subtle,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed()
+    };
+    let mut tiles: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::with_capacity(count);
+    for att in qp.media.iter().take(4) {
+        let is_video = matches!(
+            att.kind,
+            crate::model::post::XMediaKind::Video | crate::model::post::XMediaKind::Gif
+        );
+        let tile_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> = if blurred {
+            placeholder_tile(
+                row![
+                    scry_iced::icons::icon(scry_core::IconId::EyeSlash, 13.0, p.text_muted),
+                    text("Sensitive").size(11.0).color(p.text_muted),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .boxed(),
+            )
+        } else if let Some(tk) = rcx.tab.media_thumbs.get(&att.media_id) {
+            let handle = if rcx.for_screenshot {
+                rcx.media_cache.resolve_handle_ref(tk)
+            } else {
+                rcx.media_cache.resolve_handle_ref_nonblocking(tk)
+            };
+            let img_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> = image(handle)
+                .width(Length::Fixed(tile_w))
+                .height(Length::Fixed(tile_h))
+                .content_fit(iced::ContentFit::Cover)
+                .boxed();
+            if is_video {
+                iced::widget::stack![
+                    img_el,
+                    container(
+                        container(scry_iced::icons::icon(
+                            scry_core::IconId::Play,
+                            12.0,
+                            iced::Color::WHITE,
+                        ))
+                        .padding([4, 6])
+                        .style(|_t| iced::widget::container::Style {
+                            background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.65).into()),
+                            border: iced::Border {
+                                radius: 12.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    )
+                    .width(Length::Fixed(tile_w))
+                    .height(Length::Fixed(tile_h))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                ]
+                .boxed()
+            } else {
+                img_el
+            }
+        } else {
+            let icon_id = if is_video {
+                scry_core::IconId::Play
+            } else {
+                scry_core::IconId::Image
+            };
+            placeholder_tile(scry_iced::icons::icon(icon_id, 14.0, p.text_muted))
+        };
+        tiles.push(tile_el);
+    }
+    Some(
+        row(tiles)
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .wrap()
+            .boxed(),
+    )
+}
+
+fn render_quoted_post_element<'a>(
+    rcx: &IcedXCardRenderCtx<'_>,
     origin_status_id: u64,
     qp: &XPost,
-    search_matcher: Option<&CompiledTextMatcher>,
-    scale: f32,
-    timestamp_display_mode: TimestampDisplayMode,
     tight_max_w: Option<f32>,
-    p: &AppPalette,
-    modifiers: iced::keyboard::Modifiers,
-    for_screenshot: bool,
-    hint_mode: Option<&scry_core::HintModeState>,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let tab_id = rcx.tab_id;
+    let search_matcher = rcx.search_matcher;
+    let scale = rcx.scale;
+    let timestamp_display_mode = rcx.view_ctx.timestamp_display_mode;
+    let p = rcx.palette;
+    let modifiers = rcx.view_ctx.modifiers;
+    let for_screenshot = rcx.for_screenshot;
+    let hint_mode = rcx.view_ctx.hint_mode;
     let p_copy = *p;
     let match_ranges = search_matcher
         .map(|m| m.find_ranges(&qp.text))
@@ -2359,16 +2485,18 @@ fn render_quoted_post_element<'a>(
                 .boxed(),
         );
     }
-    let inner = column![
+    let mut inner_items: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
         row(header_items)
             .spacing(6)
             .align_y(Alignment::Center)
             .wrap()
             .boxed(),
         qp_body,
-    ]
-    .spacing(4)
-    .width(Length::Fill);
+    ];
+    if let Some(media_strip) = render_iced_quoted_media_strip(rcx, qp) {
+        inner_items.push(media_strip);
+    }
+    let inner = column(inner_items).spacing(5).width(Length::Fill);
 
     let box_width = tight_max_w
         .map(|w| Length::Fixed(w.max(120.0)))

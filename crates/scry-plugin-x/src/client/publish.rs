@@ -639,6 +639,7 @@ fn synthesize_fallback_post(status_id: u64, twid: String, draft: &XDraft) -> XPo
         media: Vec::new(),
         quoted_post: None,
         poll: None,
+        community_note: None,
         reply_count: 0,
         repost_count: 0,
         like_count: 0,

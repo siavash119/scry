@@ -8138,6 +8138,7 @@ async fn test_five_plugin_iced_shell_routing_settings_rolling_cache_and_unified_
                         media: Vec::new(),
                         quoted_post: None,
                         poll: None,
+                        community_note: None,
                         reply_count: 0,
                         repost_count: 0,
                         like_count: 0,

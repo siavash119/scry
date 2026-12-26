@@ -217,7 +217,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | Filter & Refresh | `refresh_all_threads` | Tab | `R` | Refresh all live open thread tabs |
 | Filter & Refresh | `scroll_post_body_bottom` | Tab | `B` | Scroll focused post body to bottom |
 
-#### `x` Plugin (19 Actions)
+#### `x` Plugin (20 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | X Stream & Media | `activate_quoted_post` | Tab | `Alt+q` | Jump inline to quoted post (recording `StreamJumpList`) or open child conversation tab |
@@ -231,7 +231,8 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `hn`, `f
 | X Stream & Media | `toggle_location_picker` | Tab | `Alt+Shift+t` | Open/close searchable 467-WOEID location picker on Regional Trends tabs (auto-focusing filter input) |
 | X Stream & Media | `open_focused_author` | Tab | `Alt+u` | Open focused post's (or active nested reply's) author `UserProfile` in a new child tab |
 | X Stream & Media | `open_focused_author_background` | Tab | `Alt+Shift+u` | Open focused post's (or active nested reply's) author `UserProfile` in a background child tab |
-| X Stream & Media | `focus_x_search` | Tab | `Alt+/` | Focus and select all text in the `"Search X…"` toolbar input on `Search` and `Trends` tabs |
+| X Stream & Media | `focus_x_search` | Tab | `Alt+/` | Focus and select all text in the live `"Search X…"` / `"Search @handle…"` toolbar input on `Search`, `Trends`, and `UserProfile` tabs |
+| X Stream & Media | `view_post_quotes` | Tab | `Alt+Shift+q` | Open `XRoute::Search` for `quoted_tweet_id:<status_id>` (Latest) of the focused post in a new child tab |
 | X Post Actions | `quote_focused_post` | Tab | `Q` | Open `"x_composer"` targeting Quote of focused post |
 | X Post Actions | `like_focused_post` | Tab | `f` | Optimistically like/unlike focused post |
 | X Post Actions | `bookmark_focused_post` | Tab | `s` | Optimistically bookmark/unbookmark focused post |

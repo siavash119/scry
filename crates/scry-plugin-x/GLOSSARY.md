@@ -18,6 +18,10 @@ _Avoid_: Retweet, Boost, SharedTweet
 An `XPost` that embeds and comments on another `XPost` inline.
 _Avoid_: QuoteTweet, RetweetWithComment
 
+**CommunityNote**:
+A crowd-sourced reader context note attached to an `XPost` by X's Community Notes program, providing supplemental background or corrections alongside optional source links.
+_Avoid_: Birdwatch, ContextBox, FactCheck
+
 **ConversationThread**:
 A focused `XPost` together with its upstream reply-ancestor chain and downstream replies, viewable either as an indented reply tree or a flat chronological stream.
 _Avoid_: TweetDetail, StatusPage, ReplyList

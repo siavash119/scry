@@ -1644,6 +1644,7 @@ async fn test_x_multi_image_expand_scrolls_selected_tile_not_first() {
         media: vec![mk_img(0), mk_img(1), mk_img(2), mk_img(3)],
         quoted_post: None,
         poll: None,
+        community_note: None,
         reply_count: 2,
         repost_count: 5,
         like_count: 10,

@@ -92,12 +92,43 @@ pub const ACTION_ACTIVATE_QUOTED: &str = "activate_quoted_post";
 pub const ACTION_OPEN_FOCUSED_AUTHOR: &str = "open_focused_author";
 pub const ACTION_OPEN_FOCUSED_AUTHOR_BACKGROUND: &str = "open_focused_author_background";
 pub const ACTION_FOCUS_X_SEARCH: &str = "focus_x_search";
+pub const ACTION_VIEW_POST_QUOTES: &str = "view_post_quotes";
 pub const X_LIVE_SEARCH_INPUT_ID: &str = "x_live_search_input";
 pub const X_LIVE_SEARCH_INPUT_ROLE: &str = "x_live_search";
 
 pub fn normalize_x_handle(handle: &str) -> Option<&str> {
     let clean = handle.trim().trim_start_matches('@');
     (!clean.is_empty() && clean != "unknown").then_some(clean)
+}
+
+/// Builds a profile-scoped X search query (`from:<handle> <draft>`), preserving the user's
+/// query verbatim if it already contains a `from:` operator token (case-insensitive).
+pub fn build_profile_search_query(handle: &str, raw_draft: &str) -> String {
+    let trimmed = raw_draft.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let already_has_from = trimmed.split_whitespace().any(|tok| {
+        let bare = tok.trim_start_matches(['(', '-', '!']);
+        bare.len() > 5 && bare.as_bytes()[..5].eq_ignore_ascii_case(b"from:")
+    });
+    if already_has_from {
+        return trimmed.to_string();
+    }
+    match normalize_x_handle(handle) {
+        Some(clean) => format!("from:{clean} {trimmed}"),
+        None => trimmed.to_string(),
+    }
+}
+
+/// Shared compact read-only thumbnail dimensions `(width, height)` for embedded `QuotePost` media strips.
+pub const fn quoted_media_tile_dims(count: usize) -> (f32, f32) {
+    let w = match count {
+        1 => 180.0,
+        2 => 136.0,
+        _ => 100.0,
+    };
+    (w, 110.0)
 }
 
 pub fn matches_handle_filter_rule(rule: &XFilterRule, clean_handle: &str) -> bool {
@@ -336,6 +367,11 @@ pub enum XMessage {
     StepMaxCardWidth(i32),
     SetMaxCardWidth(u32),
     ToggleBlurSensitive(bool),
+    ToggleShowCommunityNotes(bool),
+    ViewPostQuotes {
+        tab_id: TabId,
+        status_id: u64,
+    },
     ToggleEnforceRateLimits(bool),
     SettingsImportBrowserCookies,
     TogglePinThread(TabId),
@@ -4013,6 +4049,240 @@ mod tests {
                     ..
                 }
             )] if query == "\"#RustLang\""
+        ));
+    }
+
+    #[test]
+    fn x_birdwatch_pivot_parses_community_note_and_expands_entity_urls() {
+        let ep = XEndpoints::default();
+        let raw = serde_json::json!({
+            "__typename": "TweetWithVisibilityResults",
+            "tweet": {
+                "__typename": "Tweet",
+                "rest_id": "424242",
+                "core": {
+                    "user_results": {
+                        "result": {
+                            "rest_id": "99",
+                            "legacy": { "name": "Demo", "screen_name": "demo_u" }
+                        }
+                    }
+                },
+                "legacy": {
+                    "full_text": "Claim text",
+                    "created_at": "Thu Dec 25 12:00:00 +0000 2026"
+                },
+                "birdwatch_pivot": {
+                    "shorttitle": "Readers added context",
+                    "subtitle": {
+                        // Leading spaces + non-BMP emoji (2 UTF-16 code units) before URL:
+                        // "  " (2) + "🚨" (2 UTF-16) + " See: " (6) = 10..29
+                        "text": "  🚨 See: https://t.co/abc123",
+                        "entities": [
+                            {
+                                "fromIndex": 10,
+                                "toIndex": 29,
+                                "ref": { "url": "https://example.org/verified-source" }
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        let post = crate::client::conversation::parse_graphql_tweet_node(&raw, &ep, 0)
+            .expect("parsed post");
+        let note = post.community_note.expect("community_note parsed");
+        assert_eq!(note.subtitle, "Readers added context");
+        assert_eq!(note.text, "🚨 See: https://example.org/verified-source");
+    }
+
+    #[test]
+    fn x_show_community_notes_setting_defaults_true_and_toggles() {
+        use scry_plugin_sdk::{MediaStore, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        assert!(core.settings.show_community_notes);
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let ws = ShellWorkspace::new();
+        let out = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::ToggleShowCommunityNotes(false),
+        );
+        assert!(!core.settings.show_community_notes);
+        assert!(out.save_settings);
+    }
+
+    #[test]
+    fn x_view_post_quotes_keybind_opens_quoted_tweet_id_search() {
+        use scry_plugin_sdk::{MediaStore, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let ws = ShellWorkspace::new();
+        let tab_id: TabId = 155;
+        tabs.entry_or_default(tab_id, false).timeline = Some(TimelineData {
+            posts: vec![XPost {
+                status_id: 777888,
+                author: XAuthor {
+                    name: "Bob".to_string(),
+                    handle: "bob".to_string(),
+                    ..Default::default()
+                },
+                text: "hot take".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let out = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..Default::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(ACTION_VIEW_POST_QUOTES.to_string()),
+        );
+        assert!(matches!(
+            out.nav_actions.as_slice(),
+            [(
+                Some(155),
+                NavAction::OpenNew {
+                    route: XRoute::Search {
+                        query,
+                        tab: SearchTab::Latest
+                    },
+                    ..
+                }
+            )] if query == "quoted_tweet_id:777888"
+        ));
+    }
+
+    #[test]
+    fn x_profile_live_search_prepends_from_handle_without_duplicating_existing_from() {
+        use scry_plugin_sdk::{FocusTarget, MediaStore, PluginInputRole, PluginTopology};
+
+        let mut core = XCore::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let prof_tab: TabId = 401;
+        let ws = make_test_workspace(
+            &core,
+            &[(
+                prof_tab,
+                XRoute::UserProfile {
+                    handle: "rustlang".to_string(),
+                    tab: UserProfileTab::Posts,
+                },
+            )],
+        );
+
+        // Alt+/ focuses the live search input on UserProfile.
+        let focus_out = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(prof_tab),
+                ..Default::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(prof_tab), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(ACTION_FOCUS_X_SEARCH.to_string()),
+        );
+        assert_eq!(
+            focus_out.focus_target,
+            Some(FocusTarget::PluginInput {
+                role: PluginInputRole::Custom(X_LIVE_SEARCH_INPUT_ROLE),
+                select_all: true,
+            })
+        );
+
+        // Plain query prepends `from:rustlang `.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(prof_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SetLiveSearchDraft {
+                tab_id: prof_tab,
+                query: "async traits".to_string(),
+            },
+        );
+        let out1 = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(prof_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SubmitLiveSearch(prof_tab),
+        );
+        assert!(matches!(
+            out1.nav_actions.as_slice(),
+            [(
+                Some(401),
+                NavAction::OpenNew {
+                    route: XRoute::Search {
+                        query,
+                        tab: SearchTab::Top
+                    },
+                    ..
+                }
+            )] if query == "from:rustlang async traits"
+        ));
+
+        // Multi-byte UTF-8 tokens > 5 bytes must never panic.
+        assert_eq!(
+            build_profile_search_query("rustlang", "日本語 🚀rust"),
+            "from:rustlang 日本語 🚀rust"
+        );
+
+        // Existing `from:` operator is preserved verbatim without double-prepending.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(prof_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SetLiveSearchDraft {
+                tab_id: prof_tab,
+                query: "FROM:other_user cargo".to_string(),
+            },
+        );
+        let out2 = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(prof_tab), &[]),
+                media: &mut media,
+            },
+            XMessage::SubmitLiveSearch(prof_tab),
+        );
+        assert!(matches!(
+            out2.nav_actions.as_slice(),
+            [(
+                Some(401),
+                NavAction::OpenNew {
+                    route: XRoute::Search {
+                        query,
+                        tab: SearchTab::Top
+                    },
+                    ..
+                }
+            )] if query == "FROM:other_user cargo"
         ));
     }
 }

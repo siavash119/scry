@@ -13,10 +13,10 @@
 |---|---|
 | **Home Timeline** | `https://x.com/home`, `x:home` (Following / For You toggle) |
 | **Explore / Regional Trends** | `https://x.com/explore`, `x:explore`, `x:trends[/<location>]` |
-| **Notifications** | `https://x.com/notifications`, `x:notifications` |
+| **Notifications** *(planned / not yet implemented)* | `https://x.com/notifications`, `x:notifications` |
 | **Bookmarks** | `https://x.com/i/bookmarks`, `x:bookmarks` |
 | **Search** | `https://x.com/search?q=<query>[&f=live\|top\|image\|video]` |
-| **User Profile** | `https://x.com/<handle>[/with_replies\|/media\|/likes]`, `x:<handle>` |
+| **User Profile** | `https://x.com/<handle>[/with_replies\|/media]`, `x:<handle>` *(note: `/likes` is planned / not yet implemented)* |
 | **Status / Conversation** | `https://x.com/<handle>/status/<status_id>`, `https://twitter.com/i/status/<status_id>` |
 | **List** | `https://x.com/i/lists/<list_id>` |
 
@@ -126,14 +126,16 @@ CREATE INDEX IF NOT EXISTS idx_feed_views_updated
 ## 4. Behavioral Features & CLI Subcommands
 
 - **Conversation Display Modes:** Defaults to **Flat** (`FlatChronological`, chronological stream with Chan-style on-demand inline reply nesting); press `v` (`toggle_thread_mode`) or configure `default_conversation_mode` in Settings to switch to **Nested** (`ThreadedTree`).
-- **Multi-Attachment Cards:** Supports up to 4 photos, animated GIFs (expanding inline via `ffmpeg` MP4-to-GIF transcoding when `ffmpeg` is on `PATH`, with external player fallback and direct MP4 playback via `Play` / `Shift+Enter`), native videos (highest-bitrate MP4 or HLS via `yt-dlp`), and embedded quote-tweets.
+- **Multi-Attachment Cards & `QuotePost` Media:** Supports up to 4 photos, animated GIFs (expanding inline via `ffmpeg` MP4-to-GIF transcoding when `ffmpeg` is on `PATH`, with external player fallback and direct MP4 playback via `Play` / `Shift+Enter`), native videos (highest-bitrate MP4 or HLS via `yt-dlp`), and embedded `QuotePost` cards with a compact read-only thumbnail strip (up to 4 items, play overlay on video/GIF, honoring `blur_sensitive_media`).
+- **Community Notes (`CommunityNote`):** Parses X `birdwatch_pivot` payloads (including entity URL expansion and `TweetWithVisibilityResults` wrappers) into optional `XPost.community_note` (backward-compatible with existing `x_store.db` rows). Renders a compact bordered context callout below the post body with clickable links (static on `for_screenshot`) when `XSettings::show_community_notes` is `true` (default `true`, toggled under **Settings → Reading**).
+- **View Quotes (`quoted_tweet_id:<status_id>`):** Compact ghost `IconId::QuoteRight` footer button (tooltip `"View Quotes"`, omitted on `for_screenshot`) and keybind `Alt+Shift+q` (`view_post_quotes`) open `XRoute::Search { query: "quoted_tweet_id:<status_id>", tab: Latest }` in a new child tab (preserving `PrivateTab` isolation).
 - **Author `UserProfile` Navigation & `HintMode`:**
   - `@handle` labels across all 4 `XCard` surfaces — root `XPost` header, expanded inline nested reply `XCard` header, embedded `QuotePost` header, and `Repost` attribution (`Reposted by Name @handle`) — are interactive links (`text_secondary` idle → `accent` on hover; static plain text when `for_screenshot == true`). Primary click opens `XRoute::UserProfile` in a new child tab; middle-click or `Ctrl`/`Cmd`-click opens in a background child tab, preserving `PrivateTab` isolation.
   - **Keybinds:** `Alt+u` (`open_focused_author`) opens the focused post's author `UserProfile` in a new child tab; `Alt+Shift+u` (`open_focused_author_background`) opens it in a background child tab (follows the active nested reply sub-focus when focused on an inline nested reply).
   - **`HintMode` (`Ctrl+Shift+u` / `;`):** Emits inline hint badges for visible root authors (`x:author:{sid}`), reposters (`x:reposter:{sid}`), quoted authors (`x:qauthor:{sid}`), expanded nested reply authors (`x:nauthor:{path_key}`), and visible `Explore`/`Trends` cards (`x:card:{item_key}` → `trend:{query}`).
-- **Live X Search Bar (`Search` & `Trends`):**
-  - `XRoute::Search` and `XRoute::Trends` include a `"Search X…"` server-side query input in the toolbar (`PluginInputRole::Custom("x_live_search")`, focused and selected via `Alt+/` `focus_x_search`).
-  - Pressing `Enter` on `XRoute::Search` replaces the active tab's query (preserving `SearchTab` and pushing `RouteHistory`); pressing `Enter` on `XRoute::Trends` opens a new child `XRoute::Search { tab: Top }` tab. Empty/whitespace queries are ignored.
+- **Live X Search Bar (`Search`, `Trends` & `UserProfile`):**
+  - `XRoute::Search`, `XRoute::Trends`, and `XRoute::UserProfile` include a live server-side query input in the toolbar (`PluginInputRole::Custom("x_live_search")`, focused and selected via `Alt+/` `focus_x_search`).
+  - Pressing `Enter` on `XRoute::Search` replaces the active tab's query (preserving `SearchTab` and pushing `RouteHistory`); pressing `Enter` on `XRoute::Trends` opens a new child `XRoute::Search { tab: Top }` tab; pressing `Enter` on `XRoute::UserProfile` (`"Search @handle…"`) opens a new child `XRoute::Search { query: "from:<handle> <draft>", tab: Top }` tab without double-prepending `from:` if already typed. Empty/whitespace queries are ignored.
 - **Filter Rules (`XFilterRule`):** Hide or collapse-stub posts by handle, keyword/regex, repost/reply status, or media-only toggle (`i`).
   - **1-Click Local Author Filter:** `UserProfile` headers include a `Filter @handle` / `Filtered` toggle button, and `XCard` footers include a compact frameless ghost `IconId::EyeSlash` toggle button (tinted `accent_orange` when active; omitted when `for_screenshot == true`). Toggling adds or removes a reversible client-side `XFilterRule` (`XFilterKind::Handle`, `XFilterAction::CollapseStub`) persisted in `XSettings.filter_rules` with zero account-mutating writes.
 - **CLI Subcommands (`scry x ...` / `scry-x ...`):** `import-cookies`, `download <URL>`, `screenshot <URL> [--width N]`, `trends [REGION]`, `post "<TEXT>"`.

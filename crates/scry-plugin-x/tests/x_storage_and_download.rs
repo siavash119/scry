@@ -67,6 +67,7 @@ fn sample_post(status_id: u64, handle: &str, text: &str, created_at_unix: i64) -
         }],
         quoted_post: None,
         poll: None,
+        community_note: None,
         reply_count: 1,
         repost_count: 2,
         like_count: 3,

@@ -999,6 +999,7 @@ impl XEguiView {
         pin_xor.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
+        core.settings.show_community_notes.hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
         tab.trend_locations.len().hash(&mut h);
@@ -1157,18 +1158,7 @@ fn egui_reply_action_pill_style(
 }
 
 fn egui_unnest_close_button(ui: &mut egui::Ui, scale: f32, p: &AppPalette) -> egui::Response {
-    let style = scry_egui::icons::IconButtonStyle {
-        fill: p.bg_card,
-        hover_fill: p.bg_card_hover,
-        stroke: Stroke::new(1.0, p.border_subtle),
-        hover_stroke: Stroke::new(1.0, p.danger),
-        fg: p.text_muted,
-        hover_fg: p.danger,
-        pad: Vec2::new(6.0, 3.0),
-        corner_radius: 4,
-    };
-    scry_egui::icons::egui_icon_button(ui, scry_core::IconId::Xmark, (11.0 * scale).round(), &style)
-        .on_hover_text("Close")
+    scry_egui::egui_nested_card_close_button(ui, (11.0 * scale).round(), p)
 }
 
 fn egui_reply_to_chip(
@@ -1794,7 +1784,9 @@ fn render_egui_post_card(
             || tab.pending_delete_confirm == Some(post.status_id));
     let nested_nodes =
         project_x_nested_replies(tab, post.status_id, rcx.by_id, rcx.backlinks_map);
-    if post.poll.is_some()
+    let show_note = rcx.settings.show_community_notes && post.community_note.is_some();
+    if show_note
+        || post.poll.is_some()
         || post.quoted_post.is_some()
         || has_inline_confirm
         || !nested_nodes.is_empty()
@@ -1802,37 +1794,31 @@ fn render_egui_post_card(
         let row_emits_ref = &row_emits;
         card = card.extra_children(move |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            if show_note
+                && let Some(ref note) = post.community_note
+            {
+                let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
+                render_egui_community_note(
+                    ui,
+                    rcx,
+                    post.status_id,
+                    note,
+                    (!for_screenshot).then_some((tab_id, &mut push_msg as &mut dyn FnMut(XMessage))),
+                );
+            }
             if let Some(ref poll) = post.poll {
                 render_egui_poll(ui, poll, scale, p);
             }
             if let Some(ref qp) = post.quoted_post {
                 if for_screenshot {
-                    let _ = render_egui_quoted_post(
-                        ui,
-                        None,
-                        post.status_id,
-                        qp,
-                        None,
-                        scale,
-                        rcx.timestamp_display_mode,
-                        p,
-                        true,
-                        None,
-                        None,
-                    );
+                    let _ = render_egui_quoted_post(ui, rcx, post.status_id, qp, None);
                 } else {
                     let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
                     if render_egui_quoted_post(
                         ui,
-                        rcx.rich_cache,
+                        rcx,
                         post.status_id,
                         qp,
-                        rcx.search_hl,
-                        scale,
-                        rcx.timestamp_display_mode,
-                        p,
-                        false,
-                        rcx.hint_mode,
                         Some((tab_id, &mut push_msg)),
                     ) {
                         row_emits_ref
@@ -2397,7 +2383,10 @@ fn render_egui_nested_nodes_with_widths(
                     let has_conf = !for_screenshot
                         && (tab.pending_repost_confirm == Some(post.status_id)
                             || tab.pending_delete_confirm == Some(post.status_id));
-                    if post.poll.is_some()
+                    let show_note =
+                        rcx.settings.show_community_notes && post.community_note.is_some();
+                    if show_note
+                        || post.poll.is_some()
                         || post.quoted_post.is_some()
                         || has_conf
                         || !node.children.is_empty()
@@ -2407,37 +2396,35 @@ fn render_egui_nested_nodes_with_widths(
                         let child_widths = w_tree.children.as_slice();
                         card = card.extra_children(move |ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
+                            if show_note
+                                && let Some(ref note) = post.community_note
+                            {
+                                let mut push_msg = |m| inner_ref.borrow_mut().push(m);
+                                render_egui_community_note(
+                                    ui,
+                                    rcx,
+                                    post.status_id,
+                                    note,
+                                    (!for_screenshot).then_some((
+                                        tab_id,
+                                        &mut push_msg as &mut dyn FnMut(XMessage),
+                                    )),
+                                );
+                            }
                             if let Some(ref poll) = post.poll {
                                 render_egui_poll(ui, poll, scale, p);
                             }
                             if let Some(ref qp) = post.quoted_post {
                                 if for_screenshot {
-                                    let _ = render_egui_quoted_post(
-                                        ui,
-                                        None,
-                                        post.status_id,
-                                        qp,
-                                        None,
-                                        scale,
-                                        rcx.timestamp_display_mode,
-                                        p,
-                                        true,
-                                        None,
-                                        None,
-                                    );
+                                    let _ =
+                                        render_egui_quoted_post(ui, rcx, post.status_id, qp, None);
                                 } else {
                                     let mut push_msg = |m| inner_ref.borrow_mut().push(m);
                                     if render_egui_quoted_post(
                                         ui,
-                                        rcx.rich_cache,
+                                        rcx,
                                         post.status_id,
                                         qp,
-                                        rcx.search_hl,
-                                        scale,
-                                        rcx.timestamp_display_mode,
-                                        p,
-                                        false,
-                                        rcx.hint_mode,
                                         Some((tab_id, &mut push_msg)),
                                     ) {
                                         inner_ref.borrow_mut().push(XMessage::ActivateQuotedPost {
@@ -2643,20 +2630,156 @@ fn render_egui_poll(ui: &mut egui::Ui, poll: &XPoll, scale: f32, p: &AppPalette)
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+fn render_egui_community_note(
+    ui: &mut egui::Ui,
+    rcx: &EguiXCardRenderCtx<'_>,
+    status_id: u64,
+    note: &crate::model::post::XCommunityNote,
+    on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
+) {
+    let p = rcx.palette;
+    let scale = rcx.scale;
+    let for_screenshot = rcx.for_screenshot;
+    let hdr_sz = (11.5 * scale).round();
+    let heading = if note.subtitle.trim().is_empty() {
+        "Readers added context"
+    } else {
+        note.subtitle.as_str()
+    };
+    Frame::NONE
+        .fill(p.bg_input)
+        .stroke(Stroke::new(1.0, p.border_color))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 2.0).max(100.0));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    scry_egui::icons::egui_icon(
+                        ui,
+                        scry_core::IconId::NoteSticky,
+                        hdr_sz,
+                        p.accent,
+                    );
+                    ui.label(
+                        RichText::new(heading)
+                            .size(hdr_sz)
+                            .strong()
+                            .color(p.text_secondary),
+                    );
+                });
+                let nid = Id::unique(("x_egui_community_note_body", status_id));
+                render_egui_rich_body(
+                    ui,
+                    nid,
+                    None,
+                    (!for_screenshot).then_some(rcx.rich_cache).flatten(),
+                    hash_rich_item_key(("community_note", status_id)),
+                    &note.text,
+                    None,
+                    (12.0 * scale).round(),
+                    p,
+                    for_screenshot,
+                    on_emit,
+                );
+            });
+        });
+}
+
+fn render_egui_quoted_media_strip(
+    ui: &mut egui::Ui,
+    tab_id_opt: Option<TabId>,
+    rcx: &EguiXCardRenderCtx<'_>,
+    qp: &XPost,
+) {
+    if qp.media.is_empty() {
+        return;
+    }
+    let p = rcx.palette;
+    let blurred = qp.possibly_sensitive && rcx.settings.blur_sensitive_media;
+    let count = qp.media.len().min(4);
+    let (tile_w, tile_h) = crate::core::quoted_media_tile_dims(count);
+    let tile_sz = Vec2::new(tile_w, tile_h);
+    let paint_placeholder = |ui: &mut egui::Ui, label: &str| {
+        let (rect, _) = ui.allocate_exact_size(tile_sz, Sense::hover());
+        if !ui.is_sizing_pass() && ui.is_rect_visible(rect) {
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(4),
+                p.bg_input,
+                Stroke::new(1.0, p.border_subtle),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(11.0),
+                p.text_muted,
+            );
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        for att in qp.media.iter().take(4) {
+            let is_video = matches!(
+                att.kind,
+                crate::model::post::XMediaKind::Video | crate::model::post::XMediaKind::Gif
+            );
+            if blurred {
+                paint_placeholder(ui, "Sensitive");
+            } else if let Some(tk) = rcx.tab.media_thumbs.get(&att.media_id) {
+                if let Some(tid) = tab_id_opt {
+                    record_tab_private_media(ui.ctx(), tid, tk);
+                }
+                let uri = media_key_to_uri(tk);
+                let resp = ui.add(
+                    Image::from_uri(uri)
+                        .texture_options(trilinear_mipmap_texture_options())
+                        .fit_to_exact_size(tile_sz)
+                        .corner_radius(CornerRadius::same(4)),
+                );
+                if is_video && !ui.is_sizing_pass() && ui.is_rect_visible(resp.rect) {
+                    let c = resp.rect.center();
+                    ui.painter().circle_filled(
+                        c,
+                        13.0,
+                        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 165),
+                    );
+                    let tri = vec![
+                        egui::pos2(c.x - 4.0, c.y - 5.5),
+                        egui::pos2(c.x - 4.0, c.y + 5.5),
+                        egui::pos2(c.x + 6.0, c.y),
+                    ];
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        tri,
+                        egui::Color32::WHITE,
+                        Stroke::NONE,
+                    ));
+                }
+            } else {
+                paint_placeholder(ui, if is_video { "Video" } else { "Image" });
+            }
+        }
+    });
+}
+
 fn render_egui_quoted_post(
     ui: &mut egui::Ui,
-    rich_cache: Option<&RichTextCache<u64, XRichLink>>,
+    rcx: &EguiXCardRenderCtx<'_>,
     origin_status_id: u64,
     qp: &XPost,
-    search_hl: Option<&(String, CompiledTextMatcher)>,
-    scale: f32,
-    timestamp_display_mode: TimestampDisplayMode,
-    p: &AppPalette,
-    for_screenshot: bool,
-    hint_mode: Option<&scry_core::HintModeState>,
     on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
 ) -> bool {
+    let for_screenshot = rcx.for_screenshot;
+    let rich_cache = (!for_screenshot).then_some(rcx.rich_cache).flatten();
+    let search_hl = (!for_screenshot).then_some(rcx.search_hl).flatten();
+    let hint_mode = (!for_screenshot).then_some(rcx.hint_mode).flatten();
+    let scale = rcx.scale;
+    let timestamp_display_mode = rcx.timestamp_display_mode;
+    let p = rcx.palette;
     let mut on_emit = on_emit;
     let tab_id_opt = on_emit.as_ref().map(|(tid, _)| *tid);
     let consumed_before = was_card_pointer_consumed(ui.ctx());
@@ -2738,6 +2861,7 @@ fn render_egui_quoted_post(
                     for_screenshot,
                     on_emit,
                 );
+                render_egui_quoted_media_strip(ui, tab_id_opt, rcx, qp);
             });
         });
 

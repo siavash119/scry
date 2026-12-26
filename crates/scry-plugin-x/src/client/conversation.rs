@@ -333,6 +333,93 @@ fn parse_graphql_author(user_res: Option<&Value>, endpoints: &XEndpoints) -> XAu
     }
 }
 
+fn expand_utf16_entity_urls(raw: &str, entities: &[Value]) -> String {
+    // Map each UTF-16 code-unit offset to its UTF-8 byte offset in `raw`.
+    let mut utf16_to_byte: Vec<(usize, usize)> = Vec::new();
+    let mut u16_pos = 0usize;
+    for (byte_pos, ch) in raw.char_indices() {
+        utf16_to_byte.push((u16_pos, byte_pos));
+        u16_pos += ch.len_utf16();
+    }
+    utf16_to_byte.push((u16_pos, raw.len()));
+
+    let lookup_byte = |target_u16: usize| -> Option<usize> {
+        utf16_to_byte
+            .binary_search_by_key(&target_u16, |&(u, _)| u)
+            .ok()
+            .map(|idx| utf16_to_byte[idx].1)
+    };
+
+    let mut replacements: Vec<(usize, usize, String)> = entities
+        .iter()
+        .filter_map(|ent| {
+            let from_u16 = ent.get("fromIndex").and_then(Value::as_u64)? as usize;
+            let to_u16 = ent.get("toIndex").and_then(Value::as_u64)? as usize;
+            if from_u16 >= to_u16 {
+                return None;
+            }
+            let url = ent
+                .pointer("/ref/url")
+                .and_then(Value::as_str)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))?;
+            let from_b = lookup_byte(from_u16)?;
+            let to_b = lookup_byte(to_u16)?;
+            (from_b < to_b).then(|| (from_b, to_b, url.to_string()))
+        })
+        .collect();
+    // Sort descending by start offset and skip overlapping ranges.
+    replacements.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut out = raw.to_string();
+    let mut last_start = usize::MAX;
+    for (from_b, to_b, url) in replacements {
+        if to_b <= last_start && out.is_char_boundary(from_b) && out.is_char_boundary(to_b) {
+            out.replace_range(from_b..to_b, &url);
+            last_start = from_b;
+        }
+    }
+    out
+}
+
+fn parse_birdwatch_pivot(pivot: Option<&Value>) -> Option<crate::model::post::XCommunityNote> {
+    let pivot = pivot?;
+    let subtitle_obj = pivot.get("subtitle");
+    let expanded = if let Some(sub_raw) = subtitle_obj.and_then(|s| s.get("text")).and_then(Value::as_str) {
+        if let Some(entities) = subtitle_obj
+            .and_then(|s| s.get("entities"))
+            .and_then(Value::as_array)
+            && !entities.is_empty()
+        {
+            expand_utf16_entity_urls(sub_raw, entities)
+        } else {
+            sub_raw.to_string()
+        }
+    } else {
+        pivot
+            .pointer("/note/data_v1/summary/text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let trimmed_text = expanded.trim();
+    if trimmed_text.is_empty() {
+        return None;
+    }
+
+    let heading = pivot
+        .get("shorttitle")
+        .or_else(|| pivot.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Readers added context");
+
+    Some(crate::model::post::XCommunityNote {
+        subtitle: unescape_x_html_entities(heading),
+        text: unescape_x_html_entities(trimmed_text),
+    })
+}
+
 pub fn parse_graphql_tweet_node(
     raw_node: &Value,
     endpoints: &XEndpoints,
@@ -373,6 +460,7 @@ pub fn parse_graphql_tweet_node(
             media: Vec::new(),
             quoted_post: None,
             poll: None,
+            community_note: None,
             reply_count: 0,
             repost_count: 0,
             like_count: 0,
@@ -477,6 +565,10 @@ pub fn parse_graphql_tweet_node(
     };
 
     let poll = parse_poll_card(node.get("card"));
+    let community_note = parse_birdwatch_pivot(
+        node.get("birdwatch_pivot")
+            .or_else(|| raw_node.get("birdwatch_pivot")),
+    );
 
     let view_count = node
         .pointer("/views/count")
@@ -496,6 +588,7 @@ pub fn parse_graphql_tweet_node(
         media,
         quoted_post,
         poll,
+        community_note,
         reply_count: outer_legacy
             .get("reply_count")
             .and_then(Value::as_u64)
@@ -985,6 +1078,7 @@ fn parse_syndication_tweet(val: &Value, endpoints: &XEndpoints, quote_depth: u8)
         media,
         quoted_post,
         poll: None,
+        community_note: None,
         reply_count: val
             .get("conversation_count")
             .and_then(Value::as_u64)
@@ -1092,6 +1186,7 @@ fn parse_schema_org_posting(obj: &Value) -> Option<XPost> {
         media: Vec::new(),
         quoted_post: None,
         poll: None,
+        community_note: None,
         reply_count,
         repost_count,
         like_count,

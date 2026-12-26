@@ -202,8 +202,14 @@ impl PluginCore for XCore {
             ),
             PluginKeybindSpec::tab(
                 ACTION_FOCUS_X_SEARCH,
-                "Focus Live X Search Input (Search / Explore)",
+                "Focus Live X Search Input (Search / Explore / Profile)",
                 ["Alt+/"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(
+                ACTION_VIEW_POST_QUOTES,
+                "View Quotes of Focused Post",
+                ["Alt+Shift+q"],
                 CAT,
             ),
         ];
@@ -1405,6 +1411,19 @@ impl PluginCore for XCore {
                             true,
                         )
                     }
+                    Some(XRoute::UserProfile { handle, .. }) => {
+                        let scoped = crate::core::build_profile_search_query(&handle, &raw_query);
+                        if scoped.is_empty() {
+                            return PluginOutcome::none();
+                        }
+                        let route = XRoute::Search {
+                            query: scoped,
+                            tab: SearchTab::Top,
+                        };
+                        let title = route.default_title();
+                        PluginOutcome::none()
+                            .with_nav(Some(tab_id), NavAction::OpenNew { title, route })
+                    }
                     _ => {
                         let route = XRoute::Search {
                             query: raw_query,
@@ -1905,6 +1924,21 @@ impl PluginCore for XCore {
             XMessage::ToggleBlurSensitive(val) => {
                 self.settings.blur_sensitive_media = val;
                 PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ToggleShowCommunityNotes(val) => {
+                self.settings.show_community_notes = val;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ViewPostQuotes { tab_id, status_id } => {
+                if status_id == 0 {
+                    return PluginOutcome::none();
+                }
+                let route = XRoute::Search {
+                    query: format!("quoted_tweet_id:{status_id}"),
+                    tab: SearchTab::Latest,
+                };
+                let title = route.default_title();
+                PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
             }
             XMessage::ToggleEnforceRateLimits(val) => {
                 self.settings.enforce_rate_limits = val;

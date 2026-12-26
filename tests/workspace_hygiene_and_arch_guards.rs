@@ -966,7 +966,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "qr_toggle_detach",
         "refresh_all_threads",
         "scroll_post_body_bottom",
-        // X (19)
+        // X (20)
         "activate_quoted_post",
         "toggle_hide_reposts",
         "toggle_hide_before_op",
@@ -979,6 +979,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "open_focused_author",
         "open_focused_author_background",
         "focus_x_search",
+        "view_post_quotes",
         "quote_focused_post",
         "like_focused_post",
         "bookmark_focused_post",
