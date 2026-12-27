@@ -993,6 +993,7 @@ mod tests {
                 media: RedditMediaKind::Video {
                     fallback_url: "https://v.redd.it/xpost_vid/DASH_720.mp4".to_string(),
                     dash_url: None,
+                    hls_url: None,
                     poster_url: None,
                     duration_secs: Some(12),
                     width: Some(1280),
@@ -1064,7 +1065,7 @@ mod tests {
                 && matches!(
                     &h.action,
                     scry_core::HintTargetAction::OpenUrl { url }
-                        if url == "https://v.redd.it/xpost_vid/DASH_720.mp4"
+                        if url == "https://v.redd.it/xpost_vid/DASHPlaylist.mpd"
                 )),
             "ExternalVideo footer pill must be picked up in HintMode; got hints: {hints:?}"
         );

@@ -367,6 +367,7 @@ fn infer_shreddit_media(
         return RedditMediaKind::Video {
             fallback_url: url.to_string(),
             dash_url: None,
+            hls_url: None,
             poster_url: poster,
             width: None,
             height: None,
@@ -402,6 +403,7 @@ fn infer_shreddit_media(
         return RedditMediaKind::Video {
             fallback_url: video_url,
             dash_url: None,
+            hls_url: None,
             poster_url: extract_first_img_src(el),
             width: None,
             height: None,

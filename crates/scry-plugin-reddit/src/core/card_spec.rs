@@ -793,12 +793,18 @@ fn build_submission_media_grid(
         }
         RedditMediaKind::Video {
             fallback_url,
+            dash_url,
+            hls_url,
             poster_url,
             duration_secs,
             width,
             height,
-            ..
         } => {
+            let playback_url = crate::model::submission::preferred_reddit_video_playback_url(
+                fallback_url,
+                dash_url.as_deref(),
+                hls_url.as_deref(),
+            );
             let dur_badge = duration_secs.map(|d| format!("▶ {}:{:02}", d / 60, d % 60));
             Some(RedditMediaGrid {
                 subreddit: sub.subreddit.clone(),
@@ -807,7 +813,7 @@ fn build_submission_media_grid(
                     thumb_key: poster_url
                         .clone()
                         .unwrap_or_else(|| fallback_url.clone()),
-                    full_key: Some(fallback_url.clone()),
+                    full_key: Some(playback_url),
                     width: *width,
                     height: *height,
                     badge: Some(dur_badge.unwrap_or_else(|| "▶ Video".to_string())),
@@ -984,11 +990,22 @@ pub fn project_submission_card(
             })),
         },
     ];
-    if let RedditMediaKind::Video { fallback_url, .. } = &sub.media {
+    if let RedditMediaKind::Video {
+        fallback_url,
+        dash_url,
+        hls_url,
+        ..
+    } = &sub.media
+    {
+        let playback_url = crate::model::submission::preferred_reddit_video_playback_url(
+            fallback_url,
+            dash_url.as_deref(),
+            hls_url.as_deref(),
+        );
         footer_pills.push(RedditFooterPill {
             label: "▶ External Player".to_string(),
             tone: RedditCardTone::Accent,
-            action: Some(RedditLinkTarget::ExternalVideo(fallback_url.clone())),
+            action: Some(RedditLinkTarget::ExternalVideo(playback_url)),
         });
     }
     if !matches!(sub.media, RedditMediaKind::SelfText) {
@@ -1337,6 +1354,131 @@ mod catalog_tests {
         assert_eq!(
             parsed.default_listing_view_mode,
             scry_core::ListingViewMode::Catalog
+        );
+    }
+
+    #[test]
+    fn reddit_video_prefers_dash_or_hls_over_video_only_fallback_url() {
+        let sub_with_dash = RedditSubmission {
+            id: "vid1".to_string(),
+            fullname: "t3_vid1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "ferris".to_string(),
+            title: "Audio test".to_string(),
+            selftext: String::new(),
+            url: "https://v.redd.it/abc123".to_string(),
+            permalink: "/r/rust/comments/vid1/audio_test/".to_string(),
+            domain: "v.redd.it".to_string(),
+            created_utc: 1_700_000_000,
+            score: 42,
+            num_comments: 3,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            flair_text: None,
+            media: RedditMediaKind::Video {
+                fallback_url: "https://v.redd.it/abc123/DASH_720.mp4?source=fallback".to_string(),
+                dash_url: Some("https://v.redd.it/abc123/DASHPlaylist.mpd?a=1".to_string()),
+                hls_url: Some("https://v.redd.it/abc123/HLSPlaylist.m3u8?a=1".to_string()),
+                poster_url: Some("https://preview.redd.it/thumb.jpg".to_string()),
+                duration_secs: Some(15),
+                width: Some(1280),
+                height: Some(720),
+            },
+            crosspost: None,
+        };
+        let settings = RedditSettings::default();
+        let revealed = HashSet::new();
+        let spec = project_submission_card(
+            &sub_with_dash,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            &revealed,
+            MediaExpansionMode::Thumbnail,
+            false,
+            false,
+            false,
+        );
+        let grid = spec.media_grid.as_ref().expect("video grid");
+        assert_eq!(
+            grid.tiles[0].full_key.as_deref(),
+            Some("https://v.redd.it/abc123/DASHPlaylist.mpd?a=1"),
+            "video tile must use audio-bearing DASH manifest instead of video-only fallback_url"
+        );
+        let play_pill = spec
+            .footer_pills
+            .iter()
+            .find_map(|p| match &p.action {
+                Some(RedditLinkTarget::ExternalVideo(u)) => Some(u.as_str()),
+                _ => None,
+            })
+            .expect("ExternalVideo footer pill");
+        assert_eq!(
+            play_pill, "https://v.redd.it/abc123/DASHPlaylist.mpd?a=1",
+            "ExternalVideo pill must use audio-bearing DASH manifest"
+        );
+
+        // When dash_url is absent, prefer hls_url over video-only fallback_url.
+        let mut sub_with_hls = sub_with_dash.clone();
+        sub_with_hls.media = RedditMediaKind::Video {
+            fallback_url: "https://v.redd.it/abc123/DASH_720.mp4?source=fallback".to_string(),
+            dash_url: None,
+            hls_url: Some("https://v.redd.it/abc123/HLSPlaylist.m3u8?a=1".to_string()),
+            poster_url: Some("https://preview.redd.it/thumb.jpg".to_string()),
+            duration_secs: Some(15),
+            width: Some(1280),
+            height: Some(720),
+        };
+        let spec_hls = project_submission_card(
+            &sub_with_hls,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            &revealed,
+            MediaExpansionMode::Thumbnail,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(
+            spec_hls
+                .media_grid
+                .as_ref()
+                .and_then(|g| g.tiles[0].full_key.as_deref()),
+            Some("https://v.redd.it/abc123/HLSPlaylist.m3u8?a=1"),
+            "video tile must fall back to audio-bearing HLS manifest when dash_url is None"
+        );
+
+        // When both dash_url and hls_url are absent (e.g., cached row or HTML scrape),
+        // derive v.redd.it/<id>/DASHPlaylist.mpd from a video-only DASH_*.mp4 fallback_url.
+        let mut sub_bare_dash = sub_with_dash;
+        sub_bare_dash.media = RedditMediaKind::Video {
+            fallback_url: "https://v.redd.it/abc123/DASH_720.mp4?source=fallback".to_string(),
+            dash_url: None,
+            hls_url: None,
+            poster_url: Some("https://preview.redd.it/thumb.jpg".to_string()),
+            duration_secs: Some(15),
+            width: Some(1280),
+            height: Some(720),
+        };
+        let spec_derived = project_submission_card(
+            &sub_bare_dash,
+            &settings,
+            TimestampDisplayMode::SystemTime,
+            &revealed,
+            MediaExpansionMode::Thumbnail,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(
+            spec_derived
+                .media_grid
+                .as_ref()
+                .and_then(|g| g.tiles[0].full_key.as_deref()),
+            Some("https://v.redd.it/abc123/DASHPlaylist.mpd"),
+            "bare v.redd.it DASH_*.mp4 must derive audio-bearing DASHPlaylist.mpd"
         );
     }
 }

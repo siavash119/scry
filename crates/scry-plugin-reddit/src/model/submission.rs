@@ -42,6 +42,8 @@ pub enum RedditMediaKind {
     Video {
         fallback_url: String,
         dash_url: Option<String>,
+        #[serde(default)]
+        hls_url: Option<String>,
         poster_url: Option<String>,
         duration_secs: Option<u32>,
         width: Option<u32>,
@@ -200,6 +202,58 @@ pub fn is_gif_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let without_query = lower.split('?').next().unwrap_or(&lower);
     without_query.ends_with(".gif") || resolve_giphy_urls(url).is_some()
+}
+
+/// Returns `true` when `url` points to an adaptive streaming manifest (`.mpd` DASH or `.m3u8` HLS)
+/// whose video and audio tracks must be muxed by an external player (`mpv`) or `yt-dlp` rather
+/// than downloaded as a raw single-file HTTP asset.
+pub fn is_streaming_video_manifest_url(url: &str) -> bool {
+    let path_only = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .split('#')
+        .next()
+        .unwrap_or(url);
+    let lower = path_only.to_ascii_lowercase();
+    lower.ends_with(".mpd") || lower.ends_with(".m3u8")
+}
+
+/// Resolves the best audio-bearing playback URL for a [`RedditMediaKind::Video`] attachment.
+///
+/// Reddit's `fallback_url` (`https://v.redd.it/<id>/DASH_720.mp4?source=fallback`) is a
+/// video-only DASH track; audio is carried in a separate stream referenced by `dash_url`
+/// (`DASHPlaylist.mpd`) or `hls_url` (`HLSPlaylist.m3u8`). Prefer `dash_url`, then `hls_url`,
+/// then a derived `https://v.redd.it/<id>/DASHPlaylist.mpd` when `fallback_url` is a bare
+/// `v.redd.it/<id>/DASH_*` or `CMAF_*` video-only track (e.g. from older SQLite cache rows or
+/// HTML scrapes), and finally `fallback_url`.
+pub fn preferred_reddit_video_playback_url(
+    fallback_url: &str,
+    dash_url: Option<&str>,
+    hls_url: Option<&str>,
+) -> String {
+    if let Some(u) = dash_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return u.to_string();
+    }
+    if let Some(u) = hls_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return u.to_string();
+    }
+    if let Ok(parsed) = url::Url::parse(fallback_url.trim())
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("v.redd.it"))
+    {
+        let mut segments = parsed.path_segments().into_iter().flatten();
+        if let (Some(video_id), Some(file_seg)) = (segments.next(), segments.next()) {
+            let lower_seg = file_seg.to_ascii_lowercase();
+            if !video_id.is_empty()
+                && (lower_seg.starts_with("dash_") || lower_seg.starts_with("cmaf_"))
+            {
+                return format!("https://v.redd.it/{video_id}/DASHPlaylist.mpd");
+            }
+        }
+    }
+    fallback_url.to_string()
 }
 
 /// Resolves Imgur `.gifv` page URLs (`i.imgur.com/<id>.gifv`, `imgur.com/<id>.gifv`,
@@ -418,6 +472,9 @@ impl RedditSubmission {
             let dash_url = clean_opt_url(
                 rv.and_then(|v| v.get("dash_url")).and_then(Value::as_str),
             );
+            let hls_url = clean_opt_url(
+                rv.and_then(|v| v.get("hls_url")).and_then(Value::as_str),
+            );
             let duration_secs = rv
                 .and_then(|v| v.get("duration"))
                 .and_then(Value::as_u64)
@@ -435,6 +492,7 @@ impl RedditSubmission {
             RedditMediaKind::Video {
                 fallback_url,
                 dash_url,
+                hls_url,
                 poster_url: poster,
                 duration_secs,
                 width,
@@ -478,6 +536,7 @@ impl RedditSubmission {
             RedditMediaKind::Video {
                 fallback_url: video_url,
                 dash_url: None,
+                hls_url: None,
                 poster_url: preview_url.or(thumb_url),
                 duration_secs: None,
                 width: preview_w,

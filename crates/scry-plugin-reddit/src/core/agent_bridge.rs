@@ -508,17 +508,26 @@ fn submission_media_items(sub: &RedditSubmission, store: &RedditStore) -> Vec<Ag
             .collect(),
         RedditMediaKind::Video {
             fallback_url,
+            dash_url,
+            hls_url,
             width,
             height,
             ..
-        } => vec![AgentMediaItem {
-            url: fallback_url.clone(),
-            filename: suggested_media_filename(&sub.subreddit, &sub.id, 0, fallback_url),
-            kind: "video".to_string(),
-            width: *width,
-            height: *height,
-            local_path: local_media_path(store, fallback_url),
-        }],
+        } => {
+            let playback_url = crate::model::submission::preferred_reddit_video_playback_url(
+                fallback_url,
+                dash_url.as_deref(),
+                hls_url.as_deref(),
+            );
+            vec![AgentMediaItem {
+                filename: suggested_media_filename(&sub.subreddit, &sub.id, 0, &playback_url),
+                local_path: local_media_path(store, &playback_url),
+                url: playback_url,
+                kind: "video".to_string(),
+                width: *width,
+                height: *height,
+            }]
+        }
     }
 }
 

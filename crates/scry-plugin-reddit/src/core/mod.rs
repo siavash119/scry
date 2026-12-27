@@ -109,13 +109,19 @@ pub fn suggested_media_filename(
         .split('#')
         .next()
         .unwrap_or(url);
-    let ext = path_only
-        .rsplit('/')
-        .next()
-        .and_then(|seg| seg.rsplit_once('.').map(|(_, e)| e))
-        .filter(|e| !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_else(|| "jpg".to_string());
+    let ext = if crate::model::submission::is_streaming_video_manifest_url(url) {
+        "mp4".to_string()
+    } else {
+        path_only
+            .rsplit('/')
+            .next()
+            .and_then(|seg| seg.rsplit_once('.').map(|(_, e)| e))
+            .filter(|e| {
+                !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_else(|| "jpg".to_string())
+    };
     sanitize_saved_media_filename(&format!("{sub_clean}_{id_clean}_{idx}.{ext}"))
 }
 
@@ -1734,6 +1740,8 @@ pub struct RedditCore {
     pub default_saved_media_dir: PathBuf,
     pub shell_user_agent: Option<String>,
     pub allow_account_cookies_in_private: bool,
+    pub external_player_command: String,
+    pub yt_dlp_command: String,
     pub is_sandboxed: bool,
     pub default_session: RedditTabSession,
     pub pending_open_tab_focus: HashMap<TabId, u64>,
@@ -1747,8 +1755,13 @@ impl Default for RedditCore {
 
 impl RedditCore {
     pub(super) fn build_media_player(&self) -> scry_plugin_sdk::ExternalMediaPlayer {
-        scry_plugin_sdk::ExternalMediaPlayer::new()
-            .with_proxy_policy(self.client.proxy_policy())
+        let cmd = self.external_player_command.trim();
+        let player = if cmd.is_empty() {
+            scry_plugin_sdk::ExternalMediaPlayer::new()
+        } else {
+            scry_plugin_sdk::ExternalMediaPlayer::with_command(cmd)
+        };
+        player.with_proxy_policy(self.client.proxy_policy())
     }
 
     pub fn new() -> Self {
@@ -1788,6 +1801,8 @@ impl RedditCore {
             saved_media_dir,
             shell_user_agent: None,
             allow_account_cookies_in_private: false,
+            external_player_command: scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string(),
+            yt_dlp_command: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
             is_sandboxed: false,
             default_session: RedditTabSession::default(),
             pending_open_tab_focus: HashMap::new(),
@@ -2588,6 +2603,8 @@ impl PluginCore for RedditCore {
         self.is_sandboxed = ctx.is_sandboxed;
         self.shell_user_agent = Some(ctx.default_user_agent.clone());
         self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
+        self.external_player_command = ctx.external_player_command.clone();
+        self.yt_dlp_command = ctx.yt_dlp_command.clone();
         self.cookies = SharedCookieStore::load_from_path(
             ctx.plugin_data_dir.join("cookies.json"),
             "reddit.com",
@@ -2656,6 +2673,8 @@ impl PluginCore for RedditCore {
         let trimmed_ua = settings.default_user_agent.trim();
         self.shell_user_agent = (!trimmed_ua.is_empty()).then(|| trimmed_ua.to_string());
         self.allow_account_cookies_in_private = settings.use_account_cookies_in_private_tabs;
+        self.external_player_command = settings.external_player_command.clone();
+        self.yt_dlp_command = settings.yt_dlp_command.clone();
         if let Some(ref ua) = self.shell_user_agent {
             self.cookies.set_default_user_agent(ua.clone());
         }
@@ -3584,11 +3603,25 @@ impl PluginCore for RedditCore {
                 save_as,
             } => {
                 let is_priv = state.is_tab_private(tab_id);
-                let safe_name = sanitize_saved_media_filename(&suggested_name);
-                let cached_key = state
-                    .tab(tab_id)
-                    .and_then(|sess| sess.media_key_for_url(&url));
-                let disk_candidates = if is_priv {
+                let is_manifest = crate::model::submission::is_streaming_video_manifest_url(&url);
+                let mut safe_name = sanitize_saved_media_filename(&suggested_name);
+                if is_manifest {
+                    let lower = safe_name.to_ascii_lowercase();
+                    if let Some(stem) = lower
+                        .strip_suffix(".mpd")
+                        .or_else(|| lower.strip_suffix(".m3u8"))
+                    {
+                        safe_name = format!("{}.mp4", &safe_name[..stem.len()]);
+                    }
+                }
+                let cached_key = if is_manifest {
+                    None
+                } else {
+                    state
+                        .tab(tab_id)
+                        .and_then(|sess| sess.media_key_for_url(&url))
+                };
+                let disk_candidates = if is_priv || is_manifest {
                     Vec::new()
                 } else {
                     vec![
@@ -3598,15 +3631,42 @@ impl PluginCore for RedditCore {
                 };
                 let client = self.client.clone();
                 let ua = self.effective_user_agent();
+                let yt_dlp_cmd = self.yt_dlp_command.clone();
+                let data_dir = self.effective_data_dir();
+                let sandboxed = self.is_sandboxed;
                 let remote_fetcher = Some(MediaBytesFetcher::new(move || {
                     let client = client.clone();
                     let url = url.clone();
                     let ua = ua.clone();
+                    let yt_dlp_cmd = yt_dlp_cmd.clone();
+                    let data_dir = data_dir.clone();
                     async move {
-                        client
-                            .fetch_media_bytes(&url, &ua)
+                        if is_manifest {
+                            let proxy_policy = client.proxy_policy();
+                            let dl = tokio::task::spawn_blocking(move || {
+                                scry_plugin_sdk::download_with_yt_dlp_blocking_with_proxy(
+                                    &yt_dlp_cmd,
+                                    &url,
+                                    None,
+                                    None,
+                                    Some(&ua),
+                                    Some(&data_dir),
+                                    is_priv,
+                                    sandboxed,
+                                    &proxy_policy,
+                                )
+                            })
                             .await
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| format!("yt-dlp task join error: {e}"))?;
+                            dl.map(|m| m.bytes).ok_or_else(|| {
+                                "Failed to download and mux streaming video via yt-dlp".to_string()
+                            })
+                        } else {
+                            client
+                                .fetch_media_bytes(&url, &ua)
+                                .await
+                                .map_err(|e| e.to_string())
+                        }
                     }
                 }));
                 out.saved_media_exports.push(SavedMediaExportRequest {
