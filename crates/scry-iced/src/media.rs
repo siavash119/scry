@@ -1457,6 +1457,14 @@ impl<'a, Message> iced::advanced::widget::Meta for IcedAutoScrollRootObserver<'a
 impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     for IcedAutoScrollRootObserver<'a, Message>
 {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<crate::scroll_ops::MonotonicFrameClock>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(crate::scroll_ops::MonotonicFrameClock::default())
+    }
+
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
         tree.diff_children(std::slice::from_mut(&mut self.child));
     }
@@ -1509,6 +1517,25 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 renderer,
                 viewport,
             );
+        }
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+            let clock = tree
+                .state
+                .downcast_mut::<crate::scroll_ops::MonotonicFrameClock>();
+            let eff_now = clock.sanitize(*now);
+            if eff_now != *now {
+                let eff_event = iced::Event::Window(iced::window::Event::RedrawRequested(eff_now));
+                self.child.update(
+                    &mut tree.children[0],
+                    &eff_event,
+                    layout,
+                    cursor,
+                    renderer,
+                    shell,
+                    viewport,
+                );
+                return;
+            }
         }
         self.child.update(
             &mut tree.children[0],

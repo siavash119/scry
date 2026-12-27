@@ -718,10 +718,52 @@ struct ActiveIcedAutoScroll {
     is_hold_gesture: bool,
 }
 
+/// Guards against `iced_winit::FrameClock::quantize` repeating the exact same quantized
+/// `Instant` across real wall-clock frames (for example, when Wayland/X11 reports
+/// `refresh_rate_millihertz == Some(0)` after monitor sleep/DPMS, yielding a 1000-second period).
+///
+/// - When `sim_now` advances normally (`sim_now > last_delivered`), passes `sim_now` unchanged.
+/// - When `sim_now <= last_delivered` within the same frame (`wall_delta < 2ms`, e.g. `iced_winit`'s
+///   same-frame relayout loop), returns `last_delivered` unchanged so same-frame guards still hold.
+/// - When `sim_now <= last_delivered` across a real frame boundary (`wall_delta >= 2ms`),
+///   synthesizes `last_delivered + wall_delta` so animations and autoscroll keep stepping.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct MonotonicFrameClock {
+    last_delivered: Option<std::time::Instant>,
+    last_wall: Option<std::time::Instant>,
+}
+
+impl MonotonicFrameClock {
+    pub(crate) fn sanitize(&mut self, sim_now: std::time::Instant) -> std::time::Instant {
+        let wall_now = std::time::Instant::now();
+        let delivered = match (self.last_delivered, self.last_wall) {
+            (Some(prev_del), Some(prev_wall)) => {
+                if sim_now > prev_del {
+                    sim_now
+                } else {
+                    let wall_delta = wall_now.saturating_duration_since(prev_wall);
+                    if wall_delta >= std::time::Duration::from_millis(2) {
+                        prev_del + wall_delta
+                    } else {
+                        prev_del
+                    }
+                }
+            }
+            _ => sim_now,
+        };
+        if self.last_delivered != Some(delivered) {
+            self.last_delivered = Some(delivered);
+            self.last_wall = Some(wall_now);
+        }
+        delivered
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct ScrollableAutoScrollGuardState {
     scope_key: u64,
     active: Option<ActiveIcedAutoScroll>,
+    frame_clock: MonotonicFrameClock,
 }
 
 struct ScrollableAutoScrollGuard<'a, Message> {
@@ -982,29 +1024,40 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     return;
                 }
                 iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
-                    let t0 = *act.press_sim.get_or_insert(*now);
-                    act.latest_sim = Some(*now);
+                    let eff_now = st.frame_clock.sanitize(*now);
+                    let eff_event =
+                        iced::Event::Window(iced::window::Event::RedrawRequested(eff_now));
+                    let t0 = *act.press_sim.get_or_insert(eff_now);
+                    act.latest_sim = Some(eff_now);
                     if act.holding_initial_press
-                        && (now.saturating_duration_since(t0) >= AUTOSCROLL_HOLD_DURATION
+                        && (eff_now.saturating_duration_since(t0) >= AUTOSCROLL_HOLD_DURATION
                             || act.press_wall.elapsed() >= AUTOSCROLL_HOLD_DURATION)
                     {
                         act.is_hold_gesture = true;
                     }
                     st.active = Some(act);
-                    self.child
-                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    self.child.update(
+                        child_tree,
+                        &eff_event,
+                        layout,
+                        cursor,
+                        renderer,
+                        shell,
+                        viewport,
+                    );
                     let delta = act.current - act.origin;
                     if dbg {
                         let tick = AUTOSCROLL_DEBUG_REDRAW_TICK
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if tick.is_multiple_of(10) {
                             eprintln!(
-                                "[DEBUG-auto] RedrawRequested#{tick} delta=({:.1},{:.1}) inv={:?} redraw={:?} cap={}",
+                                "[DEBUG-auto] RedrawRequested#{tick} delta=({:.1},{:.1}) inv={:?} redraw={:?} cap={} frozen_clock={}",
                                 delta.x,
                                 delta.y,
                                 shell.invalidation(),
                                 shell.redraw_request(),
-                                shell.is_event_captured()
+                                shell.is_event_captured(),
+                                eff_now != *now,
                             );
                         }
                     }
@@ -1065,6 +1118,23 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 });
             }
             return;
+        }
+
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+            let eff_now = st.frame_clock.sanitize(*now);
+            if eff_now != *now {
+                let eff_event = iced::Event::Window(iced::window::Event::RedrawRequested(eff_now));
+                self.child.update(
+                    child_tree,
+                    &eff_event,
+                    layout,
+                    cursor,
+                    renderer,
+                    shell,
+                    viewport,
+                );
+                return;
+            }
         }
 
         if dbg
@@ -1879,5 +1949,106 @@ mod tests {
                 "wrap_root={wrap_root}: moving mouse while autoscroll icon is visible must scroll viewport; scrolled_ys={scrolled_ys:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_autoscroll_recovers_when_frame_clock_repeats_frozen_redraw_instant() {
+        use iced::Widget as _;
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+        use iced::widget::{column, container, scrollable, space};
+        use iced::{Length, Point, Size};
+        use std::time::{Duration, Instant};
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            None,
+        )
+        .await
+        .expect("headless renderer");
+
+        let viewport = Rectangle::with_size(Size::new(600.0, 500.0));
+        let limits = Limits::new(Size::ZERO, viewport.size());
+        let rows: Vec<iced::Element<'_, f32>> = (0..60)
+            .map(|_| container(space()).height(60.0).boxed())
+            .collect();
+        let scroller = scrollable(column(rows).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .on_scroll(|s| s.viewport.absolute_offset().y);
+        let mut el = autoscroll_scrollable_keyed(1, scroller);
+        let mut tree = Tree::new(&el);
+        el.diff(&mut tree);
+        el.layout(&mut tree, &renderer, &limits);
+
+        let send_ev = |el: &mut iced::Element<'_, f32>,
+                       tree: &mut Tree,
+                       ev: iced::Event,
+                       pt: Point|
+         -> Vec<f32> {
+            let lay = Layout::new(tree.size);
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                tree,
+                &ev,
+                lay,
+                iced::mouse::Cursor::Available(pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            bus.drain().map(|(m, _)| m).collect()
+        };
+
+        let origin = Point::new(250.0, 200.0);
+        let deflected = Point::new(250.0, 420.0);
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle)),
+            origin,
+        );
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Middle)),
+            origin,
+        );
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: deflected,
+            }),
+            deflected,
+        );
+
+        // Simulate `iced_winit::FrameClock::quantize` repeating the exact same quantized `Instant`
+        // across real wall-clock frames (e.g., when Wayland/X11 reports `refresh_rate_millihertz == Some(0)`
+        // after monitor sleep/DPMS, yielding a 1000-second quantization period).
+        let frozen_now = Instant::now();
+        let mut scrolled_ys = Vec::new();
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(12));
+            let ys = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Window(iced::window::Event::RedrawRequested(frozen_now)),
+                deflected,
+            );
+            scrolled_ys.extend(ys);
+        }
+
+        assert!(
+            scrolled_ys.iter().copied().any(|y| y > 0.0),
+            "autoscroll must keep scrolling even when iced_winit delivers repeated frozen RedrawRequested instants; scrolled_ys={scrolled_ys:?}"
+        );
     }
 }
