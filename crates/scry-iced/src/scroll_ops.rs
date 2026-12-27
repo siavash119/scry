@@ -718,44 +718,76 @@ struct ActiveIcedAutoScroll {
     is_hold_gesture: bool,
 }
 
-/// Guards against `iced_winit::FrameClock::quantize` repeating the exact same quantized
-/// `Instant` across real wall-clock frames (for example, when Wayland/X11 reports
-/// `refresh_rate_millihertz == Some(0)` after monitor sleep/DPMS, yielding a 1000-second period).
+/// Guards against `iced_winit::FrameClock::quantize` snapping timestamps wildly into the future
+/// or repeating the exact same quantized `Instant` across real wall-clock frames (for example,
+/// when Wayland/X11 reports `refresh_rate_millihertz == Some(0)` after monitor sleep/DPMS,
+/// yielding a 1000-second period and a +500s forward snap).
 ///
-/// - When `sim_now` advances normally (`sim_now > last_delivered`), passes `sim_now` unchanged.
-/// - When `sim_now <= last_delivered` within the same frame (`wall_delta < 2ms`, e.g. `iced_winit`'s
-///   same-frame relayout loop), returns `last_delivered` unchanged so same-frame guards still hold.
-/// - When `sim_now <= last_delivered` across a real frame boundary (`wall_delta >= 2ms`),
-///   synthesizes `last_delivered + wall_delta` so animations and autoscroll keep stepping.
+/// - Rejects bogus future timestamps (`sim_now > wall_now + 2s`) and anchors to `wall_now` so
+///   timed redraws (e.g., cursor blink) are never scheduled hundreds of seconds in the future and
+///   recovery back to normal `sim_now` after DPMS resyncs cleanly.
+/// - When `sim_now` advances normally (`sim_now != last_raw_sim` and within `wall_now + 2s`),
+///   passes `sim_now` unchanged (preserving deterministic simulated clocks in headless tests).
+/// - When `sim_now` repeats within the same frame (`wall_delta < 6ms`, e.g. `iced_winit`'s
+///   up-to-3-pass same-frame relayout loop), returns `last_delivered` unchanged so same-frame
+///   duplicate guards still hold.
+/// - When `sim_now` repeats across a real frame boundary (`wall_delta >= 6ms`), advances
+///   monotonically via `last_delivered.checked_add(wall_delta).unwrap_or(wall_now)`.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct MonotonicFrameClock {
+    last_raw_sim: Option<std::time::Instant>,
     last_delivered: Option<std::time::Instant>,
     last_wall: Option<std::time::Instant>,
 }
 
+const SAME_FRAME_RELAYOUT_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(6);
+const MAX_FUTURE_CLOCK_SKEW: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl MonotonicFrameClock {
-    pub(crate) fn sanitize(&mut self, sim_now: std::time::Instant) -> std::time::Instant {
-        let wall_now = std::time::Instant::now();
-        let delivered = match (self.last_delivered, self.last_wall) {
+    pub(crate) fn sanitize(&mut self, sim_now: std::time::Instant) -> (std::time::Instant, bool) {
+        self.sanitize_at(sim_now, std::time::Instant::now())
+    }
+
+    pub(crate) fn sanitize_at(
+        &mut self,
+        sim_now: std::time::Instant,
+        wall_now: std::time::Instant,
+    ) -> (std::time::Instant, bool) {
+        let bogus_future = sim_now.saturating_duration_since(wall_now) > MAX_FUTURE_CLOCK_SKEW;
+        let raw_changed = self.last_raw_sim != Some(sim_now);
+        self.last_raw_sim = Some(sim_now);
+
+        let (delivered, sanitized) = match (self.last_delivered, self.last_wall) {
             (Some(prev_del), Some(prev_wall)) => {
-                if sim_now > prev_del {
-                    sim_now
+                if !bogus_future && raw_changed {
+                    (sim_now, false)
                 } else {
                     let wall_delta = wall_now.saturating_duration_since(prev_wall);
-                    if wall_delta >= std::time::Duration::from_millis(2) {
-                        prev_del + wall_delta
+                    if wall_delta >= SAME_FRAME_RELAYOUT_THRESHOLD {
+                        let next = prev_del
+                            .checked_add(wall_delta)
+                            .unwrap_or(wall_now)
+                            .max(wall_now);
+                        (next, true)
                     } else {
-                        prev_del
+                        (prev_del, bogus_future || prev_del != sim_now)
                     }
                 }
             }
-            _ => sim_now,
+            _ => {
+                if bogus_future {
+                    (wall_now, true)
+                } else {
+                    (sim_now, false)
+                }
+            }
         };
-        if self.last_delivered != Some(delivered) {
+
+        if self.last_delivered != Some(delivered) || self.last_wall.is_none() {
             self.last_delivered = Some(delivered);
             self.last_wall = Some(wall_now);
         }
-        delivered
+        (delivered, sanitized)
     }
 }
 
@@ -1024,7 +1056,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     return;
                 }
                 iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
-                    let eff_now = st.frame_clock.sanitize(*now);
+                    let (eff_now, local_sanitized) = st.frame_clock.sanitize(*now);
                     let eff_event =
                         iced::Event::Window(iced::window::Event::RedrawRequested(eff_now));
                     let t0 = *act.press_sim.get_or_insert(eff_now);
@@ -1050,14 +1082,15 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                         let tick = AUTOSCROLL_DEBUG_REDRAW_TICK
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if tick.is_multiple_of(10) {
+                            let frozen_clock = local_sanitized
+                                || crate::media::last_root_frame_clock_sanitized();
                             eprintln!(
-                                "[DEBUG-auto] RedrawRequested#{tick} delta=({:.1},{:.1}) inv={:?} redraw={:?} cap={} frozen_clock={}",
+                                "[DEBUG-auto] RedrawRequested#{tick} delta=({:.1},{:.1}) inv={:?} redraw={:?} cap={} frozen_clock={frozen_clock}",
                                 delta.x,
                                 delta.y,
                                 shell.invalidation(),
                                 shell.redraw_request(),
                                 shell.is_event_captured(),
-                                eff_now != *now,
                             );
                         }
                     }
@@ -1121,7 +1154,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         }
 
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
-            let eff_now = st.frame_clock.sanitize(*now);
+            let (eff_now, _) = st.frame_clock.sanitize(*now);
             if eff_now != *now {
                 let eff_event = iced::Event::Window(iced::window::Event::RedrawRequested(eff_now));
                 self.child.update(
@@ -2050,5 +2083,52 @@ mod tests {
             scrolled_ys.iter().copied().any(|y| y > 0.0),
             "autoscroll must keep scrolling even when iced_winit delivers repeated frozen RedrawRequested instants; scrolled_ys={scrolled_ys:?}"
         );
+    }
+
+    #[test]
+    fn test_monotonic_frame_clock_rejects_future_dpms_snap_resyncs_and_preserves_same_frame_guard() {
+        use std::time::{Duration, Instant};
+
+        let mut clock = MonotonicFrameClock::default();
+        let base = Instant::now();
+
+        // 1. Normal advancing frames pass through untouched
+        let (t1, s1) = clock.sanitize_at(base, base);
+        assert_eq!(t1, base);
+        assert!(!s1);
+        let (t2, s2) = clock.sanitize_at(
+            base + Duration::from_millis(16),
+            base + Duration::from_millis(16),
+        );
+        assert_eq!(t2, base + Duration::from_millis(16));
+        assert!(!s2);
+
+        // 2. Same-frame relayout pass (< 6ms wall delta with repeated sim_now) does not double-step
+        let (t2_relayout, s2_r) = clock.sanitize_at(
+            base + Duration::from_millis(16),
+            base + Duration::from_millis(20),
+        );
+        assert_eq!(t2_relayout, t2);
+        assert!(!s2_r);
+
+        // 3. Bogus +500s DPMS forward snap is rejected and anchored to wall_now (never +500s in future)
+        let wall_dpms = base + Duration::from_millis(32);
+        let bogus_future = wall_dpms + Duration::from_secs(500);
+        let (t3, s3) = clock.sanitize_at(bogus_future, wall_dpms);
+        assert_eq!(t3, wall_dpms);
+        assert!(s3);
+
+        // 4. Subsequent frozen +500s ticks advance smoothly with wall time
+        let wall_dpms2 = wall_dpms + Duration::from_millis(16);
+        let (t4, s4) = clock.sanitize_at(bogus_future, wall_dpms2);
+        assert_eq!(t4, wall_dpms2);
+        assert!(s4);
+
+        // 5. After DPMS recovery, real advancing sim_now resyncs cleanly back to vsync clock
+        let wall_wake = wall_dpms2 + Duration::from_millis(16);
+        let real_vsync = wall_wake + Duration::from_millis(4);
+        let (t5, s5) = clock.sanitize_at(real_vsync, wall_wake);
+        assert_eq!(t5, real_vsync);
+        assert!(!s5);
     }
 }

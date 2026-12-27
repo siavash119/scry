@@ -1409,6 +1409,11 @@ struct MediaInteractiveState {
 thread_local! {
     static ICED_AUTOSCROLL_CANCEL_EPOCH: Cell<u64> = const { Cell::new(0) };
     static ICED_MIDDLE_OVER_FULL_RES_MEDIA: Cell<bool> = const { Cell::new(false) };
+    static ICED_LAST_ROOT_FRAME_CLOCK_SANITIZED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn last_root_frame_clock_sanitized() -> bool {
+    ICED_LAST_ROOT_FRAME_CLOCK_SANITIZED.with(Cell::get)
 }
 
 fn current_iced_autoscroll_cancel_epoch() -> u64 {
@@ -1522,7 +1527,8 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             let clock = tree
                 .state
                 .downcast_mut::<crate::scroll_ops::MonotonicFrameClock>();
-            let eff_now = clock.sanitize(*now);
+            let (eff_now, sanitized) = clock.sanitize(*now);
+            ICED_LAST_ROOT_FRAME_CLOCK_SANITIZED.with(|c| c.set(sanitized));
             if eff_now != *now {
                 let eff_event = iced::Event::Window(iced::window::Event::RedrawRequested(eff_now));
                 self.child.update(
@@ -1784,9 +1790,12 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             let dx = act.current.x - act.origin.x;
                             if dx.abs() >= DEADZONE {
                                 if act.last_frame != Some(*now) {
-                                    let dt = act.last_frame.map_or(0.0, |prev| {
-                                        now.saturating_duration_since(prev).as_secs_f32()
-                                    });
+                                    let dt = act
+                                        .last_frame
+                                        .map_or(0.0, |prev| {
+                                            now.saturating_duration_since(prev).as_secs_f32()
+                                        })
+                                        .clamp(0.0, 0.25);
                                     if dt > 0.0 {
                                         step_dx = Some(dx.signum() * dx.abs().powf(SMOOTHNESS) * dt);
                                     }
