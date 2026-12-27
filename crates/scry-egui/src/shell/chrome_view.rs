@@ -151,6 +151,16 @@ impl BrowserShell {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
+        if let Some(target_rwid) = self.pending_user_attention.take() {
+            let vp_id = self.viewport_id_for_window(target_rwid);
+            ctx.send_viewport_cmd_to(
+                vp_id,
+                egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ),
+            );
+        }
+
         let mut upfront_evicted = std::mem::take(&mut self.pending_purged_private_keys);
         upfront_evicted.extend(self.core.media_store().drain_evicted_keys());
         if !upfront_evicted.is_empty() {

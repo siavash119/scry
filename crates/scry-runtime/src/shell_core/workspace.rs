@@ -1253,6 +1253,16 @@ where
                 .focused_id()
                 .or_else(|| self.workspace.window_ids().first().copied());
         }
+        if !req.start_minimized
+            && !req.urls.is_empty()
+            && let Some(target_wid) = fx
+                .focused_window
+                .or_else(|| self.workspace.focused_id())
+                .or_else(|| self.workspace.window_ids().first().copied())
+            && self.os_focused_window != Some(target_wid)
+        {
+            fx.request_user_attention = Some(target_wid);
+        }
         fx
     }
 
@@ -1428,6 +1438,9 @@ where
                     }
                 }
                 fx.merge(self.commit_workspace_effects(ws_fx));
+                if !opened.is_empty() && self.os_focused_window != Some(target_wid) {
+                    fx.request_user_attention = Some(target_wid);
+                }
                 (
                     IpcRpcResponse::Opened {
                         urls: opened,

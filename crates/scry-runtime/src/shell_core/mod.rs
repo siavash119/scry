@@ -300,6 +300,7 @@ pub struct HostEffects {
     pub opened_windows: Vec<(RuntimeWindowId, WindowGeometry)>,
     pub closed_windows: Vec<RuntimeWindowId>,
     pub focused_window: Option<RuntimeWindowId>,
+    pub request_user_attention: Option<RuntimeWindowId>,
     pub matched_existing_tab: Option<TabId>,
     pub open_settings_window: Option<String>,
     pub close_settings_window: bool,
@@ -342,6 +343,9 @@ impl HostEffects {
         self.closed_windows.extend(other.closed_windows);
         if other.focused_window.is_some() {
             self.focused_window = other.focused_window;
+        }
+        if other.request_user_attention.is_some() {
+            self.request_user_attention = other.request_user_attention;
         }
         if other.matched_existing_tab.is_some() {
             self.matched_existing_tab = other.matched_existing_tab;

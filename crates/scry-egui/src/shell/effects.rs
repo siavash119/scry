@@ -373,6 +373,14 @@ impl BrowserShell {
                 ctx.request_repaint();
             }
         }
+        if let Some(rwid) = fx.request_user_attention {
+            self.pending_user_attention = Some(rwid);
+            if let Ok(guard) = self.repaint_ctx.lock()
+                && let Some(ref ctx) = guard.ctx
+            {
+                ctx.request_repaint();
+            }
+        }
         if fx.hide_to_tray {
             self.pending_tray_hide = true;
             self.pending_tray_restore = false;

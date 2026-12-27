@@ -1477,16 +1477,18 @@ impl BrowserShell {
                 {
                     self.focus_app_window(window_id);
                 }
+                let clear_attention = iced::window::request_user_attention(window_id, None);
                 if let Some((focus_id, select_all)) =
                     self.pending_detached_panel_focus.remove(&window_id)
                 {
-                    return if select_all {
+                    let focus_task = if select_all {
                         focus_and_select_all(focus_id)
                     } else {
                         iced::widget::operation::focus(focus_id)
                     };
+                    return Task::batch([clear_attention, focus_task]);
                 }
-                Task::none()
+                clear_attention
             }
             ShellMessage::WindowUnfocused(window_id) => {
                 if let Some(rid) = self.to_runtime_wid(window_id)

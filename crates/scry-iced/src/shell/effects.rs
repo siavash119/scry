@@ -556,7 +556,15 @@ impl BrowserShell {
             .sync_before_view(self.core.router(), &mut self.media_cache);
         self.sync_active_unified_feed_bodies();
 
-        // 12. SystemTray hide / restore / quit & live snapshot sync
+        // 12. SystemTray hide / restore / quit, OS user attention & live snapshot sync
+        if let Some(rwid) = fx.request_user_attention
+            && let Some(iid) = self.to_iced_wid(rwid).or_else(|| self.focused_window_id())
+        {
+            tasks.push(iced::window::request_user_attention(
+                iid,
+                Some(iced::window::UserAttention::Informational),
+            ));
+        }
         if fx.teardown_tray {
             self.system_tray = None;
         }

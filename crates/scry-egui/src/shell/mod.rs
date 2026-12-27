@@ -333,6 +333,7 @@ pub struct BrowserShell {
     ipc_abort: Option<tokio::task::AbortHandle>,
     pub(crate) pending_tray_hide: bool,
     pub(crate) pending_tray_restore: bool,
+    pub(crate) pending_user_attention: Option<RuntimeWindowId>,
     pub(crate) pending_teardown_tray: bool,
 }
 
@@ -753,6 +754,7 @@ impl BrowserShell {
             ipc_abort: None,
             pending_tray_hide: false,
             pending_tray_restore: false,
+            pending_user_attention: None,
             pending_teardown_tray: false,
         };
         shell.core.set_tray_hide_strategy(if scry_runtime::is_wayland_display() {
