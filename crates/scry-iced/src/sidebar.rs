@@ -1658,11 +1658,16 @@ impl Sidebar {
                     for entry in &hist.windows {
                         let idx = entry.index;
                         let open_btn = button(
-                            text(entry.display_label.clone())
-                                .size(hist_item_pt)
-                                .wrapping(iced::widget::text::Wrapping::None)
-                                .ellipsis(Ellipsis::End)
-                                .color(p.text_primary),
+                            row![
+                                crate::icons::icon(entry.icon_id, hist_hdr_pt, p.text_secondary),
+                                text(entry.display_label.clone())
+                                    .size(hist_item_pt)
+                                    .wrapping(iced::widget::text::Wrapping::None)
+                                    .ellipsis(Ellipsis::End)
+                                    .color(p.text_primary),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding([3, 6])
@@ -1738,11 +1743,16 @@ impl Sidebar {
                     for entry in &hist.tabs {
                         let idx = entry.index;
                         let open_btn = button(
-                            text(entry.display_label.clone())
-                                .size(hist_item_pt)
-                                .wrapping(iced::widget::text::Wrapping::None)
-                                .ellipsis(Ellipsis::End)
-                                .color(p.text_primary),
+                            row![
+                                crate::icons::icon(entry.icon_id, hist_hdr_pt, p.text_secondary),
+                                text(entry.display_label.clone())
+                                    .size(hist_item_pt)
+                                    .wrapping(iced::widget::text::Wrapping::None)
+                                    .ellipsis(Ellipsis::End)
+                                    .color(p.text_primary),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding([3, 6])

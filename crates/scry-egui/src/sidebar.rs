@@ -346,6 +346,52 @@ pub fn ui_sidebar_for_window(
                     let (body_pt, small_pt) = (sz.body, sz.small);
                     let hist_btn_h = (body_pt + 7.0).max(20.0);
                     let hist_icon_pt = (small_pt - 1.0).max(8.0);
+                    let draw_history_row =
+                        |ui: &mut egui::Ui,
+                         icon_id: scry_core::IconId,
+                         label: &str,
+                         avail: f32|
+                         -> bool {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(avail, hist_btn_h),
+                                egui::Sense::click(),
+                            );
+                            if resp.hovered() || resp.is_pointer_button_down_on() {
+                                ui.painter()
+                                    .rect_filled(rect, egui::CornerRadius::same(3), p.bg_card_hover);
+                            }
+                            let pad_x = 6.0;
+                            let gap = 5.0;
+                            let icon_sz = hist_icon_pt;
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
+                                egui::vec2(icon_sz, icon_sz),
+                            );
+                            crate::icons::paint_icon(ui, icon_rect, icon_id, p.text_secondary);
+                            let text_x = rect.left() + pad_x + icon_sz + gap;
+                            let text_w = (rect.right() - pad_x - text_x).max(8.0);
+                            let mut job = egui::text::LayoutJob::single_section(
+                                label.to_string(),
+                                egui::TextFormat {
+                                    font_id: egui::FontId::proportional(body_pt),
+                                    color: p.text_primary,
+                                    ..Default::default()
+                                },
+                            );
+                            job.wrap = egui::text::TextWrapping {
+                                max_width: text_w,
+                                max_rows: 1,
+                                break_anywhere: true,
+                                overflow_character: Some('…'),
+                            };
+                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                            let text_pos = egui::pos2(
+                                text_x,
+                                rect.center().y - galley.size().y * 0.5,
+                            );
+                            ui.painter().galley(text_pos, galley, p.text_primary);
+                            resp.clicked()
+                        };
                     for entry in &hist.tabs {
                         let idx = entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -363,15 +409,7 @@ pub fn ui_sidebar_for_window(
                                 ops.push(DeferredSidebarOp::DeleteClosedTab(idx));
                             }
                             let avail = ui.available_width().max(24.0);
-                            if ui
-                                .add_sized(
-                                    [avail, hist_btn_h],
-                                    egui::Button::new(&entry.display_label)
-                                        .small()
-                                        .truncate(),
-                                )
-                                .clicked()
-                            {
+                            if draw_history_row(ui, entry.icon_id, &entry.display_label, avail) {
                                 ops.push(DeferredSidebarOp::ReopenClosedTab(idx));
                             }
                         });
@@ -393,15 +431,12 @@ pub fn ui_sidebar_for_window(
                                 ops.push(DeferredSidebarOp::DeleteClosedWindow(idx));
                             }
                             let avail = ui.available_width().max(24.0);
-                            if ui
-                                .add_sized(
-                                    [avail, hist_btn_h],
-                                    egui::Button::new(&win_entry.display_label)
-                                        .small()
-                                        .truncate(),
-                                )
-                                .clicked()
-                            {
+                            if draw_history_row(
+                                ui,
+                                win_entry.icon_id,
+                                &win_entry.display_label,
+                                avail,
+                            ) {
                                 ops.push(DeferredSidebarOp::ReopenClosedWindow(idx));
                             }
                         });

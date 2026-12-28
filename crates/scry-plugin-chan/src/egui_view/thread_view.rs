@@ -1069,7 +1069,6 @@ pub(crate) fn render_single_gallery_tile(
                 att.is_video(),
                 Some(att.ext.as_str()),
                 is_spoiler,
-                has_local_orig,
             );
 
             if pills.has_any() {
@@ -1102,24 +1101,6 @@ pub(crate) fn render_single_gallery_tile(
                         bg_col.gamma_multiply(0.92),
                         scry_egui::theme::contrast_text_on_color(&p, bg_col),
                         None,
-                    );
-                }
-                if let Some(local_lbl) = pills.local_bottom_right {
-                    let local_bg = egui::Color32::from_rgba_unmultiplied(
-                        p.bg_base.r(),
-                        p.bg_base.g(),
-                        p.bg_base.b(),
-                        228,
-                    );
-                    paint_gallery_corner_pill(
-                        &overlay_painter,
-                        inset.right_bottom(),
-                        egui::Align2::RIGHT_BOTTOM,
-                        local_lbl,
-                        badge_pt,
-                        local_bg,
-                        p.accent_green,
-                        Some(Stroke::new(1.0, p.accent_green)),
                     );
                 }
             }
@@ -1157,16 +1138,60 @@ pub(crate) fn render_single_gallery_tile(
             } else {
                 dim_str
             };
-            let (meta_rect, _) =
+            let meta_pt = (10.0 * scale).round();
+            let (meta_rect, meta_resp) =
                 cui.allocate_exact_size(Vec2::new(inner_w, meta_h), Sense::hover());
-            render_elided_in_rect(
-                cui,
-                meta_rect,
-                meta_str,
-                (10.0 * scale).round(),
-                p.text_muted,
-                Align::Center,
-            );
+            if has_local_orig {
+                let icon_sz = (9.0 * scale).round();
+                let gap = 4.0;
+                // Account for the 2.0px padding subtracted inside `render_elided_in_rect` so
+                // exact-fit text is never spuriously truncated by 1 character.
+                let elide_pad = 2.5;
+                let max_text_w = (meta_rect.width() - icon_sz - gap - elide_pad).max(8.0);
+                let text_w = cui
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            meta_str.clone(),
+                            egui::FontId::proportional(meta_pt),
+                            p.text_muted,
+                        )
+                        .size()
+                        .x
+                    })
+                    .min(max_text_w);
+                let total_w = icon_sz + gap + text_w;
+                let start_x = meta_rect.left() + ((meta_rect.width() - total_w) * 0.5).max(0.0);
+                let icon_rect = egui::Rect::from_center_size(
+                    egui::pos2(start_x + icon_sz * 0.5, meta_rect.center().y),
+                    Vec2::splat(icon_sz),
+                );
+                scry_egui::icons::paint_icon(
+                    cui,
+                    icon_rect,
+                    scry_core::IconId::HardDrive,
+                    p.accent_green,
+                );
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(start_x + icon_sz + gap, meta_rect.top()),
+                    egui::pos2(
+                        (start_x + total_w + elide_pad).min(meta_rect.right()),
+                        meta_rect.bottom(),
+                    ),
+                );
+                render_elided_in_rect(cui, text_rect, meta_str, meta_pt, p.text_muted, Align::LEFT);
+                if !for_screenshot {
+                    meta_resp.on_hover_text("Cached locally");
+                }
+            } else {
+                render_elided_in_rect(
+                    cui,
+                    meta_rect,
+                    meta_str,
+                    meta_pt,
+                    p.text_muted,
+                    Align::Center,
+                );
+            }
         });
     }
 

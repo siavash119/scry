@@ -234,7 +234,7 @@ pub fn project_tab_context_menu<R>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedTabHistoryRowModel {
     pub index: usize,
-    pub icon: String,
+    pub icon_id: scry_core::IconId,
     pub title: String,
     pub descendant_count: usize,
     pub display_label: String,
@@ -244,6 +244,7 @@ pub struct ClosedTabHistoryRowModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedWindowHistoryRowModel {
     pub index: usize,
+    pub icon_id: scry_core::IconId,
     pub tab_count: usize,
     pub display_title: String,
     pub display_label: String,
@@ -281,9 +282,10 @@ pub fn project_closed_history<R: RouteMeta>(
         .take(15)
         .map(|(index, entry)| {
             let display_title = entry.display_title();
-            let display_label = format!("🪟 {display_title}");
+            let display_label = display_title.clone();
             ClosedWindowHistoryRowModel {
                 index,
+                icon_id: scry_core::IconId::WindowRestore,
                 tab_count: entry.window.nodes.len(),
                 display_title,
                 display_label,
@@ -297,21 +299,24 @@ pub fn project_closed_history<R: RouteMeta>(
         .rev()
         .take(25)
         .map(|(index, entry)| {
-            let icon = entry
+            let icon_id = entry
                 .subtree
                 .root_node()
-                .map(|n| n.kind.default_icon().to_string())
-                .unwrap_or_else(|| "📄".to_string());
+                .map(|n| match &n.kind {
+                    ShellTabKind::Container => scry_core::IconId::Folder,
+                    ShellTabKind::Blank | ShellTabKind::View(_) => scry_core::IconId::FileLines,
+                })
+                .unwrap_or(scry_core::IconId::FileLines);
             let title = entry.title().to_string();
             let descendant_count = entry.descendant_count();
             let display_label = if descendant_count > 0 {
-                format!("{icon} {title} (+{descendant_count})")
+                format!("{title} (+{descendant_count})")
             } else {
-                format!("{icon} {title}")
+                title.clone()
             };
             ClosedTabHistoryRowModel {
                 index,
-                icon,
+                icon_id,
                 title,
                 descendant_count,
                 display_label,

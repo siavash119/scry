@@ -1646,30 +1646,25 @@ impl GalleryMediaKindPill {
 }
 
 /// Canonical overlaid corner pills for a `Gallery` thumbnail slot (`SPOILER` top-left,
-/// `MP4`/`WEBM`/`GIF` bottom-left, `💾 Local` bottom-right), rendered inside the thumbnail overlay
-/// so outer card dimensions never change when pills are present.
+/// `MP4`/`WEBM`/`GIF` bottom-left), rendered inside the thumbnail overlay so outer card
+/// dimensions never change when pills are present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GalleryOverlayPills {
     pub spoiler_top_left: Option<&'static str>,
     pub media_kind_bottom_left: Option<GalleryMediaKindPill>,
-    pub local_bottom_right: Option<&'static str>,
 }
 
 impl GalleryOverlayPills {
     pub const fn has_any(self) -> bool {
-        self.spoiler_top_left.is_some()
-            || self.media_kind_bottom_left.is_some()
-            || self.local_bottom_right.is_some()
+        self.spoiler_top_left.is_some() || self.media_kind_bottom_left.is_some()
     }
 }
 
-/// Projects [`GalleryOverlayPills`] from raw attachment flags (`is_video`, `ext`, `is_spoiler`,
-/// `has_local_original`).
+/// Projects [`GalleryOverlayPills`] from raw attachment flags (`is_video`, `ext`, `is_spoiler`).
 pub fn project_attachment_overlay_pills(
     is_video: bool,
     ext: Option<&str>,
     is_spoiler: bool,
-    has_local_original: bool,
 ) -> GalleryOverlayPills {
     let media_kind_bottom_left = if is_video {
         if ext.is_some_and(|e| e.eq_ignore_ascii_case(".mp4")) {
@@ -1684,9 +1679,8 @@ pub fn project_attachment_overlay_pills(
     };
 
     GalleryOverlayPills {
-        spoiler_top_left: is_spoiler.then_some("⚠ SPOILER"),
+        spoiler_top_left: is_spoiler.then_some("SPOILER"),
         media_kind_bottom_left,
-        local_bottom_right: has_local_original.then_some("💾 Local"),
     }
 }
 
@@ -1694,30 +1688,20 @@ pub fn project_attachment_overlay_pills(
 pub fn project_post_attachment_overlay_pills(
     post: &Post,
     attachment_idx: usize,
-    has_local_original: bool,
 ) -> GalleryOverlayPills {
     if let Some(att) = post.attachment_at(attachment_idx) {
         return project_attachment_overlay_pills(
             att.is_video(),
             Some(att.ext.as_str()),
             att.spoiler,
-            has_local_original,
         );
     }
-    project_gallery_overlay_pills(post, has_local_original)
+    project_gallery_overlay_pills(post)
 }
 
 /// Projects [`GalleryOverlayPills`] for `post`.
-pub fn project_gallery_overlay_pills(
-    post: &Post,
-    has_local_original: bool,
-) -> GalleryOverlayPills {
-    project_attachment_overlay_pills(
-        post.is_video(),
-        post.ext.as_deref(),
-        post.is_spoiler(),
-        has_local_original,
-    )
+pub fn project_gallery_overlay_pills(post: &Post) -> GalleryOverlayPills {
+    project_attachment_overlay_pills(post.is_video(), post.ext.as_deref(), post.is_spoiler())
 }
 
 /// Canonical toolkit-free dimensions for a `Gallery` grid card under `GalleryLayoutMode`.

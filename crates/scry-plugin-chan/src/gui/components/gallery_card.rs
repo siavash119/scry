@@ -291,7 +291,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
                 &post.thread_original_ref_at(self.board_code, self.thread_no, att_idx),
             )
             .is_some();
-        let pills = project_post_attachment_overlay_pills(post, att_idx, has_local_orig);
+        let pills = project_post_attachment_overlay_pills(post, att_idx);
 
         let thumb_box: Element<'a, Message> = if pills.has_any() {
             let badge_pt = (9.0 * scale).clamp(8.0, 20.0);
@@ -342,28 +342,6 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             }
 
             bottom_overlay = bottom_overlay.push(Space::new().width(Length::Fill).boxed());
-
-            if let Some(local_lbl) = pills.local_bottom_right {
-                bottom_overlay = bottom_overlay.push(
-                    container(
-                        text(local_lbl)
-                            .size(badge_pt)
-                            .color(p.accent_green)
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([1, 4])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(iced::Color { a: 0.88, ..p.bg_base }.into()),
-                        border: iced::Border {
-                            color: p.accent_green,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .boxed(),
-                );
-            }
 
             let pills_overlay = container(
                 column![
@@ -430,18 +408,33 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         .height(Length::Fixed(fname_h))
         .align_y(Alignment::Center);
 
-        let meta_row = container(
-            text(meta_str)
-                .size((10.0 * scale).round())
-                .color(p.text_muted)
-                .width(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Center)
-                .wrapping(Wrapping::None)
-                .ellipsis(Ellipsis::End),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(meta_h))
-        .align_y(Alignment::Center);
+        let meta_pt = (10.0 * scale).round();
+        let meta_text = text(meta_str)
+            .size(meta_pt)
+            .color(p.text_muted)
+            .wrapping(Wrapping::None)
+            .ellipsis(Ellipsis::End);
+        let meta_content: Element<'a, Message> = if has_local_orig {
+            let icon_pt = (9.0 * scale).round();
+            row![
+                scry_iced::icons::with_tooltip(
+                    scry_iced::icons::icon(scry_core::IconId::HardDrive, icon_pt, p.accent_green),
+                    "Cached locally",
+                    &p,
+                ),
+                meta_text.boxed(),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .boxed()
+        } else {
+            meta_text.boxed()
+        };
+        let meta_row = container(meta_content)
+            .width(Length::Fill)
+            .height(Length::Fixed(meta_h))
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(Alignment::Center);
 
         // 4. Structure Card Column (always 4 fixed-role elements)
         let card_col: iced::widget::Column<Element<'a, Message>> = column![
@@ -546,7 +539,7 @@ mod tests {
         ]);
         store.save_thread("g", 1000, &thread).expect("save thread");
         let tdir = store.resolve_thread_dir("g", 1_715_000_000, 1000);
-        // Write valid MP4 magic bytes (`ftyp`) via `write_media_file` so `peek_media(ThreadOriginal)` resolves `💾 Local` on #1003!
+        // Write valid MP4 magic bytes (`ftyp`) via `write_media_file` so `peek_media(ThreadOriginal)` resolves local cached media on #1003!
         store
             .write_media_file(
                 &tdir.join("1715000004000.mp4"),
@@ -556,7 +549,7 @@ mod tests {
         assert!(
             repo.peek_media(false, &p_mp4_all_pills.thread_original_ref("g", 1000))
                 .is_some(),
-            "Expected #1003 to resolve local original media for 💾 Local pill"
+            "Expected #1003 to resolve local original media for inline HardDrive indicator"
         );
 
         let renderer = <iced::Renderer as Headless>::new(
