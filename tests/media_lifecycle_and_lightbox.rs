@@ -1001,4 +1001,142 @@ async fn test_unified_saved_media_export_remote_fallback_html_rejection_and_tab_
     );
 }
 
+#[tokio::test]
+async fn media_lightbox_open_external_video_skips_thumbnail_and_streams_external_url() {
+    let sandbox = TestSandbox::new("lightbox_video_skip_thumb");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    // 1. Undownloaded video whose `media_key` is a disk thumbnail matching `fallback_thumbnail`:
+    //    pressing `O` must NOT pass the `.png` thumbnail to the external player; it must stream
+    //    `external_url`.
+    let thumb_path = sandbox.path().join("video_poster_thumb.png");
+    std::fs::write(&thumb_path, TINY_PNG).expect("write poster thumb");
+    let thumb_key = MediaKey::Disk(thumb_path.clone());
+
+    // 2. Downloaded video whose `media_key` is a distinct local `.mp4` file:
+    //    pressing `O` must open the local video file directly.
+    let local_video_path = sandbox.path().join("downloaded_clip.mp4");
+    std::fs::write(&local_video_path, b"ftypmp42").expect("write local video");
+    let local_video_key = MediaKey::Disk(local_video_path.clone());
+
+    // 3. Private-tab undownloaded video whose `media_key` is an ephemeral thumbnail in private bytes:
+    //    pressing `O` must skip the thumbnail bytes and stream `external_url`.
+    let priv_thumb_key = MediaKey::Ephemeral("priv_video_thumb".to_string());
+    core.media_store_mut()
+        .store_private_bytes(&priv_thumb_key, TINY_PNG.to_vec());
+
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![
+                MediaLightboxItem {
+                    media_key: thumb_key.clone(),
+                    fallback_thumbnail: Some(thumb_key.clone()),
+                    kind: CardMediaTileKind::Video,
+                    title: "Remote Video".to_string(),
+                    subtitle: "v.redd.it".to_string(),
+                    suggested_filename: "remote.mp4".to_string(),
+                    external_url: Some("https://v.redd.it/abc123/DASHPlaylist.mpd".to_string()),
+                    natural_dims: Some((1280, 720)),
+                    original_fetcher: None,
+                },
+                MediaLightboxItem {
+                    media_key: local_video_key,
+                    fallback_thumbnail: Some(thumb_key),
+                    kind: CardMediaTileKind::Video,
+                    title: "Local Video".to_string(),
+                    subtitle: "cached".to_string(),
+                    suggested_filename: "local.mp4".to_string(),
+                    external_url: Some("https://example.test/remote.mp4".to_string()),
+                    natural_dims: Some((1280, 720)),
+                    original_fetcher: None,
+                },
+                MediaLightboxItem {
+                    media_key: priv_thumb_key.clone(),
+                    fallback_thumbnail: Some(priv_thumb_key),
+                    kind: CardMediaTileKind::Video,
+                    title: "Private Remote Video".to_string(),
+                    subtitle: "private".to_string(),
+                    suggested_filename: "priv.mp4".to_string(),
+                    external_url: Some("https://i.4cdn.org/gif/12345.webm".to_string()),
+                    natural_dims: Some((1280, 720)),
+                    original_fetcher: None,
+                },
+            ],
+            initial_index: 0,
+            is_private: false,
+        },
+    });
+    assert!(core.media_lightbox().is_open);
+
+    // Slide 0: undownloaded disk-thumbnail video -> both `O` and `Enter` must stream DASHPlaylist.mpd,
+    // not thumb_path; and `S` must NOT silently save PNG thumbnail bytes as `.mp4`.
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_media().last().map(String::as_str),
+        Some("https://v.redd.it/abc123/DASHPlaylist.mpd"),
+        "O on undownloaded video must stream external_url instead of opening the poster thumbnail"
+    );
+    let before_enter = core.recorded_external_media().len();
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+        is_input_focused: false,
+    });
+    assert_eq!(core.recorded_external_media().len(), before_enter + 1);
+    assert_eq!(
+        core.recorded_external_media().last().map(String::as_str),
+        Some("https://v.redd.it/abc123/DASHPlaylist.mpd"),
+        "Enter on undownloaded video must also stream external_url instead of the poster thumbnail"
+    );
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::SaveQuick,
+    });
+    let _ = core.settle().await;
+    assert!(
+        !sandbox.path().join("saved_media").join("remote.mp4").exists(),
+        "SaveQuick on undownloaded video with no original_fetcher must not save poster thumbnail bytes as remote.mp4"
+    );
+
+    // Slide 1: downloaded local video -> must open local_video_path.
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::Next,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_media().last().map(String::as_str),
+        Some(local_video_path.to_string_lossy().as_ref()),
+        "O on downloaded video must open the local video file"
+    );
+
+    // Slide 2: private-tab undownloaded ephemeral-thumbnail video -> must stream external_url.
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::Next,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_media().last().map(String::as_str),
+        Some("https://i.4cdn.org/gif/12345.webm"),
+        "O on private-tab undownloaded video must stream external_url instead of staging thumbnail bytes"
+    );
+}
+
 }

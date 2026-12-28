@@ -306,14 +306,23 @@ where
         fx
     }
 
-    /// Closes the `MediaLightbox` overlay and releases its lightweight metadata list immediately.
+    /// Closes the `MediaLightbox` overlay and releases its lightweight metadata list and any
+    /// transient `lightbox:` ephemeral payloads immediately.
     pub(super) fn close_media_lightbox_internal(&mut self) -> HostEffects {
         if matches!(self.active_modal, crate::shell_core::ActiveModal::MediaLightbox(_)) {
             self.active_modal = crate::shell_core::ActiveModal::None;
         }
+        for item in self.media_lightbox.items.drain(..) {
+            if item
+                .media_key
+                .as_ephemeral_key()
+                .is_some_and(|k| k.starts_with("lightbox:"))
+            {
+                self.media.remove_private_bytes(&item.media_key);
+            }
+        }
         self.media_lightbox.is_open = false;
         self.media_lightbox.window_id = None;
-        self.media_lightbox.items.clear();
         self.media_lightbox.index = 0;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
         self.media_lightbox.is_private = false;
@@ -413,10 +422,21 @@ where
                     .window_id
                     .and_then(|wid| self.workspace.window(wid))
                     .and_then(|w| w.tab_tree().active_tab_id);
+                let media_key_is_thumbnail = item
+                    .fallback_thumbnail
+                    .as_ref()
+                    .is_some_and(|thumb| thumb == &item.media_key);
+                let (cached_key, fallback_key) =
+                    if item.kind == CardMediaTileKind::Video && media_key_is_thumbnail {
+                        // Never silently export a poster thumbnail as `.mp4`/`.webm`.
+                        (None, None)
+                    } else {
+                        (Some(item.media_key), item.fallback_thumbnail)
+                    };
                 self.start_saved_media_export_internal(SavedMediaExportRequest {
                     tab_id: active_tab,
-                    cached_key: Some(item.media_key),
-                    fallback_key: item.fallback_thumbnail,
+                    cached_key,
+                    fallback_key,
                     disk_candidates: Vec::new(),
                     remote_fetcher: item.original_fetcher,
                     suggested_filename,
@@ -516,9 +536,21 @@ where
         result: Result<(MediaKey, Option<Vec<u8>>), String>,
     ) -> HostEffects {
         if let Ok((ref key, ref opt_bytes)) = result {
-            self.media.invalidate_key(key.clone());
-            if let Some(bytes) = opt_bytes {
-                self.media.store_private_bytes(key, bytes.clone());
+            let is_transient_lightbox = key
+                .as_ephemeral_key()
+                .is_some_and(|k| k.starts_with("lightbox:"));
+            let retain_bytes = !is_transient_lightbox
+                || (self.media_lightbox.is_open
+                    && self
+                        .media_lightbox
+                        .items
+                        .iter()
+                        .any(|item| &item.media_key == key));
+            if retain_bytes {
+                self.media.invalidate_key(key.clone());
+                if let Some(bytes) = opt_bytes {
+                    self.media.store_private_bytes(key, bytes.clone());
+                }
             }
         }
         if request_gen != self.media_lightbox.load_gen || !self.media_lightbox.is_open {
@@ -545,48 +577,47 @@ where
 
     fn open_lightbox_video_external(&mut self, item: &MediaLightboxItem) -> bool {
         let is_sandboxed = self.settings.profile().is_sandboxed;
-        match &item.media_key {
-            MediaKey::Disk(path) if path.is_file() => {
-                let path_str = path.to_string_lossy().into_owned();
-                self.play_unified_feed_external_media(&path_str, true)
-            }
-            MediaKey::Ephemeral(_) => {
-                if let Some(bytes) = self.media.get_private_bytes(&item.media_key) {
-                    let ext = infer_media_extension(item);
-                    let player = self.external_media_player();
-                    if let Ok(staged) = crate::player::open_ephemeral_media_player_with(
-                        &player,
-                        &bytes,
-                        Some(ext),
-                        is_sandboxed,
-                    ) {
-                        self.recorded_external_media
-                            .push(staged.to_string_lossy().into_owned());
-                        return true;
+        // Plugins populate `media_key` with `fallback_thumbnail` when the full video is not yet
+        // downloaded locally so the lightbox can render a poster frame. Never hand that thumbnail
+        // image to the external player; fall through to `external_url` to stream the actual video.
+        let media_key_is_thumbnail = item
+            .fallback_thumbnail
+            .as_ref()
+            .is_some_and(|thumb| thumb == &item.media_key);
+        if !media_key_is_thumbnail {
+            match &item.media_key {
+                MediaKey::Disk(path) if path.is_file() => {
+                    let path_str = path.to_string_lossy().into_owned();
+                    return self.play_unified_feed_external_media(&path_str, true);
+                }
+                MediaKey::Ephemeral(_) => {
+                    if let Some(bytes) = self.media.get_private_bytes(&item.media_key) {
+                        let ext = infer_media_extension(item);
+                        let player = self.external_media_player();
+                        if let Ok(staged) = crate::player::open_ephemeral_media_player_with(
+                            &player,
+                            &bytes,
+                            Some(ext),
+                            is_sandboxed,
+                        ) {
+                            self.recorded_external_media
+                                .push(staged.to_string_lossy().into_owned());
+                            return true;
+                        }
                     }
                 }
-                if let Some(url) = item
-                    .external_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|u| !u.is_empty())
-                {
-                    return self.play_unified_feed_external_media(url, false);
-                }
-                false
-            }
-            _ => {
-                if let Some(url) = item
-                    .external_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|u| !u.is_empty())
-                {
-                    return self.play_unified_feed_external_media(url, false);
-                }
-                false
+                _ => {}
             }
         }
+        if let Some(url) = item
+            .external_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            return self.play_unified_feed_external_media(url, false);
+        }
+        false
     }
 }
 

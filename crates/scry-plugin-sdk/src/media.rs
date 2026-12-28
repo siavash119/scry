@@ -2866,6 +2866,17 @@ impl MediaStore {
         );
     }
 
+    /// Removes a single ephemeral payload (e.g. a transient `lightbox:` original) from
+    /// `ephemeral_scopes`, `private_bytes`, and all decoded caches.
+    pub fn remove_private_bytes(&self, key: &MediaKey) {
+        if let Some(ephem_key) = key.as_ephemeral_key() {
+            if let Ok(mut scopes) = self.owner.shared.ephemeral_scopes.write() {
+                scopes.remove_key(ephem_key);
+            }
+            let _ = self.purge_ephemeral_key_list(vec![ephem_key.to_string()]);
+        }
+    }
+
     fn store_ephemeral_internal(
         &self,
         tab_id: Option<TabId>,
