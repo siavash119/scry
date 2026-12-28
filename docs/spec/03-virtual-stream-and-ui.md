@@ -218,7 +218,7 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
   - All native frontends render `CatalogGrid` flush-left (left-aligned rows so ragged final rows align cleanly with upper columns for intuitive 2D navigation) via their virtualized uniform-grid layout primitive (`UniformGridLayout`) with optional header, optional inline clickable & keyboard-focusable `Load More` final tile (`CatalogLoadMoreTile` keyed by `CATALOG_LOAD_MORE_ITEM_KEY`, activatable via click or `Enter`), full parity for sensitive-media blur, media-type badges (`GIF`, `Video`, `1/N`), sticky indicators, and click / middle-click / Ctrl-click opening.
 - **Shared Keybinds:**
   - `SharedStreamAction::ToggleCatalog` (`toggle_catalog`, default `V` / `Shift+v`) toggles `Stream` ↔ `Catalog` across `Chan`, `X`, and `Reddit` listing routes.
-  - `SharedStreamAction::ToggleCatalogNavigationMode` (`toggle_catalog_navigation_mode`, default `Alt+Shift+g`) toggles per-tab catalog keyboard navigation between `Linear` and `VimGrid` (2D `h`/`j`/`k`/`l`) across `Chan`, `X`, and `Reddit`.
+  - `SharedStreamAction::ToggleCatalogNavigationMode` (`toggle_catalog_navigation_mode`, default `Alt+Shift+g`) toggles per-tab grid keyboard navigation between `Linear` and `VimGrid` (2D `h`/`j`/`k`/`l`) across `Chan` (`Catalog` and `ThreadViewMode::Gallery` Thread/Container views), `X`, and `Reddit`.
 
 ---
 

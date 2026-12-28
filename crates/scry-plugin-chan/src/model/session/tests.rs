@@ -1460,3 +1460,151 @@ fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
         })
     ));
 }
+
+#[test]
+fn test_gallery_vim_grid_navigation_hjkl_multi_attachment_and_ragged_last_row() {
+    use crate::model::api::post::{Post, PostAttachment};
+    let kind = TabKind::View(ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 100,
+        site: "4chan".to_string(),
+        title: String::new(),
+    });
+    let mut session = TabSession::default();
+    session.set_view_mode_raw(ThreadViewMode::Gallery);
+    // Width 640px -> avail_w = 608px -> 3 columns of 190px + 12px gap (3*190 + 2*12 = 594 <= 608 < 796)
+    session.stream.viewport_width = 640.0;
+    assert_eq!(session.gallery_grid_columns(), 3);
+    assert!(session.is_grid_view(&kind));
+
+    // Build 4 posts yielding 7 gallery tiles:
+    // - Post 0 (no=100): 2 attachments -> tiles 0, 1
+    // - Post 1 (no=200): text-only (0 attachments) -> skipped in gallery
+    // - Post 2 (no=300): 3 attachments -> tiles 2, 3, 4
+    // - Post 3 (no=400): 2 attachments -> tiles 5, 6
+    // Grid rows (cols=3):
+    //   Row 0: [ (p0,a0), (p0,a1), (p2,a0) ]
+    //   Row 1: [ (p2,a1), (p2,a2), (p3,a0) ]
+    //   Row 2: [ (p3,a1) ]
+    let make_att = |idx: usize, tim: u64| PostAttachment {
+        index: idx,
+        file_id: tim.to_string(),
+        filename: format!("img_{tim}"),
+        ext: ".jpg".to_string(),
+        mime: None,
+        fsize: 1024,
+        w: Some(800),
+        h: Some(600),
+        tn_w: Some(150),
+        tn_h: Some(112),
+        md5: None,
+        sha256: None,
+        spoiler: false,
+        remote_url: None,
+        remote_thumb_url: None,
+        thumb: Default::default(),
+        original: Default::default(),
+    };
+    let posts = vec![
+        Post {
+            no: 100,
+            tim: Some(1000),
+            filename: Some("img_1000".to_string()),
+            ext: Some(".jpg".to_string()),
+            attachments: vec![make_att(0, 1000), make_att(1, 1001)],
+            ..Default::default()
+        },
+        Post {
+            no: 200,
+            com: Some("text only".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 300,
+            tim: Some(3000),
+            filename: Some("img_3000".to_string()),
+            ext: Some(".jpg".to_string()),
+            attachments: vec![make_att(0, 3000), make_att(1, 3001), make_att(2, 3002)],
+            ..Default::default()
+        },
+        Post {
+            no: 400,
+            tim: Some(4000),
+            filename: Some("img_4000".to_string()),
+            ext: Some(".jpg".to_string()),
+            attachments: vec![make_att(0, 4000), make_att(1, 4001)],
+            ..Default::default()
+        },
+    ];
+    session.set_thread_data(Some(Thread::new(posts)));
+    session.stream.focused_idx = 0;
+
+    // `l` moves right within Row 0: (p0,a0) -> (p0,a1) -> (p2,a0), then clamps at row edge
+    let tr_r1 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+    assert_eq!(session.focused_idx(), 0);
+    assert_eq!(session.active_attachment_at_path(&[100], 2), 1);
+    assert!(matches!(
+        tr_r1.scroll,
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
+            item_key,
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: true },
+            ..
+        }) if item_key == TabSession::gallery_tile_item_key(100, 1)
+    ));
+
+    let tr_r2 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+    assert_eq!(session.focused_idx(), 2);
+    assert_eq!(session.active_attachment_at_path(&[300], 3), 0);
+    assert!(matches!(
+        tr_r2.scroll,
+        Some(scry_plugin_sdk::ScrollOp::AlignItem { item_key, .. })
+            if item_key == TabSession::gallery_tile_item_key(300, 0)
+    ));
+
+    let tr_r3 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+    assert_eq!(session.focused_idx(), 2);
+    assert!(tr_r3.scroll.is_none());
+
+    // `j` moves down one row: (p2,a0) [tile 2] -> (p3,a0) [tile 5] -> ragged last row (p3,a1) [tile 6] -> SnapBottom
+    let tr_d1 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+    assert_eq!(session.focused_idx(), 3);
+    assert_eq!(session.active_attachment_at_path(&[400], 2), 0);
+    assert!(matches!(
+        tr_d1.scroll,
+        Some(scry_plugin_sdk::ScrollOp::AlignItem { item_key, .. })
+            if item_key == TabSession::gallery_tile_item_key(400, 0)
+    ));
+
+    let tr_d2 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+    assert_eq!(session.focused_idx(), 3);
+    assert_eq!(session.active_attachment_at_path(&[400], 2), 1);
+    assert!(matches!(
+        tr_d2.scroll,
+        Some(scry_plugin_sdk::ScrollOp::AlignItem { item_key, .. })
+            if item_key == TabSession::gallery_tile_item_key(400, 1)
+    ));
+
+    let tr_d3 = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+    assert!(matches!(
+        tr_d3.scroll,
+        Some(scry_plugin_sdk::ScrollOp::SnapBottom)
+    ));
+
+    // `2k` jumps up two rows: tile 6 -> tile 0 (p0,a0), then `k` at row 0 emits SnapTop
+    let tr_u = session.navigate_catalog_grid_with_count(&kind, &[], CatalogGridDirection::Up, 2);
+    assert_eq!(session.focused_idx(), 0);
+    assert_eq!(session.active_attachment_at_path(&[100], 2), 0);
+    assert!(matches!(
+        tr_u.scroll,
+        Some(scry_plugin_sdk::ScrollOp::AlignItem {
+            item_key,
+            mode: scry_plugin_sdk::ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        }) if item_key == TabSession::gallery_tile_item_key(100, 0)
+    ));
+    let tr_u_top = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+    assert!(matches!(
+        tr_u_top.scroll,
+        Some(scry_plugin_sdk::ScrollOp::SnapTop)
+    ));
+}

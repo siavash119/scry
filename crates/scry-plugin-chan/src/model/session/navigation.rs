@@ -197,6 +197,35 @@ impl TabSession {
             .max(1)
     }
 
+    /// Computes the active gallery grid column count from the current viewport width using the
+    /// exact card width, gap, and padding constants shared by Iced and egui gallery renderers.
+    pub fn gallery_grid_columns(&self) -> usize {
+        use crate::core::geometry::{
+            GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
+        };
+        let avail_w = self
+            .stream
+            .effective_grid_inner_width(GRID_VIEWPORT_PADDING, GALLERY_CARD_OUTER_WIDTH);
+        scry_core::compute_uniform_grid_columns(avail_w, GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP)
+            .max(1)
+    }
+
+    /// Returns `true` when this tab is a `Thread` or `Container` displaying `ThreadViewMode::Gallery`.
+    pub fn is_gallery_grid_view(&self, tab_kind: &TabKind) -> bool {
+        self.view_mode == ThreadViewMode::Gallery
+            && matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            )
+    }
+
+    /// Returns `true` when this tab is currently displaying a 2D uniform grid (`Catalog` route or
+    /// `Thread` / `Container` in `ThreadViewMode::Gallery`).
+    pub fn is_grid_view(&self, tab_kind: &TabKind) -> bool {
+        matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
+            || self.is_gallery_grid_view(tab_kind)
+    }
+
     /// Effective catalog navigation mode for this tab (per-tab toggle override or resolved setting).
     pub fn effective_catalog_navigation_mode(
         &self,
@@ -206,7 +235,7 @@ impl TabSession {
             .unwrap_or(default_mode)
     }
 
-    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) for `Catalog` views.
+    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) for `Catalog` and `Gallery` views.
     ///
     /// - `Left` / `Right` move within the current row, clamping at row edges.
     /// - `Down` / `Up` move one full row down/up, clamping to the last item when stepping onto a
@@ -220,7 +249,8 @@ impl TabSession {
         self.navigate_catalog_grid_with_count(tab_kind, filters, direction, 1)
     }
 
-    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) with a Vim `[count]` step multiplier.
+    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) with a Vim `[count]` step multiplier
+    /// for `Catalog` and `ThreadViewMode::Gallery` views.
     pub fn navigate_catalog_grid_with_count(
         &mut self,
         tab_kind: &TabKind,
@@ -228,6 +258,9 @@ impl TabSession {
         direction: CatalogGridDirection,
         count: usize,
     ) -> SessionTransition {
+        if self.is_gallery_grid_view(tab_kind) {
+            return self.navigate_gallery_grid_with_count(tab_kind, filters, direction, count);
+        }
         let total_items = self.stream_item_len(tab_kind, filters);
         if total_items == 0 {
             return match direction {
@@ -292,6 +325,120 @@ impl TabSession {
                 index: target_item_key as usize,
                 sub_key: None,
                 is_down: target_vis_pos >= vis_pos,
+            },
+        )
+    }
+
+    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) over flattened per-attachment
+    /// tiles in `ThreadViewMode::Gallery` (`Thread` and `Container` tabs).
+    fn navigate_gallery_grid_with_count(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        direction: CatalogGridDirection,
+        count: usize,
+    ) -> SessionTransition {
+        let default_board = match tab_kind {
+            TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let total_items = self.stream_item_len(tab_kind, filters);
+        let tiles: Vec<(usize, u64, usize, u64)> = self
+            .post_stream(tab_kind)
+            .map(|stream| {
+                self.visible_gallery_tiles(&stream, default_board, filters)
+                    .into_iter()
+                    .map(|t| (t.item.index, t.item.post.stream_key(), t.attachment_idx, t.tile_key))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if tiles.is_empty() {
+            return match direction {
+                CatalogGridDirection::Down => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapEnd,
+                ),
+                CatalogGridDirection::Up => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapStart,
+                ),
+                CatalogGridDirection::Left | CatalogGridDirection::Right => {
+                    SessionTransition::default()
+                }
+            };
+        }
+
+        let cur_i = self.stream.focused_idx.min(total_items.saturating_sub(1));
+        let cur_tile_pos = tiles
+            .iter()
+            .position(|&(item_idx, pk, att_idx, _)| {
+                if item_idx != cur_i {
+                    return false;
+                }
+                let att_count = tiles
+                    .iter()
+                    .filter(|&&(i, _, _, _)| i == item_idx)
+                    .count()
+                    .max(1);
+                att_idx == self.active_attachment_at_path(&[pk], att_count)
+            })
+            .or_else(|| tiles.iter().position(|&(item_idx, _, _, _)| item_idx >= cur_i))
+            .unwrap_or_else(|| tiles.len() - 1);
+
+        let cols = self.gallery_grid_columns();
+        let len = tiles.len();
+        let row = cur_tile_pos / cols;
+        let last_row = len.saturating_sub(1) / cols;
+
+        let dir = match direction {
+            CatalogGridDirection::Left => scry_core::CatalogGridDir::Left,
+            CatalogGridDirection::Right => scry_core::CatalogGridDir::Right,
+            CatalogGridDirection::Down => scry_core::CatalogGridDir::Down,
+            CatalogGridDirection::Up => scry_core::CatalogGridDir::Up,
+        };
+        let target_pos =
+            scry_core::step_catalog_grid(cur_tile_pos, len, cols, dir, true, count.max(1));
+        if target_pos == cur_tile_pos {
+            return match direction {
+                CatalogGridDirection::Down if row >= last_row => {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+                        self.unread_count = 0;
+                        self.unread_you_count = 0;
+                    }
+                    self.apply_scroll_target_transition(
+                        tab_kind,
+                        scry_core::StreamScrollTarget::SnapEnd,
+                    )
+                }
+                CatalogGridDirection::Up if row == 0 => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapStart,
+                ),
+                _ => SessionTransition::default(),
+            };
+        }
+
+        let (next_idx, next_pk, next_att, next_tile_key) = tiles[target_pos];
+        self.stream.focused_idx = next_idx;
+        self.set_active_attachment_at_path(vec![next_pk], next_att);
+        self.set_focused_nested_path(None);
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }))
+            && target_pos > cur_tile_pos
+        {
+            let first_unread = total_items.saturating_sub(self.unread_count);
+            if next_idx >= first_unread {
+                let remaining = total_items.saturating_sub(next_idx + 1);
+                self.unread_count = self.unread_count.min(remaining);
+                self.recalculate_unread_you_count();
+            }
+        }
+        self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::FocusStep {
+                index: next_tile_key as usize,
+                sub_key: None,
+                is_down: target_pos >= cur_tile_pos,
             },
         )
     }

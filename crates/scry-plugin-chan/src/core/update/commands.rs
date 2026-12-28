@@ -75,45 +75,33 @@ impl ChanCore {
                 | ChanCommand::NavigateNextAttachment
                 | ChanCommand::NavigatePrevAttachment => {
                     let bounded = repeats.min(10_000);
-                    if matches!(
-                        cmd,
-                        ChanCommand::NavigateNext
-                            | ChanCommand::NavigatePrev
-                            | ChanCommand::NestParent
-                            | ChanCommand::NestChild
-                    ) && let (Some(id), Some(tab_kind)) = (active_id, active_kind.clone())
-                        && matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                    {
-                        let is_priv = self.is_tab_private(tabs, topo, id);
-                        let nav_mode = tabs
-                            .entry_or_default(id, is_priv)
-                            .effective_catalog_navigation_mode(self.settings.catalog_navigation_mode);
-                        if nav_mode == scry_core::CatalogNavigationMode::VimGrid {
-                            let dir = match cmd {
-                                ChanCommand::NavigateNext => {
-                                    crate::model::session::CatalogGridDirection::Down
-                                }
-                                ChanCommand::NavigatePrev => {
-                                    crate::model::session::CatalogGridDirection::Up
-                                }
-                                ChanCommand::NestParent => {
-                                    crate::model::session::CatalogGridDirection::Left
-                                }
-                                ChanCommand::NestChild => {
-                                    crate::model::session::CatalogGridDirection::Right
-                                }
-                                _ => crate::model::session::CatalogGridDirection::Down,
-                            };
-                            let tr = tabs
-                                .entry_or_default(id, is_priv)
-                                .navigate_catalog_grid_with_count(
-                                    &tab_kind,
-                                    &self.compiled_filters,
-                                    dir,
-                                    bounded as usize,
-                                );
-                            return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                    if let (Some(id), Some(tab_kind)) = (active_id, active_kind.clone())
+                        && let Some(dir) = match cmd {
+                            ChanCommand::NavigateNext => {
+                                Some(crate::model::session::CatalogGridDirection::Down)
+                            }
+                            ChanCommand::NavigatePrev => {
+                                Some(crate::model::session::CatalogGridDirection::Up)
+                            }
+                            ChanCommand::NestParent => {
+                                Some(crate::model::session::CatalogGridDirection::Left)
+                            }
+                            ChanCommand::NestChild => {
+                                Some(crate::model::session::CatalogGridDirection::Right)
+                            }
+                            _ => None,
                         }
+                        && let Some(task) = self.try_navigate_grid(
+                            tabs,
+                            topo,
+                            out,
+                            id,
+                            &tab_kind,
+                            dir,
+                            bounded as usize,
+                        )
+                    {
+                        return task;
                     }
                     let is_scroll_delta = matches!(
                         cmd,
@@ -199,23 +187,21 @@ impl ChanCore {
         match cmd {
             ChanCommand::NavigateNext => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    if let Some(task) = self.try_navigate_grid(
+                        tabs,
+                        topo,
+                        out,
+                        id,
+                        &tab_kind,
+                        crate::model::session::CatalogGridDirection::Down,
+                        1,
+                    ) {
+                        return task;
+                    }
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let default_nav = self.settings.catalog_navigation_mode;
-                    let tr = if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                        && tabs
-                            .entry_or_default(id, is_priv)
-                            .effective_catalog_navigation_mode(default_nav)
-                            == scry_core::CatalogNavigationMode::VimGrid
-                    {
-                        tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
-                            &tab_kind,
-                            &self.compiled_filters,
-                            crate::model::session::CatalogGridDirection::Down,
-                        )
-                    } else {
-                        tabs.entry_or_default(id, is_priv)
-                            .navigate_next(&tab_kind, &self.compiled_filters)
-                    };
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_next(&tab_kind, &self.compiled_filters);
                     if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.sync_tab_unread_badges(tabs, topo, out, id);
                     }
@@ -224,23 +210,21 @@ impl ChanCore {
             }
             ChanCommand::NavigatePrev => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    if let Some(task) = self.try_navigate_grid(
+                        tabs,
+                        topo,
+                        out,
+                        id,
+                        &tab_kind,
+                        crate::model::session::CatalogGridDirection::Up,
+                        1,
+                    ) {
+                        return task;
+                    }
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let default_nav = self.settings.catalog_navigation_mode;
-                    let tr = if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                        && tabs
-                            .entry_or_default(id, is_priv)
-                            .effective_catalog_navigation_mode(default_nav)
-                            == scry_core::CatalogNavigationMode::VimGrid
-                    {
-                        tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
-                            &tab_kind,
-                            &self.compiled_filters,
-                            crate::model::session::CatalogGridDirection::Up,
-                        )
-                    } else {
-                        tabs.entry_or_default(id, is_priv)
-                            .navigate_prev(&tab_kind, &self.compiled_filters)
-                    };
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_prev(&tab_kind, &self.compiled_filters);
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
@@ -1070,43 +1054,38 @@ impl ChanCore {
             }
             ChanCommand::NestParent => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    if let Some(task) = self.try_navigate_grid(
+                        tabs,
+                        topo,
+                        out,
+                        id,
+                        &tab_kind,
+                        crate::model::session::CatalogGridDirection::Left,
+                        1,
+                    ) {
+                        return task;
+                    }
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let default_nav = self.settings.catalog_navigation_mode;
-                    let tr = if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                        && tabs
-                            .entry_or_default(id, is_priv)
-                            .effective_catalog_navigation_mode(default_nav)
-                            == scry_core::CatalogNavigationMode::VimGrid
-                    {
-                        tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
-                            &tab_kind,
-                            &self.compiled_filters,
-                            crate::model::session::CatalogGridDirection::Left,
-                        )
-                    } else {
-                        tabs.entry_or_default(id, is_priv)
-                            .navigate_nest_parent(&tab_kind)
-                    };
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nest_parent(&tab_kind);
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             ChanCommand::NestChild => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
-                    let is_priv = self.is_tab_private(tabs, topo, id);
-                    let default_nav = self.settings.catalog_navigation_mode;
-                    if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                        && tabs
-                            .entry_or_default(id, is_priv)
-                            .effective_catalog_navigation_mode(default_nav)
-                            == scry_core::CatalogNavigationMode::VimGrid
-                    {
-                        let tr = tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
-                            &tab_kind,
-                            &self.compiled_filters,
-                            crate::model::session::CatalogGridDirection::Right,
-                        );
-                        return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                    if let Some(task) = self.try_navigate_grid(
+                        tabs,
+                        topo,
+                        out,
+                        id,
+                        &tab_kind,
+                        crate::model::session::CatalogGridDirection::Right,
+                        1,
+                    ) {
+                        return task;
                     }
+                    let is_priv = self.is_tab_private(tabs, topo, id);
                     let focus_site = self.resolve_path_site_id(tabs, topo, id, &[]);
                     let (tr, cross_requests) = tabs
                         .entry_or_default(id, is_priv)
@@ -1800,6 +1779,37 @@ impl ChanCore {
         PluginTask::batch(tasks)
     }
 
+    /// Dispatches 2D `VimGrid` navigation when the active tab is in a grid view (`Catalog` or
+    /// `ThreadViewMode::Gallery`), `VimGrid` mode is active, and no archive picker overlay is open.
+    #[allow(clippy::too_many_arguments)]
+    fn try_navigate_grid(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        id: scry_core::TabId,
+        tab_kind: &TabKind,
+        dir: crate::model::session::CatalogGridDirection,
+        count: usize,
+    ) -> Option<PluginTask<Message>> {
+        let is_priv = self.is_tab_private(tabs, topo, id);
+        let default_nav = self.settings.catalog_navigation_mode;
+        let sess = tabs.entry_or_default(id, is_priv);
+        if !sess.is_grid_view(tab_kind)
+            || sess.archive_site_picker_open()
+            || sess.archive_board_picker_open()
+            || sess.effective_catalog_navigation_mode(default_nav)
+                != scry_core::CatalogNavigationMode::VimGrid
+        {
+            return None;
+        }
+        let tr = sess.navigate_catalog_grid_with_count(tab_kind, &self.compiled_filters, dir, count);
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+            self.sync_tab_unread_badges(tabs, topo, out, id);
+        }
+        Some(self.apply_session_transition(tabs, topo, out, tab_kind, tr))
+    }
+
     pub(crate) fn build_lightbox_request(
         &self,
         state: &TabSession,
@@ -1863,6 +1873,30 @@ impl ChanCore {
         let mut items: Vec<MediaLightboxItem> = Vec::new();
         let mut initial_index = 0usize;
 
+        let resolve_op_time = |site_id: &crate::model::api::SiteId,
+                               eff_b: &str,
+                               thread_no: u64,
+                               fallback: u64|
+         -> u64 {
+            let clean = crate::model::repository::ChanRepository::clean_board(eff_b);
+            if let Some(op_item) = state.merged_posts().iter().find(|i| {
+                i.site_id == *site_id
+                    && i.thread_no == thread_no
+                    && i.post.no == thread_no
+                    && i.board_code.eq_ignore_ascii_case(&clean)
+            }) && op_item.post.time > 0
+            {
+                return op_item.post.time;
+            }
+            if let Some(op) = state.thread_data().and_then(|t| t.op())
+                && op.no == thread_no
+                && op.time > 0
+            {
+                return op.time;
+            }
+            fallback
+        };
+
         let mut push_post_attachments = |post: &crate::model::api::Post,
                                          thread_no: u64,
                                          board_code: &str,
@@ -1899,17 +1933,47 @@ impl ChanCore {
                 let (media_key, original_fetcher) = if let Some(full_key) = fk {
                     (full_key, None)
                 } else if !att.is_video() && !orig_url.trim().is_empty() {
-                    let ext_owned = (!att.ext.trim().is_empty()).then(|| att.ext.clone());
-                    let expected_digest =
-                        crate::model::api::ChanClient::expected_original_digest_for_attachment(att);
-                    let fetcher = self.repo.lightbox_original_fetcher(
-                        &chan_site.id,
-                        is_priv,
-                        orig_url.clone(),
-                        ext_owned,
-                        post.archive_source_domain.clone(),
-                        expected_digest,
-                    );
+                    let fetcher = if !is_board_index && thread_no > 0 {
+                        // Reuse the canonical ScopedChanRepo download + ArchiveStore / rolling-cache
+                        // (or private EphemeralMediaBytes) pipeline so lightbox-viewed originals are
+                        // cached locally just like inline expansion and immediately show `Local` in
+                        // Gallery view.
+                        let scoped_repo = self.repo.scoped_for_site(&chan_site.id, is_priv);
+                        let board = eff_b.to_string();
+                        let op_time = resolve_op_time(&chan_site.id, eff_b, thread_no, post.time);
+                        let single_post = post
+                            .single_attachment_post(ai)
+                            .unwrap_or_else(|| post.clone());
+                        scry_plugin_sdk::LightboxOriginalFetcher::new(move || {
+                            let scoped_repo = scoped_repo.clone();
+                            let board = board.clone();
+                            let single_post = single_post.clone();
+                            async move {
+                                scoped_repo
+                                    .fetch_or_read_post_original_bytes(
+                                        board,
+                                        thread_no,
+                                        op_time,
+                                        single_post,
+                                    )
+                                    .await
+                            }
+                        })
+                    } else {
+                        let ext_owned = (!att.ext.trim().is_empty()).then(|| att.ext.clone());
+                        let expected_digest =
+                            crate::model::api::ChanClient::expected_original_digest_for_attachment(
+                                att,
+                            );
+                        self.repo.lightbox_original_fetcher(
+                            &chan_site.id,
+                            is_priv,
+                            orig_url.clone(),
+                            ext_owned,
+                            post.archive_source_domain.clone(),
+                            expected_digest,
+                        )
+                    };
                     (
                         MediaKey::Ephemeral(format!("lightbox:chan:{orig_url}")),
                         Some(fetcher),
