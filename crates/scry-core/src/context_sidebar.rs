@@ -210,12 +210,23 @@ impl MinimapSpec {
     }
 
     /// Computes normalized `(start, end)` viewport band ratios from stream scroll geometry.
+    ///
+    /// Clamps `scroll_y` into `[0.0, (content_h - viewport_h).max(0.0)]` so bottom-snap
+    /// sentinels (e.g. `1_000_000.0` from `navigate_bottom` / `SnapEnd`) render the true bottom
+    /// viewport band `[1.0 - viewport_h / content_h, 1.0]` rather than collapsing to `(1.0, 1.0)`.
     pub fn viewport_ratios(scroll_y: f32, viewport_h: f32, content_h: f32) -> (f32, f32) {
-        if content_h <= 1.0 || viewport_h <= 0.0 {
+        if !content_h.is_finite() || content_h <= 1.0 || !viewport_h.is_finite() || viewport_h <= 0.0
+        {
             return (0.0, 1.0);
         }
-        let start = (scroll_y / content_h).clamp(0.0, 1.0);
-        let end = ((scroll_y + viewport_h) / content_h).clamp(start, 1.0);
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        let sy = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let start = (sy / content_h).clamp(0.0, 1.0);
+        let end = ((sy + viewport_h) / content_h).clamp(start, 1.0);
         (start, end)
     }
 
@@ -239,7 +250,11 @@ impl MinimapSpec {
         if self.items.is_empty() {
             return None;
         }
-        let clamped = ratio.clamp(0.0, 1.0);
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let max_idx = self.items.len().saturating_sub(1);
         Some(((clamped * self.items.len() as f32).floor() as usize).min(max_idx))
     }
@@ -359,6 +374,26 @@ mod tests {
         assert_eq!(empty.index_for_ratio(0.5), None);
         assert_eq!(MinimapSpec::viewport_ratios(0.0, 500.0, 0.0), (0.0, 1.0));
         assert_eq!(MinimapSpec::viewport_ratios(250.0, 500.0, 1000.0), (0.25, 0.75));
+        // Bottom-snap sentinel (1_000_000.0) clamps to max_scroll so the bottom viewport band
+        // preserves its true proportional height instead of collapsing to (1.0, 1.0).
+        assert_eq!(
+            MinimapSpec::viewport_ratios(1_000_000.0, 800.0, 3200.0),
+            (0.75, 1.0)
+        );
+        // Short stream (content_h <= viewport_h) fills the entire track even with sentinel scroll_y.
+        assert_eq!(
+            MinimapSpec::viewport_ratios(1_000_000.0, 800.0, 400.0),
+            (0.0, 1.0)
+        );
+        // Non-finite scroll_y / dimensions never produce NaN.
+        assert_eq!(
+            MinimapSpec::viewport_ratios(f32::NAN, 500.0, 1000.0),
+            (0.0, 0.5)
+        );
+        assert_eq!(
+            MinimapSpec::viewport_ratios(100.0, f32::NAN, 1000.0),
+            (0.0, 1.0)
+        );
 
         let spec = MinimapSpec {
             total_items: 4,

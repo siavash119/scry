@@ -588,6 +588,7 @@ impl XEguiView {
             if (surf.scroll_y - tab.stream.scroll_y).abs() >= 1.0
                 || (surf.viewport_rect.width() - tab.stream.viewport_width).abs() >= 1.0
                 || (surf.viewport_rect.height() - tab.stream.viewport_height).abs() >= 1.0
+                || (surf.content_height - tab.stream.content_height).abs() >= 16.0
             {
                 emit(XMessage::SyncViewport {
                     tab_id,
@@ -924,6 +925,18 @@ impl XEguiView {
                 focused_idx: vstate.stream.focused_idx,
                 sub_focus: vstate.stream.sub_focus,
                 scroll_y: vstate.stream.scroll_y,
+            });
+        }
+        if (vstate.stream.viewport_width - tab.stream.viewport_width).abs() >= 1.0
+            || (vstate.stream.viewport_height - tab.stream.viewport_height).abs() >= 1.0
+            || (vstate.stream.content_height - tab.stream.content_height).abs() >= 16.0
+        {
+            pending_emits.push(XMessage::SyncViewport {
+                tab_id,
+                viewport_width: vstate.stream.viewport_width,
+                viewport_height: vstate.stream.viewport_height,
+                scroll_y: vstate.stream.scroll_y,
+                content_height: vstate.stream.content_height,
             });
         }
 

@@ -1899,10 +1899,13 @@ impl PluginCore for ChanCore {
     fn project_context_sidebar(
         &self,
         tab_id: TabId,
-        _route: Option<&Self::Route>,
+        route: Option<&Self::Route>,
         _is_private: bool,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        if !matches!(route, None | Some(ChanRoute::Thread { .. })) {
+            return Vec::new();
+        }
         let Some(sess) = snap.tab(tab_id) else {
             return Vec::new();
         };
@@ -1910,18 +1913,25 @@ impl PluginCore for ChanCore {
         let search_active =
             sess.in_page_search_highlight() && !sess.in_page_search_query().is_empty();
         let matcher = sess.in_page_search_matcher();
+        let default_board = match route {
+            Some(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let vis = sess.stream_visibility(default_board, &self.compiled_filters);
 
         let (items, unread_start_index) = if let Some(thread) = sess.thread_data() {
-            if thread.posts.is_empty() {
+            if vis.visible_indices.is_empty() {
                 return Vec::new();
             }
-            let total = thread.posts.len();
+            let total = vis.visible_indices.len();
+            let raw_total = thread.posts.len();
             let replies_map = thread.replies_map();
-            let items: Vec<scry_core::MinimapItem> = thread
-                .posts
+            let items: Vec<scry_core::MinimapItem> = vis
+                .visible_indices
                 .iter()
                 .enumerate()
-                .map(|(idx, p)| {
+                .filter_map(|(vis_idx, &raw_idx)| {
+                    let p = thread.posts.get(raw_idx)?;
                     let reply_count = replies_map.get(&p.no).map_or(0, Vec::len);
                     let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
                     let is_search_match = search_active
@@ -1941,27 +1951,38 @@ impl PluginCore for ChanCore {
                     } else {
                         format!("No.{} · {snippet}", p.no)
                     };
-                    scry_core::MinimapItem {
+                    Some(scry_core::MinimapItem {
                         item_key: p.no,
                         has_media: p.has_file(),
                         is_search_match,
-                        is_highlight: idx == 0 || is_you,
+                        is_highlight: raw_idx == 0 || is_you,
                         density: (reply_count as f32 / 8.0).clamp(0.0, 1.0),
-                        tooltip: scry_core::MinimapItem::format_tooltip(idx, total, &preview),
-                    }
+                        tooltip: scry_core::MinimapItem::format_tooltip(vis_idx, total, &preview),
+                    })
                 })
                 .collect();
             let unread = sess.unread_count();
-            let unread_start =
-                (unread > 0 && unread < total).then(|| total.saturating_sub(unread));
+            let unread_start = if unread > 0 && unread < raw_total {
+                let raw_unread_start = raw_total.saturating_sub(unread);
+                vis.visible_indices
+                    .iter()
+                    .position(|&raw_idx| raw_idx >= raw_unread_start)
+            } else {
+                None
+            };
             (items, unread_start)
         } else if !sess.merged_posts().is_empty() {
             let merged = sess.merged_posts();
-            let total = merged.len();
-            let items: Vec<scry_core::MinimapItem> = merged
+            if vis.visible_indices.is_empty() {
+                return Vec::new();
+            }
+            let total = vis.visible_indices.len();
+            let items: Vec<scry_core::MinimapItem> = vis
+                .visible_indices
                 .iter()
                 .enumerate()
-                .map(|(idx, m)| {
+                .filter_map(|(vis_idx, &raw_idx)| {
+                    let m = merged.get(raw_idx)?;
                     let p = &m.post;
                     let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
                     let is_search_match = search_active && matcher.matches_any(&[&plain]);
@@ -1970,14 +1991,14 @@ impl PluginCore for ChanCore {
                     } else {
                         format!("/{}/ {}", m.board_code, plain.trim())
                     };
-                    scry_core::MinimapItem {
+                    Some(scry_core::MinimapItem {
                         item_key: p.no,
                         has_media: p.has_file(),
                         is_search_match,
                         is_highlight: p.resto == 0,
                         density: 0.0,
-                        tooltip: scry_core::MinimapItem::format_tooltip(idx, total, &preview),
-                    }
+                        tooltip: scry_core::MinimapItem::format_tooltip(vis_idx, total, &preview),
+                    })
                 })
                 .collect();
             (items, None)
@@ -1985,10 +2006,22 @@ impl PluginCore for ChanCore {
             return Vec::new();
         };
 
+        let focused_vis_idx = vis
+            .visible_indices
+            .iter()
+            .position(|&raw_idx| raw_idx == stream.focused_idx)
+            .or_else(|| {
+                (!items.is_empty()).then(|| {
+                    vis.visible_indices
+                        .partition_point(|&raw_idx| raw_idx < stream.focused_idx)
+                        .min(items.len().saturating_sub(1))
+                })
+            });
+
         vec![scry_core::ContextSidebarPanelSpec::minimap(
             scry_core::MinimapSpec::from_stream_items(
                 items,
-                Some(stream.focused_idx),
+                focused_vis_idx,
                 stream.scroll_y,
                 stream.viewport_height,
                 stream.content_height,
@@ -2015,8 +2048,17 @@ impl PluginCore for ChanCore {
         let Some(sess) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
-        let (total, scroller, is_thread) = if let Some(thread) = sess.thread_data() {
-            (thread.posts.len(), scry_plugin_sdk::StreamScrollerKind::Primary, true)
+        let default_board = match route {
+            Some(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let vis = sess.stream_visibility(default_board, &self.compiled_filters);
+        let (raw_total, scroller, is_thread) = if let Some(thread) = sess.thread_data() {
+            (
+                thread.posts.len(),
+                scry_plugin_sdk::StreamScrollerKind::Primary,
+                true,
+            )
         } else if !sess.merged_posts().is_empty() {
             (
                 sess.merged_posts().len(),
@@ -2026,17 +2068,25 @@ impl PluginCore for ChanCore {
         } else {
             return PluginOutcome::none();
         };
-        if total == 0 {
+        let vis_total = vis.visible_indices.len();
+        if vis_total == 0 {
             return PluginOutcome::none();
         }
-        let (target_idx, target_y) = sess.scrub_minimap_ratio(ratio, total, 140.0);
+        let (vis_idx, target_y) = sess.scrub_minimap_ratio(ratio, vis_total, 140.0);
+        let raw_idx = vis
+            .visible_indices
+            .get(vis_idx)
+            .copied()
+            .unwrap_or(vis_idx)
+            .min(raw_total.saturating_sub(1));
+        sess.focus_item(raw_idx);
         let mut outcome = PluginOutcome::none().with_scroll_intent(scry_plugin_sdk::ScrollIntent {
             tab_id,
             scroller,
             op: scry_plugin_sdk::ScrollOp::ScrollToY(target_y),
         });
         if is_thread {
-            sess.mark_thread_index_read(target_idx, total);
+            sess.mark_thread_index_read(raw_idx, raw_total);
             outcome.badge_updates.push((tab_id, sess.tab_badge(false)));
         }
         outcome
@@ -2875,6 +2925,30 @@ mod display_name_tests {
             "during minimap click/scrub to 0.75, viewport band should track ~0.75, got {}..{}",
             spec2.viewport_start_ratio,
             spec2.viewport_end_ratio
+        );
+
+        // Simulate snapping to very bottom (G / End / SnapEnd sentinel scroll_y = 1_000_000.0)
+        // on a 4,000px thread with 800px viewport: band must be 0.80..1.00 (NOT 1.00..1.00!).
+        let sess_mut = tabs.get_mut(1).unwrap();
+        sess_mut.set_content_height(4_000.0);
+        sess_mut.set_viewport_size(1000.0, 800.0);
+        sess_mut.set_scroll_y(1_000_000.0);
+        sess_mut.focus_item(total - 1);
+        let snap3 = scry_plugin_sdk::PluginSnapshot {
+            tabs: &tabs,
+            topology: scry_plugin_sdk::PluginTopology::new(&ws, "chan", Some(1), &open_panels),
+            media: &media,
+        };
+        let panels3 = core.project_context_sidebar(1, Some(&route), false, snap3);
+        let ContextSidebarBody::Minimap(ref spec3) = panels3[0].body else {
+            panic!("expected minimap");
+        };
+        assert!(
+            (spec3.viewport_start_ratio - 0.80).abs() < 0.01
+                && (spec3.viewport_end_ratio - 1.0).abs() < 0.01,
+            "at very bottom of Chan thread with SnapEnd sentinel, viewport band must be 0.80..1.00, got {}..{}",
+            spec3.viewport_start_ratio,
+            spec3.viewport_end_ratio
         );
     }
 }

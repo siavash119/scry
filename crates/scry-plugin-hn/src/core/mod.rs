@@ -690,6 +690,7 @@ pub enum HnMessage {
         cols: usize,
         viewport_width: f32,
         viewport_height: f32,
+        content_height: f32,
     },
     // Settings messages
     SetDefaultListingViewMode(ListingViewMode),
@@ -1814,6 +1815,7 @@ impl PluginCore for HnCore {
                 cols,
                 viewport_width,
                 viewport_height,
+                content_height,
             } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.catalog_scroll_y = scroll_y;
@@ -1823,6 +1825,9 @@ impl PluginCore for HnCore {
                     }
                     if viewport_width > 0.0 && viewport_height > 0.0 {
                         sess.stream.set_viewport_size(viewport_width, viewport_height);
+                    }
+                    if content_height.is_finite() && content_height > 0.0 {
+                        sess.stream.content_height = content_height;
                     }
                 }
             }

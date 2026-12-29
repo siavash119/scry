@@ -85,20 +85,21 @@ impl PluginView<HnCore> for HnEguiView {
             Some(snap.media),
             ctx,
             StandardEguiCallbacks {
-                on_scroll: Box::new(|tid, vp_w, vp_h, y| HnMessage::StreamScrolled {
+                on_scroll: Box::new(|tid, vp_w, vp_h, y, ch| HnMessage::StreamScrolled {
                     tab_id: tid,
                     scroll_y: y,
                     viewport_width: vp_w,
                     viewport_height: vp_h,
-                    content_height: 0.0,
+                    content_height: ch,
                 }),
-                on_catalog_scroll: Some(Box::new(|tid, y, cols, vp_w, vp_h| {
+                on_catalog_scroll: Some(Box::new(|tid, y, cols, vp_w, vp_h, ch| {
                     HnMessage::CatalogScrolled {
                         tab_id: tid,
                         scroll_y: y,
                         cols,
                         viewport_width: vp_w,
                         viewport_height: vp_h,
+                        content_height: ch,
                     }
                 })),
                 on_auth_action: Box::new(|tid, _| HnMessage::RefreshTab(tid)),

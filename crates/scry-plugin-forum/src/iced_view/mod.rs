@@ -114,20 +114,21 @@ impl PluginView<ForumCore> for ForumIcedView {
             page,
             ctx,
             StandardIcedCallbacks {
-                on_scroll: Box::new(|tid, vp_w, vp_h, y| ForumMessage::StreamScrolled {
+                on_scroll: Box::new(|tid, vp_w, vp_h, y, ch| ForumMessage::StreamScrolled {
                     tab_id: tid,
                     scroll_y: y,
                     viewport_width: vp_w,
                     viewport_height: vp_h,
-                    content_height: 0.0,
+                    content_height: ch,
                 }),
-                on_catalog_scroll: Some(Box::new(|tid, y, cols, vp_w, vp_h| {
+                on_catalog_scroll: Some(Box::new(|tid, y, cols, vp_w, vp_h, ch| {
                     ForumMessage::CatalogScrolled {
                         tab_id: tid,
                         scroll_y: y,
                         cols,
                         viewport_width: vp_w,
                         viewport_height: vp_h,
+                        content_height: ch,
                     }
                 })),
                 on_auth_action: Box::new(|tid, action| ForumMessage::AuthRecoveryAction {

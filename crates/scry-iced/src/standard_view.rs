@@ -183,12 +183,13 @@ fn resolve_iced_nested_widths<M>(
     )
 }
 
-/// Callback invoked when a catalog grid viewport scrolls `(tab_id, scroll_y, cols, vp_w, vp_h)`.
-pub type StandardCatalogScrollCallback<M> = Box<dyn Fn(TabId, f32, usize, f32, f32) -> M>;
+/// Callback invoked when a catalog grid viewport scrolls
+/// `(tab_id, scroll_y, cols, vp_w, vp_h, content_h)`.
+pub type StandardCatalogScrollCallback<M> = Box<dyn Fn(TabId, f32, usize, f32, f32, f32) -> M>;
 
 /// Event callbacks supplied by a plugin when delegating a tab's rendering to [`StandardIcedView`].
 pub struct StandardIcedCallbacks<M> {
-    pub on_scroll: Box<dyn Fn(TabId, f32, f32, f32) -> M>,
+    pub on_scroll: Box<dyn Fn(TabId, f32, f32, f32, f32) -> M>,
     pub on_catalog_scroll: Option<StandardCatalogScrollCallback<M>>,
     pub on_auth_action: Box<dyn Fn(TabId, AuthRecoveryAction) -> M>,
     pub cookie_source: Option<(CookieImportSource, Vec<CookieImportSourceOption>)>,
@@ -405,6 +406,7 @@ impl StandardIcedView {
         let prev_scroll = stream.scroll_y;
         let prev_vp_w = stream.viewport_width;
         let prev_vp_h = stream.viewport_height;
+        let prev_content_h = stream.content_height;
 
         // Always keep `self.hover_channel` attached to `quote_hover_target` wrappers so toggling
         // `HintMode` or `quote_hover_preview` never flips post-card widget tags in `Tree::diff`.
@@ -550,13 +552,15 @@ impl StandardIcedView {
                             let y = vp.absolute_offset().y;
                             let w = vp.bounds.width;
                             let h = vp.bounds.height;
+                            let ch = vp.content.height;
                             if let Some(ref cat_cb) = on_cat_scroll {
-                                cat_cb(tab_id, y, cols, w, h)
+                                cat_cb(tab_id, y, cols, w, h, ch)
                             } else if (y - prev_scroll).abs() > 2.0
                                 || (w - prev_vp_w).abs() > 1.0
                                 || (h - prev_vp_h).abs() > 1.0
+                                || (ch - prev_content_h).abs() > 16.0
                             {
-                                on_scroll(tab_id, w, h, y)
+                                on_scroll(tab_id, w, h, y, ch)
                             } else {
                                 noop_for_scroll.clone()
                             }
@@ -697,11 +701,13 @@ impl StandardIcedView {
                             let y = ev.viewport.absolute_offset().y;
                             let w = ev.viewport.bounds.width;
                             let h = ev.viewport.bounds.height;
+                            let ch = ev.viewport.content.height;
                             if (y - prev_scroll).abs() > 2.0
                                 || (w - prev_vp_w).abs() > 1.0
                                 || (h - prev_vp_h).abs() > 1.0
+                                || (ch - prev_content_h).abs() > 16.0
                             {
-                                Some(on_scroll(tab_id, w, h, y))
+                                Some(on_scroll(tab_id, w, h, y, ch))
                             } else {
                                 None
                             }

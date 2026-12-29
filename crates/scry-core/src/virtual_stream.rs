@@ -1704,11 +1704,6 @@ impl<SubKey> VirtualStream<SubKey> {
             .min(total.saturating_sub(1));
         self.focused_idx = target_idx;
         self.sub_focus = None;
-        if total <= 1 {
-            self.scroll_y = 0.0;
-            self.suppress_next_scroll_focus_clamp = true;
-            return (0, 0.0);
-        }
         let vh = if self.viewport_height.is_finite() && self.viewport_height > 0.0 {
             self.viewport_height
         } else {

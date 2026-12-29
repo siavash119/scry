@@ -267,7 +267,7 @@ impl PluginView<ChanCore> for ChanEguiView {
                 let auth_domain = prepared.auth_domain;
                 let auth_url = prepared.auth_url;
                 let callbacks = StandardEguiCallbacks {
-                    on_scroll: Box::new(|tid, w, h, y| {
+                    on_scroll: Box::new(|tid, w, h, y, _ch| {
                         Message::Catalog(CatalogMessage::Scrolled {
                             tab_id: tid,
                             scroll_y: y,
@@ -276,7 +276,7 @@ impl PluginView<ChanCore> for ChanEguiView {
                             viewport_height: h,
                         })
                     }),
-                    on_catalog_scroll: Some(Box::new(|tid, y, cols, w, h| {
+                    on_catalog_scroll: Some(Box::new(|tid, y, cols, w, h, _ch| {
                         Message::Catalog(CatalogMessage::Scrolled {
                             tab_id: tid,
                             scroll_y: y,

@@ -94,12 +94,12 @@ impl PluginView<RssCore> for RssIcedView {
                 page,
                 ctx,
                 StandardIcedCallbacks {
-                    on_scroll: Box::new(|tid, vp_w, vp_h, y| RssMessage::SyncViewport {
+                    on_scroll: Box::new(|tid, vp_w, vp_h, y, ch| RssMessage::SyncViewport {
                         tab_id: tid,
                         scroll_y: y,
                         viewport_width: vp_w,
                         viewport_height: vp_h,
-                        content_height: 0.0,
+                        content_height: ch,
                     }),
                     on_catalog_scroll: None,
                     on_auth_action: Box::new(|_, _| RssMessage::Noop),

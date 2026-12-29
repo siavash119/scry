@@ -202,15 +202,16 @@ fn resolve_egui_nested_widths<M>(
 struct StandardEguiTabCache {
     stream: EguiVirtualStreamState<String>,
     catalog_scroll: EguiScrollSurface,
-    last_viewport: Option<(f32, f32, f32)>,
+    last_viewport: Option<(f32, f32, f32, f32)>,
 }
 
-/// Callback invoked when a catalog grid viewport scrolls `(tab_id, scroll_y, cols, vp_w, vp_h)`.
-pub type StandardCatalogScrollCallback<M> = Box<dyn Fn(TabId, f32, usize, f32, f32) -> M>;
+/// Callback invoked when a catalog grid viewport scrolls
+/// `(tab_id, scroll_y, cols, vp_w, vp_h, content_h)`.
+pub type StandardCatalogScrollCallback<M> = Box<dyn Fn(TabId, f32, usize, f32, f32, f32) -> M>;
 
 /// Event callbacks supplied by a plugin when delegating a tab's rendering to [`StandardEguiView`].
 pub struct StandardEguiCallbacks<M> {
-    pub on_scroll: Box<dyn Fn(TabId, f32, f32, f32) -> M>,
+    pub on_scroll: Box<dyn Fn(TabId, f32, f32, f32, f32) -> M>,
     pub on_catalog_scroll: Option<StandardCatalogScrollCallback<M>>,
     pub on_auth_action: Box<dyn Fn(TabId, AuthRecoveryAction) -> M>,
     pub cookie_source: Option<(CookieImportSource, Vec<CookieImportSourceOption>)>,
@@ -378,7 +379,8 @@ impl StandardEguiView {
         );
 
         let tab_cache = self.ensure_tab_mut(tab_id, is_private);
-        let (last_y, last_vp_w, last_vp_h) = tab_cache.last_viewport.unwrap_or((0.0, 0.0, 0.0));
+        let (last_y, last_vp_w, last_vp_h, last_ch) =
+            tab_cache.last_viewport.unwrap_or((0.0, 0.0, 0.0, 0.0));
 
         match page.body {
             StreamPageBody::Catalog {
@@ -506,15 +508,17 @@ impl StandardEguiView {
                 }
 
                 let new_y = surf.scroll_y;
+                let new_ch = surf.content_height;
                 if (new_y - last_y).abs() > 1.0
                     || (vp_w - last_vp_w).abs() > 1.0
                     || (vp_h - last_vp_h).abs() > 1.0
+                    || (new_ch - last_ch).abs() > 16.0
                 {
-                    tab_cache.last_viewport = Some((new_y, vp_w, vp_h));
+                    tab_cache.last_viewport = Some((new_y, vp_w, vp_h, new_ch));
                     if let Some(ref cat_cb) = callbacks.on_catalog_scroll {
-                        emitted.push(cat_cb(tab_id, new_y, cols_seen, vp_w, vp_h));
+                        emitted.push(cat_cb(tab_id, new_y, cols_seen, vp_w, vp_h, new_ch));
                     } else {
-                        emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y));
+                        emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y, new_ch));
                     }
                 }
             }
@@ -635,12 +639,14 @@ impl StandardEguiView {
                 );
                 emitted.extend(card_msgs);
                 let new_y = vstate.stream.scroll_y;
+                let new_ch = vstate.stream.content_height;
                 if (new_y - last_y).abs() > 1.0
                     || (vp_w - last_vp_w).abs() > 1.0
                     || (vp_h - last_vp_h).abs() > 1.0
+                    || (new_ch - last_ch).abs() > 16.0
                 {
-                    tab_cache.last_viewport = Some((new_y, vp_w, vp_h));
-                    emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y));
+                    tab_cache.last_viewport = Some((new_y, vp_w, vp_h, new_ch));
+                    emitted.push((callbacks.on_scroll)(tab_id, vp_w, vp_h, new_y, new_ch));
                 }
             }
         }

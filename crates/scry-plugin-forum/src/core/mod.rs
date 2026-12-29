@@ -660,6 +660,7 @@ pub enum ForumMessage {
         cols: usize,
         viewport_width: f32,
         viewport_height: f32,
+        content_height: f32,
     },
     ToggleSelection {
         tab_id: TabId,
@@ -2304,10 +2305,18 @@ impl PluginCore for ForumCore {
                 content_height,
             } => {
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
-                    sess.stream.scroll_y = scroll_y;
-                    sess.stream.viewport_width = viewport_width;
-                    sess.stream.viewport_height = viewport_height;
-                    sess.stream.content_height = content_height;
+                    if scroll_y.is_finite() {
+                        sess.stream.scroll_y = scroll_y.max(0.0);
+                    }
+                    if viewport_width.is_finite() && viewport_width > 0.0 {
+                        sess.stream.viewport_width = viewport_width;
+                    }
+                    if viewport_height.is_finite() && viewport_height > 0.0 {
+                        sess.stream.viewport_height = viewport_height;
+                    }
+                    if content_height.is_finite() && content_height > 0.0 {
+                        sess.stream.content_height = content_height;
+                    }
                 }
             }
             ForumMessage::CatalogScrolled {
@@ -2316,12 +2325,22 @@ impl PluginCore for ForumCore {
                 cols,
                 viewport_width,
                 viewport_height,
+                content_height,
             } => {
                 if let Some(sess) = state.tabs.get_mut(tab_id) {
-                    sess.stream.scroll_y = scroll_y;
+                    if scroll_y.is_finite() {
+                        sess.stream.scroll_y = scroll_y.max(0.0);
+                    }
                     sess.catalog_cols = cols.max(1);
-                    sess.stream.viewport_width = viewport_width;
-                    sess.stream.viewport_height = viewport_height;
+                    if viewport_width.is_finite() && viewport_width > 0.0 {
+                        sess.stream.viewport_width = viewport_width;
+                    }
+                    if viewport_height.is_finite() && viewport_height > 0.0 {
+                        sess.stream.viewport_height = viewport_height;
+                    }
+                    if content_height.is_finite() && content_height > 0.0 {
+                        sess.stream.content_height = content_height;
+                    }
                 }
             }
             ForumMessage::ToggleSelection { tab_id, item_key } => {

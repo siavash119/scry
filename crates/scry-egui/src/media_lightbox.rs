@@ -600,9 +600,11 @@ fn show_filmstrip(
                 .id_salt("scry_media_lightbox_filmstrip")
                 .auto_shrink([false, false]);
             if index_changed {
+                let total_h = (state.items.len() as f32) * (row_h + row_gap);
+                let max_scroll = (total_h - inner_h).max(0.0);
                 let target_y = ((state.index as f32) * (row_h + row_gap)
                     - (inner_h - row_h) * 0.5)
-                    .max(0.0);
+                    .clamp(0.0, max_scroll);
                 scroll_area = scroll_area.vertical_scroll_offset(target_y);
             }
             scroll_area.show_rows(frame_ui, row_h, state.items.len(), |scroll_ui, row_range| {

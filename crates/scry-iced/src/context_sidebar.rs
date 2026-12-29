@@ -725,6 +725,14 @@ fn view_minimap_widget<'a, M: Clone + 'a>(
     .boxed()
 }
 
+const MINIMAP_TRACK_INSET_Y: f32 = 2.0;
+
+#[inline]
+fn minimap_pointer_ratio(rel_y: f32, bounds_h: f32) -> f32 {
+    let track_h = (bounds_h - 2.0 * MINIMAP_TRACK_INSET_Y).max(1.0);
+    ((rel_y - MINIMAP_TRACK_INSET_Y) / track_h).clamp(0.0, 1.0)
+}
+
 #[derive(Default)]
 struct MinimapWidgetState {
     is_dragging: bool,
@@ -777,7 +785,7 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
                 if let Some(pos) = cursor.position_in(bounds) {
                     state.is_dragging = true;
                     state.hover_y = Some(pos.y);
-                    let ratio = (pos.y / bounds.height).clamp(0.0, 1.0);
+                    let ratio = minimap_pointer_ratio(pos.y, bounds.height);
                     shell.publish((self.on_action)(
                         ContextSidebarAction::MinimapScrubRatio(ratio),
                     ));
@@ -796,7 +804,7 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
                     if let Some(abs_pos) = cursor.position() {
                         let rel_y = (abs_pos.y - bounds.y).clamp(0.0, bounds.height);
                         state.hover_y = Some(rel_y);
-                        let ratio = (rel_y / bounds.height).clamp(0.0, 1.0);
+                        let ratio = minimap_pointer_ratio(rel_y, bounds.height);
                         shell.publish((self.on_action)(
                             ContextSidebarAction::MinimapScrubRatio(ratio),
                         ));
@@ -834,9 +842,9 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
         let p = self.palette;
         let pad_x = 5.0;
         let track_x = bounds.x + pad_x;
-        let track_y = bounds.y + 2.0;
+        let track_y = bounds.y + MINIMAP_TRACK_INSET_Y;
         let track_w = (w - pad_x * 2.0).max(4.0);
-        let track_h = (h - 4.0).max(1.0);
+        let track_h = (h - 2.0 * MINIMAP_TRACK_INSET_Y).max(1.0);
 
         let fill_rect =
             |renderer: &mut Renderer, x: f32, y: f32, rw: f32, rh: f32, color: Color| {
@@ -987,7 +995,7 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
         if bounds.height <= 1.0 || self.spec.items.is_empty() {
             return Vec::new();
         }
-        let ratio = (hy / bounds.height).clamp(0.0, 1.0);
+        let ratio = minimap_pointer_ratio(hy, bounds.height);
         let Some((_, item)) = self.spec.item_for_ratio(ratio) else {
             return Vec::new();
         };
