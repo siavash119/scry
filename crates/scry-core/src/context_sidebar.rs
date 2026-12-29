@@ -1,7 +1,7 @@
 //! Toolkit-agnostic declarative models for `ContextSidebar` and `ThreadMinimap`.
 //!
 //! Any `ViewPlugin` (or shell-level surface such as `UnifiedFeed`) projects
-//! `Vec<ContextSidebarPanelSpec>` once; both `scry-iced` and `scry-egui` render the docked
+//! `Vec<ContextSidebarPanelSpec>` once; all native frontends render the docked
 //! right-edge pane identically with zero toolkit leakage into core or plugin logic.
 
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,7 @@ impl ContextSidebarPanelSpec {
     }
 }
 
-/// Interactive user actions emitted by the `ContextSidebar` UI in `scry-iced` and `scry-egui`.
+/// Interactive user actions emitted by the `ContextSidebar` UI across native frontends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ContextSidebarAction {
     ToggleOpen,

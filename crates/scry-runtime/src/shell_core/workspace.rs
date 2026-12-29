@@ -223,13 +223,12 @@ where
             chrome.is_history_open,
             is_settings_active,
         );
-        let ctx_vm = self.project_context_sidebar(wid);
-        if ctx_vm.has_any_panels() {
+        if self.has_context_sidebar_panels(wid) {
             let insert_pos = header_buttons.len().saturating_sub(1);
             header_buttons.insert(
                 insert_pos,
                 crate::chrome_models::SidebarHeaderButtonModel::ContextSidebarToggle {
-                    is_active: ctx_vm.is_open,
+                    is_active: self.is_context_sidebar_open(wid),
                 },
             );
         }

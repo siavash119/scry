@@ -148,6 +148,29 @@ where
             .unwrap_or_else(|| self.settings.shell_settings().context_sidebar_open)
     }
 
+    /// Cheap `O(1)` check for whether the active tab in `wid` can offer `ContextSidebar` panels
+    /// without running full per-item `MinimapSpec` projection on every frame while closed.
+    pub fn has_context_sidebar_panels(&self, wid: RuntimeWindowId) -> bool {
+        let Some(window) = self.workspace.window(wid) else {
+            return false;
+        };
+        let tree = window.tab_tree();
+        let Some(tab_id) = tree.active_tab_id else {
+            return false;
+        };
+        let Some(node) = tree.nodes.get(&tab_id) else {
+            return false;
+        };
+        match &node.kind {
+            ShellTabKind::View(route) => route.plugin_id != SYSTEM_PLUGIN_ID,
+            ShellTabKind::Container => matches!(
+                self.resolved_container_view_mode(tree, tab_id),
+                Some(ContainerViewMode::PluginMerged | ContainerViewMode::UnifiedFeed)
+            ),
+            ShellTabKind::Blank => false,
+        }
+    }
+
     /// Projects the active tab's `ContextSidebar` panels into a toolkit-free
     /// [`ContextSidebarViewModel`] for `wid`.
     pub fn project_context_sidebar(&self, wid: RuntimeWindowId) -> ContextSidebarViewModel {
@@ -165,6 +188,15 @@ where
         let slim_rail_open = win_state
             .map(|st| st.slim_rail_open)
             .unwrap_or(s.context_sidebar_slim_rail_open);
+        if !is_open {
+            return ContextSidebarViewModel {
+                is_open: false,
+                content_width,
+                split_ratio,
+                slim_rail_open,
+                ..ContextSidebarViewModel::default()
+            };
+        }
         let expanded_accordions = win_state
             .map(|st| st.expanded_accordions.clone())
             .unwrap_or_default();
