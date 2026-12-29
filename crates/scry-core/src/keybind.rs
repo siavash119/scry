@@ -1764,6 +1764,7 @@ pub enum ShellCommand {
     ClearClosedHistory,
     ToggleSidebar,
     ToggleContextSidebar,
+    ToggleMinimap,
     MoveTabUp,
     MoveTabDown,
     IncreaseIndent,
@@ -1825,6 +1826,7 @@ impl ShellCommand {
         Self::ClearClosedHistory,
         Self::ToggleSidebar,
         Self::ToggleContextSidebar,
+        Self::ToggleMinimap,
         Self::MoveTabUp,
         Self::MoveTabDown,
         Self::IncreaseIndent,
@@ -1886,6 +1888,7 @@ impl ShellCommand {
             Self::ClearClosedHistory => "clear_closed_history",
             Self::ToggleSidebar => "toggle_sidebar",
             Self::ToggleContextSidebar => "toggle_context_sidebar",
+            Self::ToggleMinimap => "toggle_minimap",
             Self::MoveTabUp => "move_tab_up",
             Self::MoveTabDown => "move_tab_down",
             Self::IncreaseIndent => "increase_indent",
@@ -1947,7 +1950,8 @@ impl ShellCommand {
             Self::MoveTabToNewWindow => "Move Tab Subtree to New Window",
             Self::ClearClosedHistory => "Clear Closed Tabs & Windows History",
             Self::ToggleSidebar => "Toggle Sidebar",
-            Self::ToggleContextSidebar => "Toggle Context Sidebar",
+            Self::ToggleContextSidebar => "Toggle Info Sidebar",
+            Self::ToggleMinimap => "Toggle Minimap",
             Self::MoveTabUp => "Move Tab Up",
             Self::MoveTabDown => "Move Tab Down",
             Self::IncreaseIndent => "Indent Tab (Make Child)",
@@ -2033,6 +2037,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::FindPrev
         | ShellCommand::ToggleSidebar
         | ShellCommand::ToggleContextSidebar
+        | ShellCommand::ToggleMinimap
         | ShellCommand::IncreaseUiScale
         | ShellCommand::DecreaseUiScale
         | ShellCommand::ResetUiScale
@@ -2148,6 +2153,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "toggle_context_sidebar".to_string(),
         vec!["Ctrl+Shift+b".to_string()],
+    );
+    m.insert(
+        "toggle_minimap".to_string(),
+        vec!["Alt+Shift+b".to_string()],
     );
     m.insert(
         "move_tab_up".to_string(),
@@ -3149,6 +3158,7 @@ impl KeybindAction for ShellCommand {
             "clear_closed_history" => Some(Self::ClearClosedHistory),
             "toggle_sidebar" => Some(Self::ToggleSidebar),
             "toggle_context_sidebar" => Some(Self::ToggleContextSidebar),
+            "toggle_minimap" => Some(Self::ToggleMinimap),
             "move_tab_up" => Some(Self::MoveTabUp),
             "move_tab_down" => Some(Self::MoveTabDown),
             "increase_indent" => Some(Self::IncreaseIndent),

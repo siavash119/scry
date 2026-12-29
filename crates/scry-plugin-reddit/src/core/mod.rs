@@ -4769,6 +4769,17 @@ impl PluginCore for RedditCore {
         PluginOutcome::none()
     }
 
+    fn context_sidebar_capabilities(
+        &self,
+        _tab_id: TabId,
+        route: Option<&Self::Route>,
+    ) -> (bool, bool) {
+        (
+            route_subreddit_for_info(route).is_some(),
+            !matches!(route, Some(RedditRoute::Subreddit { .. })),
+        )
+    }
+
     fn project_context_sidebar(
         &self,
         tab_id: TabId,
@@ -4791,7 +4802,9 @@ impl PluginCore for RedditCore {
             ));
         }
 
-        if let Some(sess) = snap.tab(tab_id) {
+        if !matches!(route, Some(RedditRoute::Subreddit { .. }))
+            && let Some(sess) = snap.tab(tab_id)
+        {
             let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
             if !cards.is_empty() {
                 let total = cards.len();
@@ -4863,6 +4876,9 @@ impl PluginCore for RedditCore {
     ) -> PluginOutcome<Self::Route, Self::Message> {
         match action {
             scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) => {
+                if matches!(route, Some(RedditRoute::Subreddit { .. })) {
+                    return PluginOutcome::none();
+                }
                 let Some(sess) = state.tab_mut(tab_id) else {
                     return PluginOutcome::none();
                 };
@@ -5504,5 +5520,23 @@ mod proxy_wiring_tests {
         let out_js = run_link(&mut core, &mut tabs, &mut media, "javascript:alert(1)");
         assert!(out_js.nav_actions.is_empty());
         assert!(out_js.cross_url_actions.is_empty());
+    }
+
+    #[test]
+    fn reddit_subreddit_omits_minimap_while_keeping_info_panel() {
+        let core = RedditCore::new();
+        let sub_route = RedditRoute::parse("/r/rust").expect("subreddit route");
+        let thread_route =
+            RedditRoute::parse("/r/rust/comments/abc123/hello").expect("thread route");
+        assert_eq!(
+            core.context_sidebar_capabilities(1, Some(&sub_route)),
+            (true, false),
+            "Reddit subreddit route should offer Info panel only (no Minimap)"
+        );
+        assert_eq!(
+            core.context_sidebar_capabilities(1, Some(&thread_route)),
+            (true, true),
+            "Reddit thread route should offer both Info panel and Minimap"
+        );
     }
 }

@@ -853,6 +853,12 @@ trait ErasedPluginCore: Send + 'static {
         media: &mut MediaStore,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
+    fn context_sidebar_capabilities_erased(
+        &self,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+    ) -> (bool, bool);
+
     fn project_context_sidebar_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1667,6 +1673,15 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.map_outcome(outcome)
     }
 
+    fn context_sidebar_capabilities_erased(
+        &self,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+    ) -> (bool, bool) {
+        let typed = route.and_then(|r| r.typed::<C::Route>());
+        self.core.context_sidebar_capabilities(tab_id, typed)
+    }
+
     fn project_context_sidebar_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -2268,6 +2283,22 @@ impl RuntimeRouter {
             kind,
             media,
         )
+    }
+
+    /// Cheap `O(1)` query returning `(has_info_panel, has_minimap_rail)` for `tab_id` from
+    /// `plugin_id`.
+    pub fn context_sidebar_capabilities(
+        &self,
+        tab_id: TabId,
+        plugin_id: &str,
+        route: Option<&PluginRoute>,
+    ) -> (bool, bool) {
+        let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            return (false, false);
+        };
+        entry
+            .plugin
+            .context_sidebar_capabilities_erased(tab_id, route)
     }
 
     /// Projects declarative `ContextSidebar` panels for `tab_id` from `plugin_id`.

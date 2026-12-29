@@ -44,7 +44,7 @@ impl Default for ContextSidebarWindowState {
             is_open: false,
             content_width: DEFAULT_CONTEXT_SIDEBAR_WIDTH,
             split_ratio: DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO,
-            slim_rail_open: true,
+            slim_rail_open: false,
             preferred_panel_by_route: HashMap::new(),
             split_panel_by_route: HashMap::new(),
             expanded_accordions: HashSet::new(),
@@ -72,21 +72,21 @@ impl ContextSidebarViewModel {
         !self.available_content_panels.is_empty() || self.slim_rail_panel.is_some()
     }
 
-    /// Returns `true` when `ContextSidebar` should actually occupy layout space on the right edge
-    /// (open AND the active tab offers at least one panel).
+    /// Returns `true` when `ContextSidebar` (Info pane and/or Minimap rail) should occupy
+    /// layout space on the right edge.
     pub fn is_visible(&self) -> bool {
-        self.is_open && self.has_any_panels()
+        self.show_content_pane() || self.show_slim_rail()
     }
 
-    /// Returns `true` when the resizable content pane should be rendered alongside (or instead of)
-    /// the slim rail.
+    /// Returns `true` when the resizable Info / Content pane should be rendered.
     pub fn show_content_pane(&self) -> bool {
-        self.active_content_panel.is_some()
+        self.is_open && self.active_content_panel.is_some()
     }
 
-    /// Returns `true` when the slim rail (`~52px`, e.g. `ThreadMinimap`) should be rendered.
+    /// Returns `true` when the slim rail (`~52px`, e.g. `ThreadMinimap`) should be rendered
+    /// (controlled independently from the Info / Content pane).
     pub fn show_slim_rail(&self) -> bool {
-        self.slim_rail_panel.is_some() && (self.slim_rail_open || self.active_content_panel.is_none())
+        self.slim_rail_open && self.slim_rail_panel.is_some()
     }
 
     /// Total logical width occupied by `ContextSidebar` when visible.
@@ -148,27 +148,58 @@ where
             .unwrap_or_else(|| self.settings.shell_settings().context_sidebar_open)
     }
 
-    /// Cheap `O(1)` check for whether the active tab in `wid` can offer `ContextSidebar` panels
-    /// without running full per-item `MinimapSpec` projection on every frame while closed.
-    pub fn has_context_sidebar_panels(&self, wid: RuntimeWindowId) -> bool {
+    pub fn is_minimap_open(&self, wid: RuntimeWindowId) -> bool {
+        self.context_sidebars
+            .get(&wid)
+            .map(|s| s.slim_rail_open)
+            .unwrap_or_else(|| self.settings.shell_settings().context_sidebar_slim_rail_open)
+    }
+
+    /// Cheap `O(1)` capability query returning `(has_info_panel, has_minimap_rail)` for the
+    /// active tab in `wid` without running full per-item `MinimapSpec` projection.
+    pub fn active_tab_context_capabilities(&self, wid: RuntimeWindowId) -> (bool, bool) {
         let Some(window) = self.workspace.window(wid) else {
-            return false;
+            return (false, false);
         };
         let tree = window.tab_tree();
         let Some(tab_id) = tree.active_tab_id else {
-            return false;
+            return (false, false);
         };
         let Some(node) = tree.nodes.get(&tab_id) else {
-            return false;
+            return (false, false);
         };
         match &node.kind {
-            ShellTabKind::View(route) => route.plugin_id != SYSTEM_PLUGIN_ID,
-            ShellTabKind::Container => matches!(
-                self.resolved_container_view_mode(tree, tab_id),
-                Some(ContainerViewMode::PluginMerged | ContainerViewMode::UnifiedFeed)
-            ),
-            ShellTabKind::Blank => false,
+            ShellTabKind::View(route) => {
+                if route.plugin_id == SYSTEM_PLUGIN_ID {
+                    (false, false)
+                } else {
+                    self.router
+                        .as_ref()
+                        .context_sidebar_capabilities(tab_id, &route.plugin_id, Some(route))
+                }
+            }
+            ShellTabKind::Container => match self.resolved_container_view_mode(tree, tab_id) {
+                Some(ContainerViewMode::PluginMerged) => {
+                    if let Some((pid, _)) = self.homogeneous_container_plugin(tree, tab_id) {
+                        self.router
+                            .as_ref()
+                            .context_sidebar_capabilities(tab_id, pid, None)
+                    } else {
+                        (false, false)
+                    }
+                }
+                Some(ContainerViewMode::UnifiedFeed) => (false, true),
+                _ => (false, false),
+            },
+            ShellTabKind::Blank => (false, false),
         }
+    }
+
+    /// Cheap `O(1)` check for whether the active tab in `wid` can offer any `ContextSidebar`
+    /// panel (Info pane or Minimap rail).
+    pub fn has_context_sidebar_panels(&self, wid: RuntimeWindowId) -> bool {
+        let (has_info, has_minimap) = self.active_tab_context_capabilities(wid);
+        has_info || has_minimap
     }
 
     /// Projects the active tab's `ContextSidebar` panels into a toolkit-free
@@ -188,12 +219,12 @@ where
         let slim_rail_open = win_state
             .map(|st| st.slim_rail_open)
             .unwrap_or(s.context_sidebar_slim_rail_open);
-        if !is_open {
+        if !is_open && !slim_rail_open {
             return ContextSidebarViewModel {
                 is_open: false,
                 content_width,
                 split_ratio,
-                slim_rail_open,
+                slim_rail_open: false,
                 ..ContextSidebarViewModel::default()
             };
         }
@@ -893,9 +924,30 @@ mod tests {
             expanded_accordions: HashSet::new(),
         };
         assert!(vm.is_visible());
+        assert!(vm.show_content_pane());
+        assert!(vm.show_slim_rail());
         assert_eq!(
             vm.total_width(),
             300.0 + scry_core::CONTEXT_SIDEBAR_SLIM_RAIL_WIDTH
         );
+
+        // Info Sidebar closed, Minimap open -> only Minimap is visible.
+        let mut minimap_only = vm.clone();
+        minimap_only.is_open = false;
+        assert!(minimap_only.is_visible());
+        assert!(!minimap_only.show_content_pane());
+        assert!(minimap_only.show_slim_rail());
+        assert_eq!(
+            minimap_only.total_width(),
+            scry_core::CONTEXT_SIDEBAR_SLIM_RAIL_WIDTH
+        );
+
+        // Info Sidebar open, Minimap closed -> only Info Sidebar is visible.
+        let mut info_only = vm;
+        info_only.slim_rail_open = false;
+        assert!(info_only.is_visible());
+        assert!(info_only.show_content_pane());
+        assert!(!info_only.show_slim_rail());
+        assert_eq!(info_only.total_width(), 300.0);
     }
 }

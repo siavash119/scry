@@ -2472,6 +2472,14 @@ impl PluginCore for RssCore {
         PluginOutcome::none()
     }
 
+    fn context_sidebar_capabilities(
+        &self,
+        _tab_id: TabId,
+        _route: Option<&Self::Route>,
+    ) -> (bool, bool) {
+        (false, true)
+    }
+
     fn project_context_sidebar(
         &self,
         tab_id: TabId,

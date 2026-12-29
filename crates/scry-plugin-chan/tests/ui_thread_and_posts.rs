@@ -9698,19 +9698,19 @@ fn test_minimap_click_drag_scrub_never_oscillates_viewport_highlight() {
     );
     let _ = app.select_tab(t1);
     let _ = app.send_thread_loaded(t1, Ok(Thread::new(posts)));
-    // Ensure context sidebar is open.
+    // Ensure minimap rail is open (independent of Info Sidebar).
     let wid = app
         .shell
         .shell_core()
         .workspace()
         .primary_id()
         .expect("primary wid");
-    if !app.shell.shell_core().is_context_sidebar_open(wid) {
+    if !app.shell.shell_core().is_minimap_open(wid) {
         let _ = app
             .shell
             .update(scry_iced::ShellMessage::ContextSidebar(
                 None,
-                ContextSidebarAction::ToggleOpen,
+                ContextSidebarAction::ToggleSlimRail,
             ));
     }
 

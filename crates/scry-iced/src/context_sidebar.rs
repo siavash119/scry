@@ -304,7 +304,7 @@ fn view_content_header<'a, M: Clone + 'a>(
     controls = controls.push(icon_btn(
         IconId::Xmark,
         p.text_secondary,
-        "Close Context Sidebar",
+        "Close Info Sidebar",
         p,
         font_scale,
         (on_action)(ContextSidebarAction::ToggleOpen),
@@ -663,7 +663,7 @@ fn view_slim_rail<'a, M: Clone + 'a>(
         _ => String::new(),
     };
 
-    let mut top_row: Row<Element<'a, M>> = Row::new()
+    let top_row: Row<Element<'a, M>> = Row::new()
         .spacing(2)
         .align_y(Alignment::Center)
         .push(
@@ -671,19 +671,17 @@ fn view_slim_rail<'a, M: Clone + 'a>(
                 .size(10.0 * font_scale)
                 .color(p.text_muted)
                 .boxed(),
-        );
-    if !has_content_pane {
-        top_row = top_row
-            .push(Space::new().width(Length::Fill).boxed())
-            .push(icon_btn(
-                IconId::Xmark,
-                p.text_muted,
-                "Close Context Sidebar",
-                p,
-                font_scale,
-                (on_action)(ContextSidebarAction::ToggleOpen),
-            ));
-    }
+        )
+        .push(Space::new().width(Length::Fill).boxed())
+        .push(icon_btn(
+            IconId::Xmark,
+            p.text_muted,
+            "Close Minimap",
+            p,
+            font_scale,
+            (on_action)(ContextSidebarAction::ToggleSlimRail),
+        ));
+    let _ = has_content_pane;
 
     let body: Element<'a, M> = match panel.body {
         ContextSidebarBody::Minimap(spec) => view_minimap_widget(spec, p, font_scale, on_action),

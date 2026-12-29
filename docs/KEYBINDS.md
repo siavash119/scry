@@ -72,7 +72,8 @@ All shortcuts below are customizable in **Settings → Keybindings** (`Ctrl+,`).
 | Shortcut | Action | Action ID |
 |---|---|---|
 | `Ctrl+b` | Toggle Sidebar | `toggle_sidebar` |
-| `Ctrl+Shift+b` | Toggle Context Sidebar | `toggle_context_sidebar` |
+| `Ctrl+Shift+b` | Toggle Info Sidebar | `toggle_context_sidebar` |
+| `Alt+Shift+b` | Toggle Minimap | `toggle_minimap` |
 | `/`, `Ctrl+Shift+f` | Open In-Page Search Bar | `open_search` |
 | `n` | Next Search Match | `find_next` |
 | `N` | Previous Search Match | `find_prev` |

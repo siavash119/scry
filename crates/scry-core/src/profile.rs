@@ -1119,7 +1119,7 @@ impl Default for ShellSettings {
             context_sidebar_open: false,
             context_sidebar_width: default_context_sidebar_width(),
             context_sidebar_split_ratio: default_context_sidebar_split_ratio(),
-            context_sidebar_slim_rail_open: true,
+            context_sidebar_slim_rail_open: false,
             context_sidebar_panel_prefs: HashMap::new(),
             window_width: default_window_width(),
             window_height: default_window_height(),

@@ -607,16 +607,15 @@ fn ui_slim_rail(
         ContextSidebarBody::Minimap(m) => format!("{}", m.total_items),
         _ => String::new(),
     };
+    let _ = has_content_pane;
     Frame::NONE.inner_margin(Margin::symmetric(4, 4)).show(ui, |top_ui| {
         top_ui.horizontal(|r_ui| {
             r_ui.label(RichText::new(count_str).size(10.0 * font_scale).color(p.text_muted));
-            if !has_content_pane {
-                r_ui.with_layout(Layout::right_to_left(Align::Center), |rr_ui| {
-                    if ctx_icon_btn(rr_ui, IconId::Xmark, 11.0 * font_scale, p.text_muted, "Close Context Sidebar", p).clicked() {
-                        actions.push(ContextSidebarAction::ToggleOpen);
-                    }
-                });
-            }
+            r_ui.with_layout(Layout::right_to_left(Align::Center), |rr_ui| {
+                if ctx_icon_btn(rr_ui, IconId::Xmark, 11.0 * font_scale, p.text_muted, "Close Minimap", p).clicked() {
+                    actions.push(ContextSidebarAction::ToggleSlimRail);
+                }
+            });
         });
     });
 

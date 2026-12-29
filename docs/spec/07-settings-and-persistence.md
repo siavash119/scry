@@ -64,10 +64,10 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `hint_label_alphabet` | `string` | `"sadfjklewcmpgh"` | Configurable lowercase alphabet for prefix-free `HintMode` jump labels (minimum 2 unique characters) |
 | `quote_hover_preview` | `boolean` | `true` | Show transient floating `QuoteHoverPreview` cards when hovering quote/parent links and reply backlink pills |
 | `lightbox_filmstrip_open` | `boolean` | `true` | Show the collapsible right-edge thumbnail filmstrip inside `MediaLightbox` when viewing multi-item media streams |
-| `context_sidebar_open` | `boolean` | `false` | Whether the docked right-edge `ContextSidebar` is open by default (not persisted from `PrivateWindow`/`PrivateTab`) |
+| `context_sidebar_open` | `boolean` | `false` | Whether the docked right-edge `ContextSidebar` Info / Content pane is open by default (not persisted from `PrivateWindow`/`PrivateTab`) |
 | `context_sidebar_width` | `float` | `280.0` | Resizable width of the `ContextSidebar` content pane, clamped `220.0..=520.0` |
 | `context_sidebar_split_ratio` | `float` | `0.5` | Top/bottom vertical split ratio when two `ContextSidebar` content panels are stacked, clamped `0.2..=0.8` |
-| `context_sidebar_slim_rail_open` | `boolean` | `true` | Whether the `52px` slim rail (e.g. `ThreadMinimap`) renders alongside the `ContextSidebar` content pane |
+| `context_sidebar_slim_rail_open` | `boolean` | `false` | Whether the `52px` slim rail (e.g. `ThreadMinimap`) is open independently of the Info / Content pane (not persisted from `PrivateWindow`/`PrivateTab`) |
 | `context_sidebar_panel_prefs` | `map<string, string>` | `{}` | Preferred active `ContextSidebar` content panel ID keyed by route kind (`"<plugin_id>:<display_type>"`) |
 | `custom_config_dir` | `string \| null` | `null` | Override config directory |
 | `custom_data_dir` | `string \| null` | `null` | Override data directory |

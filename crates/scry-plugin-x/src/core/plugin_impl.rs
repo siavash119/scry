@@ -4466,13 +4466,24 @@ impl PluginCore for XCore {
         PluginOutcome::none()
     }
 
+    fn context_sidebar_capabilities(
+        &self,
+        _tab_id: TabId,
+        route: Option<&Self::Route>,
+    ) -> (bool, bool) {
+        (false, !matches!(route, Some(XRoute::Search { .. })))
+    }
+
     fn project_context_sidebar(
         &self,
         tab_id: TabId,
-        _route: Option<&Self::Route>,
+        route: Option<&Self::Route>,
         _is_private: bool,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        if matches!(route, Some(XRoute::Search { .. })) {
+            return Vec::new();
+        }
         let Some(tab) = snap.tab(tab_id) else {
             return Vec::new();
         };
@@ -4547,11 +4558,14 @@ impl PluginCore for XCore {
     fn on_context_sidebar_action(
         &mut self,
         tab_id: TabId,
-        _route: Option<&Self::Route>,
+        route: Option<&Self::Route>,
         _is_private: bool,
         action: &scry_core::ContextSidebarAction,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
+        if matches!(route, Some(XRoute::Search { .. })) {
+            return PluginOutcome::none();
+        }
         let scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) = *action else {
             return PluginOutcome::none();
         };
@@ -5007,5 +5021,33 @@ impl scry_plugin_sdk::PluginAgentOps for XAgentOps {
 
 const fn is_private_flag(is_priv: bool) -> bool {
     is_priv
+}
+
+#[cfg(test)]
+mod context_sidebar_capability_tests {
+    use super::*;
+
+    #[test]
+    fn x_search_tab_omits_minimap_while_other_tabs_offer_it() {
+        let core = XCore::new();
+        let search_route = XRoute::Search {
+            query: "rustlang".to_string(),
+            tab: crate::model::route::SearchTab::Top,
+        };
+        let thread_route = XRoute::ConversationThread {
+            status_id: 42,
+            author_hint: None,
+        };
+        assert_eq!(
+            core.context_sidebar_capabilities(1, Some(&search_route)),
+            (false, false),
+            "X search tab must not offer Minimap"
+        );
+        assert_eq!(
+            core.context_sidebar_capabilities(1, Some(&thread_route)),
+            (false, true),
+            "X thread tab should offer Minimap"
+        );
+    }
 }
 

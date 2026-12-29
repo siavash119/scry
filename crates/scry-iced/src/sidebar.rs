@@ -186,6 +186,7 @@ pub enum SidebarHeaderButton<A> {
     Host(SidebarActionSpec<A>),
     HistoryToggle,
     ContextSidebarToggle { is_active: bool },
+    MinimapToggle { is_active: bool },
     OpenSettings { is_active: bool, action: A },
 }
 
@@ -203,6 +204,7 @@ pub enum SidebarMessage<A = ()> {
     HeaderAction(A),
     ToggleHistory,
     ToggleContextSidebar,
+    ToggleMinimap,
     NewTab(Option<TabId>),
     NewContainer(Option<TabId>),
     NewPrivateTab(Option<TabId>),
@@ -358,6 +360,11 @@ fn header_buttons_from_model(
             SidebarHeaderButtonModel::HistoryToggle { .. } => SidebarHeaderButton::HistoryToggle,
             SidebarHeaderButtonModel::ContextSidebarToggle { is_active } => {
                 SidebarHeaderButton::ContextSidebarToggle {
+                    is_active: *is_active,
+                }
+            }
+            SidebarHeaderButtonModel::MinimapToggle { is_active } => {
+                SidebarHeaderButton::MinimapToggle {
                     is_active: *is_active,
                 }
             }
@@ -807,7 +814,7 @@ impl Sidebar {
                     };
                     let ctx_btn = button(
                         row![
-                            crate::icons::icon(scry_core::IconId::ChartColumn, ui_small_pt, ctx_fg),
+                            crate::icons::icon(scry_core::IconId::Globe, ui_small_pt, ctx_fg),
                             text("Info")
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
@@ -821,6 +828,30 @@ impl Sidebar {
                         toolbar_toggle_button_style(&p, is_active, status)
                     });
                     top_actions = top_actions.push(ctx_btn.boxed());
+                }
+                SidebarHeaderButton::MinimapToggle { is_active } => {
+                    let is_active = *is_active;
+                    let map_fg = if is_active {
+                        contrast_text_on_color(&p, p.accent)
+                    } else {
+                        p.text_secondary
+                    };
+                    let map_btn = button(
+                        row![
+                            crate::icons::icon(scry_core::IconId::ChartColumn, ui_small_pt, map_fg),
+                            text("Map")
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(SidebarMessage::ToggleMinimap)
+                    .padding([4, 8])
+                    .style(move |_theme, status| {
+                        toolbar_toggle_button_style(&p, is_active, status)
+                    });
+                    top_actions = top_actions.push(map_btn.boxed());
                 }
             }
         }

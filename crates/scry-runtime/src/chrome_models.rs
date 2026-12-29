@@ -347,6 +347,9 @@ pub enum SidebarHeaderButtonModel {
     ContextSidebarToggle {
         is_active: bool,
     },
+    MinimapToggle {
+        is_active: bool,
+    },
     OpenSettings {
         is_active: bool,
     },

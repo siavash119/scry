@@ -44,6 +44,7 @@ enum DeferredSidebarOp {
     PluginHeaderAction { plugin_id: String, action_id: String },
     ToggleHistory,
     ToggleContextSidebar,
+    ToggleMinimap,
     SelectTab(TabId),
     ToggleTabSelection(TabId),
     SelectTabRangeTo(TabId),
@@ -279,11 +280,19 @@ pub fn ui_sidebar_for_window(
                     }
                 }
                 SidebarHeaderButtonModel::ContextSidebarToggle { is_active } => {
-                    if draw_hdr_btn(ui, Some(scry_core::IconId::ChartColumn), "Info", *is_active)
-                        .on_hover_text("Toggle Context Sidebar")
+                    if draw_hdr_btn(ui, Some(scry_core::IconId::Globe), "Info", *is_active)
+                        .on_hover_text("Toggle Info Sidebar")
                         .clicked()
                     {
                         ops.push(DeferredSidebarOp::ToggleContextSidebar);
+                    }
+                }
+                SidebarHeaderButtonModel::MinimapToggle { is_active } => {
+                    if draw_hdr_btn(ui, Some(scry_core::IconId::ChartColumn), "Map", *is_active)
+                        .on_hover_text("Toggle Minimap")
+                        .clicked()
+                    {
+                        ops.push(DeferredSidebarOp::ToggleMinimap);
                     }
                 }
                 SidebarHeaderButtonModel::OpenSettings { is_active } => {
@@ -1633,6 +1642,12 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
             let _ = shell.dispatch_shell(ShellAction::ContextSidebar {
                 window_id: Some(wid),
                 action: scry_core::ContextSidebarAction::ToggleOpen,
+            });
+        }
+        DeferredSidebarOp::ToggleMinimap => {
+            let _ = shell.dispatch_shell(ShellAction::ContextSidebar {
+                window_id: Some(wid),
+                action: scry_core::ContextSidebarAction::ToggleSlimRail,
             });
         }
         DeferredSidebarOp::SelectTab(tid) => {

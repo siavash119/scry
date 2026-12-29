@@ -223,12 +223,22 @@ where
             chrome.is_history_open,
             is_settings_active,
         );
-        if self.has_context_sidebar_panels(wid) {
+        let (has_info, has_minimap) = self.active_tab_context_capabilities(wid);
+        if has_info {
             let insert_pos = header_buttons.len().saturating_sub(1);
             header_buttons.insert(
                 insert_pos,
                 crate::chrome_models::SidebarHeaderButtonModel::ContextSidebarToggle {
                     is_active: self.is_context_sidebar_open(wid),
+                },
+            );
+        }
+        if has_minimap {
+            let insert_pos = header_buttons.len().saturating_sub(1);
+            header_buttons.insert(
+                insert_pos,
+                crate::chrome_models::SidebarHeaderButtonModel::MinimapToggle {
+                    is_active: self.is_minimap_open(wid),
                 },
             );
         }

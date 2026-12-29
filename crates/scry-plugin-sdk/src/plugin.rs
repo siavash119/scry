@@ -2602,6 +2602,17 @@ pub trait PluginCore: Any + Send + 'static {
         PluginOutcome::none()
     }
 
+    /// Cheap `O(1)` capability query returning `(has_info_panel, has_minimap_rail)` for `tab_id`
+    /// without running full per-item `MinimapSpec` projection. Used to decide whether the left
+    /// sidebar header shows the `Info` and/or `Minimap` toggle buttons for the active tab.
+    fn context_sidebar_capabilities(
+        &self,
+        _tab_id: TabId,
+        _route: Option<&Self::Route>,
+    ) -> (bool, bool) {
+        (false, false)
+    }
+
     /// Projects contextual secondary panels (`ThreadMinimap`, info cards, etc.) for the right-edge
     /// `ContextSidebar` when `tab_id` is active. `route` is `None` for homogeneous plugin-merged
     /// `Container` tabs. Implementations **MUST NOT** perform synchronous disk/SQLite or network I/O.

@@ -106,7 +106,8 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 | 54 | `clear_tab_selection` | Clear Tab Selection | Tabs & Windows | *(unbound)* |
 | 55 | `toggle_watch_tab` | Watch / Unwatch Tab | Tabs & Windows | `Ctrl+Alt+b` |
 | 56 | `quit_application` | Quit Application | Tabs & Windows | `Ctrl+Shift+q` |
-| 57 | `toggle_context_sidebar` | Toggle Context Sidebar | Search & Appearance | `Ctrl+Shift+b` |
+| 57 | `toggle_context_sidebar` | Toggle Info Sidebar | Search & Appearance | `Ctrl+Shift+b` |
+| 58 | `toggle_minimap` | Toggle Minimap | Search & Appearance | `Alt+Shift+b` |
 
 ### `HintMode` (`enter_hint_mode`, Pre-Stage-1 Modal Interception)
 
