@@ -37,6 +37,7 @@ Default base URL: `https://www.reddit.com`.
 - **User Profile:** `{base}/user/{user}/{tab}.json?raw_json=1&sort={sort}&limit=25[&t={time}][&after={cursor}]`
 - **Search:** `{base}[/r/{sub}]/search.json?raw_json=1&q={q}[&restrict_sr=1]&sort={sort}&limit=25[&t={time}][&after={cursor}]`
 - **`more` Comment Expansion:** `GET {base}/api/morechildren.json?api_type=json&raw_json=1&link_id={t3_id}&children={id1,id2,...}` (batched up to **50** IDs per request).
+- **Subreddit Info (`ContextSidebar`):** `GET {base}/r/{sub}/about.json?raw_json=1` and best-effort `GET {base}/r/{sub}/about/rules.json?raw_json=1` (rate-limited via `reddit:subreddit_about` / `reddit:subreddit_rules`).
 
 ---
 
@@ -96,7 +97,20 @@ CREATE TABLE IF NOT EXISTS reddit_media (
 );
 CREATE INDEX IF NOT EXISTS idx_reddit_media_submission
     ON reddit_media (submission_id);
+
+CREATE TABLE IF NOT EXISTS reddit_subreddit_info (
+    subreddit_lower TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    cached_at_unix INTEGER NOT NULL
+);
 ```
+
+### Subreddit Info `ContextSidebar` Panel
+
+- On single-subreddit `RedditRoute::Subreddit` and `RedditRoute::Thread` routes (excluding synthetic feeds such as `all`, `popular`, `friends`, or multi-subreddits containing `+`), `RedditPlugin` offers a `ContextSidebar` `InfoCard` panel (`id: "reddit_subreddit_info"`, `slot: Content`) alongside `ThreadMinimap` (`slot: SlimRail`).
+- **Lazy Non-Blocking Fetch:** Triggered via `on_context_sidebar_visible` only when `ContextSidebar` is open (zero GUI-thread disk or network I/O). Normal tabs check `reddit_subreddit_info` in SQLite off-thread first (fresh within 24 hours) before fetching `/r/<sub>/about.json?raw_json=1` and best-effort `/r/<sub>/about/rules.json?raw_json=1` through `EndpointRateLimiter` and persisting back to SQLite.
+- **`PrivateTab` Isolation:** Private tabs skip SQLite completely (zero disk reads or writes), keep fetched subreddit metadata strictly in RAM (`private_subreddit_info_cache`), respect `PrivateTab` cookie scoping, and purge all cached entries on `AllPrivateClosed`.
+- **Interactivity:** Displays subreddit name/title, NSFW badge, member/online/created stat pills, rich-text About/Sidebar description with clickable `r/...`, `u/...`, and web links (opening in-app tabs or delegating via `CrossUrlRequest`), collapsible rule accordions, and a manual Refresh button.
 
 ---
 

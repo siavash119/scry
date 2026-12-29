@@ -1535,6 +1535,12 @@ pub struct RedditDiskMediaRehydrated {
 pub enum RedditMessage {
     Noop,
     RefreshTab(TabId),
+    SubredditInfoLoaded {
+        subreddit_lower: String,
+        is_private: bool,
+        private_gen: u64,
+        result: Result<crate::model::RedditSubredditInfo, String>,
+    },
     CacheHydrated(Box<RedditCacheHydrated>),
     DiskMediaRehydrated(Box<RedditDiskMediaRehydrated>),
     LoadMoreListing(TabId),
@@ -1745,6 +1751,9 @@ pub struct RedditCore {
     pub is_sandboxed: bool,
     pub default_session: RedditTabSession,
     pub pending_open_tab_focus: HashMap<TabId, u64>,
+    pub subreddit_info_cache: HashMap<String, crate::model::SubredditInfoCacheEntry>,
+    pub private_subreddit_info_cache: HashMap<String, crate::model::SubredditInfoCacheEntry>,
+    pub private_subreddit_info_gen: u64,
 }
 
 impl Default for RedditCore {
@@ -1806,6 +1815,9 @@ impl RedditCore {
             is_sandboxed: false,
             default_session: RedditTabSession::default(),
             pending_open_tab_focus: HashMap::new(),
+            subreddit_info_cache: HashMap::new(),
+            private_subreddit_info_cache: HashMap::new(),
+            private_subreddit_info_gen: 0,
         }
     }
 
@@ -2798,6 +2810,32 @@ impl PluginCore for RedditCore {
         let mut out = PluginOutcome::none();
         match msg {
             RedditMessage::Noop => {}
+            RedditMessage::SubredditInfoLoaded {
+                subreddit_lower,
+                is_private,
+                private_gen,
+                result,
+            } => {
+                if is_private && private_gen != self.private_subreddit_info_gen {
+                    return PluginOutcome::none();
+                }
+                let cache = if is_private {
+                    &mut self.private_subreddit_info_cache
+                } else {
+                    &mut self.subreddit_info_cache
+                };
+                let entry = cache.entry(subreddit_lower).or_default();
+                entry.is_loading = false;
+                match result {
+                    Ok(info) => {
+                        entry.info = Some(info);
+                        entry.error = None;
+                    }
+                    Err(err) => {
+                        entry.error = Some(err);
+                    }
+                }
+            }
             RedditMessage::DiskMediaRehydrated(payload) => {
                 let RedditDiskMediaRehydrated {
                     tab_id,
@@ -4241,6 +4279,8 @@ impl PluginCore for RedditCore {
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookies.clear_private_overlay();
+                self.private_subreddit_info_cache.clear();
+                self.private_subreddit_info_gen = self.private_subreddit_info_gen.wrapping_add(1);
             }
             PluginEvent::ProfilePathsChanged(ctx) => {
                 self.default_data_dir = ctx.plugin_data_dir.clone();
@@ -4732,55 +4772,155 @@ impl PluginCore for RedditCore {
     fn project_context_sidebar(
         &self,
         tab_id: TabId,
-        _route: Option<&Self::Route>,
-        _is_private: bool,
+        route: Option<&Self::Route>,
+        is_private: bool,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<scry_core::ContextSidebarPanelSpec> {
-        let Some(sess) = snap.tab(tab_id) else {
-            return Vec::new();
-        };
-        let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-        if cards.is_empty() {
-            return Vec::new();
+        let mut panels = Vec::with_capacity(2);
+
+        if let Some(sub) = route_subreddit_for_info(route) {
+            let key = sub.to_ascii_lowercase();
+            let cache = if is_private {
+                &self.private_subreddit_info_cache
+            } else {
+                &self.subreddit_info_cache
+            };
+            panels.push(crate::model::build_subreddit_info_panel_spec(
+                sub,
+                cache.get(&key),
+            ));
         }
-        let total = cards.len();
-        let search_q = sess.search_query.trim().to_ascii_lowercase();
-        let items: Vec<scry_core::MinimapItem> = cards
-            .iter()
-            .enumerate()
-            .map(|(idx, (key, card))| {
-                let item_key = reddit_card_stream_key(key);
-                let first_text = card
-                    .body_spans
+
+        if let Some(sess) = snap.tab(tab_id) {
+            let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+            if !cards.is_empty() {
+                let total = cards.len();
+                let search_q = sess.search_query.trim().to_ascii_lowercase();
+                let items: Vec<scry_core::MinimapItem> = cards
                     .iter()
-                    .map(|s| s.text.as_str())
-                    .find(|s| !s.trim().is_empty())
-                    .unwrap_or("");
-                let is_search_match = !search_q.is_empty()
-                    && card
-                        .body_spans
-                        .iter()
-                        .any(|s| s.text.to_ascii_lowercase().contains(&search_q));
-                scry_core::MinimapItem {
-                    item_key,
-                    has_media: card.media_grid.is_some(),
-                    is_search_match,
-                    is_highlight: idx == 0 && sess.thread.is_some(),
-                    density: (card.nesting_depth as f32 / 6.0).clamp(0.0, 1.0),
-                    tooltip: scry_core::MinimapItem::format_tooltip(idx, total, first_text),
+                    .enumerate()
+                    .map(|(idx, (key, card))| {
+                        let item_key = reddit_card_stream_key(key);
+                        let first_text = card
+                            .body_spans
+                            .iter()
+                            .map(|s| s.text.as_str())
+                            .find(|s| !s.trim().is_empty())
+                            .unwrap_or("");
+                        let is_search_match = !search_q.is_empty()
+                            && card
+                                .body_spans
+                                .iter()
+                                .any(|s| s.text.to_ascii_lowercase().contains(&search_q));
+                        scry_core::MinimapItem {
+                            item_key,
+                            has_media: card.media_grid.is_some(),
+                            is_search_match,
+                            is_highlight: idx == 0 && sess.thread.is_some(),
+                            density: (card.nesting_depth as f32 / 6.0).clamp(0.0, 1.0),
+                            tooltip: scry_core::MinimapItem::format_tooltip(idx, total, first_text),
+                        }
+                    })
+                    .collect();
+                panels.push(scry_core::ContextSidebarPanelSpec::minimap(
+                    scry_core::MinimapSpec::from_stream_items(
+                        items,
+                        Some(sess.stream.focused_idx),
+                        sess.stream.scroll_y,
+                        sess.stream.viewport_height,
+                        140.0,
+                        None,
+                    ),
+                ));
+            }
+        }
+
+        panels
+    }
+
+    fn on_context_sidebar_visible(
+        &mut self,
+        _tab_id: TabId,
+        route: Option<&Self::Route>,
+        is_private: bool,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let Some(sub) = route_subreddit_for_info(route) else {
+            return PluginOutcome::none();
+        };
+        let task = self.spawn_subreddit_info_fetch(sub, is_private, false);
+        PluginOutcome::none().with_task(task)
+    }
+
+    fn on_context_sidebar_action(
+        &mut self,
+        tab_id: TabId,
+        route: Option<&Self::Route>,
+        is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        match action {
+            scry_core::ContextSidebarAction::RefreshPanel { panel_id, .. }
+                if panel_id == crate::model::REDDIT_SUBREDDIT_INFO_PANEL_ID =>
+            {
+                let Some(sub) = route_subreddit_for_info(route) else {
+                    return PluginOutcome::none();
+                };
+                let task = self.spawn_subreddit_info_fetch(sub, is_private, true);
+                PluginOutcome::none().with_task(task)
+            }
+            scry_core::ContextSidebarAction::OpenLink {
+                panel_id,
+                target,
+                background,
+            } if panel_id == crate::model::REDDIT_SUBREDDIT_INFO_PANEL_ID => {
+                let mut out = PluginOutcome::none();
+                let trimmed = target.trim();
+                let candidate = if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+                    format!("https://www.reddit.com{trimmed}")
+                } else {
+                    trimmed.to_string()
+                };
+                let parsed_route =
+                    RedditRoute::parse(trimmed).or_else(|| RedditRoute::parse(&candidate));
+                if let Some(next_route) = parsed_route {
+                    let title = next_route.default_title();
+                    let nav = if *background {
+                        NavAction::OpenBackground {
+                            route: next_route,
+                            title,
+                        }
+                    } else {
+                        NavAction::OpenNew {
+                            route: next_route,
+                            title,
+                        }
+                    };
+                    if is_private {
+                        out.private_nav_actions.push((Some(tab_id), nav));
+                    } else {
+                        out.nav_actions.push((Some(tab_id), nav));
+                    }
+                } else if let Ok(parsed) = url::Url::parse(&candidate)
+                    && matches!(parsed.scheme(), "http" | "https")
+                {
+                    let mode = match (is_private, *background) {
+                        (true, true) => CrossUrlMode::OpenPrivateChildBackground,
+                        (true, false) => CrossUrlMode::OpenPrivateChild,
+                        (false, true) => CrossUrlMode::OpenChildBackground,
+                        (false, false) => CrossUrlMode::OpenChild,
+                    };
+                    out.cross_url_actions.push(CrossUrlRequest {
+                        source_tab: Some(tab_id),
+                        url: parsed.to_string(),
+                        mode,
+                    });
                 }
-            })
-            .collect();
-        vec![scry_core::ContextSidebarPanelSpec::minimap(
-            scry_core::MinimapSpec::from_stream_items(
-                items,
-                Some(sess.stream.focused_idx),
-                sess.stream.scroll_y,
-                sess.stream.viewport_height,
-                140.0,
-                None,
-            ),
-        )]
+                out
+            }
+            _ => PluginOutcome::none(),
+        }
     }
 
     fn collect_visible_hint_targets(
@@ -5003,10 +5143,106 @@ fn try_focus_reddit_session_item(
     })
 }
 
+fn route_subreddit_for_info(route: Option<&RedditRoute>) -> Option<&str> {
+    let sub = match route? {
+        RedditRoute::Subreddit { subreddit, .. } | RedditRoute::Thread { subreddit, .. } => {
+            subreddit.as_str()
+        }
+        _ => return None,
+    };
+    crate::model::is_fetchable_subreddit(sub).then_some(sub)
+}
+
+impl RedditCore {
+    pub(super) fn spawn_subreddit_info_fetch(
+        &mut self,
+        subreddit: &str,
+        is_private: bool,
+        force_refresh: bool,
+    ) -> PluginTask<RedditMessage> {
+        let sub_trimmed = subreddit.trim().to_string();
+        if !crate::model::is_fetchable_subreddit(&sub_trimmed) {
+            return PluginTask::none();
+        }
+        let sub_lower = sub_trimmed.to_ascii_lowercase();
+        let private_gen = self.private_subreddit_info_gen;
+        let cache = if is_private {
+            &mut self.private_subreddit_info_cache
+        } else {
+            &mut self.subreddit_info_cache
+        };
+        let entry = cache.entry(sub_lower.clone()).or_default();
+        if entry.is_loading || (!force_refresh && (entry.info.is_some() || entry.error.is_some())) {
+            return PluginTask::none();
+        }
+        entry.is_loading = true;
+        entry.error = None;
+
+        let client = self.client.clone();
+        let store = self.store_coord.store().clone();
+        let ua = self.effective_user_agent();
+        let allow_priv_cookies = self.allow_account_cookies_in_private;
+        const SUBREDDIT_INFO_TTL_SECS: i64 = 24 * 60 * 60;
+
+        PluginTask::perform(
+            async move {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+
+                if !is_private && !force_refresh {
+                    let store_read = store.clone();
+                    let sub_read = sub_trimmed.clone();
+                    if let Ok(Ok(Some(cached))) = tokio::task::spawn_blocking(move || {
+                        store_read.load_subreddit_info(&sub_read)
+                    })
+                    .await
+                        && now_unix.saturating_sub(cached.fetched_at_unix) < SUBREDDIT_INFO_TTL_SECS
+                    {
+                        return Ok(cached);
+                    }
+                }
+
+                let fetched = client
+                    .fetch_subreddit_info(&sub_trimmed, &ua, is_private, allow_priv_cookies)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                if !is_private {
+                    let store_write = store.clone();
+                    let info_write = fetched.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Err(e) = store_write.save_subreddit_info(&info_write) {
+                            tracing::warn!(
+                                target: "scry::reddit",
+                                "Failed to persist subreddit info: {e}"
+                            );
+                        }
+                    })
+                    .await;
+                }
+
+                Ok(fetched)
+            },
+            move |result| RedditMessage::SubredditInfoLoaded {
+                subreddit_lower: sub_lower,
+                is_private,
+                private_gen,
+                result,
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod proxy_wiring_tests {
     use super::*;
     use scry_plugin_sdk::PluginCore;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn reddit_core_on_proxy_policy_changed_updates_client_live() {
@@ -5016,5 +5252,224 @@ mod proxy_wiring_tests {
         assert_eq!(core.client.proxy_policy(), manual);
         core.on_proxy_policy_changed(&scry_core::ProxyPolicy::direct());
         assert_eq!(core.client.proxy_policy(), scry_core::ProxyPolicy::direct());
+    }
+
+    fn spawn_mock_subreddit_info_server(
+        about_hits: Arc<AtomicUsize>,
+        rules_hits: Arc<AtomicUsize>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let base_url = format!("http://{addr}");
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.contains("/about/rules.json") {
+                    rules_hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        "200 OK",
+                        r#"{"rules":[{"short_name":"Be nice","description":"Follow r/rustrules","kind":"all","priority":0}]}"#,
+                    )
+                } else if first_line.contains("/about.json") {
+                    about_hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        "200 OK",
+                        r#"{"kind":"t5","data":{"display_name":"rust","display_name_prefixed":"r/rust","title":"Rust Lang","public_description":"See r/learnrust and u/ferris","subscribers":300000,"accounts_active":500,"created_utc":1277424000,"over18":false,"subreddit_type":"public"}}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":404}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (base_url, handle)
+    }
+
+    #[test]
+    fn subreddit_info_loopback_fetch_sqlite_cache_hit_and_private_isolation() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let about_hits = Arc::new(AtomicUsize::new(0));
+        let rules_hits = Arc::new(AtomicUsize::new(0));
+        let (base_url, _server) =
+            spawn_mock_subreddit_info_server(Arc::clone(&about_hits), Arc::clone(&rules_hits));
+
+        let sandbox = scry_core::TestSandbox::new("reddit_subreddit_info_test");
+        let data_dir = sandbox.path().join("reddit");
+        let mut core = RedditCore::with_base_url(base_url.clone(), data_dir.clone());
+        core.client.set_sandboxed(true);
+
+        // 1. PrivateTab fetch: fetches from loopback, ZERO disk/SQLite writes!
+        let (_, priv_futs) = core.spawn_subreddit_info_fetch("rust", true, false).into_parts();
+        assert_eq!(priv_futs.len(), 1);
+        let priv_msg = rt.block_on(priv_futs.into_iter().next().unwrap());
+        let RedditMessage::SubredditInfoLoaded {
+            subreddit_lower,
+            is_private,
+            result,
+            ..
+        } = priv_msg
+        else {
+            panic!("expected SubredditInfoLoaded");
+        };
+        assert!(is_private);
+        let priv_info = result.expect("private fetch ok");
+        assert_eq!(priv_info.display_name_prefixed, "r/rust");
+        assert_eq!(priv_info.rules.len(), 1);
+        assert!(
+            !data_dir.join("reddit_store.sqlite").exists(),
+            "PrivateTab subreddit info fetch must NEVER create or write SQLite"
+        );
+        core.private_subreddit_info_cache.insert(
+            subreddit_lower,
+            crate::model::SubredditInfoCacheEntry {
+                info: Some(priv_info),
+                is_loading: false,
+                error: None,
+            },
+        );
+        assert_eq!(about_hits.load(Ordering::SeqCst), 1);
+
+        // 2. Normal tab fetch: fetches from loopback AND persists to SQLite.
+        let (_, norm_futs) = core.spawn_subreddit_info_fetch("rust", false, false).into_parts();
+        assert_eq!(norm_futs.len(), 1);
+        let norm_msg = rt.block_on(norm_futs.into_iter().next().unwrap());
+        let RedditMessage::SubredditInfoLoaded { result, .. } = norm_msg else {
+            panic!("expected SubredditInfoLoaded");
+        };
+        let norm_info = result.expect("normal fetch ok");
+        assert_eq!(norm_info.subscribers, Some(300_000));
+        assert!(data_dir.join("reddit_store.sqlite").exists());
+        assert_eq!(about_hits.load(Ordering::SeqCst), 2);
+
+        // 3. Revisit on fresh RedditCore: hits SQLite cache with ZERO network requests!
+        let mut core2 = RedditCore::with_base_url(base_url, data_dir);
+        let (_, cached_futs) = core2.spawn_subreddit_info_fetch("rust", false, false).into_parts();
+        assert_eq!(cached_futs.len(), 1);
+        let cached_msg = rt.block_on(cached_futs.into_iter().next().unwrap());
+        let RedditMessage::SubredditInfoLoaded { result, .. } = cached_msg else {
+            panic!("expected SubredditInfoLoaded");
+        };
+        let cached_info = result.expect("sqlite cache hit ok");
+        assert_eq!(cached_info.display_name_prefixed, "r/rust");
+        assert_eq!(cached_info.rules.len(), 1);
+        assert_eq!(
+            about_hits.load(Ordering::SeqCst),
+            2,
+            "revisit must serve from SQLite cache without hitting network"
+        );
+
+        // 4. Stale in-flight PrivateTab fetch dropped after AllPrivateClosed.
+        let mut core3 = RedditCore::with_base_url(
+            core.client.base_url().to_string(),
+            core.default_data_dir.clone(),
+        );
+        let (_, in_flight) = core3
+            .spawn_subreddit_info_fetch("rust", true, false)
+            .into_parts();
+        let stale_msg = rt.block_on(in_flight.into_iter().next().unwrap());
+        // Simulate AllPrivateClosed arriving before stale_msg is applied:
+        core3.private_subreddit_info_cache.clear();
+        core3.private_subreddit_info_gen = core3.private_subreddit_info_gen.wrapping_add(1);
+        let mut tabs = scry_core::PluginTabStore::new();
+        let ws = scry_plugin_sdk::ShellWorkspace::new();
+        let open_panels: Vec<scry_plugin_sdk::OpenPanelInfo> = Vec::new();
+        let mut media = scry_plugin_sdk::MediaStore::new();
+        let state = PluginStateRef {
+            tabs: &mut tabs,
+            topology: scry_plugin_sdk::PluginTopology::new(&ws, "reddit", None, &open_panels),
+            media: &mut media,
+        };
+        let _ = core3.update(
+            scry_plugin_sdk::PluginUpdateContext::default(),
+            state,
+            stale_msg,
+        );
+        assert!(
+            core3.private_subreddit_info_cache.is_empty(),
+            "stale in-flight private subreddit info completion must be dropped after AllPrivateClosed"
+        );
+    }
+
+    #[test]
+    fn subreddit_info_open_link_routing_and_scheme_filtering() {
+        let mut core = RedditCore::new();
+        let mut tabs = scry_core::PluginTabStore::new();
+        let ws = scry_plugin_sdk::ShellWorkspace::new();
+        let open_panels: Vec<scry_plugin_sdk::OpenPanelInfo> = Vec::new();
+        let mut media = scry_plugin_sdk::MediaStore::new();
+
+        let route = RedditRoute::Thread {
+            subreddit: "rust".to_string(),
+            submission_id: "abc123".to_string(),
+            slug: None,
+            comment_id: None,
+            sort: None,
+        };
+        assert_eq!(route_subreddit_for_info(Some(&route)), Some("rust"));
+        assert_eq!(
+            route_subreddit_for_info(Some(&RedditRoute::Subreddit {
+                subreddit: "all".to_string(),
+                sort: RedditListingSort::Hot,
+                time: None,
+            })),
+            None
+        );
+
+        let run_link = |core: &mut RedditCore,
+                        tabs: &mut scry_core::PluginTabStore<RedditTabSession>,
+                        media: &mut scry_plugin_sdk::MediaStore,
+                        target: &str| {
+            let state = PluginStateRef {
+                tabs,
+                topology: scry_plugin_sdk::PluginTopology::new(&ws, "reddit", Some(1), &open_panels),
+                media,
+            };
+            core.on_context_sidebar_action(
+                1,
+                Some(&route),
+                false,
+                &scry_core::ContextSidebarAction::OpenLink {
+                    panel_id: crate::model::REDDIT_SUBREDDIT_INFO_PANEL_ID.to_string(),
+                    target: target.to_string(),
+                    background: false,
+                },
+                state,
+            )
+        };
+
+        // Multi-segment thread link resolves to Thread, not invalid Subreddit.
+        let out_thread = run_link(&mut core, &mut tabs, &mut media, "/r/rust/comments/xyz999/hello");
+        assert_eq!(out_thread.nav_actions.len(), 1);
+        assert!(matches!(
+            &out_thread.nav_actions[0].1,
+            NavAction::OpenNew { route: RedditRoute::Thread { subreddit, submission_id, .. }, .. }
+            if subreddit == "rust" && submission_id == "xyz999"
+        ));
+
+        // Relative non-route path resolves against https://www.reddit.com.
+        let out_wiki = run_link(&mut core, &mut tabs, &mut media, "/wiki/faq");
+        assert_eq!(out_wiki.cross_url_actions.len(), 1);
+        assert_eq!(
+            out_wiki.cross_url_actions[0].url,
+            "https://www.reddit.com/wiki/faq"
+        );
+
+        // External web URL passes through CrossUrlRequest.
+        let out_web = run_link(&mut core, &mut tabs, &mut media, "https://doc.rust-lang.org");
+        assert_eq!(out_web.cross_url_actions.len(), 1);
+        assert_eq!(out_web.cross_url_actions[0].url, "https://doc.rust-lang.org/");
+
+        // Dangerous non-http(s) schemes are ignored.
+        let out_js = run_link(&mut core, &mut tabs, &mut media, "javascript:alert(1)");
+        assert!(out_js.nav_actions.is_empty());
+        assert!(out_js.cross_url_actions.is_empty());
     }
 }

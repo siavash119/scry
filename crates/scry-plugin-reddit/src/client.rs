@@ -598,4 +598,59 @@ impl RedditClient {
             .map_err(|e| format!("Media verification failed for {url}: {e}"))?;
         Ok(bytes)
     }
+
+    /// Fetches `/r/<sub>/about.json?raw_json=1` and best-effort `/r/<sub>/about/rules.json?raw_json=1`
+    /// paced through `EndpointRateLimiter`, respecting sandbox loopback rules and `PrivateTab`
+    /// cookie scoping.
+    pub async fn fetch_subreddit_info(
+        &self,
+        subreddit: &str,
+        user_agent: &str,
+        is_private: bool,
+        allow_account_cookies_in_private: bool,
+    ) -> Result<crate::model::RedditSubredditInfo, RedditClientError> {
+        let sub = subreddit.trim();
+        if !crate::model::is_fetchable_subreddit(sub) {
+            return Err(RedditClientError::Parse(format!(
+                "Invalid subreddit identifier for about.json: {sub}"
+            )));
+        }
+        let base = self.base_url.trim_end_matches('/');
+        let about_url = format!("{base}/r/{sub}/about.json?raw_json=1");
+        let rules_url = format!("{base}/r/{sub}/about/rules.json?raw_json=1");
+
+        let about_raw = self
+            .fetch_text(
+                "reddit:subreddit_about",
+                &about_url,
+                false,
+                user_agent,
+                is_private,
+                allow_account_cookies_in_private,
+            )
+            .await?;
+
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let mut info = crate::model::parse_subreddit_about_json(sub, &about_raw, now_unix)
+            .map_err(RedditClientError::Parse)?;
+
+        if let Ok(rules_raw) = self
+            .fetch_text(
+                "reddit:subreddit_rules",
+                &rules_url,
+                false,
+                user_agent,
+                is_private,
+                allow_account_cookies_in_private,
+            )
+            .await
+        {
+            info.rules = crate::model::parse_subreddit_rules_json(&rules_raw);
+        }
+
+        Ok(info)
+    }
 }

@@ -145,7 +145,12 @@ impl RedditStore {
                 cached_at_unix INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_reddit_media_submission
-                ON reddit_media (submission_id);",
+                ON reddit_media (submission_id);
+            CREATE TABLE IF NOT EXISTS reddit_subreddit_info (
+                subreddit_lower TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                cached_at_unix INTEGER NOT NULL
+            );",
         )
         .map_err(|e| format!("Failed to initialize RedditStore schema: {e}"))?;
 
@@ -550,6 +555,47 @@ impl RedditStore {
         } else {
             Ok(None)
         }
+    }
+
+    /// Loads cached [`crate::model::RedditSubredditInfo`] for `subreddit` (case-insensitive).
+    pub fn load_subreddit_info(
+        &self,
+        subreddit: &str,
+    ) -> Result<Option<crate::model::RedditSubredditInfo>, String> {
+        if !self.db_path.is_file() {
+            return Ok(None);
+        }
+        let conn = self.open_rw()?;
+        let key = subreddit.trim().to_ascii_lowercase();
+        let mut stmt = conn
+            .prepare("SELECT payload_json FROM reddit_subreddit_info WHERE subreddit_lower = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query(params![key]).map_err(|e| e.to_string())?;
+        if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let json: String = row.get(0).map_err(|e| e.to_string())?;
+            let info: crate::model::RedditSubredditInfo = serde_json::from_str(&json)
+                .map_err(|e| format!("Corrupt cached subreddit info: {e}"))?;
+            Ok(Some(info))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Persists [`crate::model::RedditSubredditInfo`] in SQLite (non-private tabs only).
+    pub fn save_subreddit_info(
+        &self,
+        info: &crate::model::RedditSubredditInfo,
+    ) -> Result<(), String> {
+        let conn = self.open_rw()?;
+        let key = info.subreddit.trim().to_ascii_lowercase();
+        let json = serde_json::to_string(info).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO reddit_subreddit_info (subreddit_lower, payload_json, cached_at_unix)
+             VALUES (?1, ?2, ?3)",
+            params![key, json, info.fetched_at_unix],
+        )
+        .map_err(|e| format!("Failed to save subreddit info: {e}"))?;
+        Ok(())
     }
 
     pub fn stats(&self) -> RedditStoreStats {
