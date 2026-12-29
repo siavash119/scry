@@ -2123,8 +2123,12 @@ impl BrowserShell {
                     && let Some(wid) = self.core.workspace().focused_id()
                     && let Some(win) = self.core.workspace().window(wid)
                 {
+                    let header_h = 32.0
+                        * scry_core::ui_font_scale(
+                            self.core.settings().shell_settings().ui_font_size,
+                        );
                     let h = win.geometry.height.max(1.0);
-                    let ratio = ((y - 32.0) / (h - 32.0).max(1.0)).clamp(
+                    let ratio = ((y - header_h) / (h - header_h).max(1.0)).clamp(
                         scry_core::MIN_CONTEXT_SIDEBAR_SPLIT_RATIO,
                         scry_core::MAX_CONTEXT_SIDEBAR_SPLIT_RATIO,
                     );

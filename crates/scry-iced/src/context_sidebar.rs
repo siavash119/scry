@@ -192,7 +192,9 @@ fn view_content_pane<'a, M: Clone + 'a>(
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .width(Length::Fixed(vm.content_width))
+    .width(Length::Fixed(
+        (vm.content_width - CONTEXT_SIDEBAR_RESIZER_WIDTH).max(1.0),
+    ))
     .height(Length::Fill)
     .style(move |_theme| container::Style {
         background: Some(p.bg_surface.into()),

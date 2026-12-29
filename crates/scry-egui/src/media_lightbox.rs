@@ -50,6 +50,20 @@ pub fn show_media_lightbox(
     )
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct FilmstripScrollTracker {
+    open_gen: u64,
+    total: usize,
+    index: usize,
+    visible_start: usize,
+    visible_end: usize,
+}
+
+#[inline]
+fn filmstrip_tracker_slot_id() -> Id {
+    Id::unique("scry_media_lightbox_filmstrip_tracker")
+}
+
 pub fn show_media_lightbox_with_scaling(
     ctx: &egui::Context,
     state: &MediaLightboxState,
@@ -57,9 +71,8 @@ pub fn show_media_lightbox_with_scaling(
     palette: &AppPalette,
     image_scaling_mode: scry_core::ImageScalingMode,
 ) -> Option<MediaLightboxAction> {
-    let last_idx_id = Id::unique("scry_media_lightbox_filmstrip_last_key");
     if !state.is_open {
-        ctx.data_mut(|d| d.remove_temp::<(u64, usize, usize)>(last_idx_id));
+        ctx.data_mut(|d| d.remove_temp::<FilmstripScrollTracker>(filmstrip_tracker_slot_id()));
         return None;
     }
 
@@ -569,13 +582,15 @@ fn show_filmstrip(
     palette: &AppPalette,
 ) -> Option<usize> {
     let mut clicked_idx: Option<usize> = None;
-    let last_idx_id = Id::unique("scry_media_lightbox_filmstrip_last_key");
-    let cur_key = (state.load_gen, state.items.len(), state.index);
-    let prev_key: Option<(u64, usize, usize)> = ui.ctx().data(|d| d.get_temp(last_idx_id));
-    let index_changed = prev_key != Some(cur_key);
-    if index_changed {
-        ui.ctx().data_mut(|d| d.insert_temp(last_idx_id, cur_key));
-    }
+    let tracker_id = filmstrip_tracker_slot_id();
+    let prev: Option<FilmstripScrollTracker> = ui.ctx().data(|d| d.get_temp(tracker_id));
+    let opening_or_reloading = prev.is_none_or(|p| {
+        p.open_gen != state.open_gen || p.total != state.items.len()
+    });
+    let index_changed = prev.is_none_or(|p| p.index != state.index) || opening_or_reloading;
+    let already_visible = !opening_or_reloading
+        && prev.is_some_and(|p| state.index >= p.visible_start && state.index < p.visible_end);
+    let should_auto_scroll = index_changed && !already_visible;
 
     let small_pt = crate::ui_chrome_font_sizes(ui).small;
     let badge_pt = (small_pt * 0.82).clamp(8.0, 14.0);
@@ -599,7 +614,7 @@ fn show_filmstrip(
             let mut scroll_area = ScrollArea::vertical()
                 .id_salt("scry_media_lightbox_filmstrip")
                 .auto_shrink([false, false]);
-            if index_changed {
+            if should_auto_scroll {
                 let total_h = (state.items.len() as f32) * (row_h + row_gap);
                 let max_scroll = (total_h - inner_h).max(0.0);
                 let target_y = ((state.index as f32) * (row_h + row_gap)
@@ -607,7 +622,9 @@ fn show_filmstrip(
                     .clamp(0.0, max_scroll);
                 scroll_area = scroll_area.vertical_scroll_offset(target_y);
             }
+            let mut rendered_range = 0..0;
             scroll_area.show_rows(frame_ui, row_h, state.items.len(), |scroll_ui, row_range| {
+                rendered_range = row_range.clone();
                 let tile_outer_w = (scroll_ui.available_width()).clamp(thumb_w + 6.0, 96.0);
                 for idx in row_range {
                     let Some(item) = state.items.get(idx) else {
@@ -746,6 +763,18 @@ fn show_filmstrip(
                         palette.text_muted,
                     );
                 }
+            });
+            frame_ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    tracker_id,
+                    FilmstripScrollTracker {
+                        open_gen: state.open_gen,
+                        total: state.items.len(),
+                        index: state.index,
+                        visible_start: rendered_range.start,
+                        visible_end: rendered_range.end,
+                    },
+                );
             });
         });
     clicked_idx

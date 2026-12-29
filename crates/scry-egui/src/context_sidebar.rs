@@ -12,7 +12,7 @@ use scry_core::{
     CONTEXT_SIDEBAR_SLIM_RAIL_WIDTH, ContextInfoAccordion, ContextInfoPanelSpec, ContextInfoTone,
     ContextSidebarAction, ContextSidebarBody, ContextSidebarPanelSpec, IconId,
     MAX_CONTEXT_SIDEBAR_SPLIT_RATIO, MAX_CONTEXT_SIDEBAR_WIDTH, MIN_CONTEXT_SIDEBAR_SPLIT_RATIO,
-    MIN_CONTEXT_SIDEBAR_WIDTH, MinimapSpec, RichTextSpan, RichTextStyle, ui_font_scale,
+    MIN_CONTEXT_SIDEBAR_WIDTH, MinimapSpec, RichTextSpan, RichTextStyle,
 };
 use scry_runtime::{ContextSidebarViewModel, RuntimeWindowId};
 
@@ -57,7 +57,8 @@ pub fn show_context_sidebar(
     if !vm.is_visible() {
         return actions;
     }
-    let font_scale = ui_font_scale(ui_font_size);
+    let _ = ui_font_size;
+    let fonts = crate::ui_chrome_font_sizes(ui);
 
     let total_w = vm.total_width();
     let frame = Frame::NONE
@@ -139,7 +140,7 @@ pub fn show_context_sidebar(
                         .max_rect(content_rect)
                         .layout(Layout::top_down(Align::LEFT)),
                 );
-                ui_content_pane(&mut content_ui, wid, vm, p, font_scale, &mut actions);
+                ui_content_pane(&mut content_ui, wid, vm, p, fonts, &mut actions);
                 x_cursor = content_right;
             }
 
@@ -155,7 +156,7 @@ pub fn show_context_sidebar(
                         .max_rect(rail_rect)
                         .layout(Layout::top_down(Align::LEFT)),
                 );
-                ui_slim_rail(&mut rail_ui, slim_panel, p, font_scale, &mut actions);
+                ui_slim_rail(&mut rail_ui, slim_panel, p, fonts, &mut actions);
             }
         });
 
@@ -167,7 +168,7 @@ fn ui_content_pane(
     wid: RuntimeWindowId,
     vm: &ContextSidebarViewModel,
     p: &Palette,
-    font_scale: f32,
+    fonts: crate::UiChromeFontSizes,
     actions: &mut Vec<ContextSidebarAction>,
 ) {
     // Header bar
@@ -181,7 +182,7 @@ fn ui_content_pane(
                 let active_id = vm.active_content_panel.as_ref().map(|x| x.id.as_str());
                 for panel in &vm.available_content_panels {
                     let is_active = active_id == Some(panel.id.as_str());
-                    let label = RichText::new(&panel.title).size(11.5 * font_scale).color(if is_active {
+                    let label = RichText::new(&panel.title).size(fonts.control).color(if is_active {
                         p.text_primary
                     } else {
                         p.text_secondary
@@ -207,7 +208,7 @@ fn ui_content_pane(
                     if ctx_icon_btn(
                         r_ui,
                         IconId::Xmark,
-                        12.0 * font_scale,
+                        fonts.control,
                         p.text_secondary,
                         "Close Info Sidebar",
                         p,
@@ -220,7 +221,7 @@ fn ui_content_pane(
                         && ctx_icon_btn(
                             r_ui,
                             IconId::ChartColumn,
-                            12.0 * font_scale,
+                            fonts.control,
                             if vm.slim_rail_open {
                                 p.accent
                             } else {
@@ -243,7 +244,7 @@ fn ui_content_pane(
                             && ctx_icon_btn(
                                 r_ui,
                                 IconId::Sitemap,
-                                12.0 * font_scale,
+                                fonts.control,
                                 if vm.split_content_panel.is_some() {
                                     p.accent
                                 } else {
@@ -281,7 +282,7 @@ fn ui_content_pane(
             );
 
             let mut top_ui = ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
-            ui_panel_body(&mut top_ui, wid, "top", top, &vm.expanded_accordions, p, font_scale, actions);
+            ui_panel_body(&mut top_ui, wid, "top", top, &vm.expanded_accordions, p, fonts, actions);
 
             let h_resp = ui.interact(
                 handle_rect,
@@ -316,10 +317,10 @@ fn ui_content_pane(
             );
 
             let mut bot_ui = ui.new_child(egui::UiBuilder::new().max_rect(bot_rect));
-            ui_panel_body(&mut bot_ui, wid, "bot", bottom, &vm.expanded_accordions, p, font_scale, actions);
+            ui_panel_body(&mut bot_ui, wid, "bot", bottom, &vm.expanded_accordions, p, fonts, actions);
         }
         (Some(active), None) => {
-            ui_panel_body(ui, wid, "single", active, &vm.expanded_accordions, p, font_scale, actions);
+            ui_panel_body(ui, wid, "single", active, &vm.expanded_accordions, p, fonts, actions);
         }
         (None, _) => {}
     }
@@ -333,7 +334,7 @@ fn ui_panel_body(
     panel: &ContextSidebarPanelSpec,
     expanded_accordions: &HashSet<(String, String)>,
     p: &Palette,
-    font_scale: f32,
+    fonts: crate::UiChromeFontSizes,
     actions: &mut Vec<ContextSidebarAction>,
 ) {
     match &panel.body {
@@ -350,7 +351,7 @@ fn ui_panel_body(
                             spec,
                             expanded_accordions,
                             p,
-                            font_scale,
+                            fonts,
                             actions,
                         );
                     });
@@ -408,13 +409,13 @@ fn ui_info_card(
     spec: &ContextInfoPanelSpec,
     expanded_accordions: &HashSet<(String, String)>,
     p: &Palette,
-    font_scale: f32,
+    fonts: crate::UiChromeFontSizes,
     actions: &mut Vec<ContextSidebarAction>,
 ) {
     ui.horizontal(|row_ui| {
         row_ui.label(
             RichText::new(&spec.title)
-                .size(14.0 * font_scale)
+                .size(fonts.title)
                 .strong()
                 .color(p.text_primary),
         );
@@ -431,12 +432,12 @@ fn ui_info_card(
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(6, 2))
                 .show(row_ui, |b_ui| {
-                    b_ui.label(RichText::new(&badge.label).size(10.5 * font_scale).color(tone));
+                    b_ui.label(RichText::new(&badge.label).size(fonts.small).color(tone));
                 });
         }
         if let Some(ref action_id) = spec.refresh_action_id {
             row_ui.with_layout(Layout::right_to_left(Align::Center), |r_ui| {
-                if ctx_icon_btn(r_ui, IconId::RotateRight, 12.0 * font_scale, p.text_secondary, "Refresh", p).clicked() {
+                if ctx_icon_btn(r_ui, IconId::RotateRight, fonts.control, p.text_secondary, "Refresh", p).clicked() {
                     actions.push(ContextSidebarAction::RefreshPanel {
                         panel_id: panel_id.to_string(),
                         action_id: action_id.clone(),
@@ -449,13 +450,13 @@ fn ui_info_card(
     if let Some(ref subtitle) = spec.subtitle
         && !subtitle.trim().is_empty()
     {
-        ui.label(RichText::new(subtitle).size(11.5 * font_scale).color(p.text_secondary));
+        ui.label(RichText::new(subtitle).size(fonts.control).color(p.text_secondary));
     }
 
     if spec.is_loading {
         ui.horizontal(|l_ui| {
-            egui_icon(l_ui, IconId::Spinner, 12.0 * font_scale, p.accent);
-            l_ui.label(RichText::new("Loading...").size(11.5 * font_scale).color(p.text_secondary));
+            egui_icon(l_ui, IconId::Spinner, fonts.control, p.accent);
+            l_ui.label(RichText::new("Loading...").size(fonts.control).color(p.text_secondary));
         });
     }
 
@@ -466,7 +467,7 @@ fn ui_info_card(
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |e_ui| {
-                e_ui.label(RichText::new(err).size(11.5 * font_scale).color(p.danger));
+                e_ui.label(RichText::new(err).size(fonts.control).color(p.danger));
             });
     }
 
@@ -483,13 +484,13 @@ fn ui_info_card(
                         p_ui.vertical(|v_ui| {
                             v_ui.label(
                                 RichText::new(&st.value)
-                                    .size(12.5 * font_scale)
+                                    .size(fonts.body)
                                     .strong()
                                     .color(p.text_primary),
                             );
                             v_ui.label(
                                 RichText::new(&st.label)
-                                    .size(10.0 * font_scale)
+                                    .size(fonts.small)
                                     .color(p.text_muted),
                             );
                         });
@@ -504,19 +505,19 @@ fn ui_info_card(
         {
             ui.label(
                 RichText::new(heading)
-                    .size(11.5 * font_scale)
+                    .size(fonts.control)
                     .strong()
                     .color(p.text_muted),
             );
         }
         if !sec.spans.is_empty() {
-            ui_rich_spans(ui, panel_id, &sec.spans, 12.0 * font_scale, p.text_primary, p, actions);
+            ui_rich_spans(ui, panel_id, &sec.spans, fonts.control, p.text_primary, p, actions);
         }
     }
 
     for acc in &spec.accordions {
         let is_expanded = expanded_accordions.contains(&(panel_id.to_string(), acc.id.clone()));
-        ui_accordion(ui, panel_id, acc, is_expanded, p, font_scale, actions);
+        ui_accordion(ui, panel_id, acc, is_expanded, p, fonts, actions);
     }
 }
 
@@ -526,7 +527,7 @@ fn ui_accordion(
     acc: &ContextInfoAccordion,
     is_expanded: bool,
     p: &Palette,
-    font_scale: f32,
+    fonts: crate::UiChromeFontSizes,
     actions: &mut Vec<ContextSidebarAction>,
 ) {
     let chevron = if is_expanded {
@@ -542,10 +543,10 @@ fn ui_accordion(
         .show(ui, |h_ui| {
             h_ui.set_min_width((h_ui.available_width()).max(20.0));
             h_ui.horizontal(|r_ui| {
-                egui_icon(r_ui, chevron, 10.0 * font_scale, p.text_muted);
+                egui_icon(r_ui, chevron, fonts.small, p.text_muted);
                 r_ui.label(
                     RichText::new(&acc.title)
-                        .size(12.0 * font_scale)
+                        .size(fonts.control)
                         .color(p.text_primary),
                 );
             });
@@ -572,7 +573,7 @@ fn ui_accordion(
                     b_ui,
                     panel_id,
                     &acc.body,
-                    11.5 * font_scale,
+                    fonts.control,
                     p.text_secondary,
                     p,
                     actions,
@@ -585,7 +586,7 @@ fn ui_slim_rail(
     ui: &mut Ui,
     panel: &ContextSidebarPanelSpec,
     p: &Palette,
-    font_scale: f32,
+    fonts: crate::UiChromeFontSizes,
     actions: &mut Vec<ContextSidebarAction>,
 ) {
     // Left separator line when beside content pane
@@ -601,9 +602,9 @@ fn ui_slim_rail(
     };
     Frame::NONE.inner_margin(Margin::symmetric(4, 4)).show(ui, |top_ui| {
         top_ui.horizontal(|r_ui| {
-            r_ui.label(RichText::new(count_str).size(10.0 * font_scale).color(p.text_muted));
+            r_ui.label(RichText::new(count_str).size(fonts.small).color(p.text_muted));
             r_ui.with_layout(Layout::right_to_left(Align::Center), |rr_ui| {
-                if ctx_icon_btn(rr_ui, IconId::Xmark, 11.0 * font_scale, p.text_muted, "Close Minimap", p).clicked() {
+                if ctx_icon_btn(rr_ui, IconId::Xmark, fonts.small, p.text_muted, "Close Minimap", p).clicked() {
                     actions.push(ContextSidebarAction::ToggleSlimRail);
                 }
             });
