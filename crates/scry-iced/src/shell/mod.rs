@@ -132,6 +132,14 @@ pub enum ShellMessage {
     SidebarResized(f32),
     SidebarResizeEnded,
     SidebarWidthReset,
+    ContextSidebar(Option<iced::window::Id>, scry_core::ContextSidebarAction),
+    ContextSidebarWidthResizeStarted,
+    ContextSidebarWidthResized(f32),
+    ContextSidebarWidthResizeEnded,
+    ContextSidebarWidthReset,
+    ContextSidebarSplitResizeStarted,
+    ContextSidebarSplitResized(f32),
+    ContextSidebarSplitResizeEnded,
     DragCursorMoved {
         window_id: iced::window::Id,
         position: iced::Point,
@@ -226,6 +234,8 @@ pub struct BrowserShell {
     pub(crate) drop_target_window: Option<iced::window::Id>,
     pub(crate) drag_outside_sidebar: bool,
     pub(crate) is_resizing_sidebar: bool,
+    pub(crate) is_resizing_context_sidebar: bool,
+    pub(crate) is_resizing_context_sidebar_split: bool,
     pub(crate) tab_blink: Option<TabBlinkState>,
     pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) current_modifiers: iced::keyboard::Modifiers,
@@ -526,6 +536,8 @@ impl BrowserShell {
             drop_target_window: None,
             drag_outside_sidebar: false,
             is_resizing_sidebar: false,
+            is_resizing_context_sidebar: false,
+            is_resizing_context_sidebar_split: false,
             tab_blink: None,
             last_scrolled_sidebar_tabs: HashMap::new(),
             current_modifiers: iced::keyboard::Modifiers::empty(),
@@ -1503,6 +1515,12 @@ impl BrowserShell {
                 if self.is_resizing_sidebar && is_active_win {
                     return self.update(ShellMessage::SidebarResizeEnded);
                 }
+                if self.is_resizing_context_sidebar && is_active_win {
+                    return self.update(ShellMessage::ContextSidebarWidthResizeEnded);
+                }
+                if self.is_resizing_context_sidebar_split && is_active_win {
+                    return self.update(ShellMessage::ContextSidebarSplitResizeEnded);
+                }
                 if (self.pending_panel_interaction.is_some()
                     || self.panel_ui.values().any(DockablePanelState::is_interacting))
                     && (is_active_win || self.find_detached_panel_by_window(window_id).is_some())
@@ -2016,6 +2034,102 @@ impl BrowserShell {
                     return self.dispatch_core(ShellAction::ResetSidebarWidth { window_id: wid });
                 }
                 self.core.settings_mut().reset_sidebar_width();
+                Task::none()
+            }
+            ShellMessage::ContextSidebar(win_opt, action) => {
+                let wid = self.to_runtime_wid_opt(win_opt);
+                self.dispatch_core(ShellAction::ContextSidebar {
+                    window_id: wid,
+                    action,
+                })
+            }
+            ShellMessage::ContextSidebarWidthResizeStarted => {
+                self.is_resizing_context_sidebar = true;
+                Task::none()
+            }
+            ShellMessage::ContextSidebarWidthResized(x) => {
+                if self.is_resizing_context_sidebar
+                    && let Some(wid) = self.core.workspace().focused_id()
+                    && let Some(win) = self.core.workspace().window(wid)
+                {
+                    let vm = self.core.project_context_sidebar(wid);
+                    let rail_w = if vm.show_slim_rail() {
+                        scry_core::CONTEXT_SIDEBAR_SLIM_RAIL_WIDTH
+                    } else {
+                        0.0
+                    };
+                    let desired = (win.geometry.width - x - rail_w).clamp(
+                        scry_core::MIN_CONTEXT_SIDEBAR_WIDTH,
+                        scry_core::MAX_CONTEXT_SIDEBAR_WIDTH,
+                    );
+                    return self.dispatch_core(ShellAction::ContextSidebar {
+                        window_id: Some(wid),
+                        action: scry_core::ContextSidebarAction::SetContentWidth {
+                            width: desired,
+                            persist: false,
+                        },
+                    });
+                }
+                Task::none()
+            }
+            ShellMessage::ContextSidebarWidthResizeEnded => {
+                self.is_resizing_context_sidebar = false;
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    let w = self.core.project_context_sidebar(wid).content_width;
+                    return self.dispatch_core(ShellAction::ContextSidebar {
+                        window_id: Some(wid),
+                        action: scry_core::ContextSidebarAction::SetContentWidth {
+                            width: w,
+                            persist: true,
+                        },
+                    });
+                }
+                Task::none()
+            }
+            ShellMessage::ContextSidebarWidthReset => {
+                self.is_resizing_context_sidebar = false;
+                let wid = self.core.workspace().focused_id();
+                self.dispatch_core(ShellAction::ContextSidebar {
+                    window_id: wid,
+                    action: scry_core::ContextSidebarAction::ResetContentWidth,
+                })
+            }
+            ShellMessage::ContextSidebarSplitResizeStarted => {
+                self.is_resizing_context_sidebar_split = true;
+                Task::none()
+            }
+            ShellMessage::ContextSidebarSplitResized(y) => {
+                if self.is_resizing_context_sidebar_split
+                    && let Some(wid) = self.core.workspace().focused_id()
+                    && let Some(win) = self.core.workspace().window(wid)
+                {
+                    let h = win.geometry.height.max(1.0);
+                    let ratio = ((y - 32.0) / (h - 32.0).max(1.0)).clamp(
+                        scry_core::MIN_CONTEXT_SIDEBAR_SPLIT_RATIO,
+                        scry_core::MAX_CONTEXT_SIDEBAR_SPLIT_RATIO,
+                    );
+                    return self.dispatch_core(ShellAction::ContextSidebar {
+                        window_id: Some(wid),
+                        action: scry_core::ContextSidebarAction::SetSplitRatio {
+                            ratio,
+                            persist: false,
+                        },
+                    });
+                }
+                Task::none()
+            }
+            ShellMessage::ContextSidebarSplitResizeEnded => {
+                self.is_resizing_context_sidebar_split = false;
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    let ratio = self.core.project_context_sidebar(wid).split_ratio;
+                    return self.dispatch_core(ShellAction::ContextSidebar {
+                        window_id: Some(wid),
+                        action: scry_core::ContextSidebarAction::SetSplitRatio {
+                            ratio,
+                            persist: true,
+                        },
+                    });
+                }
                 Task::none()
             }
             ShellMessage::TabBlinkTick => {
@@ -2615,6 +2729,34 @@ impl BrowserShell {
                     iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                         iced::mouse::Button::Left,
                     )) => Some(ShellMessage::SidebarResizeEnded),
+                    _ => None,
+                }
+            }));
+        }
+
+        if self.is_resizing_context_sidebar {
+            subs.push(iced::event::listen_with(|event, _status, _window_id| {
+                match event {
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                        Some(ShellMessage::ContextSidebarWidthResized(position.x))
+                    }
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )) => Some(ShellMessage::ContextSidebarWidthResizeEnded),
+                    _ => None,
+                }
+            }));
+        }
+
+        if self.is_resizing_context_sidebar_split {
+            subs.push(iced::event::listen_with(|event, _status, _window_id| {
+                match event {
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                        Some(ShellMessage::ContextSidebarSplitResized(position.y))
+                    }
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )) => Some(ShellMessage::ContextSidebarSplitResizeEnded),
                     _ => None,
                 }
             }));

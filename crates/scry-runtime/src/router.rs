@@ -853,6 +853,35 @@ trait ErasedPluginCore: Send + 'static {
         media: &mut MediaStore,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
+    fn project_context_sidebar_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        media: &MediaStore,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec>;
+
+    fn on_context_sidebar_visible_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_context_sidebar_action_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage>;
+
     fn tab_refresh_wave_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1638,6 +1667,78 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.map_outcome(outcome)
     }
 
+    fn project_context_sidebar_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        media: &MediaStore,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        let typed = route.and_then(|r| r.typed::<C::Route>());
+        self.core.project_context_sidebar(
+            tab_id,
+            typed,
+            is_private,
+            self.snapshot(workspace, Some(tab_id), media),
+        )
+    }
+
+    fn on_context_sidebar_visible_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let typed = route.and_then(|r| r.typed::<C::Route>());
+        let topology = PluginTopology::new(
+            workspace,
+            self.core.id(),
+            Some(tab_id),
+            &self.open_panels_cache,
+        );
+        let outcome = {
+            let state = PluginStateRef {
+                tabs: &mut self.tabs,
+                topology,
+                media,
+            };
+            self.core
+                .on_context_sidebar_visible(tab_id, typed, is_private, state)
+        };
+        self.map_outcome(outcome)
+    }
+
+    fn on_context_sidebar_action_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let typed = route.and_then(|r| r.typed::<C::Route>());
+        let topology = PluginTopology::new(
+            workspace,
+            self.core.id(),
+            Some(tab_id),
+            &self.open_panels_cache,
+        );
+        let outcome = {
+            let state = PluginStateRef {
+                tabs: &mut self.tabs,
+                topology,
+                media,
+            };
+            self.core
+                .on_context_sidebar_action(tab_id, typed, is_private, action, state)
+        };
+        self.map_outcome(outcome)
+    }
+
     fn tab_refresh_wave_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -2166,6 +2267,62 @@ impl RuntimeRouter {
             target_id,
             kind,
             media,
+        )
+    }
+
+    /// Projects declarative `ContextSidebar` panels for `tab_id` from `plugin_id`.
+    pub fn project_context_sidebar(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        plugin_id: &str,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        media: &MediaStore,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            return Vec::new();
+        };
+        entry
+            .plugin
+            .project_context_sidebar_erased(workspace, tab_id, route, is_private, media)
+    }
+
+    /// Notifies `plugin_id` that `ContextSidebar` is visible for `tab_id`.
+    pub fn on_context_sidebar_visible(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        plugin_id: &str,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
+            return PluginOutcome::none();
+        };
+        entry
+            .plugin
+            .on_context_sidebar_visible_erased(workspace, tab_id, route, is_private, media)
+    }
+
+    /// Routes a `ContextSidebarAction` to `plugin_id` for `tab_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_context_sidebar_action(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        plugin_id: &str,
+        route: Option<&PluginRoute>,
+        is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
+            return PluginOutcome::none();
+        };
+        entry.plugin.on_context_sidebar_action_erased(
+            workspace, tab_id, route, is_private, action, media,
         )
     }
 

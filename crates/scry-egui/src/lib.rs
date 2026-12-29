@@ -4,6 +4,7 @@ pub mod archive_explorer;
 pub mod archive_toolbar;
 pub mod auth_recovery;
 pub mod catalog;
+pub mod context_sidebar;
 pub mod default_views;
 pub mod dockable_panel;
 pub(crate) mod expanded_media;
@@ -96,6 +97,7 @@ pub use toolbar::{
     ui_toolbar_toggle_button_sized,
 };
 pub use catalog::egui_catalog_tile_id;
+pub use context_sidebar::show_context_sidebar;
 pub use media_grid::{
     CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };

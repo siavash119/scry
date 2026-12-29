@@ -1,0 +1,339 @@
+//! Toolkit-agnostic declarative models for `ContextSidebar` and `ThreadMinimap`.
+//!
+//! Any `ViewPlugin` (or shell-level surface such as `UnifiedFeed`) projects
+//! `Vec<ContextSidebarPanelSpec>` once; both `scry-iced` and `scry-egui` render the docked
+//! right-edge pane identically with zero toolkit leakage into core or plugin logic.
+
+use serde::{Deserialize, Serialize};
+
+use crate::icons::IconId;
+use crate::rich_text::RichTextSpan;
+
+/// Default resizable width (logical px) of the `ContextSidebar` content pane.
+pub const DEFAULT_CONTEXT_SIDEBAR_WIDTH: f32 = 280.0;
+/// Minimum resizable width (logical px) of the `ContextSidebar` content pane.
+pub const MIN_CONTEXT_SIDEBAR_WIDTH: f32 = 220.0;
+/// Maximum resizable width (logical px) of the `ContextSidebar` content pane.
+pub const MAX_CONTEXT_SIDEBAR_WIDTH: f32 = 520.0;
+/// Fixed width (logical px) of the slim-rail slot (e.g. `ThreadMinimap`).
+pub const CONTEXT_SIDEBAR_SLIM_RAIL_WIDTH: f32 = 52.0;
+/// Default top/bottom split ratio when two content panels are stacked vertically.
+pub const DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO: f32 = 0.5;
+/// Minimum split ratio for the top stacked content panel.
+pub const MIN_CONTEXT_SIDEBAR_SPLIT_RATIO: f32 = 0.2;
+/// Maximum split ratio for the top stacked content panel.
+pub const MAX_CONTEXT_SIDEBAR_SPLIT_RATIO: f32 = 0.8;
+
+/// Canonical panel ID for the cross-plugin `ThreadMinimap` slim rail.
+pub const CONTEXT_PANEL_ID_MINIMAP: &str = "minimap";
+
+/// Layout slot a [`ContextSidebarPanelSpec`] occupies inside `ContextSidebar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContextSidebarSlot {
+    /// Narrow fixed-width vertical strip (`~52px`, e.g. `ThreadMinimap`) that can dock
+    /// side-by-side alongside the resizable content pane or stand alone.
+    SlimRail,
+    /// Resizable content pane (`220..520px`) supporting a top panel switcher and optional
+    /// top/bottom vertical split.
+    Content,
+}
+
+/// Semantic badge tone for a [`ContextInfoBadge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContextInfoTone {
+    Accent,
+    Success,
+    Danger,
+    Muted,
+}
+
+/// Compact badge rendered next to a [`ContextInfoPanelSpec`] title (e.g. `NSFW`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextInfoBadge {
+    pub label: String,
+    pub tone: ContextInfoTone,
+}
+
+/// Single key/value stat pill rendered in a [`ContextInfoPanelSpec`] header grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextInfoStat {
+    pub label: String,
+    pub value: String,
+}
+
+/// Rich-text section inside a [`ContextInfoPanelSpec`] (links carry target URL/route strings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextInfoSection {
+    pub heading: Option<String>,
+    pub spans: Vec<RichTextSpan<String>>,
+}
+
+/// Collapsible accordion entry (e.g. a subreddit rule) inside a [`ContextInfoPanelSpec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextInfoAccordion {
+    pub id: String,
+    pub title: String,
+    pub body: Vec<RichTextSpan<String>>,
+}
+
+/// Declarative rich-info panel body (e.g. Reddit Subreddit Info).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextInfoPanelSpec {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub badge: Option<ContextInfoBadge>,
+    pub stats: Vec<ContextInfoStat>,
+    pub sections: Vec<ContextInfoSection>,
+    pub accordions: Vec<ContextInfoAccordion>,
+    pub is_loading: bool,
+    pub error: Option<String>,
+    pub refresh_action_id: Option<String>,
+}
+
+/// Single item marker projected into a [`MinimapSpec`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinimapItem {
+    pub item_key: u64,
+    pub has_media: bool,
+    pub is_search_match: bool,
+    pub is_highlight: bool,
+    /// Normalized density weight (`0.0..=1.0`) scaling subtle bar width (e.g. reply count/score).
+    pub density: f32,
+    /// Compact hover tooltip label (e.g. `"#42/210 · No.123456 · 5 replies"`).
+    pub tooltip: String,
+}
+
+impl MinimapItem {
+    /// Formats a compact hover tooltip label (`"#<idx+1>/<total>"` or `"#<idx+1>/<total> · <preview>"`).
+    pub fn format_tooltip(idx: usize, total: usize, preview: &str) -> String {
+        let trimmed = preview.trim();
+        if trimmed.is_empty() {
+            format!("#{}/{total}", idx + 1)
+        } else {
+            let short: String = trimmed.chars().take(40).collect();
+            format!("#{}/{total} · {short}", idx + 1)
+        }
+    }
+}
+
+/// Declarative `ThreadMinimap` projection for any `VirtualStream`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MinimapSpec {
+    pub total_items: usize,
+    pub focused_index: Option<usize>,
+    /// Start of the visible viewport band (`0.0..=1.0`).
+    pub viewport_start_ratio: f32,
+    /// End of the visible viewport band (`0.0..=1.0`).
+    pub viewport_end_ratio: f32,
+    /// Optional index of the first unread item (e.g. Chan threads).
+    pub unread_start_index: Option<usize>,
+    pub items: Vec<MinimapItem>,
+}
+
+impl MinimapSpec {
+    /// Builds a [`MinimapSpec`] from a stream's items and scroll geometry.
+    pub fn from_stream_items(
+        items: Vec<MinimapItem>,
+        focused_index: Option<usize>,
+        scroll_y: f32,
+        viewport_h: f32,
+        avg_item_h: f32,
+        unread_start_index: Option<usize>,
+    ) -> Self {
+        let total = items.len();
+        let est_total_h = (total as f32 * avg_item_h.max(1.0)).max(viewport_h.max(1.0));
+        let (vp_start, vp_end) = Self::viewport_ratios(scroll_y, viewport_h, est_total_h);
+        let focused = if total == 0 {
+            None
+        } else {
+            focused_index.map(|i| i.min(total - 1))
+        };
+        Self {
+            total_items: total,
+            focused_index: focused,
+            viewport_start_ratio: vp_start,
+            viewport_end_ratio: vp_end,
+            unread_start_index,
+            items,
+        }
+    }
+
+    /// Computes normalized `(start, end)` viewport band ratios from stream scroll geometry.
+    pub fn viewport_ratios(scroll_y: f32, viewport_h: f32, content_h: f32) -> (f32, f32) {
+        if content_h <= 1.0 || viewport_h <= 0.0 {
+            return (0.0, 1.0);
+        }
+        let start = (scroll_y / content_h).clamp(0.0, 1.0);
+        let end = ((scroll_y + viewport_h) / content_h).clamp(start, 1.0);
+        (start, end)
+    }
+
+    /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to the corresponding item index.
+    pub fn index_for_ratio(&self, ratio: f32) -> Option<usize> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let clamped = ratio.clamp(0.0, 1.0);
+        let max_idx = self.items.len().saturating_sub(1);
+        Some(((clamped * self.items.len() as f32).floor() as usize).min(max_idx))
+    }
+
+    /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to its [`MinimapItem`].
+    pub fn item_for_ratio(&self, ratio: f32) -> Option<(usize, &MinimapItem)> {
+        let idx = self.index_for_ratio(ratio)?;
+        self.items.get(idx).map(|item| (idx, item))
+    }
+}
+
+/// Declarative content body of a [`ContextSidebarPanelSpec`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContextSidebarBody {
+    Minimap(MinimapSpec),
+    InfoCard(ContextInfoPanelSpec),
+}
+
+/// Toolkit-free specification of one contextual panel offered for the active tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextSidebarPanelSpec {
+    pub id: String,
+    pub title: String,
+    pub icon: IconId,
+    pub slot: ContextSidebarSlot,
+    pub body: ContextSidebarBody,
+}
+
+impl ContextSidebarPanelSpec {
+    pub fn minimap(spec: MinimapSpec) -> Self {
+        Self {
+            id: CONTEXT_PANEL_ID_MINIMAP.to_string(),
+            title: "Minimap".to_string(),
+            icon: IconId::ChartColumn,
+            slot: ContextSidebarSlot::SlimRail,
+            body: ContextSidebarBody::Minimap(spec),
+        }
+    }
+
+    pub fn info_card(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        icon: IconId,
+        spec: ContextInfoPanelSpec,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            icon,
+            slot: ContextSidebarSlot::Content,
+            body: ContextSidebarBody::InfoCard(spec),
+        }
+    }
+}
+
+/// Interactive user actions emitted by the `ContextSidebar` UI in `scry-iced` and `scry-egui`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContextSidebarAction {
+    ToggleOpen,
+    SelectContentPanel(String),
+    ToggleSplitPanel(String),
+    ToggleSlimRail,
+    SetContentWidth {
+        width: f32,
+        persist: bool,
+    },
+    ResetContentWidth,
+    SetSplitRatio {
+        ratio: f32,
+        persist: bool,
+    },
+    MinimapSelectItem {
+        item_key: u64,
+    },
+    MinimapScrubRatio(f32),
+    ToggleAccordion {
+        panel_id: String,
+        accordion_id: String,
+    },
+    OpenLink {
+        panel_id: String,
+        target: String,
+        background: bool,
+    },
+    RefreshPanel {
+        panel_id: String,
+        action_id: String,
+    },
+}
+
+/// Clamps a `ContextSidebar` content pane width into `[MIN_CONTEXT_SIDEBAR_WIDTH, MAX_CONTEXT_SIDEBAR_WIDTH]`.
+pub fn clamp_context_sidebar_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        return DEFAULT_CONTEXT_SIDEBAR_WIDTH;
+    }
+    width.clamp(MIN_CONTEXT_SIDEBAR_WIDTH, MAX_CONTEXT_SIDEBAR_WIDTH)
+}
+
+/// Clamps a vertical split ratio into `[MIN_CONTEXT_SIDEBAR_SPLIT_RATIO, MAX_CONTEXT_SIDEBAR_SPLIT_RATIO]`.
+pub fn clamp_context_sidebar_split_ratio(ratio: f32) -> f32 {
+    if !ratio.is_finite() {
+        return DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO;
+    }
+    ratio.clamp(
+        MIN_CONTEXT_SIDEBAR_SPLIT_RATIO,
+        MAX_CONTEXT_SIDEBAR_SPLIT_RATIO,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimap_ratio_and_index_mapping_handles_edges_and_empty() {
+        let empty = MinimapSpec::default();
+        assert_eq!(empty.index_for_ratio(0.5), None);
+        assert_eq!(MinimapSpec::viewport_ratios(0.0, 500.0, 0.0), (0.0, 1.0));
+        assert_eq!(MinimapSpec::viewport_ratios(250.0, 500.0, 1000.0), (0.25, 0.75));
+
+        let spec = MinimapSpec {
+            total_items: 4,
+            focused_index: Some(1),
+            viewport_start_ratio: 0.0,
+            viewport_end_ratio: 0.5,
+            unread_start_index: None,
+            items: (0..4)
+                .map(|i| MinimapItem {
+                    item_key: (i + 1) as u64 * 10,
+                    has_media: i % 2 == 0,
+                    is_search_match: false,
+                    is_highlight: i == 0,
+                    density: 0.0,
+                    tooltip: format!("#{}/4", i + 1),
+                })
+                .collect(),
+        };
+        assert_eq!(spec.index_for_ratio(-0.5), Some(0));
+        assert_eq!(spec.index_for_ratio(0.0), Some(0));
+        assert_eq!(spec.index_for_ratio(0.26), Some(1));
+        assert_eq!(spec.index_for_ratio(0.99), Some(3));
+        assert_eq!(spec.index_for_ratio(1.5), Some(3));
+    }
+
+    #[test]
+    fn context_sidebar_clamp_helpers_reject_non_finite_values() {
+        assert_eq!(clamp_context_sidebar_width(f32::NAN), DEFAULT_CONTEXT_SIDEBAR_WIDTH);
+        assert_eq!(clamp_context_sidebar_width(10.0), MIN_CONTEXT_SIDEBAR_WIDTH);
+        assert_eq!(clamp_context_sidebar_width(999.0), MAX_CONTEXT_SIDEBAR_WIDTH);
+        assert_eq!(
+            clamp_context_sidebar_split_ratio(f32::INFINITY),
+            DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO
+        );
+        assert_eq!(
+            clamp_context_sidebar_split_ratio(0.05),
+            MIN_CONTEXT_SIDEBAR_SPLIT_RATIO
+        );
+        assert_eq!(
+            clamp_context_sidebar_split_ratio(0.95),
+            MAX_CONTEXT_SIDEBAR_SPLIT_RATIO
+        );
+    }
+}

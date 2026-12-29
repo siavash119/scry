@@ -344,6 +344,9 @@ pub enum SidebarHeaderButtonModel {
     HistoryToggle {
         is_active: bool,
     },
+    ContextSidebarToggle {
+        is_active: bool,
+    },
     OpenSettings {
         is_active: bool,
     },

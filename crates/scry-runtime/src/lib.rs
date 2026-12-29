@@ -65,7 +65,7 @@ pub use settings_controller::{
 };
 pub use shell_core::{
     ActiveModal, ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, ArchivePluginEntry,
-    DEFAULT_SIDEBAR_WIDTH, DesktopNotificationRecord, HostCapabilities, HostEffects,
+    ContextSidebarViewModel, ContextSidebarWindowState, DEFAULT_SIDEBAR_WIDTH, DesktopNotificationRecord, HostCapabilities, HostEffects,
     KeybindCheatSheetAction, KeybindCheatSheetEntry, KeybindCheatSheetGroup,
     KeybindCheatSheetPluginSource, KeybindCheatSheetSectionKind, KeybindCheatSheetState,
     LightboxRect, LightboxStatus, LightboxStatusTone, LogicalPanelId, LogicalPanelState,

@@ -1763,6 +1763,7 @@ pub enum ShellCommand {
     MoveTabToNewWindow,
     ClearClosedHistory,
     ToggleSidebar,
+    ToggleContextSidebar,
     MoveTabUp,
     MoveTabDown,
     IncreaseIndent,
@@ -1823,6 +1824,7 @@ impl ShellCommand {
         Self::MoveTabToNewWindow,
         Self::ClearClosedHistory,
         Self::ToggleSidebar,
+        Self::ToggleContextSidebar,
         Self::MoveTabUp,
         Self::MoveTabDown,
         Self::IncreaseIndent,
@@ -1883,6 +1885,7 @@ impl ShellCommand {
             Self::MoveTabToNewWindow => "move_tab_to_new_window",
             Self::ClearClosedHistory => "clear_closed_history",
             Self::ToggleSidebar => "toggle_sidebar",
+            Self::ToggleContextSidebar => "toggle_context_sidebar",
             Self::MoveTabUp => "move_tab_up",
             Self::MoveTabDown => "move_tab_down",
             Self::IncreaseIndent => "increase_indent",
@@ -1944,6 +1947,7 @@ impl ShellCommand {
             Self::MoveTabToNewWindow => "Move Tab Subtree to New Window",
             Self::ClearClosedHistory => "Clear Closed Tabs & Windows History",
             Self::ToggleSidebar => "Toggle Sidebar",
+            Self::ToggleContextSidebar => "Toggle Context Sidebar",
             Self::MoveTabUp => "Move Tab Up",
             Self::MoveTabDown => "Move Tab Down",
             Self::IncreaseIndent => "Indent Tab (Make Child)",
@@ -2028,6 +2032,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::FindNext
         | ShellCommand::FindPrev
         | ShellCommand::ToggleSidebar
+        | ShellCommand::ToggleContextSidebar
         | ShellCommand::IncreaseUiScale
         | ShellCommand::DecreaseUiScale
         | ShellCommand::ResetUiScale
@@ -2140,6 +2145,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert("clear_closed_history".to_string(), Vec::new());
     m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
+    m.insert(
+        "toggle_context_sidebar".to_string(),
+        vec!["Ctrl+Shift+b".to_string()],
+    );
     m.insert(
         "move_tab_up".to_string(),
         vec![
@@ -3139,6 +3148,7 @@ impl KeybindAction for ShellCommand {
             "move_tab_to_new_window" => Some(Self::MoveTabToNewWindow),
             "clear_closed_history" => Some(Self::ClearClosedHistory),
             "toggle_sidebar" => Some(Self::ToggleSidebar),
+            "toggle_context_sidebar" => Some(Self::ToggleContextSidebar),
             "move_tab_up" => Some(Self::MoveTabUp),
             "move_tab_down" => Some(Self::MoveTabDown),
             "increase_indent" => Some(Self::IncreaseIndent),

@@ -6,6 +6,7 @@
 pub mod archive_state;
 pub mod auth_recovery;
 pub mod catalog;
+pub mod context_sidebar;
 pub mod cookie;
 pub mod feed;
 pub mod flat_reply_tree;
@@ -45,6 +46,15 @@ pub use catalog::{
     CatalogTileSpec, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryLayoutMode, ListingViewMode,
     compute_catalog_card_metrics, compute_catalog_thumb_slot_size, compute_catalog_tile_height,
     step_catalog_grid, visible_catalog_grid_range,
+};
+pub use context_sidebar::{
+    CONTEXT_PANEL_ID_MINIMAP, CONTEXT_SIDEBAR_SLIM_RAIL_WIDTH,
+    DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO, DEFAULT_CONTEXT_SIDEBAR_WIDTH,
+    MAX_CONTEXT_SIDEBAR_SPLIT_RATIO, MAX_CONTEXT_SIDEBAR_WIDTH, MIN_CONTEXT_SIDEBAR_SPLIT_RATIO,
+    MIN_CONTEXT_SIDEBAR_WIDTH, ContextInfoAccordion, ContextInfoBadge, ContextInfoPanelSpec,
+    ContextInfoSection, ContextInfoStat, ContextInfoTone, ContextSidebarAction,
+    ContextSidebarBody, ContextSidebarPanelSpec, ContextSidebarSlot, MinimapItem, MinimapSpec,
+    clamp_context_sidebar_split_ratio, clamp_context_sidebar_width,
 };
 pub use flat_reply_tree::{
     FlatReplyToggleOutcome, FlatReplyTree, NestedCardNode, build_nested_card_tree,

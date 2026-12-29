@@ -197,6 +197,34 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_context_sidebar_open(&mut self, open: bool) {
+        self.settings.context_sidebar_open = open;
+        self.persist_shell_settings();
+    }
+
+    pub fn set_context_sidebar_width(&mut self, width: f32) {
+        self.settings.context_sidebar_width = scry_core::clamp_context_sidebar_width(width);
+        self.persist_shell_settings();
+    }
+
+    pub fn set_context_sidebar_split_ratio(&mut self, ratio: f32) {
+        self.settings.context_sidebar_split_ratio =
+            scry_core::clamp_context_sidebar_split_ratio(ratio);
+        self.persist_shell_settings();
+    }
+
+    pub fn set_context_sidebar_slim_rail_open(&mut self, open: bool) {
+        self.settings.context_sidebar_slim_rail_open = open;
+        self.persist_shell_settings();
+    }
+
+    pub fn set_context_sidebar_panel_pref(&mut self, route_kind: String, panel_id: String) {
+        self.settings
+            .context_sidebar_panel_prefs
+            .insert(route_kind, panel_id);
+        self.persist_shell_settings();
+    }
+
     pub fn compiled_unified_feed_filter_rules(
         &self,
     ) -> &[(

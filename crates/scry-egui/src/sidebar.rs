@@ -43,6 +43,7 @@ enum DeferredSidebarOp {
     OpenSettings,
     PluginHeaderAction { plugin_id: String, action_id: String },
     ToggleHistory,
+    ToggleContextSidebar,
     SelectTab(TabId),
     ToggleTabSelection(TabId),
     SelectTabRangeTo(TabId),
@@ -275,6 +276,14 @@ pub fn ui_sidebar_for_window(
                         .clicked()
                     {
                         ops.push(DeferredSidebarOp::ToggleHistory);
+                    }
+                }
+                SidebarHeaderButtonModel::ContextSidebarToggle { is_active } => {
+                    if draw_hdr_btn(ui, Some(scry_core::IconId::ChartColumn), "Info", *is_active)
+                        .on_hover_text("Toggle Context Sidebar")
+                        .clicked()
+                    {
+                        ops.push(DeferredSidebarOp::ToggleContextSidebar);
                     }
                 }
                 SidebarHeaderButtonModel::OpenSettings { is_active } => {
@@ -1619,6 +1628,12 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
         }
         DeferredSidebarOp::ToggleHistory => {
             let _ = shell.dispatch_shell(ShellAction::ToggleHistoryPopover(wid));
+        }
+        DeferredSidebarOp::ToggleContextSidebar => {
+            let _ = shell.dispatch_shell(ShellAction::ContextSidebar {
+                window_id: Some(wid),
+                action: scry_core::ContextSidebarAction::ToggleOpen,
+            });
         }
         DeferredSidebarOp::SelectTab(tid) => {
             let _ = shell.dispatch_shell(ShellAction::SelectTab {

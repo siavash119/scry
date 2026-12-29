@@ -218,11 +218,21 @@ where
         let chrome = self.window_chrome(wid);
         let is_settings_active = self.settings.is_window_open()
             || active_route.is_some_and(PluginRoute::is_settings);
-        let header_buttons = project_sidebar_header_buttons(
+        let mut header_buttons = project_sidebar_header_buttons(
             plugin_actions,
             chrome.is_history_open,
             is_settings_active,
         );
+        let ctx_vm = self.project_context_sidebar(wid);
+        if ctx_vm.has_any_panels() {
+            let insert_pos = header_buttons.len().saturating_sub(1);
+            header_buttons.insert(
+                insert_pos,
+                crate::chrome_models::SidebarHeaderButtonModel::ContextSidebarToggle {
+                    is_active: ctx_vm.is_open,
+                },
+            );
+        }
         let closed_history = chrome
             .is_history_open
             .then(|| project_closed_history(self.workspace.closed_history(Some(wid))));
@@ -1745,6 +1755,16 @@ where
         }
         for (route, title, is_priv) in visits_to_record {
             self.record_visit_history_for_route(&route, &title, is_priv);
+        }
+        // Prune ContextSidebar state for closed windows and notify plugins when an activated
+        // tab's ContextSidebar is visible.
+        let live_wids: HashSet<RuntimeWindowId> = self.workspace.window_ids().iter().copied().collect();
+        self.context_sidebars.retain(|wid, _| live_wids.contains(wid));
+        let mut notified_context_wids = HashSet::new();
+        for (wid, _, _, _) in &ws_fx.activated_tabs {
+            if notified_context_wids.insert(*wid) {
+                fx.merge(self.notify_context_sidebar_visible(*wid));
+            }
         }
         if let Some((plug_opt, site_opt, container_opt)) = activated_archive_filters {
             let plugin_changed = self.archive_explorer.plugin_filter != plug_opt;

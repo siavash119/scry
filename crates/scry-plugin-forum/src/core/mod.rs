@@ -2952,6 +2952,70 @@ impl PluginCore for ForumCore {
         outcome
     }
 
+    fn project_context_sidebar(
+        &self,
+        tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        if cards.is_empty() {
+            return Vec::new();
+        }
+        let total = cards.len();
+        let search_q = if sess.search_highlight && !sess.search_query.trim().is_empty() {
+            sess.search_query.trim().to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        let items: Vec<scry_core::MinimapItem> = cards
+            .iter()
+            .enumerate()
+            .map(|(idx, (item_key, card))| {
+                let preview = card
+                    .header_chips
+                    .first()
+                    .map(|c| c.text.as_str())
+                    .unwrap_or("");
+                let is_search_match = !search_q.is_empty()
+                    && (card
+                        .header_chips
+                        .iter()
+                        .any(|c| c.text.to_ascii_lowercase().contains(&search_q))
+                        || card
+                            .body_spans
+                            .iter()
+                            .any(|s| s.text.to_ascii_lowercase().contains(&search_q)));
+                scry_core::MinimapItem {
+                    item_key: *item_key,
+                    has_media: !card.media.is_empty(),
+                    is_search_match,
+                    is_highlight: idx == 0 || card.is_op || card.is_sticky,
+                    density: (card.raw_depth as f32 / 6.0).clamp(0.0, 1.0),
+                    tooltip: scry_core::MinimapItem::format_tooltip(idx, total, preview),
+                }
+            })
+            .collect();
+        vec![scry_core::ContextSidebarPanelSpec::minimap(
+            scry_core::MinimapSpec::from_stream_items(
+                items,
+                Some(sess.stream.focused_idx),
+                sess.stream.scroll_y,
+                sess.stream.viewport_height,
+                140.0,
+                None,
+            ),
+        )]
+    }
+
     fn collect_visible_hint_targets(
         &self,
         tab_id: TabId,

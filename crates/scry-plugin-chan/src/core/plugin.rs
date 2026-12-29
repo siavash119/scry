@@ -1885,6 +1885,107 @@ impl PluginCore for ChanCore {
         PluginOutcome::none()
     }
 
+    fn project_context_sidebar(
+        &self,
+        tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let stream = sess.stream();
+        let search_active =
+            sess.in_page_search_highlight() && !sess.in_page_search_query().is_empty();
+        let matcher = sess.in_page_search_matcher();
+
+        let (items, unread_start_index) = if let Some(thread) = sess.thread_data() {
+            if thread.posts.is_empty() {
+                return Vec::new();
+            }
+            let total = thread.posts.len();
+            let replies_map = thread.replies_map();
+            let items: Vec<scry_core::MinimapItem> = thread
+                .posts
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    let reply_count = replies_map.get(&p.no).map_or(0, Vec::len);
+                    let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
+                    let is_search_match = search_active
+                        && matcher.matches_any(&[
+                            &plain,
+                            p.sub.as_deref().unwrap_or(""),
+                            p.name.as_str(),
+                        ]);
+                    let is_you = sess.is_you_post(p.no);
+                    let snippet = p
+                        .sub
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(plain.trim());
+                    let preview = if snippet.is_empty() {
+                        format!("No.{}", p.no)
+                    } else {
+                        format!("No.{} · {snippet}", p.no)
+                    };
+                    scry_core::MinimapItem {
+                        item_key: p.no,
+                        has_media: p.has_file(),
+                        is_search_match,
+                        is_highlight: idx == 0 || is_you,
+                        density: (reply_count as f32 / 8.0).clamp(0.0, 1.0),
+                        tooltip: scry_core::MinimapItem::format_tooltip(idx, total, &preview),
+                    }
+                })
+                .collect();
+            let unread = sess.unread_count();
+            let unread_start =
+                (unread > 0 && unread < total).then(|| total.saturating_sub(unread));
+            (items, unread_start)
+        } else if !sess.merged_posts().is_empty() {
+            let merged = sess.merged_posts();
+            let total = merged.len();
+            let items: Vec<scry_core::MinimapItem> = merged
+                .iter()
+                .enumerate()
+                .map(|(idx, m)| {
+                    let p = &m.post;
+                    let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
+                    let is_search_match = search_active && matcher.matches_any(&[&plain]);
+                    let preview = if plain.trim().is_empty() {
+                        format!("/{}/ No.{}", m.board_code, p.no)
+                    } else {
+                        format!("/{}/ {}", m.board_code, plain.trim())
+                    };
+                    scry_core::MinimapItem {
+                        item_key: p.no,
+                        has_media: p.has_file(),
+                        is_search_match,
+                        is_highlight: p.resto == 0,
+                        density: 0.0,
+                        tooltip: scry_core::MinimapItem::format_tooltip(idx, total, &preview),
+                    }
+                })
+                .collect();
+            (items, None)
+        } else {
+            return Vec::new();
+        };
+
+        vec![scry_core::ContextSidebarPanelSpec::minimap(
+            scry_core::MinimapSpec::from_stream_items(
+                items,
+                Some(stream.focused_idx),
+                stream.scroll_y,
+                stream.viewport_height,
+                140.0,
+                unread_start_index,
+            ),
+        )]
+    }
+
     fn collect_visible_hint_targets(
         &self,
         tab_id: TabId,
@@ -2562,6 +2663,47 @@ impl scry_plugin_sdk::PluginAgentOps for ChanAgentOps {
     }
 }
 
+fn strip_chan_html_snippet(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(128));
+    let mut in_tag = false;
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !prev_space && !out.is_empty() {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            }
+            '>' => {
+                in_tag = false;
+            }
+            _ if in_tag => {}
+            c if c.is_whitespace() => {
+                if !prev_space && !out.is_empty() {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            }
+            c => {
+                out.push(c);
+                prev_space = false;
+            }
+        }
+        if out.len() >= 120 {
+            break;
+        }
+    }
+    out.replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&amp;", "&")
+        .trim()
+        .to_string()
+}
+
 #[cfg(test)]
 mod display_name_tests {
     use scry_plugin_sdk::PluginCore;
@@ -2571,5 +2713,12 @@ mod display_name_tests {
         let plugin = crate::core::ChanCore::new();
         assert_eq!(plugin.name(), "Chan");
         assert_eq!(plugin.short_display_name(), "Chan");
+    }
+
+    #[test]
+    fn strip_chan_html_snippet_removes_tags_and_decodes_entities() {
+        let raw = r##"<a href="#p123" class="quotelink">&gt;&gt;123</a><br><span class="quote">&gt;be me &amp; friend</span>"##;
+        let plain = super::strip_chan_html_snippet(raw);
+        assert_eq!(plain, ">>123 >be me & friend");
     }
 }

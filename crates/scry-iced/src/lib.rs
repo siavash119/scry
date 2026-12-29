@@ -3,6 +3,7 @@ pub mod archive_toolbar;
 pub mod auth_recovery;
 pub mod catalog;
 pub mod collapsible;
+pub mod context_sidebar;
 pub mod default_views;
 pub mod dockable_panel;
 pub(crate) mod expanded_media;
@@ -75,6 +76,7 @@ pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
     collapsible_toggle_button, compute_collapsible_metrics,
 };
+pub use context_sidebar::{ContextSidebarCallbacks, view_context_sidebar};
 pub use default_views::{
     DefaultViewMessage, UnifiedFeedViewContext, build_container_mode_bar,
     estimate_unified_feed_item_heights, estimate_unified_feed_item_heights_with_search,

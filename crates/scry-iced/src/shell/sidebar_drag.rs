@@ -93,6 +93,13 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            SidebarMessage::ToggleContextSidebar => {
+                let wid = self.core.workspace().focused_id();
+                self.dispatch_core(ShellAction::ContextSidebar {
+                    window_id: wid,
+                    action: scry_core::ContextSidebarAction::ToggleOpen,
+                })
+            }
             SidebarMessage::NewTab(parent_opt) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
                     self.core.window_chrome_mut(wid).context_menu_tab = None;

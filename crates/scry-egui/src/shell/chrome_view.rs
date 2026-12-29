@@ -467,6 +467,22 @@ impl BrowserShell {
                 });
         }
 
+        let ctx_vm = self.core.project_context_sidebar(wid);
+        let ui_font_size = self.core.settings().shell_settings().ui_font_size;
+        let ctx_actions = crate::context_sidebar::show_context_sidebar(
+            ui,
+            wid,
+            &ctx_vm,
+            &content_p,
+            ui_font_size,
+        );
+        for action in ctx_actions {
+            let _ = self.dispatch_shell(ShellAction::ContextSidebar {
+                window_id: Some(wid),
+                action,
+            });
+        }
+
         let mut content_style = (*ctx.global_style()).clone();
         content_style.visuals = palette_to_visuals(&content_p);
         let content_frame = Frame::NONE

@@ -4466,6 +4466,83 @@ impl PluginCore for XCore {
         PluginOutcome::none()
     }
 
+    fn project_context_sidebar(
+        &self,
+        tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        let Some(tab) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let items_raw = tab.projected_items_with_settings(&self.settings);
+        if items_raw.is_empty() {
+            return Vec::new();
+        }
+        let total = items_raw.len();
+        let search_q = if tab.search_highlight_enabled && !tab.search_query.trim().is_empty() {
+            tab.search_query.trim().to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        let items: Vec<scry_core::MinimapItem> = items_raw
+            .iter()
+            .enumerate()
+            .map(|(idx, it)| {
+                let item_key = scry_core::clamp_stream_item_key(it.stream_key());
+                let (has_media, is_search_match, is_highlight, density, preview) = match it {
+                    crate::model::post::XStreamItem::Post {
+                        post,
+                        depth,
+                        is_focal,
+                        ..
+                    } => {
+                        let matched = !search_q.is_empty()
+                            && (post.text.to_ascii_lowercase().contains(&search_q)
+                                || post.author.handle.to_ascii_lowercase().contains(&search_q));
+                        let label = if post.text.trim().is_empty() {
+                            format!("@{}", post.author.handle)
+                        } else {
+                            format!("@{}: {}", post.author.handle, post.text.trim())
+                        };
+                        (
+                            !post.media.is_empty(),
+                            matched,
+                            *is_focal || idx == 0,
+                            (*depth as f32 / 6.0).clamp(0.0, 1.0),
+                            label,
+                        )
+                    }
+                    crate::model::post::XStreamItem::Trend { trend } => {
+                        let matched = !search_q.is_empty()
+                            && trend.name.to_ascii_lowercase().contains(&search_q);
+                        (false, matched, false, 0.0, trend.name.clone())
+                    }
+                    _ => (false, false, false, 0.0, String::new()),
+                };
+                scry_core::MinimapItem {
+                    item_key,
+                    has_media,
+                    is_search_match,
+                    is_highlight,
+                    density,
+                    tooltip: scry_core::MinimapItem::format_tooltip(idx, total, &preview),
+                }
+            })
+            .collect();
+        vec![scry_core::ContextSidebarPanelSpec::minimap(
+            scry_core::MinimapSpec::from_stream_items(
+                items,
+                Some(tab.stream.focused_idx),
+                tab.stream.scroll_y,
+                tab.stream.viewport_height,
+                140.0,
+                None,
+            ),
+        )]
+    }
+
     fn collect_visible_hint_targets(
         &self,
         tab_id: TabId,

@@ -480,6 +480,12 @@ where
                     fx.merge(self.notify_window_content_resized(wid));
                 }
             }
+            ShellCommand::ToggleContextSidebar => {
+                return self.handle_context_sidebar_action(
+                    eff_wid,
+                    scry_core::ContextSidebarAction::ToggleOpen,
+                );
+            }
             ShellCommand::FocusUrlInput => {
                 if let Some(wid) = eff_wid {
                     let ws_fx = self.workspace.ensure_sidebar_visible(wid);

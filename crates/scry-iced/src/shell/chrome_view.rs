@@ -481,7 +481,39 @@ impl BrowserShell {
             .width(Length::Shrink)
             .height(Length::Fill)
             .boxed();
-        let main_body = row![sidebar_slot, content_col.boxed()]
+
+        // Docked right-edge ContextSidebar at child index 2 (after `content_col` at index 1)
+        // so toggling either sidebar never shifts the active tab's scrollable widget path.
+        let mut ctx_children: Vec<Element<'_, ShellMessage>> = Vec::with_capacity(1);
+        if let Some(wid) = runtime_wid {
+            let ctx_vm = self.core.project_context_sidebar(wid);
+            let ui_font_size = self.core.settings().shell_settings().ui_font_size;
+            if let Some(ctx_elem) = crate::context_sidebar::view_context_sidebar(
+                ctx_vm,
+                p,
+                ui_font_size,
+                self.is_resizing_context_sidebar,
+                self.is_resizing_context_sidebar_split,
+                crate::context_sidebar::ContextSidebarCallbacks {
+                    on_action: std::sync::Arc::new(move |action| {
+                        ShellMessage::ContextSidebar(window_id, action)
+                    }),
+                    on_width_resize_started: ShellMessage::ContextSidebarWidthResizeStarted,
+                    on_width_resize_ended: ShellMessage::ContextSidebarWidthResizeEnded,
+                    on_width_reset: ShellMessage::ContextSidebarWidthReset,
+                    on_split_resize_started: ShellMessage::ContextSidebarSplitResizeStarted,
+                    on_split_resize_ended: ShellMessage::ContextSidebarSplitResizeEnded,
+                },
+            ) {
+                ctx_children.push(ctx_elem);
+            }
+        }
+        let context_sidebar_slot = iced::widget::Row::with_children(ctx_children)
+            .width(Length::Shrink)
+            .height(Length::Fill)
+            .boxed();
+
+        let main_body = row![sidebar_slot, content_col.boxed(), context_sidebar_slot]
             .width(Length::Fill)
             .height(Length::Fill);
 

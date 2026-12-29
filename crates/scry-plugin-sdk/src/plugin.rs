@@ -2601,6 +2601,45 @@ pub trait PluginCore: Any + Send + 'static {
     ) -> PluginOutcome<Self::Route, Self::Message> {
         PluginOutcome::none()
     }
+
+    /// Projects contextual secondary panels (`ThreadMinimap`, info cards, etc.) for the right-edge
+    /// `ContextSidebar` when `tab_id` is active. `route` is `None` for homogeneous plugin-merged
+    /// `Container` tabs. Implementations **MUST NOT** perform synchronous disk/SQLite or network I/O.
+    fn project_context_sidebar(
+        &self,
+        _tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<scry_core::ContextSidebarPanelSpec> {
+        Vec::new()
+    }
+
+    /// Invoked when `ContextSidebar` is open and displaying `tab_id`, allowing a plugin to kick
+    /// off lazy non-blocking metadata fetches (e.g. subreddit info) without doing I/O during view
+    /// projection.
+    fn on_context_sidebar_visible(
+        &mut self,
+        _tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        PluginOutcome::none()
+    }
+
+    /// Handles a panel-originated [`scry_core::ContextSidebarAction`] (e.g. link click or manual
+    /// refresh) for `tab_id`.
+    fn on_context_sidebar_action(
+        &mut self,
+        _tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        _action: &scry_core::ContextSidebarAction,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        PluginOutcome::none()
+    }
 }
 
 /// Single matched item returned by [`PluginCore::search_open_tab`] during `OpenTabsSearch`.

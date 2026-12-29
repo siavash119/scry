@@ -40,6 +40,7 @@ use crate::workspace::{RuntimeWindowId, ShellWorkspace};
 
 mod archive_explorer;
 mod commands;
+mod context_sidebar;
 mod dockable_panels;
 mod keybind_help;
 mod hint_mode;
@@ -76,6 +77,7 @@ pub use saved_media::{MediaBytesFetcher, SavedMediaExportRequest};
 #[cfg(test)]
 mod tests;
 
+pub use context_sidebar::{ContextSidebarViewModel, ContextSidebarWindowState};
 pub use dockable_panels::{LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelBounds};
 pub use outcomes::{apply_plugin_outcome_core_mutations, apply_settings_tab_section_update};
 pub use workspace::{resolve_container_view_mode, resolve_target_window};
@@ -866,6 +868,10 @@ pub enum ShellAction {
         container_id: TabId,
         item_key: u64,
     },
+    ContextSidebar {
+        window_id: Option<RuntimeWindowId>,
+        action: scry_core::ContextSidebarAction,
+    },
 }
 
 
@@ -901,6 +907,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     screenshot_pool: ScreenshotWorkerPool,
     chrome: HashMap<RuntimeWindowId, RuntimeWindowChrome>,
     sidebar_widths: HashMap<RuntimeWindowId, f32>,
+    context_sidebars: HashMap<RuntimeWindowId, ContextSidebarWindowState>,
     dockable_panels: HashMap<LogicalPanelId, LogicalPanelState>,
     search_states: HashMap<TabId, TabSearchState>,
     unified_feeds: PluginTabStore<VirtualStream<u8>>,
@@ -1027,6 +1034,7 @@ where
             screenshot_pool: ScreenshotWorkerPool::new_lazy(screenshot_worker_concurrency()),
             chrome,
             sidebar_widths,
+            context_sidebars: HashMap::new(),
             dockable_panels: HashMap::new(),
             search_states: HashMap::new(),
             unified_feeds: PluginTabStore::new(),
@@ -1378,7 +1386,8 @@ where
         } else {
             0.0
         };
-        let content_width = (window_width - sidebar_w).max(MIN_CONTENT_WIDTH);
+        let context_sidebar_w = self.project_context_sidebar(window_id).total_width();
+        let content_width = (window_width - sidebar_w - context_sidebar_w).max(MIN_CONTENT_WIDTH);
         let content_height =
             (window_height - self.capabilities.chrome_overhead_height).max(MIN_CONTENT_HEIGHT);
         (content_width, content_height)
@@ -2440,6 +2449,9 @@ where
                     .entry_or_default(container_id, is_priv)
                     .toggle_filter_stub_expanded(item_key);
                 HostEffects::none()
+            }
+            ShellAction::ContextSidebar { window_id, action } => {
+                self.handle_context_sidebar_action(window_id, action)
             }
         }
     }

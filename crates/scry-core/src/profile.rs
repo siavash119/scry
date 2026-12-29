@@ -129,6 +129,14 @@ fn default_sidebar_width() -> f32 {
     250.0
 }
 
+fn default_context_sidebar_width() -> f32 {
+    crate::context_sidebar::DEFAULT_CONTEXT_SIDEBAR_WIDTH
+}
+
+fn default_context_sidebar_split_ratio() -> f32 {
+    crate::context_sidebar::DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO
+}
+
 fn default_window_width() -> f32 {
     1280.0
 }
@@ -964,6 +972,16 @@ pub struct ShellSettings {
     pub disabled_plugins: Vec<String>,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    #[serde(default)]
+    pub context_sidebar_open: bool,
+    #[serde(default = "default_context_sidebar_width")]
+    pub context_sidebar_width: f32,
+    #[serde(default = "default_context_sidebar_split_ratio")]
+    pub context_sidebar_split_ratio: f32,
+    #[serde(default = "default_true")]
+    pub context_sidebar_slim_rail_open: bool,
+    #[serde(default)]
+    pub context_sidebar_panel_prefs: HashMap<String, String>,
     #[serde(default = "default_window_width")]
     pub window_width: f32,
     #[serde(default = "default_window_height")]
@@ -1098,6 +1116,11 @@ impl Default for ShellSettings {
             plugin_order: Vec::new(),
             disabled_plugins: Vec::new(),
             sidebar_width: default_sidebar_width(),
+            context_sidebar_open: false,
+            context_sidebar_width: default_context_sidebar_width(),
+            context_sidebar_split_ratio: default_context_sidebar_split_ratio(),
+            context_sidebar_slim_rail_open: true,
+            context_sidebar_panel_prefs: HashMap::new(),
             window_width: default_window_width(),
             window_height: default_window_height(),
             settings_window_width: default_settings_window_width(),

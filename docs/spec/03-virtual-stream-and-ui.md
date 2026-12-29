@@ -154,6 +154,15 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 - Reusable floating or OS-detached auxiliary window (`QuickReply`, `XComposer`, `"quick_note"`).
 - Persists `DockablePanelPrefs` per panel key in `shell.json`: `width` (default `420`), `height` (default `380`), `detached` (default `false`), `always_on_top` (default `false`), docked `x`/`y`, and detached `detached_x`/`detached_y`.
 
+### `ContextSidebar` & `ThreadMinimap` (`Ctrl+Shift+b`)
+
+- **Docked Right-Edge Pane (`ContextSidebar`):** Distinct from the left `TabTree` sidebar and floating `DockablePanel`s. Owned per window by `ShellCore` (`ContextSidebarWindowState`), pushing the main viewport horizontally (`compute_content_pane_size` subtracts its visible width) and auto-hiding when the active tab offers no contextual panels. Never included in `StreamScreenshot` captures.
+- **Two Composable Slots:**
+  - **Resizable Content Pane (`220..=520px`, default `280px`):** Supports a top panel switcher bar across all `ContextSidebarSlot::Content` panels offered by the active tab, an optional top/bottom vertical split (`0.2..=0.8`, default `0.5`) with a vertical drag handle, and double-click width reset on the left-edge horizontal resizer.
+  - **Fixed-Width Slim Rail (`52px`):** Hosts narrow companion visualizations (`ContextSidebarSlot::SlimRail`, e.g. `ThreadMinimap`) either side-by-side alongside the content pane or standalone when no content panel is active.
+- **Cross-Plugin `ThreadMinimap`:** Projected declaratively (`MinimapSpec`) by `Chan`, `Reddit`, `X`, `HN`, `Forum`, `RSS`, and `UnifiedFeed` stream tabs. Renders the visible viewport band, focused item bar, media ticks, highlight ticks (OP, `(You)`, unread), search-match ticks, unread boundary divider, and reply/nesting density ticks. Supports non-focus-stealing left-click jump, continuous drag scrubbing, and hover item preview.
+- **Declarative `ContextInfoPanelSpec`:** Renders title, optional subtitle, semantic badge (`Accent`, `Success`, `Danger`, `Muted`), key/value stat pills, rich-text sections with clickable links, collapsible accordions, loading/error states, and manual refresh triggers identically across all native frontends.
+
 ---
 
 ## 9. Theming & Typography
