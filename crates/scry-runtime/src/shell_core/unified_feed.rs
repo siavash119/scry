@@ -99,16 +99,8 @@ where
         if total == 0 {
             return HostEffects::none();
         }
-        let clamped = if ratio.is_finite() {
-            ratio.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
-            .min(total.saturating_sub(1));
         let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
-        let _ = uf.set_focus(target_idx, None);
-        let target_y = uf.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+        let (_, target_y) = uf.scrub_minimap_ratio(ratio, total, 140.0);
         let mut fx = HostEffects::none();
         fx.unified_feed_scroll_ops
             .push((container_id, scry_plugin_sdk::ScrollOp::ScrollToY(target_y)));

@@ -805,53 +805,42 @@ impl Sidebar {
                     });
                     top_actions = top_actions.push(history_btn.boxed());
                 }
-                SidebarHeaderButton::ContextSidebarToggle { is_active } => {
+                toggle @ (SidebarHeaderButton::ContextSidebarToggle { is_active }
+                | SidebarHeaderButton::MinimapToggle { is_active }) => {
                     let is_active = *is_active;
-                    let ctx_fg = if is_active {
+                    let (icon_id, label, msg) = match toggle {
+                        SidebarHeaderButton::MinimapToggle { .. } => (
+                            scry_core::IconId::ChartColumn,
+                            "Map",
+                            SidebarMessage::ToggleMinimap,
+                        ),
+                        _ => (
+                            scry_core::IconId::Globe,
+                            "Info",
+                            SidebarMessage::ToggleContextSidebar,
+                        ),
+                    };
+                    let fg = if is_active {
                         contrast_text_on_color(&p, p.accent)
                     } else {
                         p.text_secondary
                     };
-                    let ctx_btn = button(
+                    let toggle_btn = button(
                         row![
-                            crate::icons::icon(scry_core::IconId::Globe, ui_small_pt, ctx_fg),
-                            text("Info")
+                            crate::icons::icon(icon_id, ui_small_pt, fg),
+                            text(label)
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
                         ]
                         .spacing(4)
                         .align_y(Alignment::Center),
                     )
-                    .on_press(SidebarMessage::ToggleContextSidebar)
+                    .on_press(msg)
                     .padding([4, 8])
                     .style(move |_theme, status| {
                         toolbar_toggle_button_style(&p, is_active, status)
                     });
-                    top_actions = top_actions.push(ctx_btn.boxed());
-                }
-                SidebarHeaderButton::MinimapToggle { is_active } => {
-                    let is_active = *is_active;
-                    let map_fg = if is_active {
-                        contrast_text_on_color(&p, p.accent)
-                    } else {
-                        p.text_secondary
-                    };
-                    let map_btn = button(
-                        row![
-                            crate::icons::icon(scry_core::IconId::ChartColumn, ui_small_pt, map_fg),
-                            text("Map")
-                                .size(ui_small_pt)
-                                .wrapping(iced::widget::text::Wrapping::None),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(SidebarMessage::ToggleMinimap)
-                    .padding([4, 8])
-                    .style(move |_theme, status| {
-                        toolbar_toggle_button_style(&p, is_active, status)
-                    });
-                    top_actions = top_actions.push(map_btn.boxed());
+                    top_actions = top_actions.push(toggle_btn.boxed());
                 }
             }
         }

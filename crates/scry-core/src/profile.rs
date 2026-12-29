@@ -978,7 +978,7 @@ pub struct ShellSettings {
     pub context_sidebar_width: f32,
     #[serde(default = "default_context_sidebar_split_ratio")]
     pub context_sidebar_split_ratio: f32,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub context_sidebar_slim_rail_open: bool,
     #[serde(default)]
     pub context_sidebar_panel_prefs: HashMap<String, String>,

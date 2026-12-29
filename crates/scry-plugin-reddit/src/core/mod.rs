@@ -4773,11 +4773,11 @@ impl PluginCore for RedditCore {
         &self,
         _tab_id: TabId,
         route: Option<&Self::Route>,
-    ) -> (bool, bool) {
-        (
-            route_subreddit_for_info(route).is_some(),
-            !matches!(route, Some(RedditRoute::Subreddit { .. })),
-        )
+    ) -> scry_core::ContextSidebarCapabilities {
+        scry_core::ContextSidebarCapabilities {
+            info_panel: route_subreddit_for_info(route).is_some(),
+            minimap_rail: !matches!(route, Some(RedditRoute::Subreddit { .. })),
+        }
     }
 
     fn project_context_sidebar(
@@ -4887,15 +4887,7 @@ impl PluginCore for RedditCore {
                 if total == 0 {
                     return PluginOutcome::none();
                 }
-                let clamped = if ratio.is_finite() {
-                    ratio.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
-                    .min(total.saturating_sub(1));
-                let _ = sess.stream.set_focus(target_idx, None);
-                let target_y = sess.stream.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+                let (_, target_y) = sess.stream.scrub_minimap_ratio(*ratio, total, 140.0);
                 let is_catalog = sess.thread.is_none()
                     && sess.effective_listing_view_mode(&self.settings)
                         == scry_core::ListingViewMode::Catalog;
@@ -5530,12 +5522,18 @@ mod proxy_wiring_tests {
             RedditRoute::parse("/r/rust/comments/abc123/hello").expect("thread route");
         assert_eq!(
             core.context_sidebar_capabilities(1, Some(&sub_route)),
-            (true, false),
+            scry_core::ContextSidebarCapabilities {
+                info_panel: true,
+                minimap_rail: false,
+            },
             "Reddit subreddit route should offer Info panel only (no Minimap)"
         );
         assert_eq!(
             core.context_sidebar_capabilities(1, Some(&thread_route)),
-            (true, true),
+            scry_core::ContextSidebarCapabilities {
+                info_panel: true,
+                minimap_rail: true,
+            },
             "Reddit thread route should offer both Info panel and Minimap"
         );
     }

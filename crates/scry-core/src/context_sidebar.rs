@@ -27,6 +27,31 @@ pub const MAX_CONTEXT_SIDEBAR_SPLIT_RATIO: f32 = 0.8;
 /// Canonical panel ID for the cross-plugin `ThreadMinimap` slim rail.
 pub const CONTEXT_PANEL_ID_MINIMAP: &str = "minimap";
 
+/// Cheap `O(1)` capability summary describing which right-edge `ContextSidebar` surfaces
+/// (`Info` content pane and/or `ThreadMinimap` slim rail) a tab offers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextSidebarCapabilities {
+    pub info_panel: bool,
+    pub minimap_rail: bool,
+}
+
+impl ContextSidebarCapabilities {
+    pub const NONE: Self = Self {
+        info_panel: false,
+        minimap_rail: false,
+    };
+
+    pub const MINIMAP_ONLY: Self = Self {
+        info_panel: false,
+        minimap_rail: true,
+    };
+
+    #[inline]
+    pub const fn any(self) -> bool {
+        self.info_panel || self.minimap_rail
+    }
+}
+
 /// Layout slot a [`ContextSidebarPanelSpec`] occupies inside `ContextSidebar`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ContextSidebarSlot {

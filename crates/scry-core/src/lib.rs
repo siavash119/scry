@@ -53,7 +53,8 @@ pub use context_sidebar::{
     MAX_CONTEXT_SIDEBAR_SPLIT_RATIO, MAX_CONTEXT_SIDEBAR_WIDTH, MIN_CONTEXT_SIDEBAR_SPLIT_RATIO,
     MIN_CONTEXT_SIDEBAR_WIDTH, ContextInfoAccordion, ContextInfoBadge, ContextInfoPanelSpec,
     ContextInfoSection, ContextInfoStat, ContextInfoTone, ContextSidebarAction,
-    ContextSidebarBody, ContextSidebarPanelSpec, ContextSidebarSlot, MinimapItem, MinimapSpec,
+    ContextSidebarBody, ContextSidebarCapabilities, ContextSidebarPanelSpec, ContextSidebarSlot,
+    MinimapItem, MinimapSpec,
     clamp_context_sidebar_split_ratio, clamp_context_sidebar_width,
 };
 pub use flat_reply_tree::{

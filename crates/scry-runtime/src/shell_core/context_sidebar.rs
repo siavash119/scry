@@ -155,23 +155,26 @@ where
             .unwrap_or_else(|| self.settings.shell_settings().context_sidebar_slim_rail_open)
     }
 
-    /// Cheap `O(1)` capability query returning `(has_info_panel, has_minimap_rail)` for the
+    /// Cheap `O(1)` capability query returning [`scry_core::ContextSidebarCapabilities`] for the
     /// active tab in `wid` without running full per-item `MinimapSpec` projection.
-    pub fn active_tab_context_capabilities(&self, wid: RuntimeWindowId) -> (bool, bool) {
+    pub fn active_tab_context_capabilities(
+        &self,
+        wid: RuntimeWindowId,
+    ) -> scry_core::ContextSidebarCapabilities {
         let Some(window) = self.workspace.window(wid) else {
-            return (false, false);
+            return scry_core::ContextSidebarCapabilities::NONE;
         };
         let tree = window.tab_tree();
         let Some(tab_id) = tree.active_tab_id else {
-            return (false, false);
+            return scry_core::ContextSidebarCapabilities::NONE;
         };
         let Some(node) = tree.nodes.get(&tab_id) else {
-            return (false, false);
+            return scry_core::ContextSidebarCapabilities::NONE;
         };
         match &node.kind {
             ShellTabKind::View(route) => {
                 if route.plugin_id == SYSTEM_PLUGIN_ID {
-                    (false, false)
+                    scry_core::ContextSidebarCapabilities::NONE
                 } else {
                     self.router
                         .as_ref()
@@ -185,21 +188,22 @@ where
                             .as_ref()
                             .context_sidebar_capabilities(tab_id, pid, None)
                     } else {
-                        (false, false)
+                        scry_core::ContextSidebarCapabilities::NONE
                     }
                 }
-                Some(ContainerViewMode::UnifiedFeed) => (false, true),
-                _ => (false, false),
+                Some(ContainerViewMode::UnifiedFeed) => {
+                    scry_core::ContextSidebarCapabilities::MINIMAP_ONLY
+                }
+                _ => scry_core::ContextSidebarCapabilities::NONE,
             },
-            ShellTabKind::Blank => (false, false),
+            ShellTabKind::Blank => scry_core::ContextSidebarCapabilities::NONE,
         }
     }
 
     /// Cheap `O(1)` check for whether the active tab in `wid` can offer any `ContextSidebar`
     /// panel (Info pane or Minimap rail).
     pub fn has_context_sidebar_panels(&self, wid: RuntimeWindowId) -> bool {
-        let (has_info, has_minimap) = self.active_tab_context_capabilities(wid);
-        has_info || has_minimap
+        self.active_tab_context_capabilities(wid).any()
     }
 
     /// Projects the active tab's `ContextSidebar` panels into a toolkit-free
@@ -600,82 +604,62 @@ where
                 let Some(active) = active_ctx else {
                     return HostEffects::none();
                 };
-                match active.kind {
-                    ShellTabKind::View(route) if route.plugin_id != SYSTEM_PLUGIN_ID => {
-                        let outcome = self.router.as_mut().on_context_sidebar_action(
-                            &self.workspace,
-                            active.tab_id,
-                            &route.plugin_id,
-                            Some(&route),
-                            active.is_private,
-                            &ContextSidebarAction::MinimapScrubRatio(ratio),
-                            &mut self.media,
-                        );
-                        self.apply_plugin_outcome(Some(&route.plugin_id), outcome)
-                    }
-                    ShellTabKind::Container
-                        if active.resolved_mode == Some(ContainerViewMode::PluginMerged) =>
-                    {
-                        if let Some(pid) = active.merge_pid {
-                            let outcome = self.router.as_mut().on_context_sidebar_action(
-                                &self.workspace,
-                                active.tab_id,
-                                pid,
-                                None,
-                                active.is_private,
-                                &ContextSidebarAction::MinimapScrubRatio(ratio),
-                                &mut self.media,
-                            );
-                            return self.apply_plugin_outcome(Some(pid), outcome);
-                        }
-                        HostEffects::none()
-                    }
-                    ShellTabKind::Container
-                        if active.resolved_mode == Some(ContainerViewMode::UnifiedFeed) =>
-                    {
-                        self.scrub_unified_feed_to_ratio(wid, active.tab_id, ratio)
-                    }
-                    _ => HostEffects::none(),
+                if matches!(active.kind, ShellTabKind::Container)
+                    && active.resolved_mode == Some(ContainerViewMode::UnifiedFeed)
+                {
+                    return self.scrub_unified_feed_to_ratio(wid, active.tab_id, ratio);
                 }
+                self.dispatch_plugin_context_sidebar_action(
+                    active,
+                    &ContextSidebarAction::MinimapScrubRatio(ratio),
+                )
             }
             action @ (ContextSidebarAction::OpenLink { .. }
             | ContextSidebarAction::RefreshPanel { .. }) => {
                 let Some(active) = active_ctx else {
                     return HostEffects::none();
                 };
-                match active.kind {
-                    ShellTabKind::View(route) if route.plugin_id != SYSTEM_PLUGIN_ID => {
-                        let outcome = self.router.as_mut().on_context_sidebar_action(
-                            &self.workspace,
-                            active.tab_id,
-                            &route.plugin_id,
-                            Some(&route),
-                            active.is_private,
-                            &action,
-                            &mut self.media,
-                        );
-                        self.apply_plugin_outcome(Some(&route.plugin_id), outcome)
-                    }
-                    ShellTabKind::Container
-                        if active.resolved_mode == Some(ContainerViewMode::PluginMerged) =>
-                    {
-                        if let Some(pid) = active.merge_pid {
-                            let outcome = self.router.as_mut().on_context_sidebar_action(
-                                &self.workspace,
-                                active.tab_id,
-                                pid,
-                                None,
-                                active.is_private,
-                                &action,
-                                &mut self.media,
-                            );
-                            return self.apply_plugin_outcome(Some(pid), outcome);
-                        }
-                        HostEffects::none()
-                    }
-                    _ => HostEffects::none(),
-                }
+                self.dispatch_plugin_context_sidebar_action(active, &action)
             }
+        }
+    }
+
+    fn dispatch_plugin_context_sidebar_action(
+        &mut self,
+        active: ActiveContextTab,
+        action: &ContextSidebarAction,
+    ) -> HostEffects {
+        match active.kind {
+            ShellTabKind::View(route) if route.plugin_id != SYSTEM_PLUGIN_ID => {
+                let outcome = self.router.as_mut().on_context_sidebar_action(
+                    &self.workspace,
+                    active.tab_id,
+                    &route.plugin_id,
+                    Some(&route),
+                    active.is_private,
+                    action,
+                    &mut self.media,
+                );
+                self.apply_plugin_outcome(Some(&route.plugin_id), outcome)
+            }
+            ShellTabKind::Container
+                if active.resolved_mode == Some(ContainerViewMode::PluginMerged) =>
+            {
+                if let Some(pid) = active.merge_pid {
+                    let outcome = self.router.as_mut().on_context_sidebar_action(
+                        &self.workspace,
+                        active.tab_id,
+                        pid,
+                        None,
+                        active.is_private,
+                        action,
+                        &mut self.media,
+                    );
+                    return self.apply_plugin_outcome(Some(pid), outcome);
+                }
+                HostEffects::none()
+            }
+            _ => HostEffects::none(),
         }
     }
 
@@ -891,13 +875,21 @@ mod tests {
     fn context_sidebar_private_window_does_not_persist_settings() {
         let (mut core, wid) = boot_test_core(true);
         assert!(!core.settings().shell_settings().context_sidebar_open);
+        assert!(!core.settings().shell_settings().context_sidebar_slim_rail_open);
         let _ = core.dispatch(ShellAction::ContextSidebar {
             window_id: Some(wid),
             action: ContextSidebarAction::ToggleOpen,
         });
         assert!(core.is_context_sidebar_open(wid));
-        // Private window must NOT mutate persisted ShellSettings.
+        assert!(!core.is_minimap_open(wid));
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: scry_core::ShellCommand::ToggleMinimap,
+        });
+        assert!(core.is_minimap_open(wid));
+        // Private window must NOT mutate persisted ShellSettings for either Info or Minimap.
         assert!(!core.settings().shell_settings().context_sidebar_open);
+        assert!(!core.settings().shell_settings().context_sidebar_slim_rail_open);
     }
 
     #[test]

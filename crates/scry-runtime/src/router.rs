@@ -857,7 +857,7 @@ trait ErasedPluginCore: Send + 'static {
         &self,
         tab_id: TabId,
         route: Option<&PluginRoute>,
-    ) -> (bool, bool);
+    ) -> scry_core::ContextSidebarCapabilities;
 
     fn project_context_sidebar_erased(
         &self,
@@ -1677,7 +1677,7 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         &self,
         tab_id: TabId,
         route: Option<&PluginRoute>,
-    ) -> (bool, bool) {
+    ) -> scry_core::ContextSidebarCapabilities {
         let typed = route.and_then(|r| r.typed::<C::Route>());
         self.core.context_sidebar_capabilities(tab_id, typed)
     }
@@ -2285,16 +2285,16 @@ impl RuntimeRouter {
         )
     }
 
-    /// Cheap `O(1)` query returning `(has_info_panel, has_minimap_rail)` for `tab_id` from
+    /// Cheap `O(1)` query returning [`scry_core::ContextSidebarCapabilities`] for `tab_id` from
     /// `plugin_id`.
     pub fn context_sidebar_capabilities(
         &self,
         tab_id: TabId,
         plugin_id: &str,
         route: Option<&PluginRoute>,
-    ) -> (bool, bool) {
+    ) -> scry_core::ContextSidebarCapabilities {
         let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
-            return (false, false);
+            return scry_core::ContextSidebarCapabilities::NONE;
         };
         entry
             .plugin

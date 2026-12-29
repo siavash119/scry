@@ -2956,8 +2956,8 @@ impl PluginCore for ForumCore {
         &self,
         _tab_id: TabId,
         _route: Option<&Self::Route>,
-    ) -> (bool, bool) {
-        (false, true)
+    ) -> scry_core::ContextSidebarCapabilities {
+        scry_core::ContextSidebarCapabilities::MINIMAP_ONLY
     }
 
     fn project_context_sidebar(
@@ -3049,18 +3049,17 @@ impl PluginCore for ForumCore {
         if total == 0 {
             return PluginOutcome::none();
         }
-        let clamped = if ratio.is_finite() {
-            ratio.clamp(0.0, 1.0)
+        let (_, target_y) = sess.stream.scrub_minimap_ratio(ratio, total, 140.0);
+        let scroller = if sess.route.is_listing()
+            && sess.effective_listing_view_mode(&self.settings) == ListingViewMode::Catalog
+        {
+            StreamScrollerKind::Catalog
         } else {
-            0.0
+            StreamScrollerKind::Primary
         };
-        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
-            .min(total.saturating_sub(1));
-        sess.stream.focused_idx = target_idx;
-        let target_y = sess.stream.scroll_y_for_minimap_ratio(clamped, total, 140.0);
         PluginOutcome::none().with_scroll_intent(ScrollIntent {
             tab_id,
-            scroller: StreamScrollerKind::Primary,
+            scroller,
             op: ScrollOp::ScrollToY(target_y),
         })
     }

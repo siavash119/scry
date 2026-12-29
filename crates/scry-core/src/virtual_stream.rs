@@ -1685,15 +1685,29 @@ impl<SubKey> VirtualStream<SubKey> {
         self.grid_inner_width = None;
     }
 
-    /// Computes and applies the absolute `scroll_y` offset for a minimap click/scrub `ratio`
-    /// (`0.0..=1.0`) using measured `content_height` when available (falling back to
-    /// `total * avg_item_h`), sets `suppress_next_scroll_focus_clamp = true`, and returns the
-    /// target `scroll_y` to emit via `ScrollOp::ScrollToY`.
-    pub fn scroll_y_for_minimap_ratio(&mut self, ratio: f32, total: usize, avg_item_h: f32) -> f32 {
-        if total <= 1 || !ratio.is_finite() {
+    /// Computes and applies the focus index and absolute `scroll_y` offset for a minimap
+    /// click/scrub `ratio` (`0.0..=1.0`) using measured `content_height` when available (falling
+    /// back to `total * avg_item_h`), sets `suppress_next_scroll_focus_clamp = true`, and returns
+    /// `(target_idx, target_y)` to emit via `ScrollOp::ScrollToY(target_y)`.
+    pub fn scrub_minimap_ratio(&mut self, ratio: f32, total: usize, avg_item_h: f32) -> (usize, f32) {
+        if total == 0 {
             self.scroll_y = 0.0;
             self.suppress_next_scroll_focus_clamp = true;
-            return 0.0;
+            return (0, 0.0);
+        }
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
+            .min(total.saturating_sub(1));
+        self.focused_idx = target_idx;
+        self.sub_focus = None;
+        if total <= 1 {
+            self.scroll_y = 0.0;
+            self.suppress_next_scroll_focus_clamp = true;
+            return (0, 0.0);
         }
         let vh = if self.viewport_height.is_finite() && self.viewport_height > 0.0 {
             self.viewport_height
@@ -1707,10 +1721,10 @@ impl<SubKey> VirtualStream<SubKey> {
             avg_item_h,
         );
         let max_scroll = (effective_h - vh).max(0.0);
-        let target_y = (ratio.clamp(0.0, 1.0) * max_scroll).clamp(0.0, max_scroll);
+        let target_y = (clamped * max_scroll).clamp(0.0, max_scroll);
         self.scroll_y = target_y;
         self.suppress_next_scroll_focus_clamp = true;
-        target_y
+        (target_idx, target_y)
     }
 
     /// Returns the usable inner width for a 2D `VirtualGrid`, preferring the toolkit-measured

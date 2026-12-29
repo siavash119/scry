@@ -4470,8 +4470,11 @@ impl PluginCore for XCore {
         &self,
         _tab_id: TabId,
         route: Option<&Self::Route>,
-    ) -> (bool, bool) {
-        (false, !matches!(route, Some(XRoute::Search { .. })))
+    ) -> scry_core::ContextSidebarCapabilities {
+        scry_core::ContextSidebarCapabilities {
+            info_panel: false,
+            minimap_rail: !matches!(route, Some(XRoute::Search { .. })),
+        }
     }
 
     fn project_context_sidebar(
@@ -4576,15 +4579,7 @@ impl PluginCore for XCore {
         if total == 0 {
             return PluginOutcome::none();
         }
-        let clamped = if ratio.is_finite() {
-            ratio.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
-            .min(total.saturating_sub(1));
-        let _ = tab.stream.set_focus(target_idx, None);
-        let target_y = tab.stream.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+        let (_, target_y) = tab.stream.scrub_minimap_ratio(ratio, total, 140.0);
         PluginOutcome::none().with_scroll_intent(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,
@@ -5040,12 +5035,12 @@ mod context_sidebar_capability_tests {
         };
         assert_eq!(
             core.context_sidebar_capabilities(1, Some(&search_route)),
-            (false, false),
+            scry_core::ContextSidebarCapabilities::NONE,
             "X search tab must not offer Minimap"
         );
         assert_eq!(
             core.context_sidebar_capabilities(1, Some(&thread_route)),
-            (false, true),
+            scry_core::ContextSidebarCapabilities::MINIMAP_ONLY,
             "X thread tab should offer Minimap"
         );
     }

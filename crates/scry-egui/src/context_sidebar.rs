@@ -155,14 +155,7 @@ pub fn show_context_sidebar(
                         .max_rect(rail_rect)
                         .layout(Layout::top_down(Align::LEFT)),
                 );
-                ui_slim_rail(
-                    &mut rail_ui,
-                    slim_panel,
-                    vm.show_content_pane(),
-                    p,
-                    font_scale,
-                    &mut actions,
-                );
+                ui_slim_rail(&mut rail_ui, slim_panel, p, font_scale, &mut actions);
             }
         });
 
@@ -216,7 +209,7 @@ fn ui_content_pane(
                         IconId::Xmark,
                         12.0 * font_scale,
                         p.text_secondary,
-                        "Close Context Sidebar",
+                        "Close Info Sidebar",
                         p,
                     )
                     .clicked()
@@ -591,7 +584,6 @@ fn ui_accordion(
 fn ui_slim_rail(
     ui: &mut Ui,
     panel: &ContextSidebarPanelSpec,
-    has_content_pane: bool,
     p: &Palette,
     font_scale: f32,
     actions: &mut Vec<ContextSidebarAction>,
@@ -607,7 +599,6 @@ fn ui_slim_rail(
         ContextSidebarBody::Minimap(m) => format!("{}", m.total_items),
         _ => String::new(),
     };
-    let _ = has_content_pane;
     Frame::NONE.inner_margin(Margin::symmetric(4, 4)).show(ui, |top_ui| {
         top_ui.horizontal(|r_ui| {
             r_ui.label(RichText::new(count_str).size(10.0 * font_scale).color(p.text_muted));

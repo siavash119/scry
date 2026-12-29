@@ -2476,8 +2476,8 @@ impl PluginCore for RssCore {
         &self,
         _tab_id: TabId,
         _route: Option<&Self::Route>,
-    ) -> (bool, bool) {
-        (false, true)
+    ) -> scry_core::ContextSidebarCapabilities {
+        scry_core::ContextSidebarCapabilities::MINIMAP_ONLY
     }
 
     fn project_context_sidebar(
@@ -2549,15 +2549,7 @@ impl PluginCore for RssCore {
         if total == 0 {
             return PluginOutcome::none();
         }
-        let clamped = if ratio.is_finite() {
-            ratio.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
-            .min(total.saturating_sub(1));
-        let _ = sess.stream.set_focus(target_idx, None);
-        let target_y = sess.stream.scroll_y_for_minimap_ratio(clamped, total, 120.0);
+        let (_, target_y) = sess.stream.scrub_minimap_ratio(ratio, total, 120.0);
         PluginOutcome::none().with_scroll_intent(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,

@@ -108,7 +108,7 @@ pub fn view_context_sidebar<'a, M: Clone + 'a>(
     if show_slim
         && let Some(slim_panel) = vm.slim_rail_panel
     {
-        let rail = view_slim_rail(slim_panel, show_content, p, font_scale, cb.on_action);
+        let rail = view_slim_rail(slim_panel, p, font_scale, cb.on_action);
         root_children.push(rail);
     }
 
@@ -653,7 +653,6 @@ fn view_accordion<'a, M: Clone + 'a>(
 
 fn view_slim_rail<'a, M: Clone + 'a>(
     panel: ContextSidebarPanelSpec,
-    has_content_pane: bool,
     p: AppPalette,
     font_scale: f32,
     on_action: Arc<dyn Fn(ContextSidebarAction) -> M + 'a>,
@@ -681,7 +680,6 @@ fn view_slim_rail<'a, M: Clone + 'a>(
             font_scale,
             (on_action)(ContextSidebarAction::ToggleSlimRail),
         ));
-    let _ = has_content_pane;
 
     let body: Element<'a, M> = match panel.body {
         ContextSidebarBody::Minimap(spec) => view_minimap_widget(spec, p, font_scale, on_action),

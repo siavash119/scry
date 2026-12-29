@@ -223,8 +223,8 @@ where
             chrome.is_history_open,
             is_settings_active,
         );
-        let (has_info, has_minimap) = self.active_tab_context_capabilities(wid);
-        if has_info {
+        let caps = self.active_tab_context_capabilities(wid);
+        if caps.info_panel {
             let insert_pos = header_buttons.len().saturating_sub(1);
             header_buttons.insert(
                 insert_pos,
@@ -233,7 +233,7 @@ where
                 },
             );
         }
-        if has_minimap {
+        if caps.minimap_rail {
             let insert_pos = header_buttons.len().saturating_sub(1);
             header_buttons.insert(
                 insert_pos,

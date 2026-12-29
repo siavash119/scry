@@ -1888,9 +1888,12 @@ impl PluginCore for ChanCore {
     fn context_sidebar_capabilities(
         &self,
         _tab_id: TabId,
-        _route: Option<&Self::Route>,
-    ) -> (bool, bool) {
-        (false, true)
+        route: Option<&Self::Route>,
+    ) -> scry_core::ContextSidebarCapabilities {
+        scry_core::ContextSidebarCapabilities {
+            info_panel: false,
+            minimap_rail: matches!(route, None | Some(ChanRoute::Thread { .. })),
+        }
     }
 
     fn project_context_sidebar(
@@ -2006,13 +2009,11 @@ impl PluginCore for ChanCore {
         let scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) = *action else {
             return PluginOutcome::none();
         };
+        if !matches!(route, None | Some(ChanRoute::Thread { .. })) {
+            return PluginOutcome::none();
+        }
         let Some(sess) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
-        };
-        let clamped = if ratio.is_finite() {
-            ratio.clamp(0.0, 1.0)
-        } else {
-            0.0
         };
         let (total, scroller, is_thread) = if let Some(thread) = sess.thread_data() {
             (thread.posts.len(), scry_plugin_sdk::StreamScrollerKind::Primary, true)
@@ -2022,31 +2023,13 @@ impl PluginCore for ChanCore {
                 scry_plugin_sdk::StreamScrollerKind::Container,
                 false,
             )
-        } else if let Some(board) = sess.board_data() {
-            (
-                board.threads.len(),
-                scry_plugin_sdk::StreamScrollerKind::Board,
-                false,
-            )
-        } else if let Some(ChanRoute::Catalog { board_code, .. }) = route {
-            (
-                sess.visible_catalog_threads(board_code, &self.compiled_filters)
-                    .len(),
-                scry_plugin_sdk::StreamScrollerKind::Catalog,
-                false,
-            )
-        } else if let Some(cat) = sess.catalog_data() {
-            (cat.len(), scry_plugin_sdk::StreamScrollerKind::Catalog, false)
         } else {
             return PluginOutcome::none();
         };
         if total == 0 {
             return PluginOutcome::none();
         }
-        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
-            .min(total.saturating_sub(1));
-        sess.focus_item(target_idx);
-        let target_y = sess.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+        let (target_idx, target_y) = sess.scrub_minimap_ratio(ratio, total, 140.0);
         let mut outcome = PluginOutcome::none().with_scroll_intent(scry_plugin_sdk::ScrollIntent {
             tab_id,
             scroller,

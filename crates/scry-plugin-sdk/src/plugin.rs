@@ -2602,15 +2602,15 @@ pub trait PluginCore: Any + Send + 'static {
         PluginOutcome::none()
     }
 
-    /// Cheap `O(1)` capability query returning `(has_info_panel, has_minimap_rail)` for `tab_id`
-    /// without running full per-item `MinimapSpec` projection. Used to decide whether the left
-    /// sidebar header shows the `Info` and/or `Minimap` toggle buttons for the active tab.
+    /// Cheap `O(1)` capability query returning [`scry_core::ContextSidebarCapabilities`] for
+    /// `tab_id` without running full per-item `MinimapSpec` projection. Used to decide whether
+    /// the left sidebar header shows the `Info` and/or `Map` toggle buttons for the active tab.
     fn context_sidebar_capabilities(
         &self,
         _tab_id: TabId,
         _route: Option<&Self::Route>,
-    ) -> (bool, bool) {
-        (false, false)
+    ) -> scry_core::ContextSidebarCapabilities {
+        scry_core::ContextSidebarCapabilities::NONE
     }
 
     /// Projects contextual secondary panels (`ThreadMinimap`, info cards, etc.) for the right-edge
