@@ -1086,6 +1086,9 @@ where
                                 ("+" | "=", _) => Some(MediaLightboxAction::ZoomIn),
                                 ("-", false) => Some(MediaLightboxAction::ZoomOut),
                                 ("0", false) => Some(MediaLightboxAction::ResetZoom),
+                                ("f", false) if self.media_lightbox.len() > 1 => {
+                                    Some(MediaLightboxAction::ToggleFilmstrip)
+                                }
                                 ("O", _) | ("o", true) if is_video => {
                                     Some(MediaLightboxAction::OpenExternalVideo)
                                 }

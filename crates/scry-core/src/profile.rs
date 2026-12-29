@@ -946,6 +946,10 @@ pub struct ShellSettings {
     /// `QuoteHoverPreview` card. Enabled (`true`) by default.
     #[serde(default = "default_true")]
     pub quote_hover_preview: bool,
+    /// Whether the right-edge thumbnail filmstrip inside `MediaLightbox` is shown when viewing
+    /// multi-item media streams. Enabled (`true`) by default.
+    #[serde(default = "default_true")]
+    pub lightbox_filmstrip_open: bool,
     #[serde(default)]
     pub plugin_themes: HashMap<String, PluginThemeOverride>,
     #[serde(default)]
@@ -1086,6 +1090,7 @@ impl Default for ShellSettings {
             smooth_keyboard_scrolling: false,
             focus_scroll_alignment: FocusScrollAlignment::default(),
             quote_hover_preview: true,
+            lightbox_filmstrip_open: true,
             plugin_themes: HashMap::new(),
             shell_keybinds: HashMap::new(),
             stream_keybinds: HashMap::new(),

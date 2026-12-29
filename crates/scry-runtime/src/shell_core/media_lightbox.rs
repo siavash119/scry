@@ -192,6 +192,7 @@ pub enum MediaLightboxAction {
     SaveQuick,
     SaveAs,
     OpenExternalVideo,
+    ToggleFilmstrip,
 }
 
 /// Toolkit-free `ShellCore` state for the in-window full-viewport `MediaLightbox` overlay.
@@ -203,6 +204,7 @@ pub struct MediaLightboxState {
     pub items: Vec<MediaLightboxItem>,
     pub index: usize,
     pub zoom: MediaLightboxZoom,
+    pub filmstrip_open: bool,
     pub is_private: bool,
     pub status: Option<LightboxStatus>,
     pub is_loading_original: bool,
@@ -213,6 +215,12 @@ pub struct MediaLightboxState {
 impl MediaLightboxState {
     pub fn current_item(&self) -> Option<&MediaLightboxItem> {
         self.items.get(self.index)
+    }
+
+    /// Returns `true` when the collapsible right-edge thumbnail filmstrip should be rendered
+    /// (user has filmstrip enabled and the lightbox contains more than one slide).
+    pub fn show_filmstrip(&self) -> bool {
+        self.filmstrip_open && self.items.len() > 1
     }
 
     pub fn len(&self) -> usize {
@@ -304,6 +312,7 @@ where
         self.media_lightbox.items = req.items;
         self.media_lightbox.index = initial_index;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
+        self.media_lightbox.filmstrip_open = self.settings.shell_settings().lightbox_filmstrip_open;
         self.media_lightbox.is_private = req.is_private;
         self.media_lightbox.status = None;
         self.media_lightbox.is_loading_original = false;
@@ -452,6 +461,21 @@ where
                     } else {
                         self.media_lightbox.status =
                             Some(LightboxStatus::error("No playable video source available"));
+                    }
+                }
+                HostEffects::none()
+            }
+            MediaLightboxAction::ToggleFilmstrip => {
+                if self.media_lightbox.items.len() > 1 {
+                    let next = !self.media_lightbox.filmstrip_open;
+                    self.media_lightbox.filmstrip_open = next;
+                    let in_private_window = self
+                        .media_lightbox
+                        .window_id
+                        .and_then(|wid| self.workspace.window(wid))
+                        .is_some_and(|w| w.tab_tree().is_private_window);
+                    if !self.media_lightbox.is_private && !in_private_window {
+                        self.settings.set_lightbox_filmstrip_open(next);
                     }
                 }
                 HostEffects::none()

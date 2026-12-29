@@ -57,7 +57,9 @@ pub fn show_media_lightbox_with_scaling(
     palette: &AppPalette,
     image_scaling_mode: scry_core::ImageScalingMode,
 ) -> Option<MediaLightboxAction> {
+    let last_idx_id = Id::unique("scry_media_lightbox_filmstrip_last_key");
     if !state.is_open {
+        ctx.data_mut(|d| d.remove_temp::<(u64, usize, usize)>(last_idx_id));
         return None;
     }
 
@@ -180,6 +182,18 @@ pub fn show_media_lightbox_with_scaling(
                         if has_multiple {
                             if crate::icons::egui_toolbar_icon_button(
                                 bar_ui,
+                                scry_core::IconId::Image,
+                                ctrl_pt,
+                                palette,
+                                state.filmstrip_open.then_some(palette.accent),
+                                "Toggle Filmstrip",
+                            )
+                            .clicked()
+                            {
+                                action = Some(MediaLightboxAction::ToggleFilmstrip);
+                            }
+                            if crate::icons::egui_toolbar_icon_button(
+                                bar_ui,
                                 scry_core::IconId::ChevronRight,
                                 ctrl_pt,
                                 palette,
@@ -259,9 +273,13 @@ pub fn show_media_lightbox_with_scaling(
                 ui.separator();
                 ui.add_space(6.0);
 
-                // Main media stage (full height — status pill floats as a zero-shift overlay).
+                // Main media stage + optional right-edge collapsible thumbnail filmstrip.
                 let avail_stage = ui.available_size();
-                let stage_size = vec2(avail_stage.x.max(1.0), avail_stage.y.max(1.0));
+                let show_strip = state.show_filmstrip();
+                let strip_w = if show_strip { 116.0 } else { 0.0 };
+                let strip_gap = if show_strip { 6.0 } else { 0.0 };
+                let stage_w = (avail_stage.x - strip_w - strip_gap).max(120.0);
+                let stage_size = vec2(stage_w, avail_stage.y.max(1.0));
                 let Some(item) = current_item else {
                     ui.allocate_ui_with_layout(
                         stage_size,
@@ -277,57 +295,81 @@ pub fn show_media_lightbox_with_scaling(
                     return;
                 };
 
-                match item.kind {
-                    CardMediaTileKind::Video => {
-                        let video_clicked = show_video_stage(ui, stage_size, item, palette);
-                        if video_clicked {
-                            action = Some(MediaLightboxAction::OpenExternalVideo);
-                        }
-                    }
-                    CardMediaTileKind::Image | CardMediaTileKind::Gif => {
-                        let stage_rect = ui.available_rect_before_wrap();
-                        if action.is_none() {
-                            let (wheel_y, ctrl_held, pointer_in_stage) = ui.ctx().input(|i| {
-                                let in_stage = i
-                                    .pointer
-                                    .hover_pos()
-                                    .is_some_and(|p| stage_rect.contains(p));
-                                let single_frame_wheel_y: f32 = i
-                                    .events
-                                    .iter()
-                                    .filter_map(|e| match e {
-                                        egui::Event::MouseWheel { delta, .. } => Some(delta.y),
-                                        _ => None,
-                                    })
-                                    .sum();
-                                (
-                                    single_frame_wheel_y,
-                                    i.modifiers.ctrl || i.modifiers.command,
-                                    in_stage,
-                                )
-                            });
-                            if pointer_in_stage
-                                && wheel_y.abs() > 0.0
-                                && (matches!(state.zoom, MediaLightboxZoom::Fit) || ctrl_held)
-                            {
-                                action = Some(if wheel_y > 0.0 {
-                                    MediaLightboxAction::ZoomIn
-                                } else {
-                                    MediaLightboxAction::ZoomOut
-                                });
+                ui.horizontal_top(|body_ui| {
+                    body_ui.spacing_mut().item_spacing.x = strip_gap;
+                    body_ui.allocate_ui_with_layout(
+                        stage_size,
+                        Layout::top_down(Align::Min),
+                        |stage_ui| match item.kind {
+                            CardMediaTileKind::Video => {
+                                let video_clicked =
+                                    show_video_stage(stage_ui, stage_size, item, palette);
+                                if video_clicked {
+                                    action = Some(MediaLightboxAction::OpenExternalVideo);
+                                }
                             }
-                        }
-                        show_image_stage(
-                            ui,
-                            stage_size,
+                            CardMediaTileKind::Image | CardMediaTileKind::Gif => {
+                                let stage_rect = stage_ui.available_rect_before_wrap();
+                                if action.is_none() {
+                                    let (wheel_y, ctrl_held, pointer_in_stage) =
+                                        stage_ui.ctx().input(|i| {
+                                            let in_stage = i
+                                                .pointer
+                                                .hover_pos()
+                                                .is_some_and(|p| stage_rect.contains(p));
+                                            let single_frame_wheel_y: f32 = i
+                                                .events
+                                                .iter()
+                                                .filter_map(|e| match e {
+                                                    egui::Event::MouseWheel { delta, .. } => {
+                                                        Some(delta.y)
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .sum();
+                                            (
+                                                single_frame_wheel_y,
+                                                i.modifiers.ctrl || i.modifiers.command,
+                                                in_stage,
+                                            )
+                                        });
+                                    if pointer_in_stage
+                                        && wheel_y.abs() > 0.0
+                                        && (matches!(state.zoom, MediaLightboxZoom::Fit)
+                                            || ctrl_held)
+                                    {
+                                        action = Some(if wheel_y > 0.0 {
+                                            MediaLightboxAction::ZoomIn
+                                        } else {
+                                            MediaLightboxAction::ZoomOut
+                                        });
+                                    }
+                                }
+                                show_image_stage(
+                                    stage_ui,
+                                    stage_size,
+                                    state,
+                                    item,
+                                    media,
+                                    palette,
+                                    image_scaling_mode,
+                                );
+                            }
+                        },
+                    );
+
+                    if show_strip
+                        && let Some(jump_idx) = show_filmstrip(
+                            body_ui,
+                            vec2(strip_w, stage_size.y),
                             state,
-                            item,
                             media,
                             palette,
-                            image_scaling_mode,
-                        );
+                        )
+                    {
+                        action = Some(MediaLightboxAction::JumpTo(jump_idx));
                     }
-                }
+                });
             });
         });
 
@@ -517,6 +559,194 @@ fn show_zoomable_stage(
                 });
         }
     }
+}
+
+fn show_filmstrip(
+    ui: &mut egui::Ui,
+    strip_size: Vec2,
+    state: &MediaLightboxState,
+    media: &MediaStore,
+    palette: &AppPalette,
+) -> Option<usize> {
+    let mut clicked_idx: Option<usize> = None;
+    let last_idx_id = Id::unique("scry_media_lightbox_filmstrip_last_key");
+    let cur_key = (state.load_gen, state.items.len(), state.index);
+    let prev_key: Option<(u64, usize, usize)> = ui.ctx().data(|d| d.get_temp(last_idx_id));
+    let index_changed = prev_key != Some(cur_key);
+    if index_changed {
+        ui.ctx().data_mut(|d| d.insert_temp(last_idx_id, cur_key));
+    }
+
+    let small_pt = crate::ui_chrome_font_sizes(ui).small;
+    let badge_pt = (small_pt * 0.82).clamp(8.0, 14.0);
+    let idx_pt = (small_pt * 0.85).clamp(8.0, 14.0);
+    let thumb_w = 86.0;
+    let thumb_h = 64.0;
+    let row_h = thumb_h + idx_pt + 14.0;
+    let row_gap = 6.0;
+
+    Frame::NONE
+        .fill(palette.bg_card)
+        .stroke(Stroke::new(1.0, palette.border_color))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(6, 6))
+        .show(ui, |frame_ui| {
+            let inner_w = (strip_size.x - 14.0).max(60.0);
+            let inner_h = (strip_size.y - 14.0).max(40.0);
+            frame_ui.set_min_size(vec2(inner_w, inner_h));
+            frame_ui.set_max_size(vec2(inner_w, inner_h));
+            frame_ui.spacing_mut().item_spacing.y = row_gap;
+            let mut scroll_area = ScrollArea::vertical()
+                .id_salt("scry_media_lightbox_filmstrip")
+                .auto_shrink([false, false]);
+            if index_changed {
+                let target_y = ((state.index as f32) * (row_h + row_gap)
+                    - (inner_h - row_h) * 0.5)
+                    .max(0.0);
+                scroll_area = scroll_area.vertical_scroll_offset(target_y);
+            }
+            scroll_area.show_rows(frame_ui, row_h, state.items.len(), |scroll_ui, row_range| {
+                let tile_outer_w = (scroll_ui.available_width()).clamp(thumb_w + 6.0, 96.0);
+                for idx in row_range {
+                    let Some(item) = state.items.get(idx) else {
+                        continue;
+                    };
+                    let is_active = idx == state.index;
+                    let tile_size = vec2(thumb_w, thumb_h);
+                    let (rect, resp) =
+                        scroll_ui.allocate_exact_size(vec2(tile_outer_w, row_h), Sense::click());
+                    if resp.clicked() {
+                        clicked_idx = Some(idx);
+                    }
+                    let hovered = resp.hovered();
+                    let bg = if is_active || hovered {
+                        palette.bg_card_hover
+                    } else {
+                        palette.bg_base
+                    };
+                    let border_col = if is_active {
+                        palette.accent
+                    } else if hovered {
+                        palette.border_color
+                    } else {
+                        palette.border_subtle
+                    };
+                    scroll_ui.painter().rect(
+                        rect,
+                        CornerRadius::same(4),
+                        bg,
+                        Stroke::new(if is_active { 2.0 } else { 1.0 }, border_col),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    let thumb_x = rect.center().x - thumb_w * 0.5;
+                    let thumb_rect = egui::Rect::from_min_size(
+                        egui::pos2(thumb_x, rect.top() + 3.0),
+                        tile_size,
+                    );
+                    let thumb_key = item
+                        .fallback_thumbnail
+                        .as_ref()
+                        .filter(|k| MediaLightboxItem::is_key_ready(k, media))
+                        .or_else(|| {
+                            MediaLightboxItem::is_key_ready(&item.media_key, media)
+                                .then_some(&item.media_key)
+                        });
+                    if let Some(key) = thumb_key {
+                        let uri = media_key_to_uri(key);
+                        let mut img = egui::Image::from_uri(uri)
+                            .texture_options(trilinear_mipmap_texture_options())
+                            .fit_to_exact_size(tile_size)
+                            .maintain_aspect_ratio(false)
+                            .corner_radius(CornerRadius::same(3))
+                            .show_loading_spinner(false);
+                        if let Some((sw, sh)) = media
+                            .resolve_full_dimensions(key.clone())
+                            .or(item.natural_dims)
+                            .filter(|&(w, h)| w > 0 && h > 0)
+                        {
+                            let (u0, v0, u1, v1) = scry_core::compute_cover_uv_bounds(
+                                sw,
+                                sh,
+                                thumb_rect.width(),
+                                thumb_rect.height(),
+                            );
+                            img = img.uv(egui::Rect::from_min_max(
+                                egui::pos2(u0, v0),
+                                egui::pos2(u1, v1),
+                            ));
+                        }
+                        img.paint_at(scroll_ui, thumb_rect);
+                    } else {
+                        let icon_id = match item.kind {
+                            CardMediaTileKind::Video => scry_core::IconId::Play,
+                            CardMediaTileKind::Image | CardMediaTileKind::Gif => {
+                                scry_core::IconId::Image
+                            }
+                        };
+                        let icon_rect = egui::Rect::from_center_size(
+                            thumb_rect.center(),
+                            vec2(18.0, 18.0),
+                        );
+                        crate::icons::paint_icon(scroll_ui, icon_rect, icon_id, palette.text_muted);
+                    }
+
+                    if let Some((lbl, badge_bg)) = match item.kind {
+                        CardMediaTileKind::Video => Some(("VID", palette.accent)),
+                        CardMediaTileKind::Gif => Some(("GIF", palette.accent_green)),
+                        CardMediaTileKind::Image => None,
+                    } {
+                        let badge_fg = crate::theme::contrast_text_on_color(palette, badge_bg);
+                        let galley = scroll_ui.fonts_mut(|f| {
+                            f.layout_no_wrap(
+                                lbl.to_string(),
+                                egui::FontId::proportional(badge_pt),
+                                badge_fg,
+                            )
+                        });
+                        let badge_sz = galley.size() + vec2(6.0, 2.0);
+                        let badge_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                thumb_rect.right() - badge_sz.x - 3.0,
+                                thumb_rect.bottom() - badge_sz.y - 3.0,
+                            ),
+                            badge_sz,
+                        );
+                        scroll_ui.painter().rect_filled(
+                            badge_rect,
+                            CornerRadius::same(3),
+                            badge_bg,
+                        );
+                        scroll_ui.painter().galley(
+                            badge_rect.min + vec2(3.0, 1.0),
+                            galley,
+                            badge_fg,
+                        );
+                    }
+
+                    let num_galley = scroll_ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            format!("{}", idx + 1),
+                            egui::FontId::proportional(idx_pt),
+                            if is_active {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            },
+                        )
+                    });
+                    scroll_ui.painter().galley(
+                        egui::pos2(
+                            rect.center().x - num_galley.size().x * 0.5,
+                            thumb_rect.bottom() + 2.0,
+                        ),
+                        num_galley,
+                        palette.text_muted,
+                    );
+                }
+            });
+        });
+    clicked_idx
 }
 
 fn show_image_stage(
@@ -759,6 +989,46 @@ mod tests {
         out_video.textures_delta.clear();
         assert!(video_action.is_none());
         assert!(!out_video.shapes.is_empty());
+
+        // 4. Multi-slide with filmstrip open: wheel over filmstrip must NOT emit ZoomIn/ZoomOut.
+        let filmstrip_state = MediaLightboxState {
+            is_open: true,
+            window_id: None,
+            items: video_state.items.clone(),
+            index: 0,
+            zoom: MediaLightboxZoom::Fit,
+            filmstrip_open: true,
+            is_private: false,
+            status: None,
+            ..Default::default()
+        };
+        assert!(filmstrip_state.show_filmstrip());
+        let mut wheel_action = None;
+        let mut out_wheel = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(1220.0, 260.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 3.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                wheel_action =
+                    show_media_lightbox(ui.ctx(), &filmstrip_state, &media, &DARK_PALETTE);
+            },
+        );
+        out_wheel.textures_delta.clear();
+        assert!(
+            wheel_action.is_none(),
+            "Mouse wheel over filmstrip must not trigger image ZoomIn/ZoomOut, got {wheel_action:?}"
+        );
     }
 
     #[test]

@@ -1289,6 +1289,33 @@ async fn media_lightbox_navigation_syncs_originating_tab_focus_and_scroll() {
         "Active tab must focus post 102 (index 2) after navigating to its slide in MediaLightbox"
     );
 
+    // JumpTo slide 0 (post 100) -> active Chan tab focus must jump back to index 0 (post 100),
+    // then JumpTo slide 1 (post 102) -> returns to index 2.
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::JumpTo(0),
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanPlugin>("chan")
+            .and_then(|ts| ts.get(tab_id))
+            .map(|s| s.focused_idx()),
+        Some(0),
+        "JumpTo(0) from filmstrip must focus post 100 (index 0)"
+    );
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::JumpTo(1),
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanPlugin>("chan")
+            .and_then(|ts| ts.get(tab_id))
+            .map(|s| s.focused_idx()),
+        Some(2),
+        "JumpTo(1) from filmstrip must focus post 102 (index 2)"
+    );
+
     // Dismiss lightbox -> focus remains on post 102 (index 2).
     let _ = core.dispatch(ShellAction::MediaLightbox {
         window_id: Some(win1),
@@ -1301,6 +1328,92 @@ async fn media_lightbox_navigation_syncs_originating_tab_focus_and_scroll() {
         .and_then(|ts| ts.get(tab_id))
         .map(|s| s.focused_idx());
     assert_eq!(focused_after_close, Some(2));
+}
+
+#[tokio::test]
+async fn media_lightbox_filmstrip_toggle_single_item_autohide_and_private_isolation() {
+    let sandbox = TestSandbox::new("lightbox_filmstrip_e2e");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    let mk_item = |key: &str| MediaLightboxItem {
+        media_key: MediaKey::Ephemeral(key.to_string()),
+        fallback_thumbnail: None,
+        kind: CardMediaTileKind::Image,
+        title: key.to_string(),
+        subtitle: String::new(),
+        suggested_filename: format!("{key}.png"),
+        external_url: None,
+        natural_dims: Some((100, 100)),
+        original_fetcher: None,
+        source_item_key: None,
+    };
+
+    // 1. Single-item lightbox auto-hides the filmstrip even though default preference is true.
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![mk_item("single_0")],
+            initial_index: 0,
+            is_private: false,
+        },
+    });
+    assert!(core.media_lightbox().filmstrip_open);
+    assert!(
+        !core.media_lightbox().show_filmstrip(),
+        "Filmstrip must auto-hide when lightbox has <= 1 item"
+    );
+
+    // 2. Multi-item lightbox shows the filmstrip by default; pressing `f` toggles it off and persists.
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![mk_item("multi_0"), mk_item("multi_1"), mk_item("multi_2")],
+            initial_index: 0,
+            is_private: false,
+        },
+    });
+    assert!(core.media_lightbox().show_filmstrip());
+    let fx_f = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+        is_input_focused: false,
+    });
+    assert!(fx_f.key_consumed);
+    assert!(!core.media_lightbox().show_filmstrip());
+    assert!(
+        !core.settings().shell_settings().lightbox_filmstrip_open,
+        "Non-private filmstrip toggle must persist to ShellSettings"
+    );
+
+    // 3. Re-toggling inside a PrivateTab lightbox updates UI state without mutating ShellSettings.
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![mk_item("priv_0"), mk_item("priv_1")],
+            initial_index: 0,
+            is_private: true,
+        },
+    });
+    assert!(!core.media_lightbox().show_filmstrip());
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::ToggleFilmstrip,
+    });
+    assert!(core.media_lightbox().show_filmstrip());
+    assert!(
+        !core.settings().shell_settings().lightbox_filmstrip_open,
+        "PrivateTab filmstrip toggle must NOT overwrite persisted ShellSettings"
+    );
+
+    // 4. JumpTo selects the clicked slide directly.
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::JumpTo(1),
+    });
+    assert_eq!(core.media_lightbox().index, 1);
 }
 
 }

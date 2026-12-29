@@ -46,8 +46,28 @@ impl BrowserShell {
 
     pub(crate) fn dispatch_core(&mut self, action: ShellAction) -> Task<ShellMessage> {
         self.flush_dirty_panel_ui_to_core();
+        let prev_lb = {
+            let lb = self.core.media_lightbox();
+            (lb.is_open && lb.show_filmstrip(), lb.index, lb.items.len())
+        };
         let fx = self.core.dispatch(action);
-        self.apply_host_effects(fx)
+        let mut task = self.apply_host_effects(fx);
+        let next_lb = {
+            let lb = self.core.media_lightbox();
+            (lb.is_open && lb.show_filmstrip(), lb.index, lb.items.len())
+        };
+        if next_lb.0 && next_lb != prev_lb {
+            let ui_font_size = self.core.settings().shell_settings().ui_font_size;
+            task = Task::batch([
+                task,
+                crate::media_lightbox::filmstrip_scroll_to_index_task(
+                    next_lb.1,
+                    next_lb.2,
+                    ui_font_size,
+                ),
+            ]);
+        }
+        task
     }
 
     pub(crate) fn commit(

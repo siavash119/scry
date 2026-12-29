@@ -294,6 +294,11 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_lightbox_filmstrip_open(&mut self, open: bool) {
+        self.settings.lightbox_filmstrip_open = open;
+        self.persist_shell_settings();
+    }
+
     pub fn set_image_scaling_mode(&mut self, mode: ImageScalingMode) {
         self.settings.image_scaling_mode = mode;
         self.persist_shell_settings();

@@ -119,7 +119,18 @@ pub fn view_media_lightbox_with_modifiers_scaled<'a>(
         raw_viewport
     };
 
-    let layout_col = column![top_bar, viewport]
+    let main_body: Element<'a, ShellMessage> = if state.show_filmstrip() {
+        let filmstrip = opaque(build_filmstrip(state, media, &p, ui_font_size, on_action)).boxed();
+        row![viewport, filmstrip]
+            .spacing(0)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+    } else {
+        viewport
+    };
+
+    let layout_col = column![top_bar, main_body]
         .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -214,6 +225,14 @@ fn build_top_bar<'a>(
             None,
             "Next",
             on_action(MediaLightboxAction::Next),
+        ));
+        controls = controls.push(crate::icons::toolbar_icon_button(
+            scry_core::IconId::Image,
+            ctrl_pt,
+            &p,
+            state.filmstrip_open.then_some(p.accent),
+            "Toggle Filmstrip",
+            on_action(MediaLightboxAction::ToggleFilmstrip),
         ));
     }
 
@@ -617,6 +636,200 @@ fn lightbox_bar_icon_button<'a>(
         .boxed()
 }
 
+/// Stable widget identifier for the right-edge `MediaLightbox` thumbnail filmstrip `Scrollable`.
+pub const MEDIA_LIGHTBOX_FILMSTRIP_SCROLL_ID: &str = "scry_media_lightbox_filmstrip";
+
+/// Returns a scroll `Task` that scrolls the `MediaLightbox` thumbnail filmstrip so `index` is
+/// comfortably visible when opening, stepping, or toggling the filmstrip.
+pub fn filmstrip_scroll_to_index_task(
+    index: usize,
+    total: usize,
+    ui_font_size: u16,
+) -> iced::Task<ShellMessage> {
+    if total <= 1 {
+        return iced::Task::none();
+    }
+    let idx_pt = crate::toolbar::scaled_toolbar_pt(9.0, ui_font_size).clamp(8.0, 14.0);
+    let tile_step = 64.0 + idx_pt + 16.0;
+    let y = (index.saturating_sub(2) as f32) * tile_step;
+    iced::widget::operation::scrollable::scroll_to(
+        iced::widget::Id::new(MEDIA_LIGHTBOX_FILMSTRIP_SCROLL_ID),
+        iced::widget::operation::scrollable::AbsoluteOffset {
+            x: Some(0.0),
+            y: Some(y),
+        },
+        iced::widget::operation::Animation::default(),
+    )
+}
+
+fn resolve_filmstrip_thumb_handle(
+    item: &MediaLightboxItem,
+    media: &MediaCache,
+) -> Option<iced::widget::image::Handle> {
+    if let Some(thumb_key) = &item.fallback_thumbnail {
+        let thumb = media.resolve_handle_ref_nonblocking(thumb_key);
+        if handle_pixel_dimensions(&thumb).is_some() {
+            return Some(thumb);
+        }
+    }
+    let primary = media.resolve_handle_ref_nonblocking(&item.media_key);
+    if handle_pixel_dimensions(&primary).is_some() {
+        return Some(primary);
+    }
+    None
+}
+
+fn build_filmstrip<'a>(
+    state: &'a MediaLightboxState,
+    media: &'a MediaCache,
+    palette: &AppPalette,
+    ui_font_size: u16,
+    on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
+) -> Element<'a, ShellMessage> {
+    let p = *palette;
+    let badge_pt = crate::toolbar::scaled_toolbar_pt(9.0, ui_font_size).clamp(8.0, 14.0);
+    let idx_pt = crate::toolbar::scaled_toolbar_pt(9.0, ui_font_size).clamp(8.0, 14.0);
+    let thumb_w = 86.0;
+    let thumb_h = 64.0;
+
+    let mut strip_col = column![]
+        .spacing(6)
+        .padding(Padding::from([8, 6]))
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+
+    for (idx, item) in state.items.iter().enumerate() {
+        let is_active = idx == state.index;
+        let thumb_inner: Element<'a, ShellMessage> =
+            if let Some(handle) = resolve_filmstrip_thumb_handle(item, media) {
+                image(handle)
+                    .content_fit(ContentFit::Cover)
+                    .width(Length::Fixed(thumb_w))
+                    .height(Length::Fixed(thumb_h))
+                    .boxed()
+            } else {
+                let icon_id = match item.kind {
+                    CardMediaTileKind::Video => scry_core::IconId::Play,
+                    CardMediaTileKind::Image | CardMediaTileKind::Gif => scry_core::IconId::Image,
+                };
+                container(crate::icons::icon(icon_id, 18.0, p.text_muted))
+                    .width(Length::Fixed(thumb_w))
+                    .height(Length::Fixed(thumb_h))
+                    .center_x(Length::Fixed(thumb_w))
+                    .center_y(Length::Fixed(thumb_h))
+                    .style(move |_theme| container::Style {
+                        background: Some(p.bg_base.into()),
+                        ..Default::default()
+                    })
+                    .boxed()
+            };
+
+        let badge_label = match item.kind {
+            CardMediaTileKind::Video => Some(("VID", p.accent)),
+            CardMediaTileKind::Gif => Some(("GIF", p.accent_green)),
+            CardMediaTileKind::Image => None,
+        };
+        let tile_visual: Element<'a, ShellMessage> = if let Some((lbl, bg)) = badge_label {
+            let fg = crate::theme::contrast_text_on_color(&p, bg);
+            let badge = container(text(lbl).size(badge_pt).color(fg).wrapping(Wrapping::None))
+                .padding([1, 4])
+                .style(move |_theme| container::Style {
+                    background: Some(Color { a: 0.92, ..bg }.into()),
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            let overlay = container(badge)
+                .width(Length::Fixed(thumb_w))
+                .height(Length::Fixed(thumb_h))
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom)
+                .padding(3)
+                .boxed();
+            Stack::with_children(vec![thumb_inner, overlay])
+                .width(Length::Fixed(thumb_w))
+                .height(Length::Fixed(thumb_h))
+                .boxed()
+        } else {
+            thumb_inner
+        };
+
+        let tile_content = column![
+            container(tile_visual)
+                .width(Length::Fixed(thumb_w))
+                .height(Length::Fixed(thumb_h))
+                .clip(true),
+            text(format!("{}", idx + 1))
+                .size(idx_pt)
+                .color(if is_active {
+                    p.accent
+                } else {
+                    p.text_muted
+                })
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(2)
+        .align_x(Alignment::Center);
+
+        let tile_btn = button(tile_content)
+            .padding(3)
+            .on_press(on_action(MediaLightboxAction::JumpTo(idx)))
+            .style(move |_theme, status| {
+                let hovered = matches!(
+                    status,
+                    iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+                );
+                iced::widget::button::Style {
+                    background: Some(
+                        if is_active || hovered {
+                            p.bg_card_hover
+                        } else {
+                            p.bg_base
+                        }
+                        .into(),
+                    ),
+                    border: Border {
+                        color: if is_active {
+                            p.accent
+                        } else if hovered {
+                            p.border_color
+                        } else {
+                            p.border_subtle
+                        },
+                        width: if is_active { 2.0 } else { 1.0 },
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .boxed();
+
+        strip_col = strip_col.push(tile_btn);
+    }
+
+    container(
+        scrollable(strip_col)
+            .id(iced::widget::Id::new(MEDIA_LIGHTBOX_FILMSTRIP_SCROLL_ID))
+            .direction(crate::scroll_ops::slim_vertical_scrollbar())
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(116.0))
+    .height(Length::Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Color { a: 0.94, ..p.bg_card }.into()),
+        border: Border {
+            color: p.border_color,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
+}
+
 fn resolve_lightbox_handle(
     item: &MediaLightboxItem,
     media: &MediaCache,
@@ -975,5 +1188,60 @@ mod tests {
                 );
             }
         }
+
+        // 5. Filmstrip open with multiple slides (Image + GIF + Video) and single-slide auto-hide.
+        let multi_filmstrip = MediaLightboxState {
+            is_open: true,
+            window_id: None,
+            items: vec![
+                image_item.clone(),
+                gif_item.clone(),
+                MediaLightboxItem {
+                    media_key: MediaKey::Disk(PathBuf::from("/nonexistent/clip.webm")),
+                    fallback_thumbnail: None,
+                    kind: CardMediaTileKind::Video,
+                    title: "clip.webm".to_string(),
+                    subtitle: "1280x720".to_string(),
+                    suggested_filename: "clip.webm".to_string(),
+                    external_url: Some("https://example.com/clip.webm".to_string()),
+                    natural_dims: Some((1280, 720)),
+                    original_fetcher: None,
+                    source_item_key: None,
+                },
+            ],
+            index: 1,
+            zoom: MediaLightboxZoom::Fit,
+            filmstrip_open: true,
+            is_private: false,
+            status: None,
+            ..Default::default()
+        };
+        assert!(multi_filmstrip.show_filmstrip());
+        let _ = view_media_lightbox(
+            &multi_filmstrip,
+            &media,
+            DARK_PALETTE,
+            ShellMessage::MediaLightbox,
+        );
+        let _ = filmstrip_scroll_to_index_task(1, 3, scry_core::DEFAULT_UI_FONT_SIZE_PT);
+
+        let single_filmstrip = MediaLightboxState {
+            is_open: true,
+            window_id: None,
+            items: vec![image_item],
+            index: 0,
+            zoom: MediaLightboxZoom::Fit,
+            filmstrip_open: true,
+            is_private: false,
+            status: None,
+            ..Default::default()
+        };
+        assert!(!single_filmstrip.show_filmstrip());
+        let _ = view_media_lightbox(
+            &single_filmstrip,
+            &media,
+            DARK_PALETTE,
+            ShellMessage::MediaLightbox,
+        );
     }
 }

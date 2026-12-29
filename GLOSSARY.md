@@ -227,7 +227,7 @@ Individual images, animated GIFs, or videos explicitly exported by the user (via
 _Avoid_: ExportedFile, MediaDump, LocalCopy
 
 **MediaLightbox**:
-A lightweight in-window full-viewport image overlay over a `VirtualStream` supporting prev/next stepping across stream media, `Fit ↔ 1:1` zoom, and direct `SavedMedia` export while delegating video playback to an external media player.
+A lightweight in-window full-viewport image overlay over a `VirtualStream` supporting prev/next stepping across stream media (synchronizing the originating tab's focused post), a collapsible right-edge thumbnail filmstrip for multi-item streams, `Fit ↔ 1:1` zoom, and direct `SavedMedia` export while delegating video playback to an external media player.
 _Avoid_: FullscreenModal, MediaViewerPopup
 
 **FocusScrollAlignment**:
@@ -241,6 +241,14 @@ _Avoid_: BotApi, RemoteControlServer, AutomationHook
 **DockablePanel**:
 A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
 _Avoid_: FloatingModal, PopoutWidget
+
+**ContextSidebar**:
+A docked, resizable, collapsible right-edge pane owned by `AppWindowState` that pushes the main tab viewport rather than floating over it, hosting contextual secondary views for the active tab (such as subreddit info, a `ThreadMinimap`, or a media rail) in single-panel switcher, vertically stacked split, or slim-rail layouts, automatically hiding when the active tab offers no panels.
+_Avoid_: RightDrawer, InspectorOverlay, SecondaryPanel
+
+**ThreadMinimap**:
+A slim vertical overview strip hosted inside `ContextSidebar` for any `VirtualStream` that visualizes viewport position alongside color-coded per-item markers (focus, media attachments, search matches, highlights, OP/`(You)` posts, and reply density) and supports click-to-jump and drag scrubbing.
+_Avoid_: ScrollHeatmap, OverviewRuler, MiniScrollbar
 
 **AuxiliaryWindow**:
 A secondary operating-system window owned by a `ViewPlugin` and hosted by `BrowserShell` outside the main `TabTree` windows, such as a detached reply composer or pop-out media player.
