@@ -479,7 +479,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
                             };
                             self.view.handle_view_message(core, ctx, iced_state, vmsg)
                         };
-                        if let Some(core_out) = maybe_core_out {
+                        if let Some(mut core_out) = maybe_core_out {
                             if core_out.save_settings || core_out.settings_status.is_some() {
                                 self.sync_settings_text_areas(core);
                             }
@@ -502,6 +502,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
                                     &core_out.scroll_intents,
                                 )
                             };
+                            core_out.scroll_intents.clear();
                             let mapped_core_out = runtime.map_plugin_outcome::<C>(pid, core_out);
                             let combined_view = Task::batch(vec![view_task, extra_view_task])
                                 .map(move |e| RouterMessage::new(pid, e));
@@ -1224,6 +1225,28 @@ impl IcedViewTable {
                     Task::none()
                 }
             }
+        }
+    }
+
+    /// Dispatches standalone plugin [`scry_runtime::ScrollIntent`]s emitted directly in
+    /// `HostEffects::scroll_intents` (e.g. from `MediaLightbox` slide sync, `ThreadMinimap`
+    /// click/scrub, or `OpenTabsSearch` jumps) that did not originate from a `ViewLifecycleStep`.
+    pub fn apply_scroll_intents(
+        &mut self,
+        plugin_id: &str,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        scroll_intents: &[scry_runtime::ScrollIntent],
+    ) -> Task<RouterMessage> {
+        if scroll_intents.is_empty() {
+            return Task::none();
+        }
+        if let Some(view) = self.views.get_mut(plugin_id) {
+            view.on_core_updated_erased(runtime, workspace, ctx, media, scroll_intents)
+        } else {
+            Task::none()
         }
     }
 

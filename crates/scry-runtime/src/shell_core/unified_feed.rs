@@ -69,6 +69,7 @@ where
         };
         let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
         let _ = uf.set_focus(pos, None);
+        uf.estimate_scroll_y_for_index(pos, feed_items.len(), 140.0);
         let mut fx = HostEffects::none();
         fx.unified_feed_scroll_ops.push((
             container_id,

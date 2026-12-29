@@ -131,18 +131,44 @@ pub struct MinimapSpec {
 }
 
 impl MinimapSpec {
-    /// Builds a [`MinimapSpec`] from a stream's items and scroll geometry.
+    /// Resolves effective stream content height, preferring measured `content_h` (`> 1.0`)
+    /// and falling back to `total * avg_item_h`, always clamped to at least `viewport_h`.
+    pub fn effective_content_height(
+        total: usize,
+        viewport_h: f32,
+        content_h: f32,
+        avg_item_h: f32,
+    ) -> f32 {
+        let min_h = if viewport_h.is_finite() {
+            viewport_h.max(1.0)
+        } else {
+            1.0
+        };
+        if content_h.is_finite() && content_h > 1.0 {
+            content_h.max(min_h)
+        } else {
+            (total as f32 * avg_item_h.max(1.0)).max(min_h)
+        }
+    }
+
+    /// Builds a [`MinimapSpec`] from a stream's items and real/estimated scroll geometry.
+    ///
+    /// Uses real `content_h` whenever measured (`> 1.0`), falling back to `total * avg_item_h`.
+    /// The viewport band always reflects `scroll_y` / `viewport_h` / `effective_content_h`
+    /// truthfully so mouse-wheel scrolling is never snapped back to `focused_index`.
     pub fn from_stream_items(
         items: Vec<MinimapItem>,
         focused_index: Option<usize>,
         scroll_y: f32,
         viewport_h: f32,
+        content_h: f32,
         avg_item_h: f32,
         unread_start_index: Option<usize>,
     ) -> Self {
         let total = items.len();
-        let est_total_h = (total as f32 * avg_item_h.max(1.0)).max(viewport_h.max(1.0));
-        let (vp_start, vp_end) = Self::viewport_ratios(scroll_y, viewport_h, est_total_h);
+        let effective_content_h =
+            Self::effective_content_height(total, viewport_h, content_h, avg_item_h);
+        let (vp_start, vp_end) = Self::viewport_ratios(scroll_y, viewport_h, effective_content_h);
         let focused = if total == 0 {
             None
         } else {
@@ -166,6 +192,21 @@ impl MinimapSpec {
         let start = (scroll_y / content_h).clamp(0.0, 1.0);
         let end = ((scroll_y + viewport_h) / content_h).clamp(start, 1.0);
         (start, end)
+    }
+
+    /// Computes track-local `(y_offset, height)` in pixels for the viewport highlight band,
+    /// enforcing `min_band_h` while clamping `y_offset` so the band never overflows `track_h`.
+    pub fn viewport_band_px(&self, track_h: f32, min_band_h: f32) -> (f32, f32) {
+        let h = if track_h.is_finite() {
+            track_h.max(0.0)
+        } else {
+            0.0
+        };
+        let y0_raw = self.viewport_start_ratio.clamp(0.0, 1.0) * h;
+        let y1 = self.viewport_end_ratio.clamp(0.0, 1.0) * h;
+        let band_h = (y1 - y0_raw).max(min_band_h).min(h);
+        let y0 = y0_raw.min((h - band_h).max(0.0));
+        (y0, band_h)
     }
 
     /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to the corresponding item index.

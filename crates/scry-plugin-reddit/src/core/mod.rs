@@ -4828,6 +4828,7 @@ impl PluginCore for RedditCore {
                         Some(sess.stream.focused_idx),
                         sess.stream.scroll_y,
                         sess.stream.viewport_height,
+                        sess.stream.content_height,
                         140.0,
                         None,
                     ),
@@ -5120,10 +5121,12 @@ fn try_focus_reddit_session_item(
     settings: &RedditSettings,
 ) -> Option<ScrollIntent> {
     let cards = sess.project_cards(settings, TimestampDisplayMode::SystemTime);
+    let total = cards.len();
     let pos = cards
         .iter()
         .position(|(k, _)| reddit_card_stream_key(k) == item_key)?;
     let _ = sess.stream.set_focus(pos, None);
+    sess.stream.estimate_scroll_y_for_index(pos, total, 140.0);
     let is_catalog = sess.thread.is_none()
         && sess.effective_listing_view_mode(settings) == scry_core::ListingViewMode::Catalog;
     let (scroller, align_key) = if is_catalog {

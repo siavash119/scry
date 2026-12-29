@@ -1685,6 +1685,33 @@ impl<SubKey> VirtualStream<SubKey> {
         self.grid_inner_width = None;
     }
 
+    /// Optimistically estimates `scroll_y` for a programmatic jump to `idx` out of `total` items
+    /// (for example during minimap click/scrub or lightbox exit focus sync), using measured
+    /// `content_height` when available and falling back to `total * avg_item_h`.
+    ///
+    /// Keeps the minimap viewport band immediately responsive before the toolkit's async scroll
+    /// callback reports the exact pixel offset, without overriding truthful mouse-wheel scrolling.
+    pub fn estimate_scroll_y_for_index(&mut self, idx: usize, total: usize, avg_item_h: f32) {
+        if total <= 1 {
+            self.scroll_y = 0.0;
+            return;
+        }
+        let vh = if self.viewport_height.is_finite() && self.viewport_height > 0.0 {
+            self.viewport_height
+        } else {
+            700.0
+        };
+        let effective_h = crate::MinimapSpec::effective_content_height(
+            total,
+            vh,
+            self.content_height,
+            avg_item_h,
+        );
+        let ratio = (idx.min(total - 1) as f32) / (total - 1) as f32;
+        let max_scroll = (effective_h - vh).max(0.0);
+        self.scroll_y = (ratio * effective_h).clamp(0.0, max_scroll);
+    }
+
     /// Returns the usable inner width for a 2D `VirtualGrid`, preferring the toolkit-measured
     /// `grid_inner_width` (which already accounts for scrollbar reservation) when available and
     /// falling back to `viewport_width - 2.0 * padding`.

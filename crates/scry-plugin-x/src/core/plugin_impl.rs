@@ -4537,6 +4537,7 @@ impl PluginCore for XCore {
                 Some(tab.stream.focused_idx),
                 tab.stream.scroll_y,
                 tab.stream.viewport_height,
+                tab.stream.content_height,
                 140.0,
                 None,
             ),
@@ -4894,10 +4895,12 @@ fn try_focus_x_tab_item(
     settings: &XSettings,
 ) -> Option<ScrollIntent> {
     let items = tab.projected_items_with_settings(settings);
+    let total = items.len();
     let pos = items
         .iter()
         .position(|it| scry_core::clamp_stream_item_key(it.stream_key()) == item_key)?;
     let _ = tab.stream.set_focus(pos, None);
+    tab.stream.estimate_scroll_y_for_index(pos, total, 140.0);
     Some(ScrollIntent {
         tab_id,
         scroller: StreamScrollerKind::Primary,

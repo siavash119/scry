@@ -548,6 +548,11 @@ impl TabSession {
         self.stream.scroll_y = scroll_y.max(0.0);
     }
 
+    pub fn estimate_scroll_y_for_index(&mut self, idx: usize, total: usize, avg_item_h: f32) {
+        self.stream
+            .estimate_scroll_y_for_index(idx, total, avg_item_h);
+    }
+
     pub fn scroll_by_delta(&mut self, delta: f32) {
         self.stream.scroll_y = (self.stream.scroll_y + delta).max(0.0);
     }

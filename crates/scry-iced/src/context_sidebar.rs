@@ -869,9 +869,8 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
 
         let total = self.spec.items.len();
         if total > 0 {
-            let vp_y0 = track_y + self.spec.viewport_start_ratio.clamp(0.0, 1.0) * track_h;
-            let vp_y1 = track_y + self.spec.viewport_end_ratio.clamp(0.0, 1.0) * track_h;
-            let vp_h = (vp_y1 - vp_y0).max(8.0).min(track_h);
+            let (vp_off, vp_h) = self.spec.viewport_band_px(track_h, 8.0);
+            let vp_y0 = track_y + vp_off;
             fill_rect(
                 renderer,
                 track_x,
@@ -1215,6 +1214,7 @@ mod tests {
             }],
             Some(0),
             0.0,
+            600.0,
             600.0,
             140.0,
             None,

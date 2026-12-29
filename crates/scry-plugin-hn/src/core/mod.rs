@@ -2361,6 +2361,8 @@ impl PluginCore for HnCore {
             );
             if let Some(idx) = cards.iter().position(|(k, _)| *k == item_key) {
                 sess.stream.focused_idx = idx;
+                sess.stream
+                    .estimate_scroll_y_for_index(idx, cards.len(), 120.0);
                 self.pending_open_tab_focus.remove(&tab_id);
                 let mut out = PluginOutcome::none();
                 out.scroll_intents.push(ScrollIntent {
@@ -2438,6 +2440,7 @@ impl PluginCore for HnCore {
                 Some(sess.stream.focused_idx),
                 sess.stream.scroll_y,
                 sess.stream.viewport_height,
+                sess.stream.content_height,
                 120.0,
                 None,
             ),

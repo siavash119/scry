@@ -208,6 +208,7 @@ pub struct MediaLightboxState {
     pub is_private: bool,
     pub status: Option<LightboxStatus>,
     pub is_loading_original: bool,
+    pub open_gen: u64,
     pub load_gen: u64,
     pub save_gen: u64,
 }
@@ -316,6 +317,7 @@ where
         self.media_lightbox.is_private = req.is_private;
         self.media_lightbox.status = None;
         self.media_lightbox.is_loading_original = false;
+        self.media_lightbox.open_gen = self.media_lightbox.open_gen.wrapping_add(1);
         fx.merge(self.ensure_current_lightbox_original_loaded());
         fx.merge(self.sync_lightbox_source_focus());
         fx
@@ -324,6 +326,11 @@ where
     /// Closes the `MediaLightbox` overlay and releases its lightweight metadata list and any
     /// transient `lightbox:` ephemeral payloads immediately.
     pub(super) fn close_media_lightbox_internal(&mut self) -> HostEffects {
+        let fx = if self.media_lightbox.is_open {
+            self.sync_lightbox_source_focus()
+        } else {
+            HostEffects::none()
+        };
         if matches!(self.active_modal, crate::shell_core::ActiveModal::MediaLightbox(_)) {
             self.active_modal = crate::shell_core::ActiveModal::None;
         }
@@ -344,9 +351,10 @@ where
         self.media_lightbox.is_private = false;
         self.media_lightbox.status = None;
         self.media_lightbox.is_loading_original = false;
+        self.media_lightbox.open_gen = self.media_lightbox.open_gen.wrapping_add(1);
         self.media_lightbox.load_gen = self.media_lightbox.load_gen.wrapping_add(1);
         self.media_lightbox.save_gen = self.media_lightbox.save_gen.wrapping_add(1);
-        HostEffects::none()
+        fx
     }
 
     /// Handles an interactive [`MediaLightboxAction`] from keyboard or toolbar controls.

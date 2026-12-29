@@ -651,9 +651,8 @@ fn ui_minimap_painter(
 
     if total > 0 {
         // Viewport band
-        let vp_y0 = track_rect.top() + spec.viewport_start_ratio.clamp(0.0, 1.0) * h;
-        let vp_y1 = track_rect.top() + spec.viewport_end_ratio.clamp(0.0, 1.0) * h;
-        let vp_h = (vp_y1 - vp_y0).max(8.0).min(h);
+        let (vp_off, vp_h) = spec.viewport_band_px(h, 8.0);
+        let vp_y0 = track_rect.top() + vp_off;
         painter.rect_filled(
             Rect::from_min_size(Pos2::new(track_rect.left(), vp_y0), Vec2::new(track_w, vp_h)),
             1.0,

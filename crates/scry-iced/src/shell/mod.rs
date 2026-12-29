@@ -101,6 +101,10 @@ pub enum ShellMessage {
     CancelHintMode,
     KeybindHelp(Option<iced::window::Id>, scry_runtime::KeybindCheatSheetAction),
     MediaLightbox(MediaLightboxAction),
+    MediaLightboxFilmstripScrolled {
+        scroll_y: f32,
+        viewport_h: f32,
+    },
     ShellAction(DeferredShellAction),
     Settings(SettingsEvent),
     ShellSettingsDeclarative {
@@ -236,6 +240,8 @@ pub struct BrowserShell {
     pub(crate) is_resizing_sidebar: bool,
     pub(crate) is_resizing_context_sidebar: bool,
     pub(crate) is_resizing_context_sidebar_split: bool,
+    pub(crate) lightbox_filmstrip_viewport: crate::media_lightbox::FilmstripViewport,
+    pub(crate) last_lightbox_filmstrip_key: crate::media_lightbox::FilmstripSyncKey,
     pub(crate) tab_blink: Option<TabBlinkState>,
     pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) current_modifiers: iced::keyboard::Modifiers,
@@ -538,6 +544,8 @@ impl BrowserShell {
             is_resizing_sidebar: false,
             is_resizing_context_sidebar: false,
             is_resizing_context_sidebar_split: false,
+            lightbox_filmstrip_viewport: crate::media_lightbox::FilmstripViewport::default(),
+            last_lightbox_filmstrip_key: crate::media_lightbox::FilmstripSyncKey::default(),
             tab_blink: None,
             last_scrolled_sidebar_tabs: HashMap::new(),
             current_modifiers: iced::keyboard::Modifiers::empty(),
@@ -1981,6 +1989,18 @@ impl BrowserShell {
                     .window_id
                     .or_else(|| self.to_runtime_wid_opt(self.focused_window_id()));
                 self.dispatch_core(ShellAction::MediaLightbox { window_id, action })
+            }
+            ShellMessage::MediaLightboxFilmstripScrolled {
+                scroll_y,
+                viewport_h,
+            } => {
+                if scroll_y.is_finite() {
+                    self.lightbox_filmstrip_viewport.scroll_y = scroll_y.max(0.0);
+                }
+                if viewport_h.is_finite() && viewport_h > 1.0 {
+                    self.lightbox_filmstrip_viewport.viewport_h = viewport_h;
+                }
+                Task::none()
             }
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),

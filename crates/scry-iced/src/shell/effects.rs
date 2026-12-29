@@ -46,28 +46,8 @@ impl BrowserShell {
 
     pub(crate) fn dispatch_core(&mut self, action: ShellAction) -> Task<ShellMessage> {
         self.flush_dirty_panel_ui_to_core();
-        let prev_lb = {
-            let lb = self.core.media_lightbox();
-            (lb.is_open && lb.show_filmstrip(), lb.index, lb.items.len())
-        };
         let fx = self.core.dispatch(action);
-        let mut task = self.apply_host_effects(fx);
-        let next_lb = {
-            let lb = self.core.media_lightbox();
-            (lb.is_open && lb.show_filmstrip(), lb.index, lb.items.len())
-        };
-        if next_lb.0 && next_lb != prev_lb {
-            let ui_font_size = self.core.settings().shell_settings().ui_font_size;
-            task = Task::batch([
-                task,
-                crate::media_lightbox::filmstrip_scroll_to_index_task(
-                    next_lb.1,
-                    next_lb.2,
-                    ui_font_size,
-                ),
-            ]);
-        }
-        task
+        self.apply_host_effects(fx)
     }
 
     pub(crate) fn commit(
@@ -156,6 +136,45 @@ impl BrowserShell {
             open_tabs_search_scroll_id,
             open_tabs_search_row_id,
         );
+
+        let lb = self.core.media_lightbox();
+        let lb_key = crate::media_lightbox::FilmstripSyncKey {
+            visible: lb.is_open && lb.show_filmstrip(),
+            open_gen: lb.open_gen,
+            index: lb.index,
+            total: lb.items.len(),
+        };
+        let prev_lb_key = self.last_lightbox_filmstrip_key;
+        self.last_lightbox_filmstrip_key = lb_key;
+        if !lb_key.visible {
+            self.lightbox_filmstrip_viewport.scroll_y = 0.0;
+        } else if lb_key != prev_lb_key {
+            let ui_font_size = self.core.settings().shell_settings().ui_font_size;
+            let opening_or_reloading = !prev_lb_key.visible
+                || lb_key.open_gen != prev_lb_key.open_gen
+                || lb_key.total != prev_lb_key.total;
+            let already_visible = !opening_or_reloading
+                && crate::media_lightbox::filmstrip_index_is_visible(
+                    lb_key.index,
+                    ui_font_size,
+                    self.lightbox_filmstrip_viewport,
+                );
+            if !already_visible {
+                let target_y = crate::media_lightbox::filmstrip_scroll_y_for_index(
+                    lb_key.index,
+                    lb_key.total,
+                    ui_font_size,
+                    self.lightbox_filmstrip_viewport.viewport_h,
+                );
+                self.lightbox_filmstrip_viewport.scroll_y = target_y;
+                tasks.push(crate::media_lightbox::filmstrip_scroll_to_index_task(
+                    lb_key.index,
+                    lb_key.total,
+                    ui_font_size,
+                    self.lightbox_filmstrip_viewport.viewport_h,
+                ));
+            }
+        }
 
         // 1. Closed OS browser windows
         for wid in &fx.closed_windows {
@@ -335,8 +354,28 @@ impl BrowserShell {
         // 5. View lifecycle steps & view scroll tasks (disjoint borrow of `self.views` + `self.core`)
         {
             let shell_settings_clone = self.core.settings().shell_settings().clone();
+            let update_ctx = self.core.make_plugin_update_ctx(None);
             let (runtime, workspace) = self.core.router_mut_and_workspace();
+            let mut dispatched_scroll_intents: Vec<(&str, &scry_runtime::ScrollIntent)> =
+                Vec::new();
             for step in &fx.view_events {
+                match step {
+                    scry_runtime::ViewLifecycleStep::PluginUpdated {
+                        plugin_id,
+                        scroll_intents,
+                        ..
+                    }
+                    | scry_runtime::ViewLifecycleStep::PluginEvent {
+                        plugin_id,
+                        scroll_intents,
+                        ..
+                    } => {
+                        for intent in scroll_intents {
+                            dispatched_scroll_intents.push((plugin_id.as_str(), intent));
+                        }
+                    }
+                    _ => {}
+                }
                 let view_task = self.views.apply_view_lifecycle(
                     step,
                     runtime,
@@ -345,6 +384,43 @@ impl BrowserShell {
                     &shell_settings_clone,
                 );
                 tasks.push(view_task.map(ShellMessage::Plugin));
+            }
+            for (pid, intents) in &fx.scroll_intents {
+                let remaining: Vec<scry_runtime::ScrollIntent> = intents
+                    .iter()
+                    .filter(|intent| {
+                        !dispatched_scroll_intents
+                            .iter()
+                            .any(|(dpid, di)| *dpid == pid.as_str() && *di == *intent)
+                    })
+                    .cloned()
+                    .collect();
+                if !remaining.is_empty() {
+                    for intent in remaining {
+                        let mut intent_ctx = update_ctx;
+                        if let Some(target_wid) = workspace.window_containing_tab(intent.tab_id) {
+                            intent_ctx.current_window = Some(target_wid);
+                            if let Some(win) = workspace.window(target_wid) {
+                                intent_ctx.active_tab = win.active_tab_id();
+                                intent_ctx.is_private =
+                                    win.tab_tree().is_private_context(intent_ctx.active_tab);
+                                intent_ctx.window_size = scry_core::Size2D::new(
+                                    win.geometry.width,
+                                    win.geometry.height,
+                                );
+                            }
+                        }
+                        let view_task = self.views.apply_scroll_intents(
+                            pid,
+                            runtime,
+                            workspace,
+                            intent_ctx,
+                            &mut self.media_cache,
+                            std::slice::from_ref(&intent),
+                        );
+                        tasks.push(view_task.map(ShellMessage::Plugin));
+                    }
+                }
             }
         }
 

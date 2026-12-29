@@ -1980,6 +1980,7 @@ impl PluginCore for ChanCore {
                 Some(stream.focused_idx),
                 stream.scroll_y,
                 stream.viewport_height,
+                stream.content_height,
                 140.0,
                 unread_start_index,
             ),
@@ -2514,10 +2515,12 @@ fn try_focus_chan_session_item(
             att_idx,
             scry_plugin_sdk::StreamScrollerKind::Primary,
         );
+        sess.estimate_scroll_y_for_index(pos, total_posts, 140.0);
         sess.mark_thread_index_read(pos, total_posts);
         let badge = Some(sess.tab_badge(false));
         return Some((intent, badge));
     }
+    let merged_total = sess.merged_posts().len();
     if let Some((pos, pk, att_idx)) = sess
         .merged_posts()
         .iter()
@@ -2534,16 +2537,19 @@ fn try_focus_chan_session_item(
             att_idx,
             scry_plugin_sdk::StreamScrollerKind::Container,
         );
+        sess.estimate_scroll_y_for_index(pos, merged_total, 140.0);
         return Some((intent, None));
     }
-    if let Some((pos, pk)) = sess.board_data().and_then(|board| {
+    if let Some((pos, pk, board_total)) = sess.board_data().and_then(|board| {
+        let total = board.threads.len();
         board.threads.iter().enumerate().find_map(|(pos, t)| {
             t.op()
                 .and_then(|op| match_post_or_gallery_tile(op, item_key))
-                .map(|(pk, _)| (pos, pk))
+                .map(|(pk, _)| (pos, pk, total))
         })
     }) {
         sess.focus_item(pos);
+        sess.estimate_scroll_y_for_index(pos, board_total, 140.0);
         return Some((
             scry_plugin_sdk::ScrollIntent {
                 tab_id,
@@ -2560,8 +2566,10 @@ fn try_focus_chan_session_item(
     }
     if let Some(board_code) = catalog_board {
         let visible = sess.visible_catalog_threads(board_code, filters);
+        let vis_total = visible.len();
         if let Some(pos) = visible.iter().position(|t| t.no == item_key) {
             sess.focus_item(pos);
+            sess.estimate_scroll_y_for_index(pos, vis_total, 140.0);
             return Some((
                 scry_plugin_sdk::ScrollIntent {
                     tab_id,
@@ -2576,10 +2584,14 @@ fn try_focus_chan_session_item(
                 None,
             ));
         }
-    } else if let Some(threads) = sess.catalog_data()
-        && let Some(pos) = threads.iter().position(|t| t.no == item_key)
-    {
+    } else if let Some((pos, cat_total)) = sess.catalog_data().and_then(|threads| {
+        threads
+            .iter()
+            .position(|t| t.no == item_key)
+            .map(|pos| (pos, threads.len()))
+    }) {
         sess.focus_item(pos);
+        sess.estimate_scroll_y_for_index(pos, cat_total, 140.0);
         return Some((
             scry_plugin_sdk::ScrollIntent {
                 tab_id,
@@ -2720,5 +2732,94 @@ mod display_name_tests {
         let raw = r##"<a href="#p123" class="quotelink">&gt;&gt;123</a><br><span class="quote">&gt;be me &amp; friend</span>"##;
         let plain = super::strip_chan_html_snippet(raw);
         assert_eq!(plain, ">>123 >be me & friend");
+    }
+
+    #[test]
+    fn minimap_viewport_highlight_tracks_real_content_height_and_scrub_focus() {
+        use super::ChanRoute;
+        use crate::model::api::{Post, Thread};
+        use crate::model::session::TabSession;
+        use scry_core::ContextSidebarBody;
+
+        let total = 200usize;
+        let posts: Vec<Post> = (0..total)
+            .map(|i| Post {
+                no: 1000 + i as u64,
+                resto: if i == 0 { 0 } else { 1000 },
+                com: Some(format!("Post body #{i}")),
+                ..Default::default()
+            })
+            .collect();
+        let thread = Thread {
+            posts,
+            ..Default::default()
+        };
+        let route = ChanRoute::Thread {
+            site: "4chan".to_string(),
+            board_code: "g".to_string(),
+            thread_no: 1000,
+            title: String::new(),
+        };
+        let mut sess = TabSession::with_thread(thread);
+
+        // Realistic 200-post thread where actual rendered content_height is 56,000px (~280px/post),
+        // mouse-wheel scrolled to the exact middle (scroll_y = 28,000px, viewport_height = 800px)
+        // while focused_idx remains at 0 (mouse-wheel scrolling must NOT be snapped back to focus!).
+        sess.set_viewport_size(1000.0, 800.0);
+        sess.set_content_height(56_000.0);
+        sess.set_scroll_y(28_000.0);
+        sess.focus_item(0);
+
+        let mut tabs = scry_core::PluginTabStore::new();
+        tabs.insert(1, sess, false);
+        let ws = scry_plugin_sdk::ShellWorkspace::new();
+        let open_panels: Vec<scry_plugin_sdk::OpenPanelInfo> = Vec::new();
+        let media = scry_plugin_sdk::MediaStore::new();
+        let core = crate::core::ChanCore::new();
+
+        let snap = scry_plugin_sdk::PluginSnapshot {
+            tabs: &tabs,
+            topology: scry_plugin_sdk::PluginTopology::new(&ws, "chan", Some(1), &open_panels),
+            media: &media,
+        };
+        let panels = core.project_context_sidebar(1, Some(&route), false, snap);
+        let ContextSidebarBody::Minimap(ref spec) = panels[0].body else {
+            panic!("expected minimap");
+        };
+        // At 50% scroll_y of 56,000px with focused_idx == 0, viewport_start_ratio MUST stay ~0.50
+        // (neither clamped to 1.0 nor snapped back to 0.0!).
+        assert!(
+            (spec.viewport_start_ratio - 0.5).abs() < 0.05,
+            "viewport_start_ratio should be ~0.50 at middle of 56,000px thread even when focused_idx=0, got {}..{}",
+            spec.viewport_start_ratio,
+            spec.viewport_end_ratio
+        );
+
+        // Now simulate clicking/scrubbing the minimap to 75% (item 150 -> No.1150)
+        // before the toolkit's on_scroll callback has arrived.
+        let target_key = 1150u64;
+        let _ = super::try_focus_chan_session_item(
+            1,
+            tabs.get_mut(1).unwrap(),
+            target_key,
+            None,
+            &[],
+        );
+        let snap2 = scry_plugin_sdk::PluginSnapshot {
+            tabs: &tabs,
+            topology: scry_plugin_sdk::PluginTopology::new(&ws, "chan", Some(1), &open_panels),
+            media: &media,
+        };
+        let panels2 = core.project_context_sidebar(1, Some(&route), false, snap2);
+        let ContextSidebarBody::Minimap(ref spec2) = panels2[0].body else {
+            panic!("expected minimap");
+        };
+        assert_eq!(spec2.focused_index, Some(150));
+        assert!(
+            (spec2.viewport_start_ratio - 0.75).abs() < 0.08,
+            "during minimap click/scrub to item 150/200, viewport band should track ~0.75, got {}..{}",
+            spec2.viewport_start_ratio,
+            spec2.viewport_end_ratio
+        );
     }
 }

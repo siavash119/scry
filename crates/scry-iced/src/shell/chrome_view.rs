@@ -646,17 +646,18 @@ impl BrowserShell {
                 .map(|w| self.window_scale_factor(w))
                 .unwrap_or(1.0)
                 * self.ui_scale();
-            layers.push(
-                crate::media_lightbox::view_media_lightbox_with_modifiers_scaled(
-                    self.core.media_lightbox(),
-                    &self.media_cache,
-                    shell_chrome,
-                    self.current_modifiers,
-                    self.core.settings().shell_settings().image_scaling_mode,
-                    lightbox_sf,
-                    ShellMessage::MediaLightbox,
-                ),
-            );
+            layers.push(crate::media_lightbox::view_media_lightbox_with_options(
+                self.core.media_lightbox(),
+                &self.media_cache,
+                crate::media_lightbox::LightboxViewOptions {
+                    chrome: shell_chrome,
+                    modifiers: self.current_modifiers,
+                    image_scaling_mode: self.core.settings().shell_settings().image_scaling_mode,
+                    scale_factor: lightbox_sf,
+                    filmstrip_viewport: self.lightbox_filmstrip_viewport,
+                },
+                ShellMessage::MediaLightbox,
+            ));
         }
 
         if let Some(wid) = runtime_wid

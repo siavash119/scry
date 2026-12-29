@@ -48,26 +48,83 @@ pub fn view_media_lightbox_with_modifiers<'a>(
     scale_factor: f32,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
-    view_media_lightbox_with_modifiers_scaled(
+    view_media_lightbox_with_options(
         state,
         media,
-        crate::UiChromeContext::default_for(theme),
-        modifiers,
-        image_scaling_mode,
-        scale_factor,
+        LightboxViewOptions {
+            chrome: crate::UiChromeContext::default_for(theme),
+            modifiers,
+            image_scaling_mode,
+            scale_factor,
+            filmstrip_viewport: FilmstripViewport::default(),
+        },
         on_action,
     )
 }
 
-pub fn view_media_lightbox_with_modifiers_scaled<'a>(
+/// Default assumed filmstrip viewport height before the first `on_scroll` callback arrives.
+pub const DEFAULT_FILMSTRIP_VIEWPORT_H: f32 = 720.0;
+const FILMSTRIP_PAD_Y: f32 = 8.0;
+
+/// Tracked scroll offset and viewport height of the virtualized `MediaLightbox` thumbnail filmstrip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilmstripViewport {
+    pub scroll_y: f32,
+    pub viewport_h: f32,
+}
+
+impl Default for FilmstripViewport {
+    fn default() -> Self {
+        Self {
+            scroll_y: 0.0,
+            viewport_h: DEFAULT_FILMSTRIP_VIEWPORT_H,
+        }
+    }
+}
+
+impl FilmstripViewport {
+    #[inline]
+    pub fn sanitized_viewport_h(viewport_h: f32) -> f32 {
+        if viewport_h.is_finite() && viewport_h > 0.0 {
+            viewport_h
+        } else {
+            DEFAULT_FILMSTRIP_VIEWPORT_H
+        }
+    }
+}
+
+/// Change-detection key for syncing the virtualized `MediaLightbox` filmstrip scroll position.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FilmstripSyncKey {
+    pub visible: bool,
+    pub open_gen: u64,
+    pub index: usize,
+    pub total: usize,
+}
+
+/// Display and viewport options for rendering the `MediaLightbox` overlay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightboxViewOptions {
+    pub chrome: crate::UiChromeContext,
+    pub modifiers: iced::keyboard::Modifiers,
+    pub image_scaling_mode: scry_core::ImageScalingMode,
+    pub scale_factor: f32,
+    pub filmstrip_viewport: FilmstripViewport,
+}
+
+pub fn view_media_lightbox_with_options<'a>(
     state: &'a MediaLightboxState,
     media: &'a MediaCache,
-    chrome: crate::UiChromeContext,
-    modifiers: iced::keyboard::Modifiers,
-    image_scaling_mode: scry_core::ImageScalingMode,
-    scale_factor: f32,
+    options: LightboxViewOptions,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
+    let LightboxViewOptions {
+        chrome,
+        modifiers,
+        image_scaling_mode,
+        scale_factor,
+        filmstrip_viewport,
+    } = options;
     let p = chrome.palette;
     let ui_font_size = chrome.ui_font_size;
 
@@ -120,7 +177,15 @@ pub fn view_media_lightbox_with_modifiers_scaled<'a>(
     };
 
     let main_body: Element<'a, ShellMessage> = if state.show_filmstrip() {
-        let filmstrip = opaque(build_filmstrip(state, media, &p, ui_font_size, on_action)).boxed();
+        let filmstrip = opaque(build_filmstrip(
+            state,
+            media,
+            &p,
+            ui_font_size,
+            filmstrip_viewport,
+            on_action,
+        ))
+        .boxed();
         row![viewport, filmstrip]
             .spacing(0)
             .width(Length::Fill)
@@ -639,19 +704,106 @@ fn lightbox_bar_icon_button<'a>(
 /// Stable widget identifier for the right-edge `MediaLightbox` thumbnail filmstrip `Scrollable`.
 pub const MEDIA_LIGHTBOX_FILMSTRIP_SCROLL_ID: &str = "scry_media_lightbox_filmstrip";
 
+/// Exact tile height + row step (including 6px gap) for the virtualized filmstrip.
+pub fn filmstrip_row_metrics(ui_font_size: u16) -> (f32, f32) {
+    let idx_pt = crate::toolbar::scaled_toolbar_pt(9.0, ui_font_size).clamp(8.0, 14.0);
+    // 64px thumb + 2px spacing + index line + 6px button vertical padding + 4px border allowance
+    let tile_h = (64.0 + 2.0 + (idx_pt * 1.35).ceil() + 10.0).ceil();
+    let row_step = tile_h + 6.0;
+    (tile_h, row_step)
+}
+
+/// Computes the scroll Y offset that comfortably frames `index` inside the filmstrip,
+/// clamped to `[0.0, max_scroll]` for `viewport_h` (accounting for top/bottom strip padding).
+pub fn filmstrip_scroll_y_for_index(
+    index: usize,
+    total: usize,
+    ui_font_size: u16,
+    viewport_h: f32,
+) -> f32 {
+    if total <= 1 {
+        return 0.0;
+    }
+    let (_, row_step) = filmstrip_row_metrics(ui_font_size);
+    let vh = FilmstripViewport::sanitized_viewport_h(viewport_h);
+    let content_h = total as f32 * row_step + 2.0 * FILMSTRIP_PAD_Y;
+    let max_scroll = (content_h - vh).max(0.0);
+    let target = if index <= 2 {
+        0.0
+    } else {
+        FILMSTRIP_PAD_Y + (index - 2) as f32 * row_step
+    };
+    target.clamp(0.0, max_scroll)
+}
+
+/// Returns `true` when tile `index` is already fully inside `viewport`'s visible vertical band.
+pub fn filmstrip_index_is_visible(
+    index: usize,
+    ui_font_size: u16,
+    viewport: FilmstripViewport,
+) -> bool {
+    let (_, row_step) = filmstrip_row_metrics(ui_font_size);
+    let sy = if viewport.scroll_y.is_finite() {
+        viewport.scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let vh = FilmstripViewport::sanitized_viewport_h(viewport.viewport_h);
+    let tile_top = FILMSTRIP_PAD_Y + index as f32 * row_step;
+    let tile_bottom = tile_top + row_step;
+    tile_top >= sy && tile_bottom <= sy + vh
+}
+
+/// Computes `(visible_range, top_spacer_px, bottom_spacer_px)` for the uniform-height
+/// virtualized filmstrip. Total height `top_spacer + visible.len() * row_step + bottom_spacer`
+/// is always identically `total * row_step`.
+pub fn filmstrip_visible_range(
+    total: usize,
+    scroll_y: f32,
+    viewport_h: f32,
+    row_step: f32,
+) -> (std::ops::Range<usize>, f32, f32) {
+    const VIRTUALIZE_THRESHOLD: usize = 32;
+    const OVERSCAN_ROWS: usize = 6;
+    const CHUNK: usize = 4;
+
+    if total == 0 {
+        return (0..0, 0.0, 0.0);
+    }
+    if total <= VIRTUALIZE_THRESHOLD || !row_step.is_finite() || row_step <= 1.0 {
+        return (0..total, 0.0, 0.0);
+    }
+    let vh = FilmstripViewport::sanitized_viewport_h(viewport_h);
+    let content_h = total as f32 * row_step + 2.0 * FILMSTRIP_PAD_Y;
+    let max_scroll = (content_h - vh).max(0.0);
+    let sy = if scroll_y.is_finite() {
+        scroll_y.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
+    let list_sy = (sy - FILMSTRIP_PAD_Y).max(0.0);
+    let first_vis = (list_sy / row_step).floor().max(0.0) as usize;
+    let last_vis = ((list_sy + vh) / row_step).ceil().max(0.0) as usize;
+    let start = (first_vis.saturating_sub(OVERSCAN_ROWS) / CHUNK) * CHUNK;
+    let end = (last_vis.saturating_add(OVERSCAN_ROWS + CHUNK - 1) / CHUNK * CHUNK).min(total);
+    let start = start.min(end);
+    let top_spacer = start as f32 * row_step;
+    let bottom_spacer = (total - end) as f32 * row_step;
+    (start..end, top_spacer, bottom_spacer)
+}
+
 /// Returns a scroll `Task` that scrolls the `MediaLightbox` thumbnail filmstrip so `index` is
 /// comfortably visible when opening, stepping, or toggling the filmstrip.
 pub fn filmstrip_scroll_to_index_task(
     index: usize,
     total: usize,
     ui_font_size: u16,
+    viewport_h: f32,
 ) -> iced::Task<ShellMessage> {
     if total <= 1 {
         return iced::Task::none();
     }
-    let idx_pt = crate::toolbar::scaled_toolbar_pt(9.0, ui_font_size).clamp(8.0, 14.0);
-    let tile_step = 64.0 + idx_pt + 16.0;
-    let y = (index.saturating_sub(2) as f32) * tile_step;
+    let y = filmstrip_scroll_y_for_index(index, total, ui_font_size, viewport_h);
     iced::widget::operation::scrollable::scroll_to(
         iced::widget::Id::new(MEDIA_LIGHTBOX_FILMSTRIP_SCROLL_ID),
         iced::widget::operation::scrollable::AbsoluteOffset {
@@ -684,6 +836,7 @@ fn build_filmstrip<'a>(
     media: &'a MediaCache,
     palette: &AppPalette,
     ui_font_size: u16,
+    viewport: FilmstripViewport,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
     let p = *palette;
@@ -691,14 +844,33 @@ fn build_filmstrip<'a>(
     let idx_pt = crate::toolbar::scaled_toolbar_pt(9.0, ui_font_size).clamp(8.0, 14.0);
     let thumb_w = 86.0;
     let thumb_h = 64.0;
+    let (tile_h, row_step) = filmstrip_row_metrics(ui_font_size);
+    let (visible_range, top_spacer, bottom_spacer) = filmstrip_visible_range(
+        state.items.len(),
+        viewport.scroll_y,
+        viewport.viewport_h,
+        row_step,
+    );
 
-    let mut strip_col = column![]
-        .spacing(6)
-        .padding(Padding::from([8, 6]))
+    let mut strip_col: iced::widget::Column<Element<'a, ShellMessage>> = column![]
+        .spacing(0)
+        .padding(Padding::from([FILMSTRIP_PAD_Y, 6.0]))
         .width(Length::Fill)
         .align_x(Alignment::Center);
 
-    for (idx, item) in state.items.iter().enumerate() {
+    if top_spacer > 0.0 {
+        strip_col = strip_col.push(
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(top_spacer))
+                .boxed(),
+        );
+    }
+
+    for idx in visible_range {
+        let Some(item) = state.items.get(idx) else {
+            continue;
+        };
         let is_active = idx == state.index;
         let thumb_inner: Element<'a, ShellMessage> =
             if let Some(handle) = resolve_filmstrip_thumb_handle(item, media) {
@@ -775,6 +947,7 @@ fn build_filmstrip<'a>(
 
         let tile_btn = button(tile_content)
             .padding(3)
+            .height(Length::Fixed(tile_h))
             .on_press(on_action(MediaLightboxAction::JumpTo(idx)))
             .style(move |_theme, status| {
                 let hovered = matches!(
@@ -806,13 +979,39 @@ fn build_filmstrip<'a>(
             })
             .boxed();
 
-        strip_col = strip_col.push(tile_btn);
+        let row_wrap = container(tile_btn)
+            .width(Length::Fill)
+            .height(Length::Fixed(row_step))
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 6.0,
+                left: 0.0,
+            })
+            .center_x(Length::Fill)
+            .boxed();
+
+        strip_col = strip_col.push(row_wrap);
+    }
+
+    if bottom_spacer > 0.0 {
+        strip_col = strip_col.push(
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(bottom_spacer))
+                .boxed(),
+        );
     }
 
     container(
         scrollable(strip_col)
             .id(iced::widget::Id::new(MEDIA_LIGHTBOX_FILMSTRIP_SCROLL_ID))
             .direction(crate::scroll_ops::slim_vertical_scrollbar())
+            .auto_scroll(true)
+            .on_scroll(|vp| ShellMessage::MediaLightboxFilmstripScrolled {
+                scroll_y: vp.viewport.absolute_offset().y.max(0.0),
+                viewport_h: vp.viewport.bounds.height.max(1.0),
+            })
             .width(Length::Fill)
             .height(Length::Fill),
     )
@@ -1223,7 +1422,7 @@ mod tests {
             DARK_PALETTE,
             ShellMessage::MediaLightbox,
         );
-        let _ = filmstrip_scroll_to_index_task(1, 3, scry_core::DEFAULT_UI_FONT_SIZE_PT);
+        let _ = filmstrip_scroll_to_index_task(1, 3, scry_core::DEFAULT_UI_FONT_SIZE_PT, 720.0);
 
         let single_filmstrip = MediaLightboxState {
             is_open: true,
@@ -1243,5 +1442,70 @@ mod tests {
             DARK_PALETTE,
             ShellMessage::MediaLightbox,
         );
+    }
+
+    #[test]
+    fn filmstrip_virtualization_window_bounds_and_invariant_total_height() {
+        let (_, row_step) = filmstrip_row_metrics(scry_core::DEFAULT_UI_FONT_SIZE_PT);
+        assert!(row_step > 70.0);
+
+        // Small lists (<= 32) mount all items with zero spacers.
+        let (r_small, top_s, bot_s) = filmstrip_visible_range(12, 0.0, 720.0, row_step);
+        assert_eq!(r_small, 0..12);
+        assert_eq!(top_s, 0.0);
+        assert_eq!(bot_s, 0.0);
+
+        // Large 400-item gallery scrolled to the middle mounts only a bounded window
+        // while preserving exact total height `top + visible * row_step + bottom == total * row_step`.
+        let total = 400usize;
+        let scroll_y = 200.0 * row_step;
+        let (range, top, bottom) = filmstrip_visible_range(total, scroll_y, 720.0, row_step);
+        assert!(range.contains(&200));
+        assert!(range.len() < 40, "expected bounded virtual window, got {}", range.len());
+        let reconstructed = top + (range.len() as f32 * row_step) + bottom;
+        assert!((reconstructed - (total as f32 * row_step)).abs() < 0.01);
+
+        // NaN / negative scroll_y never panics or underflows.
+        let (r_nan, top_nan, _) = filmstrip_visible_range(total, f32::NAN, 720.0, row_step);
+        assert_eq!(r_nan.start, 0);
+        assert_eq!(top_nan, 0.0);
+
+        // Oversized scroll_y past end of list clamps to max_scroll so bottom tiles stay mounted
+        // (never returns an empty range).
+        let (r_over, top_over, bot_over) =
+            filmstrip_visible_range(total, 999_999.0, 1400.0, row_step);
+        assert_eq!(r_over.end, total);
+        assert!(r_over.contains(&(total - 1)));
+        assert!(!r_over.is_empty());
+        assert_eq!(bot_over, 0.0);
+        let reconstructed_over = top_over + (r_over.len() as f32 * row_step) + bot_over;
+        assert!((reconstructed_over - (total as f32 * row_step)).abs() < 0.01);
+
+        // Jumping near the bottom on a tall viewport clamps scroll_y to max_scroll so no blank tail.
+        let tall_vh = 1400.0;
+        let max_scroll = (total as f32 * row_step + 2.0 * FILMSTRIP_PAD_Y - tall_vh).max(0.0);
+        let jump_y = filmstrip_scroll_y_for_index(
+            total - 1,
+            total,
+            scry_core::DEFAULT_UI_FONT_SIZE_PT,
+            tall_vh,
+        );
+        assert!((jump_y - max_scroll).abs() < 0.01);
+
+        // Visibility check avoids yanking an already-visible tile when clicked.
+        let vp = FilmstripViewport {
+            scroll_y: 10.0 * row_step,
+            viewport_h: 720.0,
+        };
+        assert!(filmstrip_index_is_visible(
+            12,
+            scry_core::DEFAULT_UI_FONT_SIZE_PT,
+            vp
+        ));
+        assert!(!filmstrip_index_is_visible(
+            0,
+            scry_core::DEFAULT_UI_FONT_SIZE_PT,
+            vp
+        ));
     }
 }

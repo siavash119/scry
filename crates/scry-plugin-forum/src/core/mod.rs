@@ -2937,6 +2937,8 @@ impl PluginCore for ForumCore {
             );
             if let Some(idx) = cards.iter().position(|(k, _)| *k == item_key) {
                 sess.stream.focused_idx = idx;
+                sess.stream
+                    .estimate_scroll_y_for_index(idx, cards.len(), 140.0);
                 outcome.scroll_intents.push(ScrollIntent {
                     tab_id,
                     scroller: StreamScrollerKind::Primary,
@@ -3010,6 +3012,7 @@ impl PluginCore for ForumCore {
                 Some(sess.stream.focused_idx),
                 sess.stream.scroll_y,
                 sess.stream.viewport_height,
+                sess.stream.content_height,
                 140.0,
                 None,
             ),

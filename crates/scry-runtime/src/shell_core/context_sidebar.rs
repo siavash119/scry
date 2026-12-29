@@ -388,17 +388,27 @@ where
                 }
             })
             .collect();
-        let (focused_idx, scroll_y, viewport_h) = uf
-            .map(|s| (Some(s.focused_idx), s.scroll_y, s.viewport_height))
-            .unwrap_or((None, 0.0, 0.0));
-        Some(ContextSidebarPanelSpec::minimap(MinimapSpec::from_stream_items(
-            minimap_items,
-            focused_idx,
-            scroll_y,
-            viewport_h,
-            140.0,
-            None,
-        )))
+        let (focused_idx, scroll_y, viewport_h, content_h) = uf
+            .map(|s| {
+                (
+                    Some(s.focused_idx),
+                    s.scroll_y,
+                    s.viewport_height,
+                    s.content_height,
+                )
+            })
+            .unwrap_or((None, 0.0, 0.0, 0.0));
+        Some(ContextSidebarPanelSpec::minimap(
+            MinimapSpec::from_stream_items(
+                minimap_items,
+                focused_idx,
+                scroll_y,
+                viewport_h,
+                content_h,
+                140.0,
+                None,
+            ),
+        ))
     }
 
     /// Notifies the active tab's plugin when `ContextSidebar` is open so it can trigger lazy

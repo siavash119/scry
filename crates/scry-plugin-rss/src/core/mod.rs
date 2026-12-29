@@ -2516,6 +2516,7 @@ impl PluginCore for RssCore {
                 Some(sess.stream.focused_idx),
                 sess.stream.scroll_y,
                 sess.stream.viewport_height,
+                sess.stream.content_height,
                 120.0,
                 None,
             ),
@@ -2660,10 +2661,13 @@ fn try_focus_rss_session_item(
     item_key: u64,
 ) -> Option<ScrollIntent> {
     let visible = sess.visible_entry_indices();
+    let total = visible.len();
     let vis_pos = visible
         .iter()
         .position(|&entry_idx| sess.entries.get(entry_idx).is_some_and(|e| e.key == item_key))?;
     let _ = sess.stream.set_focus(vis_pos, None);
+    sess.stream
+        .estimate_scroll_y_for_index(vis_pos, total, 120.0);
     Some(ScrollIntent {
         tab_id,
         scroller: StreamScrollerKind::Primary,
