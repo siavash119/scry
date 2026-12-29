@@ -2937,8 +2937,6 @@ impl PluginCore for ForumCore {
             );
             if let Some(idx) = cards.iter().position(|(k, _)| *k == item_key) {
                 sess.stream.focused_idx = idx;
-                sess.stream
-                    .estimate_scroll_y_for_index(idx, cards.len(), 140.0);
                 outcome.scroll_intents.push(ScrollIntent {
                     tab_id,
                     scroller: StreamScrollerKind::Primary,
@@ -3017,6 +3015,46 @@ impl PluginCore for ForumCore {
                 None,
             ),
         )]
+    }
+
+    fn on_context_sidebar_action(
+        &mut self,
+        tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) = *action else {
+            return PluginOutcome::none();
+        };
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return PluginOutcome::none();
+        };
+        let total = sess
+            .project_cards(
+                &self.settings,
+                self.global_card_layout,
+                TimestampDisplayMode::Relative,
+            )
+            .len();
+        if total == 0 {
+            return PluginOutcome::none();
+        }
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
+            .min(total.saturating_sub(1));
+        sess.stream.focused_idx = target_idx;
+        let target_y = sess.stream.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(target_y),
+        })
     }
 
     fn collect_visible_hint_targets(

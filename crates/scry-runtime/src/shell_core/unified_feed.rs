@@ -69,7 +69,6 @@ where
         };
         let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
         let _ = uf.set_focus(pos, None);
-        uf.estimate_scroll_y_for_index(pos, feed_items.len(), 140.0);
         let mut fx = HostEffects::none();
         fx.unified_feed_scroll_ops.push((
             container_id,
@@ -80,6 +79,39 @@ where
                 mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
             },
         ));
+        fx
+    }
+
+    pub(crate) fn scrub_unified_feed_to_ratio(
+        &mut self,
+        wid: RuntimeWindowId,
+        container_id: TabId,
+        ratio: f32,
+    ) -> HostEffects {
+        let Some((total, is_priv)) = self.workspace.window(wid).map(|w| {
+            let tree = w.tab_tree();
+            let items = self.collect_sorted_unified_feed_items(tree, container_id);
+            let is_priv = tree.is_private_context(Some(container_id));
+            (items.len(), is_priv)
+        }) else {
+            return HostEffects::none();
+        };
+        if total == 0 {
+            return HostEffects::none();
+        }
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
+            .min(total.saturating_sub(1));
+        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+        let _ = uf.set_focus(target_idx, None);
+        let target_y = uf.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+        let mut fx = HostEffects::none();
+        fx.unified_feed_scroll_ops
+            .push((container_id, scry_plugin_sdk::ScrollOp::ScrollToY(target_y)));
         fx
     }
 

@@ -761,13 +761,7 @@ fn ui_minimap_painter(
                     let _ = resp.clone().on_hover_text_at_pointer(hovered_item.tooltip.as_str());
                 }
             }
-            if resp.clicked() {
-                if let Some((_, item)) = spec.item_for_ratio(ratio) {
-                    actions.push(ContextSidebarAction::MinimapSelectItem {
-                        item_key: item.item_key,
-                    });
-                }
-            } else if resp.dragged() {
+            if resp.clicked() || resp.dragged() {
                 actions.push(ContextSidebarAction::MinimapScrubRatio(ratio));
             }
         }

@@ -782,14 +782,10 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
                     state.is_dragging = true;
                     state.hover_y = Some(pos.y);
                     let ratio = (pos.y / bounds.height).clamp(0.0, 1.0);
-                    if let Some((_, item)) = self.spec.item_for_ratio(ratio) {
-                        shell.publish((self.on_action)(
-                            ContextSidebarAction::MinimapSelectItem {
-                                item_key: item.item_key,
-                            },
-                        ));
-                        shell.capture_event();
-                    }
+                    shell.publish((self.on_action)(
+                        ContextSidebarAction::MinimapScrubRatio(ratio),
+                    ));
+                    shell.capture_event();
                 }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {

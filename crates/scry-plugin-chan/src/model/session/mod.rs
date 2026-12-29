@@ -548,9 +548,9 @@ impl TabSession {
         self.stream.scroll_y = scroll_y.max(0.0);
     }
 
-    pub fn estimate_scroll_y_for_index(&mut self, idx: usize, total: usize, avg_item_h: f32) {
+    pub fn scroll_y_for_minimap_ratio(&mut self, ratio: f32, total: usize, avg_item_h: f32) -> f32 {
         self.stream
-            .estimate_scroll_y_for_index(idx, total, avg_item_h);
+            .scroll_y_for_minimap_ratio(ratio, total, avg_item_h)
     }
 
     pub fn scroll_by_delta(&mut self, delta: f32) {

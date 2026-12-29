@@ -4859,9 +4859,41 @@ impl PluginCore for RedditCore {
         route: Option<&Self::Route>,
         is_private: bool,
         action: &scry_core::ContextSidebarAction,
-        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         match action {
+            scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) => {
+                let Some(sess) = state.tab_mut(tab_id) else {
+                    return PluginOutcome::none();
+                };
+                let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                let total = cards.len();
+                if total == 0 {
+                    return PluginOutcome::none();
+                }
+                let clamped = if ratio.is_finite() {
+                    ratio.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
+                    .min(total.saturating_sub(1));
+                let _ = sess.stream.set_focus(target_idx, None);
+                let target_y = sess.stream.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+                let is_catalog = sess.thread.is_none()
+                    && sess.effective_listing_view_mode(&self.settings)
+                        == scry_core::ListingViewMode::Catalog;
+                let scroller = if is_catalog {
+                    StreamScrollerKind::Catalog
+                } else {
+                    StreamScrollerKind::Primary
+                };
+                PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                    tab_id,
+                    scroller,
+                    op: ScrollOp::ScrollToY(target_y),
+                })
+            }
             scry_core::ContextSidebarAction::RefreshPanel { panel_id, .. }
                 if panel_id == crate::model::REDDIT_SUBREDDIT_INFO_PANEL_ID =>
             {
@@ -5121,12 +5153,10 @@ fn try_focus_reddit_session_item(
     settings: &RedditSettings,
 ) -> Option<ScrollIntent> {
     let cards = sess.project_cards(settings, TimestampDisplayMode::SystemTime);
-    let total = cards.len();
     let pos = cards
         .iter()
         .position(|(k, _)| reddit_card_stream_key(k) == item_key)?;
     let _ = sess.stream.set_focus(pos, None);
-    sess.stream.estimate_scroll_y_for_index(pos, total, 140.0);
     let is_catalog = sess.thread.is_none()
         && sess.effective_listing_view_mode(settings) == scry_core::ListingViewMode::Catalog;
     let (scroller, align_key) = if is_catalog {

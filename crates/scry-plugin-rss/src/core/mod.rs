@@ -2523,6 +2523,40 @@ impl PluginCore for RssCore {
         )]
     }
 
+    fn on_context_sidebar_action(
+        &mut self,
+        tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) = *action else {
+            return PluginOutcome::none();
+        };
+        let Some(sess) = state.tab_mut(tab_id) else {
+            return PluginOutcome::none();
+        };
+        let total = sess.visible_entry_indices().len();
+        if total == 0 {
+            return PluginOutcome::none();
+        }
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
+            .min(total.saturating_sub(1));
+        let _ = sess.stream.set_focus(target_idx, None);
+        let target_y = sess.stream.scroll_y_for_minimap_ratio(clamped, total, 120.0);
+        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(target_y),
+        })
+    }
+
     fn collect_visible_hint_targets(
         &self,
         tab_id: TabId,
@@ -2661,13 +2695,10 @@ fn try_focus_rss_session_item(
     item_key: u64,
 ) -> Option<ScrollIntent> {
     let visible = sess.visible_entry_indices();
-    let total = visible.len();
     let vis_pos = visible
         .iter()
         .position(|&entry_idx| sess.entries.get(entry_idx).is_some_and(|e| e.key == item_key))?;
     let _ = sess.stream.set_focus(vis_pos, None);
-    sess.stream
-        .estimate_scroll_y_for_index(vis_pos, total, 120.0);
     Some(ScrollIntent {
         tab_id,
         scroller: StreamScrollerKind::Primary,

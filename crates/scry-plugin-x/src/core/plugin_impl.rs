@@ -4544,6 +4544,40 @@ impl PluginCore for XCore {
         )]
     }
 
+    fn on_context_sidebar_action(
+        &mut self,
+        tab_id: TabId,
+        _route: Option<&Self::Route>,
+        _is_private: bool,
+        action: &scry_core::ContextSidebarAction,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let scry_core::ContextSidebarAction::MinimapScrubRatio(ratio) = *action else {
+            return PluginOutcome::none();
+        };
+        let Some(tab) = state.tab_mut(tab_id) else {
+            return PluginOutcome::none();
+        };
+        let total = tab.projected_items_with_settings(&self.settings).len();
+        if total == 0 {
+            return PluginOutcome::none();
+        }
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_idx = ((clamped * total.saturating_sub(1) as f32).round() as usize)
+            .min(total.saturating_sub(1));
+        let _ = tab.stream.set_focus(target_idx, None);
+        let target_y = tab.stream.scroll_y_for_minimap_ratio(clamped, total, 140.0);
+        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(target_y),
+        })
+    }
+
     fn collect_visible_hint_targets(
         &self,
         tab_id: TabId,
@@ -4895,12 +4929,10 @@ fn try_focus_x_tab_item(
     settings: &XSettings,
 ) -> Option<ScrollIntent> {
     let items = tab.projected_items_with_settings(settings);
-    let total = items.len();
     let pos = items
         .iter()
         .position(|it| scry_core::clamp_stream_item_key(it.stream_key()) == item_key)?;
     let _ = tab.stream.set_focus(pos, None);
-    tab.stream.estimate_scroll_y_for_index(pos, total, 140.0);
     Some(ScrollIntent {
         tab_id,
         scroller: StreamScrollerKind::Primary,

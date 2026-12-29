@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use scry_core::{
-    ContainerViewMode, ContextSidebarAction, ContextSidebarBody, ContextSidebarPanelSpec,
+    ContainerViewMode, ContextSidebarAction, ContextSidebarPanelSpec,
     ContextSidebarSlot, DEFAULT_CONTEXT_SIDEBAR_SPLIT_RATIO, DEFAULT_CONTEXT_SIDEBAR_WIDTH,
     MinimapItem, MinimapSpec, ShellTabKind, TabId, clamp_context_sidebar_split_ratio,
     clamp_context_sidebar_width,
@@ -566,17 +566,46 @@ where
                 self.focus_item_in_window_tab(wid, active_ctx, item_key)
             }
             ContextSidebarAction::MinimapScrubRatio(ratio) => {
-                let vm = self.project_context_sidebar(wid);
-                let target_key = vm.slim_rail_panel.as_ref().and_then(|p| match &p.body {
-                    ContextSidebarBody::Minimap(m) => {
-                        m.item_for_ratio(ratio).map(|(_, it)| it.item_key)
+                let Some(active) = active_ctx else {
+                    return HostEffects::none();
+                };
+                match active.kind {
+                    ShellTabKind::View(route) if route.plugin_id != SYSTEM_PLUGIN_ID => {
+                        let outcome = self.router.as_mut().on_context_sidebar_action(
+                            &self.workspace,
+                            active.tab_id,
+                            &route.plugin_id,
+                            Some(&route),
+                            active.is_private,
+                            &ContextSidebarAction::MinimapScrubRatio(ratio),
+                            &mut self.media,
+                        );
+                        self.apply_plugin_outcome(Some(&route.plugin_id), outcome)
                     }
-                    _ => None,
-                });
-                if let Some(item_key) = target_key {
-                    return self.focus_item_in_window_tab(wid, active_ctx, item_key);
+                    ShellTabKind::Container
+                        if active.resolved_mode == Some(ContainerViewMode::PluginMerged) =>
+                    {
+                        if let Some(pid) = active.merge_pid {
+                            let outcome = self.router.as_mut().on_context_sidebar_action(
+                                &self.workspace,
+                                active.tab_id,
+                                pid,
+                                None,
+                                active.is_private,
+                                &ContextSidebarAction::MinimapScrubRatio(ratio),
+                                &mut self.media,
+                            );
+                            return self.apply_plugin_outcome(Some(pid), outcome);
+                        }
+                        HostEffects::none()
+                    }
+                    ShellTabKind::Container
+                        if active.resolved_mode == Some(ContainerViewMode::UnifiedFeed) =>
+                    {
+                        self.scrub_unified_feed_to_ratio(wid, active.tab_id, ratio)
+                    }
+                    _ => HostEffects::none(),
                 }
-                HostEffects::none()
             }
             action @ (ContextSidebarAction::OpenLink { .. }
             | ContextSidebarAction::RefreshPanel { .. }) => {
@@ -847,7 +876,9 @@ mod tests {
             title: "Info".to_string(),
             icon: scry_core::IconId::Globe,
             slot: ContextSidebarSlot::Content,
-            body: ContextSidebarBody::InfoCard(scry_core::ContextInfoPanelSpec::default()),
+            body: scry_core::ContextSidebarBody::InfoCard(
+                scry_core::ContextInfoPanelSpec::default(),
+            ),
         };
         let minimap_panel = ContextSidebarPanelSpec::minimap(MinimapSpec::default());
         let vm = ContextSidebarViewModel {

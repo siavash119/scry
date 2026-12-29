@@ -9651,6 +9651,244 @@ async fn tight_layout_long_filename_save_media_icon_stays_inside_post_card() {
     );
 }
 
+#[test]
+fn test_minimap_click_drag_scrub_never_oscillates_viewport_highlight() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Shell, Widget};
+    use iced::{Rectangle, Size};
+    use scry_core::{ContextSidebarAction, ContextSidebarBody};
+    use scry_iced::scroll_ops::{WidgetPlacement, find_bounds};
+    use scry_plugin_chan::gui::components::thread_view::{THREAD_SCROLLABLE_ID, post_card_id};
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+
+    let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("vello-cpu"),
+    ))
+    .expect("vello-cpu renderer");
+
+    let win_size = Size::new(1280.0, 840.0);
+    let mut app = create_test_app();
+    let total = 200usize;
+    let base_no = 900_000u64;
+    let posts: Vec<Post> = (0..total)
+        .map(|i| {
+            let no = base_no + i as u64;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { base_no },
+                time: 1_700_000_000 + i as u64 * 5,
+                name: "Anonymous".to_string(),
+                com: Some(format!(
+                    "Post #{no}<br>Line 2 of body<br>Line 3 of body<br>Line 4 of body"
+                )),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let t1 = app.add_tab(
+        None,
+        "/g/ - #900000",
+        TabKind::thread("g", base_no, "Minimap Scrub Repro", "4chan"),
+    );
+    let _ = app.select_tab(t1);
+    let _ = app.send_thread_loaded(t1, Ok(Thread::new(posts)));
+    // Ensure context sidebar is open.
+    let wid = app
+        .shell
+        .shell_core()
+        .workspace()
+        .primary_id()
+        .expect("primary wid");
+    if !app.shell.shell_core().is_context_sidebar_open(wid) {
+        let _ = app
+            .shell
+            .update(scry_iced::ShellMessage::ContextSidebar(
+                None,
+                ContextSidebarAction::ToggleOpen,
+            ));
+    }
+
+    let mut tree = iced::advanced::widget::Tree::empty();
+    let scroller_id = iced::widget::Id::new(THREAD_SCROLLABLE_ID);
+
+    let pump_frame = |app: &mut TestApp, tree: &mut iced::advanced::widget::Tree| {
+        let viewport = Rectangle::with_size(win_size);
+        let headless_win = iced::window::Headless;
+        let mut bus = Bus::new();
+        {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &Limits::new(Size::ZERO, win_size));
+            let mut shell = Shell::new(&headless_win, Waker::noop(), &mut bus);
+            root.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell,
+                &viewport,
+            );
+        }
+        let msgs: Vec<_> = bus.into_iter().collect();
+        for msg in msgs {
+            let _ = app.shell.update(msg);
+        }
+    };
+
+    let scroll_to_y_op = |app: &mut TestApp, tree: &mut iced::advanced::widget::Tree, y: f32| {
+        struct ScrollToY {
+            target: iced::widget::Id,
+            y: f32,
+        }
+        impl Operation<()> for ScrollToY {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: Rectangle,
+                content: Size,
+                _translation: iced::Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if id == Some(&self.target) {
+                    state.scroll_to(
+                        iced::widget::operation::scrollable::AbsoluteOffset {
+                            x: None,
+                            y: Some(self.y),
+                        },
+                        iced::widget::operation::Animation::Instant,
+                        bounds,
+                        content,
+                    );
+                }
+            }
+        }
+        let viewport = Rectangle::with_size(win_size);
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        let mut op = ScrollToY {
+            target: scroller_id.clone(),
+            y,
+        };
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+    };
+
+    let read_minimap_vp = |app: &TestApp| -> (f32, f32, f32, f32) {
+        let vm = app.shell.shell_core().project_context_sidebar(wid);
+        let spec = match &vm.slim_rail_panel.as_ref().expect("minimap panel").body {
+            ContextSidebarBody::Minimap(m) => m,
+            _ => panic!("expected minimap"),
+        };
+        let sess = app.tabs().get(t1).expect("tab session");
+        (
+            spec.viewport_start_ratio,
+            spec.viewport_end_ratio,
+            sess.stream().scroll_y,
+            sess.stream().content_height,
+        )
+    };
+
+    // Initial render at top of thread.
+    pump_frame(&mut app, &mut tree);
+    pump_frame(&mut app, &mut tree);
+
+    let mut trace = Vec::new();
+    // Scrub down from 0.15 -> 0.85, then back up 0.65 -> 0.15.
+    let ratios = [0.15f32, 0.30, 0.50, 0.70, 0.85, 0.65, 0.45, 0.25, 0.15];
+    for &r in &ratios {
+        // 1. User clicks/drags minimap to ratio `r` (emits ScrollOp::ScrollToY(target_y)).
+        let _ = app
+            .shell
+            .update(scry_iced::ShellMessage::ContextSidebar(
+                None,
+                ContextSidebarAction::MinimapScrubRatio(r),
+            ));
+        let after_scrub = read_minimap_vp(&app);
+        let target_y = after_scrub.2;
+
+        // 2. Execute the ScrollToY operation on the real Iced Scrollable widget.
+        scroll_to_y_op(&mut app, &mut tree, target_y);
+
+        // 3. Next frame delivers scrollable::on_scroll with the real scroll offset.
+        pump_frame(&mut app, &mut tree);
+        let after_frame = read_minimap_vp(&app);
+
+        trace.push((r, after_scrub, after_frame));
+    }
+
+    // Assert NO oscillation back to very top (< 0.05) or very bottom (> 0.95) at any checkpoint!
+    for (r, s0, s1) in &trace {
+        for (stage, sample) in [("after_scrub", s0), ("after_frame", s1)] {
+            assert!(
+                (sample.0 - r).abs() < 0.10,
+                "minimap viewport_start_ratio oscillated at r={r:.2} stage={stage}: got {:.3} (scroll_y={:.1}, content_h={:.1})",
+                sample.0,
+                sample.2,
+                sample.3
+            );
+        }
+    }
+
+    // Also verify one-shot MinimapSelectItem -> AlignItem -> ScrollSelectedToTopResolved
+    // NEVER double-adds delta onto scroll_y!
+    let jump_no = base_no + 100;
+    let _ = app
+        .shell
+        .update(scry_iced::ShellMessage::ContextSidebar(
+            None,
+            ContextSidebarAction::MinimapSelectItem { item_key: jump_no },
+        ));
+    let placement: Option<WidgetPlacement> = {
+        let viewport = Rectangle::with_size(win_size);
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        let mut op = find_bounds(post_card_id(jump_no));
+        let sz = tree.size;
+        root.operate(
+            &mut tree,
+            Layout::new(sz),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+    let _ = app.send(Message::ScrollSelectedToTopResolved {
+        placement,
+        scroller_id: scroller_id.clone(),
+    });
+    let after_align = read_minimap_vp(&app);
+    assert!(
+        (after_align.0 - 0.50).abs() < 0.10,
+        "one-shot MinimapSelectItem + ScrollSelectedToTopResolved must not double-add delta (got {:.3}, y={:.1}/{:.1})",
+        after_align.0,
+        after_align.2,
+        after_align.3
+    );
+}
+
 
 
 
