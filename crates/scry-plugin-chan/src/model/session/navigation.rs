@@ -184,6 +184,17 @@ impl TabSession {
         }
     }
 
+    /// Marks posts up through `pos` (in a thread of length `total_posts`) as read, clamping
+    /// `unread_count` and recalculating `unread_you_count`.
+    pub fn mark_thread_index_read(&mut self, pos: usize, total_posts: usize) {
+        let first_unread = total_posts.saturating_sub(self.unread_count);
+        if pos >= first_unread {
+            let remaining = total_posts.saturating_sub(pos + 1);
+            self.unread_count = self.unread_count.min(remaining);
+            self.recalculate_unread_you_count();
+        }
+    }
+
     /// Computes the active catalog grid column count from the current viewport width using the
     /// exact card width, gap, and padding constants shared by Iced and egui catalog renderers.
     pub fn catalog_grid_columns(&self) -> usize {

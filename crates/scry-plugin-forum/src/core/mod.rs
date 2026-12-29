@@ -1316,6 +1316,7 @@ impl ForumCore {
             external_url: Some(url.to_string()),
             natural_dims: None,
             original_fetcher: Some(fetcher),
+            source_item_key: None,
         }
     }
 }

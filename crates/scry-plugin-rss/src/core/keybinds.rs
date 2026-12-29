@@ -412,6 +412,7 @@ impl RssCore {
                             external_url: Some(media_url.clone()),
                             natural_dims: None,
                             original_fetcher: fetcher,
+                            source_item_key: Some(entry.key),
                         });
                     }
                     initial_index.map(|init_idx| MediaLightboxRequest {

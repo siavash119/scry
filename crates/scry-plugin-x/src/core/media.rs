@@ -258,6 +258,7 @@ impl XCore {
                         external_url,
                         natural_dims: dims,
                         original_fetcher,
+                        source_item_key: Some(scry_core::clamp_stream_item_key(post.status_id)),
                     });
                 }
                 matched

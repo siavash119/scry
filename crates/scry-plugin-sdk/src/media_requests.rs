@@ -74,6 +74,9 @@ pub struct MediaLightboxItem {
     pub external_url: Option<String>,
     pub natural_dims: Option<(u32, u32)>,
     pub original_fetcher: Option<LightboxOriginalFetcher>,
+    /// Optional stream item key of the originating post/card in the active tab so navigating
+    /// slides inside `MediaLightbox` keeps the underlying tab's focused item synchronized.
+    pub source_item_key: Option<u64>,
 }
 
 impl MediaLightboxItem {

@@ -663,10 +663,11 @@ impl RedditCore {
                     let focused_idx = sess.stream.focused_idx;
                     let mut lb_items: Vec<MediaLightboxItem> = Vec::new();
                     let mut initial_index = 0usize;
-                    for (card_i, (_, spec)) in cards.iter().enumerate() {
+                    for (card_i, (card_key, spec)) in cards.iter().enumerate() {
                         let Some(grid) = spec.media_grid.as_ref() else {
                             continue;
                         };
+                        let source_key = crate::core::reddit_card_stream_key(card_key);
                         let active_tile = if card_i == focused_idx {
                             if let Some(n) = count {
                                 let target = (n as usize)
@@ -762,6 +763,7 @@ impl RedditCore {
                                 external_url: (!url.trim().is_empty()).then_some(url),
                                 natural_dims: dims,
                                 original_fetcher,
+                                source_item_key: Some(source_key),
                             });
                         }
                     }

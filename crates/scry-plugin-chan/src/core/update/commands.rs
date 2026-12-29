@@ -2006,6 +2006,12 @@ impl ChanCore {
                         .filter(|&(w, h)| w > 0 && h > 0)
                         .or_else(|| att.tn_w.zip(att.tn_h).filter(|&(w, h)| w > 0 && h > 0)),
                     original_fetcher,
+                    source_item_key: Some(
+                        crate::model::session::TabSession::gallery_tile_item_key(
+                            post.stream_key(),
+                            ai,
+                        ),
+                    ),
                 });
             }
             matched
@@ -2136,6 +2142,7 @@ impl ChanCore {
                             external_url,
                             natural_dims,
                             original_fetcher,
+                            source_item_key: Some(ct.no),
                         });
                     }
                 }

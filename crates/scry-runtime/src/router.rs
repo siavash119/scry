@@ -2084,10 +2084,23 @@ impl RuntimeRouter {
         item_key: u64,
         media: &mut MediaStore,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        self.focus_item_in_plugin_tab(workspace, tab_id, &route.plugin_id, item_key, media)
+    }
+
+    /// Focuses and scrolls to `item_key` inside `tab_id` via the named `plugin_id` (used for both
+    /// standard view tabs and homogeneous plugin-merged Container tabs).
+    pub fn focus_item_in_plugin_tab(
+        &mut self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        plugin_id: &str,
+        item_key: u64,
+        media: &mut MediaStore,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|e| e.plugin.id() == route.plugin_id)
+            .find(|e| e.plugin.id() == plugin_id)
         else {
             return PluginOutcome::none();
         };

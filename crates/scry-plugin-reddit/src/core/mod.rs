@@ -4930,12 +4930,16 @@ fn try_focus_reddit_session_item(
         .iter()
         .position(|(k, _)| reddit_card_stream_key(k) == item_key)?;
     let _ = sess.stream.set_focus(pos, None);
-    let is_catalog =
-        sess.effective_listing_view_mode(settings) == scry_core::ListingViewMode::Catalog;
-    let align_key = if is_catalog { item_key } else { pos as u64 };
+    let is_catalog = sess.thread.is_none()
+        && sess.effective_listing_view_mode(settings) == scry_core::ListingViewMode::Catalog;
+    let (scroller, align_key) = if is_catalog {
+        (StreamScrollerKind::Catalog, item_key)
+    } else {
+        (StreamScrollerKind::Primary, pos as u64)
+    };
     Some(ScrollIntent {
         tab_id,
-        scroller: StreamScrollerKind::Primary,
+        scroller,
         op: ScrollOp::AlignItem {
             item_key: align_key,
             sub_path: None,

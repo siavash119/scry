@@ -877,6 +877,7 @@ mod tests {
             external_url: None,
             natural_dims: Some((1920, 1080)),
             original_fetcher: None,
+            source_item_key: None,
         };
         let gif_item = MediaLightboxItem {
             media_key: MediaKey::Disk(PathBuf::from("/nonexistent/anim.gif")),
@@ -888,6 +889,7 @@ mod tests {
             external_url: None,
             natural_dims: Some((480, 360)),
             original_fetcher: None,
+            source_item_key: None,
         };
 
         for zoom in [
@@ -923,6 +925,7 @@ mod tests {
                 external_url: Some("https://example.com/clip.webm".to_string()),
                 natural_dims: Some((1280, 720)),
                 original_fetcher: None,
+                source_item_key: None,
             }],
             index: 0,
             zoom: MediaLightboxZoom::Fit,
@@ -953,6 +956,7 @@ mod tests {
                         external_url: None,
                         natural_dims: Some((640, 480)),
                         original_fetcher: None,
+                        source_item_key: None,
                     }],
                     index: 0,
                     zoom,

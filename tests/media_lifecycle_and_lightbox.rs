@@ -459,6 +459,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                 external_url: Some("https://example.test/clip.mp4".to_string()),
                 natural_dims: Some((1280, 720)),
                 original_fetcher: None,
+                source_item_key: None,
             }],
             initial_index: 0,
             is_private: false,
@@ -490,6 +491,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                     external_url: None,
                     natural_dims: Some((1, 1)),
                     original_fetcher: None,
+                    source_item_key: None,
                 },
                 MediaLightboxItem {
                     media_key: ephem_key.clone(),
@@ -501,6 +503,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                     external_url: None,
                     natural_dims: Some((1, 1)),
                     original_fetcher: None,
+                    source_item_key: None,
                 },
                 MediaLightboxItem {
                     media_key: MediaKey::Ephemeral("missing_video_2".to_string()),
@@ -512,6 +515,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                     external_url: Some("https://example.test/stream.webm".to_string()),
                     natural_dims: Some((1920, 1080)),
                     original_fetcher: None,
+                    source_item_key: None,
                 },
             ],
             initial_index: 0,
@@ -674,6 +678,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                 external_url: None,
                 natural_dims: Some((1, 1)),
                 original_fetcher: None,
+                source_item_key: None,
             }],
             initial_index: 0,
             is_private: false,
@@ -726,6 +731,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                 external_url: None,
                 natural_dims: Some((1, 1)),
                 original_fetcher: None,
+                source_item_key: None,
             }],
             initial_index: 0,
             is_private: true,
@@ -774,6 +780,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                 external_url: None,
                 natural_dims: Some((1, 1)),
                 original_fetcher: None,
+                source_item_key: None,
             }],
             initial_index: 0,
             is_private: false,
@@ -821,6 +828,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
                 original_fetcher: Some(scry_runtime::LightboxOriginalFetcher::new(|| async {
                     Ok(TINY_PNG.to_vec())
                 })),
+                source_item_key: None,
             }],
             initial_index: 0,
             is_private: false,
@@ -1042,6 +1050,7 @@ async fn media_lightbox_open_external_video_skips_thumbnail_and_streams_external
                     external_url: Some("https://v.redd.it/abc123/DASHPlaylist.mpd".to_string()),
                     natural_dims: Some((1280, 720)),
                     original_fetcher: None,
+                    source_item_key: None,
                 },
                 MediaLightboxItem {
                     media_key: local_video_key,
@@ -1053,6 +1062,7 @@ async fn media_lightbox_open_external_video_skips_thumbnail_and_streams_external
                     external_url: Some("https://example.test/remote.mp4".to_string()),
                     natural_dims: Some((1280, 720)),
                     original_fetcher: None,
+                    source_item_key: None,
                 },
                 MediaLightboxItem {
                     media_key: priv_thumb_key.clone(),
@@ -1064,6 +1074,7 @@ async fn media_lightbox_open_external_video_skips_thumbnail_and_streams_external
                     external_url: Some("https://i.4cdn.org/gif/12345.webm".to_string()),
                     natural_dims: Some((1280, 720)),
                     original_fetcher: None,
+                    source_item_key: None,
                 },
             ],
             initial_index: 0,
@@ -1137,6 +1148,159 @@ async fn media_lightbox_open_external_video_skips_thumbnail_and_streams_external
         Some("https://i.4cdn.org/gif/12345.webm"),
         "O on private-tab undownloaded video must stream external_url instead of staging thumbnail bytes"
     );
+}
+
+#[tokio::test]
+async fn media_lightbox_navigation_syncs_originating_tab_focus_and_scroll() {
+    use scry_plugin_chan::ChanPlugin;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+
+    let sandbox = TestSandbox::new("lightbox_nav_sync_focus");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(ChanPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let win1 = core.workspace().focused_id().expect("initial window");
+
+    // Open a Chan thread tab via ModifyTab::AddTab.
+    let chan_route = scry_runtime::PluginRoute::from_typed(
+        "chan",
+        scry_runtime::PluginRouteMeta {
+            canonical_uri: Some("https://boards.4chan.org/g/thread/100".to_string()),
+            default_title: "/g/ #100".to_string(),
+            display_type: "Thread".to_string(),
+            icon: String::new(),
+        },
+        &scry_plugin_chan::model::tab::ChanRoute::Thread {
+            site: "4chan".to_string(),
+            board_code: "g".to_string(),
+            thread_no: 100,
+            title: "/g/ #100".to_string(),
+        },
+    )
+    .expect("encode chan thread route");
+    let _ = core.dispatch(ShellAction::ModifyTab {
+        window_id: win1,
+        op: scry_core::TabModifyOp::AddTab {
+            parent_id: None,
+            kind: scry_core::ShellTabKind::View(chan_route),
+            title: "/g/ #100".to_string(),
+            select: true,
+            force_private: false,
+        },
+    });
+    let tab_id = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("active chan tab");
+
+    // Populate thread data directly in the Chan plugin session (100 = image, 101 = text, 102 = image).
+    let sess = core
+        .router_mut()
+        .plugin_tabs_mut::<ChanPlugin>("chan")
+        .expect("chan plugin tabs")
+        .entry_or_default(tab_id, false);
+    sess.set_thread_data(Some(Thread::new(vec![
+        Post {
+            no: 100,
+            tim: Some(1000),
+            filename: Some("first".to_string()),
+            ext: Some(".png".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 101,
+            com: Some("text only".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 102,
+            tim: Some(1002),
+            filename: Some("second".to_string()),
+            ext: Some(".png".to_string()),
+            ..Default::default()
+        },
+    ])));
+    sess.focus_item(0);
+
+    // Open MediaLightbox with slides for post 100 and post 102.
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![
+                MediaLightboxItem {
+                    media_key: MediaKey::Ephemeral("lb_sync_100".to_string()),
+                    fallback_thumbnail: None,
+                    kind: CardMediaTileKind::Image,
+                    title: "Post 100".to_string(),
+                    subtitle: String::new(),
+                    suggested_filename: "first.png".to_string(),
+                    external_url: None,
+                    natural_dims: Some((100, 100)),
+                    original_fetcher: None,
+                    source_item_key: Some(100),
+                },
+                MediaLightboxItem {
+                    media_key: MediaKey::Ephemeral("lb_sync_102".to_string()),
+                    fallback_thumbnail: None,
+                    kind: CardMediaTileKind::Image,
+                    title: "Post 102".to_string(),
+                    subtitle: String::new(),
+                    suggested_filename: "second.png".to_string(),
+                    external_url: None,
+                    natural_dims: Some((100, 100)),
+                    original_fetcher: None,
+                    source_item_key: Some(102),
+                },
+            ],
+            initial_index: 0,
+            is_private: false,
+        },
+    });
+
+    // Navigate to slide 1 (post 102) -> active Chan tab focus must advance to index 2 (post 102)
+    // and emit a ScrollIntent aligning to item_key 102!
+    let fx_next = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::Next,
+    });
+    assert!(
+        fx_next.scroll_intents.iter().any(|(_, intents)| {
+            intents.iter().any(|si| {
+                si.tab_id == tab_id
+                    && matches!(
+                        si.op,
+                        scry_runtime::ScrollOp::AlignItem { item_key: 102, .. }
+                    )
+            })
+        }),
+        "Next in MediaLightbox must emit ScrollIntent for post 102, got {:?}",
+        fx_next.scroll_intents
+    );
+    let focused_after_next = core
+        .router()
+        .plugin_tabs::<ChanPlugin>("chan")
+        .and_then(|ts| ts.get(tab_id))
+        .map(|s| s.focused_idx());
+    assert_eq!(
+        focused_after_next,
+        Some(2),
+        "Active tab must focus post 102 (index 2) after navigating to its slide in MediaLightbox"
+    );
+
+    // Dismiss lightbox -> focus remains on post 102 (index 2).
+    let _ = core.dispatch(ShellAction::MediaLightbox {
+        window_id: Some(win1),
+        action: MediaLightboxAction::Close,
+    });
+    assert!(!core.media_lightbox().is_open);
+    let focused_after_close = core
+        .router()
+        .plugin_tabs::<ChanPlugin>("chan")
+        .and_then(|ts| ts.get(tab_id))
+        .map(|s| s.focused_idx());
+    assert_eq!(focused_after_close, Some(2));
 }
 
 }

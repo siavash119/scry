@@ -654,6 +654,7 @@ mod tests {
                 external_url: None,
                 natural_dims: Some((64, 48)),
                 original_fetcher: None,
+                source_item_key: None,
             },
             MediaLightboxItem {
                 media_key: MediaKey::ephemeral("lightbox_test/missing_full.png"),
@@ -665,6 +666,7 @@ mod tests {
                 external_url: None,
                 natural_dims: Some((320, 240)),
                 original_fetcher: None,
+                source_item_key: None,
             },
             MediaLightboxItem {
                 media_key: MediaKey::ephemeral("lightbox_test/clip.webm"),
@@ -676,6 +678,7 @@ mod tests {
                 external_url: Some("https://example.com/clip.webm".to_string()),
                 natural_dims: Some((1280, 720)),
                 original_fetcher: None,
+                source_item_key: None,
             },
         ];
 
@@ -790,6 +793,7 @@ mod tests {
             external_url: None,
             natural_dims: Some((1600, 1200)),
             original_fetcher: None,
+            source_item_key: None,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
         let extract_textured_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<egui::Rect> {

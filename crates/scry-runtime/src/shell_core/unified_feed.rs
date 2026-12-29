@@ -42,6 +42,46 @@ where
         self.unified_feeds.get(container_id)
     }
 
+    /// Focuses and scrolls to `item_key` inside a multi-plugin `UnifiedFeed` container tab.
+    pub(super) fn focus_unified_feed_item_in_container(
+        &mut self,
+        window_id: RuntimeWindowId,
+        container_id: TabId,
+        item_key: u64,
+    ) -> HostEffects {
+        let Some((feed_items, is_priv)) = self.workspace.window(window_id).map(|w| {
+            let tree = w.tab_tree();
+            let is_priv = tree.is_private_window
+                || tree
+                    .nodes
+                    .get(&container_id)
+                    .is_some_and(|n| n.is_private);
+            let items = self.collect_sorted_unified_feed_items(tree, container_id);
+            (items, is_priv)
+        }) else {
+            return HostEffects::none();
+        };
+        let Some(pos) = feed_items
+            .iter()
+            .position(|it| it.stable_u64_key() == item_key)
+        else {
+            return HostEffects::none();
+        };
+        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+        let _ = uf.set_focus(pos, None);
+        let mut fx = HostEffects::none();
+        fx.unified_feed_scroll_ops.push((
+            container_id,
+            scry_plugin_sdk::ScrollOp::AlignItem {
+                item_key,
+                sub_path: None,
+                slot: scry_plugin_sdk::ScrollSlot::Card,
+                mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
+            },
+        ));
+        fx
+    }
+
     pub fn sync_unified_feed_media_residency(&self, container_id: TabId, feed_items: &[FeedItem]) {
         let Some(uf) = self.unified_feeds.get(container_id) else {
             self.media.demote_tab_expanded(container_id);
@@ -1039,6 +1079,7 @@ where
                         }),
                         natural_dims: att.natural_dims.or(att.thumb_dims),
                         original_fetcher: None,
+                        source_item_key: Some(item.stable_u64_key()),
                     });
                 }
             }

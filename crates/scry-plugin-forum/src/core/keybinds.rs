@@ -819,21 +819,40 @@ impl ForumCore {
             }
             SharedStreamAction::OpenLightbox => {
                 let focused_idx = sess.stream.focused_idx;
-                if let Some((card_key, spec)) = cards.get(focused_idx)
-                    && !spec.media.is_empty()
-                {
-                    let initial_index =
-                        resolve_forum_attachment_idx(sess, *card_key, spec.media.len(), count);
-                    let items: Vec<MediaLightboxItem> = spec
-                        .media
-                        .iter()
-                        .map(|m| {
-                            self.build_lightbox_item(&m.url, &m.filename, &m.filename, is_private)
-                        })
-                        .collect();
+                let mut items: Vec<MediaLightboxItem> = Vec::new();
+                let mut initial_index: Option<usize> = None;
+                for (card_i, (card_key, spec)) in cards.iter().enumerate() {
+                    if spec.media.is_empty() {
+                        continue;
+                    }
+                    let focus_att = if card_i == focused_idx {
+                        Some(resolve_forum_attachment_idx(
+                            sess,
+                            *card_key,
+                            spec.media.len(),
+                            count,
+                        ))
+                    } else {
+                        None
+                    };
+                    for (att_i, m) in spec.media.iter().enumerate() {
+                        if focus_att == Some(att_i) {
+                            initial_index = Some(items.len());
+                        }
+                        let mut item = self.build_lightbox_item(
+                            &m.url,
+                            &m.filename,
+                            &m.filename,
+                            is_private,
+                        );
+                        item.source_item_key = Some(*card_key);
+                        items.push(item);
+                    }
+                }
+                if !items.is_empty() {
                     outcome.open_lightbox = Some(MediaLightboxRequest {
                         items,
-                        initial_index,
+                        initial_index: initial_index.unwrap_or(0),
                         is_private,
                     });
                 }

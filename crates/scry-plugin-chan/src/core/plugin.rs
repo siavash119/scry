@@ -711,11 +711,24 @@ impl PluginCore for ChanCore {
                 .map(|(&tid, &key)| (tid, key))
                 .collect();
             for (tid, item_key) in pending {
+                let catalog_board = topo.route(tid).and_then(|r| match r {
+                    ChanRoute::Catalog { board_code, .. } => Some(board_code.clone()),
+                    _ => None,
+                });
                 if let Some(sess) = tabs.get_mut(tid)
-                    && let Some(intent) = try_focus_chan_session_item(tid, sess, item_key)
+                    && let Some((intent, badge)) = try_focus_chan_session_item(
+                        tid,
+                        sess,
+                        item_key,
+                        catalog_board.as_deref(),
+                        &self.compiled_filters,
+                    )
                 {
                     self.pending_open_tab_focus.remove(&tid);
                     out.scroll_intents.push(intent);
+                    if let Some(b) = badge {
+                        out.badge_updates.push((tid, b));
+                    }
                 }
             }
         }
@@ -1848,11 +1861,25 @@ impl PluginCore for ChanCore {
         item_key: u64,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
+        let catalog_board = state.route(tab_id).and_then(|r| match r {
+            ChanRoute::Catalog { board_code, .. } => Some(board_code.clone()),
+            _ => None,
+        });
         if let Some(sess) = state.tab_mut(tab_id)
-            && let Some(intent) = try_focus_chan_session_item(tab_id, sess, item_key)
+            && let Some((intent, badge)) = try_focus_chan_session_item(
+                tab_id,
+                sess,
+                item_key,
+                catalog_board.as_deref(),
+                &self.compiled_filters,
+            )
         {
             self.pending_open_tab_focus.remove(&tab_id);
-            return PluginOutcome::none().with_scroll_intent(intent);
+            let mut outcome = PluginOutcome::none().with_scroll_intent(intent);
+            if let Some(b) = badge {
+                outcome.badge_updates.push((tab_id, b));
+            }
+            return outcome;
         }
         self.pending_open_tab_focus.insert(tab_id, item_key);
         PluginOutcome::none()
@@ -2316,40 +2343,155 @@ fn match_chan_post_for_open_tab(
     }
 }
 
+fn match_post_or_gallery_tile(
+    post: &crate::model::api::Post,
+    item_key: u64,
+) -> Option<(u64, usize)> {
+    let pk = post.stream_key();
+    if pk == item_key || post.no == item_key {
+        return Some((pk, 0));
+    }
+    let att_count = post.attachment_count();
+    for ai in 1..att_count {
+        if crate::model::session::TabSession::gallery_tile_item_key(pk, ai) == item_key {
+            return Some((pk, ai));
+        }
+    }
+    None
+}
+
+fn focus_chan_post_stream_item(
+    tab_id: TabId,
+    sess: &mut crate::model::session::TabSession,
+    pos: usize,
+    pk: u64,
+    att_idx: usize,
+    scroller: scry_plugin_sdk::StreamScrollerKind,
+) -> scry_plugin_sdk::ScrollIntent {
+    let is_gallery = sess.view_mode() == crate::model::session::ThreadViewMode::Gallery;
+    sess.focus_item(pos);
+    sess.set_active_attachment_at_path(vec![pk], att_idx);
+    let align_key = if is_gallery {
+        crate::model::session::TabSession::gallery_tile_item_key(pk, att_idx)
+    } else {
+        pk
+    };
+    scry_plugin_sdk::ScrollIntent {
+        tab_id,
+        scroller,
+        op: scry_plugin_sdk::ScrollOp::AlignItem {
+            item_key: align_key,
+            sub_path: None,
+            slot: scry_plugin_sdk::ScrollSlot::Card,
+            mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
+        },
+    }
+}
+
 fn try_focus_chan_session_item(
     tab_id: TabId,
     sess: &mut crate::model::session::TabSession,
     item_key: u64,
-) -> Option<scry_plugin_sdk::ScrollIntent> {
-    if let Some(thread) = sess.thread_data()
-        && let Some(pos) = thread.posts.iter().position(|p| p.no == item_key)
-    {
-        sess.focus_item(pos);
-        return Some(scry_plugin_sdk::ScrollIntent {
+    catalog_board: Option<&str>,
+    filters: &[crate::model::filter::FilterRule],
+) -> Option<(scry_plugin_sdk::ScrollIntent, Option<scry_core::TabBadge>)> {
+    if let Some((pos, pk, att_idx, total_posts)) = sess.thread_data().and_then(|thread| {
+        let total = thread.posts.len();
+        thread
+            .posts
+            .iter()
+            .enumerate()
+            .find_map(|(pos, p)| {
+                match_post_or_gallery_tile(p, item_key).map(|(pk, ai)| (pos, pk, ai, total))
+            })
+    }) {
+        let intent = focus_chan_post_stream_item(
             tab_id,
-            scroller: scry_plugin_sdk::StreamScrollerKind::Primary,
-            op: scry_plugin_sdk::ScrollOp::AlignItem {
-                item_key,
-                sub_path: None,
-                slot: scry_plugin_sdk::ScrollSlot::Card,
-                mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
-            },
-        });
+            sess,
+            pos,
+            pk,
+            att_idx,
+            scry_plugin_sdk::StreamScrollerKind::Primary,
+        );
+        sess.mark_thread_index_read(pos, total_posts);
+        let badge = Some(sess.tab_badge(false));
+        return Some((intent, badge));
     }
-    if let Some(threads) = sess.catalog_data()
+    if let Some((pos, pk, att_idx)) = sess
+        .merged_posts()
+        .iter()
+        .enumerate()
+        .find_map(|(pos, m)| {
+            match_post_or_gallery_tile(&m.post, item_key).map(|(pk, ai)| (pos, pk, ai))
+        })
+    {
+        let intent = focus_chan_post_stream_item(
+            tab_id,
+            sess,
+            pos,
+            pk,
+            att_idx,
+            scry_plugin_sdk::StreamScrollerKind::Container,
+        );
+        return Some((intent, None));
+    }
+    if let Some((pos, pk)) = sess.board_data().and_then(|board| {
+        board.threads.iter().enumerate().find_map(|(pos, t)| {
+            t.op()
+                .and_then(|op| match_post_or_gallery_tile(op, item_key))
+                .map(|(pk, _)| (pos, pk))
+        })
+    }) {
+        sess.focus_item(pos);
+        return Some((
+            scry_plugin_sdk::ScrollIntent {
+                tab_id,
+                scroller: scry_plugin_sdk::StreamScrollerKind::Board,
+                op: scry_plugin_sdk::ScrollOp::AlignItem {
+                    item_key: pk,
+                    sub_path: None,
+                    slot: scry_plugin_sdk::ScrollSlot::Card,
+                    mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
+                },
+            },
+            None,
+        ));
+    }
+    if let Some(board_code) = catalog_board {
+        let visible = sess.visible_catalog_threads(board_code, filters);
+        if let Some(pos) = visible.iter().position(|t| t.no == item_key) {
+            sess.focus_item(pos);
+            return Some((
+                scry_plugin_sdk::ScrollIntent {
+                    tab_id,
+                    scroller: scry_plugin_sdk::StreamScrollerKind::Catalog,
+                    op: scry_plugin_sdk::ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: scry_plugin_sdk::ScrollSlot::Card,
+                        mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                },
+                None,
+            ));
+        }
+    } else if let Some(threads) = sess.catalog_data()
         && let Some(pos) = threads.iter().position(|t| t.no == item_key)
     {
         sess.focus_item(pos);
-        return Some(scry_plugin_sdk::ScrollIntent {
-            tab_id,
-            scroller: scry_plugin_sdk::StreamScrollerKind::Primary,
-            op: scry_plugin_sdk::ScrollOp::AlignItem {
-                item_key,
-                sub_path: None,
-                slot: scry_plugin_sdk::ScrollSlot::Card,
-                mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
+        return Some((
+            scry_plugin_sdk::ScrollIntent {
+                tab_id,
+                scroller: scry_plugin_sdk::StreamScrollerKind::Catalog,
+                op: scry_plugin_sdk::ScrollOp::AlignItem {
+                    item_key,
+                    sub_path: None,
+                    slot: scry_plugin_sdk::ScrollSlot::Card,
+                    mode: scry_plugin_sdk::ScrollAlignMode::AlignEdge { align_top: true },
+                },
             },
-        });
+            None,
+        ));
     }
     None
 }

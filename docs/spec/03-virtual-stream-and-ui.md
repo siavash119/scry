@@ -147,7 +147,8 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 
 ### `MediaLightbox` (`Z`)
 - Full-window modal overlay for inspecting images/GIFs/videos at high zoom.
-- Supports pan (drag), zoom (scroll wheel / `+` / `-` / `0` reset / `z` 1:1), prev/next attachment (`}` / `{` or `ArrowLeft` / `ArrowRight`), copy media (`Y`), save media (`S` / `Alt+Shift+s`), open external (`O`), and dismiss (`Escape` or `Z`).
+- Supports pan (drag), zoom (scroll wheel / `+` / `-` / `0` reset / `z` 1:1), prev/next attachment (`}` / `{`, `j`/`l` / `k`/`h`, or `ArrowLeft` / `ArrowRight`), copy media (`Y`), save media (`S` / `Alt+Shift+s`), open external (`O` / `Enter` on videos), and dismiss (`Escape` or `Z`).
+- Navigating slides (`Next`, `Prev`, `JumpTo`) synchronizes the originating tab's focused post/card and scroll position via `source_item_key` so dismissing the lightbox lands directly on the post owning the last viewed media item.
 
 ### `DockablePanel`
 - Reusable floating or OS-detached auxiliary window (`QuickReply`, `XComposer`, `"quick_note"`).

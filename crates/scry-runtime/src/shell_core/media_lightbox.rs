@@ -199,6 +199,7 @@ pub enum MediaLightboxAction {
 pub struct MediaLightboxState {
     pub is_open: bool,
     pub window_id: Option<RuntimeWindowId>,
+    pub source_tab_id: Option<scry_core::TabId>,
     pub items: Vec<MediaLightboxItem>,
     pub index: usize,
     pub zoom: MediaLightboxZoom,
@@ -296,6 +297,10 @@ where
         self.active_modal = crate::shell_core::ActiveModal::MediaLightbox(wid);
         self.media_lightbox.is_open = true;
         self.media_lightbox.window_id = Some(wid);
+        self.media_lightbox.source_tab_id = self
+            .workspace
+            .window(wid)
+            .and_then(|w| w.tab_tree().active_tab_id);
         self.media_lightbox.items = req.items;
         self.media_lightbox.index = initial_index;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
@@ -303,6 +308,7 @@ where
         self.media_lightbox.status = None;
         self.media_lightbox.is_loading_original = false;
         fx.merge(self.ensure_current_lightbox_original_loaded());
+        fx.merge(self.sync_lightbox_source_focus());
         fx
     }
 
@@ -323,6 +329,7 @@ where
         }
         self.media_lightbox.is_open = false;
         self.media_lightbox.window_id = None;
+        self.media_lightbox.source_tab_id = None;
         self.media_lightbox.index = 0;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
         self.media_lightbox.is_private = false;
@@ -347,29 +354,22 @@ where
             MediaLightboxAction::Next => {
                 let len = self.media_lightbox.items.len();
                 if len > 1 {
-                    self.media_lightbox.index = (self.media_lightbox.index + 1) % len;
-                    self.media_lightbox.zoom = MediaLightboxZoom::Fit;
-                    self.media_lightbox.status = None;
-                    return self.ensure_current_lightbox_original_loaded();
+                    let next_idx = (self.media_lightbox.index + 1) % len;
+                    return self.select_lightbox_index(next_idx);
                 }
                 HostEffects::none()
             }
             MediaLightboxAction::Prev => {
                 let len = self.media_lightbox.items.len();
                 if len > 1 {
-                    self.media_lightbox.index = (self.media_lightbox.index + len - 1) % len;
-                    self.media_lightbox.zoom = MediaLightboxZoom::Fit;
-                    self.media_lightbox.status = None;
-                    return self.ensure_current_lightbox_original_loaded();
+                    let prev_idx = (self.media_lightbox.index + len - 1) % len;
+                    return self.select_lightbox_index(prev_idx);
                 }
                 HostEffects::none()
             }
             MediaLightboxAction::JumpTo(idx) => {
                 if idx < self.media_lightbox.items.len() {
-                    self.media_lightbox.index = idx;
-                    self.media_lightbox.zoom = MediaLightboxZoom::Fit;
-                    self.media_lightbox.status = None;
-                    return self.ensure_current_lightbox_original_loaded();
+                    return self.select_lightbox_index(idx);
                 }
                 HostEffects::none()
             }
@@ -575,6 +575,84 @@ where
         HostEffects::none()
     }
 
+    fn select_lightbox_index(&mut self, idx: usize) -> HostEffects {
+        self.media_lightbox.index = idx;
+        self.media_lightbox.zoom = MediaLightboxZoom::Fit;
+        self.media_lightbox.status = None;
+        let mut fx = self.ensure_current_lightbox_original_loaded();
+        fx.merge(self.sync_lightbox_source_focus());
+        fx
+    }
+
+    /// Synchronizes the originating tab's focused post/card and scroll position to the currently
+    /// viewed `MediaLightbox` slide so exiting the lightbox lands directly on that post.
+    fn sync_lightbox_source_focus(&mut self) -> HostEffects {
+        let Some(item_key) = self
+            .media_lightbox
+            .current_item()
+            .and_then(|it| it.source_item_key)
+        else {
+            return HostEffects::none();
+        };
+        let Some(wid) = self.media_lightbox.window_id else {
+            return HostEffects::none();
+        };
+        let Some((tab_id, kind_snap)) = self.workspace.window(wid).and_then(|w| {
+            let tid = self
+                .media_lightbox
+                .source_tab_id
+                .or(w.tab_tree().active_tab_id)?;
+            let node = w.tab_tree().nodes.get(&tid)?;
+            Some((tid, node.kind.clone()))
+        }) else {
+            return HostEffects::none();
+        };
+
+        match kind_snap {
+            scry_core::ShellTabKind::View(route) => {
+                let outcome = self.router.as_mut().focus_item_in_tab(
+                    &self.workspace,
+                    tab_id,
+                    &route,
+                    item_key,
+                    &mut self.media,
+                );
+                self.apply_plugin_outcome(Some(&route.plugin_id), outcome)
+            }
+            scry_core::ShellTabKind::Container => {
+                let resolved_mode = self
+                    .workspace
+                    .window(wid)
+                    .and_then(|w| self.resolved_container_view_mode(w.tab_tree(), tab_id));
+                match resolved_mode {
+                    Some(scry_core::ContainerViewMode::PluginMerged) => {
+                        let merge_pid = self
+                            .workspace
+                            .window(wid)
+                            .and_then(|w| self.homogeneous_container_plugin(w.tab_tree(), tab_id))
+                            .map(|(pid, _)| pid);
+                        if let Some(pid) = merge_pid {
+                            let outcome = self.router.as_mut().focus_item_in_plugin_tab(
+                                &self.workspace,
+                                tab_id,
+                                pid,
+                                item_key,
+                                &mut self.media,
+                            );
+                            return self.apply_plugin_outcome(Some(pid), outcome);
+                        }
+                        HostEffects::none()
+                    }
+                    Some(scry_core::ContainerViewMode::UnifiedFeed) => {
+                        self.focus_unified_feed_item_in_container(wid, tab_id, item_key)
+                    }
+                    _ => HostEffects::none(),
+                }
+            }
+            scry_core::ShellTabKind::Blank => HostEffects::none(),
+        }
+    }
+
     fn open_lightbox_video_external(&mut self, item: &MediaLightboxItem) -> bool {
         let is_sandboxed = self.settings.profile().is_sandboxed;
         // Plugins populate `media_key` with `fallback_thumbnail` when the full video is not yet
@@ -670,6 +748,7 @@ mod tests {
             external_url: None,
             natural_dims: Some((640, 360)),
             original_fetcher: None,
+            source_item_key: None,
         };
         assert_eq!(item.display_title(), "clip.mp4");
         assert_eq!(item.video_display_title(), "clip.mp4");
