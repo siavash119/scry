@@ -1319,19 +1319,19 @@ impl PluginView<ChanCore> for ChanIcedView {
                                     inserted && !info.suppress_clamp,
                                 )
                             });
-                            if !info.suppress_clamp
-                                && !info.y_unchanged
-                                && realign.is_none()
-                                && s.stream().pending_scroll_realign.is_none()
-                                && let Some(ref kind) = active_kind
-                            {
-                                vcache.clamp_focus_to_viewport_with_card_width(
+                            if let Some(ref kind) = active_kind {
+                                let should_clamp = !info.suppress_clamp
+                                    && !info.y_unchanged
+                                    && realign.is_none()
+                                    && s.stream().pending_scroll_realign.is_none();
+                                vcache.sync_viewport_with_card_width(
                                     s,
                                     kind,
                                     &core.compiled_filters,
                                     font_scale,
                                     core.settings.post_card_width_mode,
                                     core.settings.effective_post_card_max_width(),
+                                    should_clamp,
                                 );
                             }
                             (realign, true)

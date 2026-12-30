@@ -4844,7 +4844,8 @@ impl PluginCore for RedditCore {
                         sess.stream.content_height,
                         140.0,
                         None,
-                    ),
+                    )
+                    .with_viewport_index_ratios(sess.stream.viewport_index_ratios),
                 ));
             }
         }

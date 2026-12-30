@@ -1601,6 +1601,11 @@ pub struct VirtualStream<SubKey = ()> {
     pub viewport_height: f32,
     pub grid_inner_width: Option<f32>,
     pub content_height: f32,
+    /// Optional item-index-space viewport band `(start_ratio, end_ratio)` in `0.0..=1.0`,
+    /// derived from per-card pixel bounds so the `ThreadMinimap` viewport rectangle aligns 1:1
+    /// with item-index-plotted ticks and the focused-post indicator even under variable card
+    /// heights (e.g. tall OP / expanded media above shorter unmeasured posts).
+    pub viewport_index_ratios: Option<(f32, f32)>,
     pub suppress_next_scroll_focus_clamp: bool,
     pub pending_scroll_realign: Option<StreamScrollTarget<SubKey>>,
     pub pending_post_layout_check: Option<StreamPostLayoutCheck<SubKey>>,
@@ -1662,6 +1667,7 @@ impl<SubKey> VirtualStream<SubKey> {
             viewport_height: 700.0,
             grid_inner_width: None,
             content_height: 0.0,
+            viewport_index_ratios: None,
             suppress_next_scroll_focus_clamp: false,
             pending_scroll_realign: None,
             pending_post_layout_check: None,
@@ -1690,6 +1696,7 @@ impl<SubKey> VirtualStream<SubKey> {
     /// back to `total * avg_item_h`), sets `suppress_next_scroll_focus_clamp = true`, and returns
     /// `(target_idx, target_y)` to emit via `ScrollOp::ScrollToY(target_y)`.
     pub fn scrub_minimap_ratio(&mut self, ratio: f32, total: usize, avg_item_h: f32) -> (usize, f32) {
+        self.viewport_index_ratios = None;
         if total == 0 {
             self.scroll_y = 0.0;
             self.suppress_next_scroll_focus_clamp = true;
@@ -2675,6 +2682,7 @@ impl<SubKey> VirtualStream<SubKey> {
         self.focused_idx = 0;
         self.sub_focus = None;
         self.scroll_y = 0.0;
+        self.viewport_index_ratios = None;
         self.pending_scroll_realign = None;
         self.suppress_next_scroll_focus_clamp = true;
         Some(StreamScrollTarget::SnapStart)
@@ -2691,6 +2699,7 @@ impl<SubKey> VirtualStream<SubKey> {
             .content_height
             .max(self.viewport_height)
             .max(1_000_000.0);
+        self.viewport_index_ratios = None;
         self.pending_scroll_realign = None;
         self.suppress_next_scroll_focus_clamp = true;
         Some(StreamScrollTarget::SnapEnd)
@@ -3711,6 +3720,71 @@ impl<SubKey> VirtualStream<SubKey> {
         self.clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
     }
 
+    /// Computes the normalized item-index-space viewport band `(start_ratio, end_ratio)` in
+    /// `0.0..=1.0` from explicit `(item_idx, top_px, bottom_px)` card bounds and `raw_total_h`,
+    /// storing it in `self.viewport_index_ratios`.
+    ///
+    /// Because minimap ticks and the focused-post bar are plotted in item-index space
+    /// (`idx / total`), mapping `[scroll_y, scroll_y + viewport_height]` through per-card bounds
+    /// keeps the minimap viewport rectangle aligned with the actual visible posts even when tall
+    /// measured cards (e.g. OP or expanded images) sit above shorter unmeasured cards.
+    pub fn update_viewport_index_ratios_from_bounds(
+        &mut self,
+        raw_bounds: &[(usize, f32, f32)],
+        raw_total_h: f32,
+    ) {
+        let n = raw_bounds.len();
+        if n == 0 || !raw_total_h.is_finite() || raw_total_h <= 1.0 {
+            self.viewport_index_ratios = None;
+            return;
+        }
+        let scale = if self.content_height.is_finite() && self.content_height > 1.0 {
+            (self.content_height / raw_total_h).clamp(0.2, 5.0)
+        } else {
+            1.0
+        };
+        let total_h = (raw_total_h * scale).max(1.0);
+        let vp_h = if self.viewport_height.is_finite() && self.viewport_height > 0.0 {
+            self.viewport_height
+        } else {
+            700.0
+        };
+        let max_scroll = (total_h - vp_h).max(0.0);
+        let vp_top = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let vp_bottom = (vp_top + vp_h).min(total_h);
+
+        let y_to_ratio = |y: f32| -> f32 {
+            let first_top = raw_bounds[0].1 * scale;
+            if y <= first_top {
+                return 0.0;
+            }
+            let last_bottom = raw_bounds[n - 1].2 * scale;
+            if y >= last_bottom {
+                return 1.0;
+            }
+            let pos = raw_bounds.partition_point(|&(_, _, b)| b * scale <= y);
+            if pos >= n {
+                return 1.0;
+            }
+            let top = raw_bounds[pos].1 * scale;
+            let bottom = raw_bounds[pos].2 * scale;
+            let frac = if y <= top {
+                0.0
+            } else {
+                ((y - top) / (bottom - top).max(1.0)).clamp(0.0, 1.0)
+            };
+            ((pos as f32 + frac) / n as f32).clamp(0.0, 1.0)
+        };
+
+        let start = y_to_ratio(vp_top);
+        let end = y_to_ratio(vp_bottom).clamp(start, 1.0);
+        self.viewport_index_ratios = Some((start, end));
+    }
+
     /// Symmetrically clamps `focused_idx` inside `[scroll_y, scroll_y + viewport_height]` over
     /// explicit `(item_idx, top_px, bottom_px)` card bounds (supporting both dense `0..len` streams
     /// and filtered sparse index sets), clearing `sub_focus` whenever `focused_idx` moves.
@@ -3720,6 +3794,7 @@ impl<SubKey> VirtualStream<SubKey> {
         raw_total_h: f32,
     ) -> bool {
         if raw_bounds.is_empty() {
+            self.viewport_index_ratios = None;
             return false;
         }
         let raw_total_h = raw_total_h.max(1.0);
@@ -3727,6 +3802,7 @@ impl<SubKey> VirtualStream<SubKey> {
         if (self.content_height - 1000.0).abs() < 1.0 && raw_total_h > 0.0 {
             self.content_height = raw_total_h;
         }
+        self.update_viewport_index_ratios_from_bounds(raw_bounds, raw_total_h);
 
         let scale = if self.content_height > 0.0 && raw_total_h > 0.0 {
             (self.content_height / raw_total_h).clamp(0.2, 5.0)

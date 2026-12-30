@@ -209,6 +209,23 @@ impl MinimapSpec {
         }
     }
 
+    /// Overrides the pixel-derived viewport band with exact item-index-space ratios
+    /// (`VirtualStream::viewport_index_ratios`) when present and finite, so the minimap
+    /// viewport rectangle aligns 1:1 with item-index-plotted ticks and the focused-post bar
+    /// even when cards have variable heights.
+    pub fn with_viewport_index_ratios(mut self, ratios: Option<(f32, f32)>) -> Self {
+        if let Some((s, e)) = ratios
+            && s.is_finite()
+            && e.is_finite()
+        {
+            let start = s.clamp(0.0, 1.0);
+            let end = e.clamp(start, 1.0);
+            self.viewport_start_ratio = start;
+            self.viewport_end_ratio = end;
+        }
+        self
+    }
+
     /// Computes normalized `(start, end)` viewport band ratios from stream scroll geometry.
     ///
     /// Clamps `scroll_y` into `[0.0, (content_h - viewport_h).max(0.0)]` so bottom-snap
@@ -393,6 +410,53 @@ mod tests {
         assert_eq!(
             MinimapSpec::viewport_ratios(100.0, f32::NAN, 1000.0),
             (0.0, 1.0)
+        );
+
+        // Variable-height stream: 50 tall cards (400px = 20,000px) above 150 shorter cards
+        // (120px = 18,000px). At scroll_y = 20,000px (viewing post #50..#56), pixel space would
+        // wrongly place the viewport band at 0.526, while item-index space aligns with post #50 (0.25).
+        let mut vs = crate::VirtualStream::<()>::new();
+        let mut raw_bounds = Vec::with_capacity(200);
+        let mut cursor = 0.0f32;
+        for i in 0..200usize {
+            let h = if i < 50 { 400.0 } else { 120.0 };
+            raw_bounds.push((i, cursor, cursor + h));
+            cursor += h;
+        }
+        vs.viewport_height = 800.0;
+        vs.content_height = cursor;
+        vs.scroll_y = 20_000.0;
+        vs.update_viewport_index_ratios_from_bounds(&raw_bounds, cursor);
+        let items: Vec<MinimapItem> = (0..200)
+            .map(|i| MinimapItem {
+                item_key: i as u64,
+                has_media: false,
+                is_search_match: false,
+                is_highlight: false,
+                density: 0.0,
+                tooltip: String::new(),
+            })
+            .collect();
+        let aligned = MinimapSpec::from_stream_items(
+            items,
+            Some(50),
+            vs.scroll_y,
+            vs.viewport_height,
+            vs.content_height,
+            140.0,
+            None,
+        )
+        .with_viewport_index_ratios(vs.viewport_index_ratios);
+        assert!(
+            (aligned.viewport_start_ratio - 0.25).abs() < 0.01,
+            "viewport_start_ratio must align with item #50 (0.25), not pixel ratio (0.526), got {}",
+            aligned.viewport_start_ratio
+        );
+        assert!(
+            aligned.viewport_end_ratio > aligned.viewport_start_ratio
+                && aligned.viewport_end_ratio < 0.31,
+            "viewport_end_ratio should frame posts #50..#56 (~0.283), got {}",
+            aligned.viewport_end_ratio
         );
 
         let spec = MinimapSpec {

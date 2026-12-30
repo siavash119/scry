@@ -1031,6 +1031,19 @@ impl TabSession {
         filters: &[FilterRule],
         estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
     ) -> bool {
+        self.sync_viewport_with_estimator(tab_kind, filters, estimate_fn, true)
+    }
+
+    /// Computes per-card bounds via `estimate_fn` to update `stream.viewport_index_ratios`
+    /// (for accurate item-index minimap framing) and optionally clamps `focused_idx` when
+    /// `clamp_focus` is `true`.
+    pub fn sync_viewport_with_estimator(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
+        clamp_focus: bool,
+    ) -> bool {
         let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::new();
         let mut raw_total_h = 0.0f32;
 
@@ -1097,7 +1110,13 @@ impl TabSession {
             }
         }
 
-        self.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
+        if clamp_focus {
+            self.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
+        } else {
+            self.stream
+                .update_viewport_index_ratios_from_bounds(&raw_bounds, raw_total_h);
+            false
+        }
     }
 
     /// Returns `true` if `post_no` is tracked as a `(You)` post on the active site in this tab session.

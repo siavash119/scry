@@ -612,6 +612,31 @@ impl ChanTabViewCache {
         width_mode: PostCardWidthMode,
         max_card_width: f32,
     ) -> bool {
+        self.sync_viewport_with_card_width(
+            session,
+            tab_kind,
+            filters,
+            font_scale,
+            width_mode,
+            max_card_width,
+            true,
+        )
+    }
+
+    /// Updates `session.stream().viewport_index_ratios` using `MeasuredLayoutCache` + `PostCard`
+    /// height estimation, and optionally clamps `focused_idx` into the visible viewport when
+    /// `clamp_focus` is `true`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_viewport_with_card_width(
+        &mut self,
+        session: &mut TabSession,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        font_scale: f32,
+        width_mode: PostCardWidthMode,
+        max_card_width: f32,
+        clamp_focus: bool,
+    ) -> bool {
         let is_container = matches!(tab_kind, TabKind::Container);
         let vw = if session.viewport_width() > 120.0 {
             session.viewport_width()
@@ -635,7 +660,7 @@ impl ChanTabViewCache {
         );
         let cache = Arc::clone(&self.measured_layout_cache);
         let new_est: std::cell::RefCell<Vec<(u64, f32)>> = std::cell::RefCell::new(Vec::new());
-        let changed = session.clamp_focus_to_viewport_with_estimator(
+        let changed = session.sync_viewport_with_estimator(
             tab_kind,
             filters,
             |model_session, item, item_is_container, stream_index| {
@@ -665,6 +690,7 @@ impl ChanTabViewCache {
                 new_est.borrow_mut().push((cache_key, h));
                 h
             },
+            clamp_focus,
         );
         let new_est = new_est.into_inner();
         if !new_est.is_empty()

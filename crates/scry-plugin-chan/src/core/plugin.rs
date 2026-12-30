@@ -2027,7 +2027,8 @@ impl PluginCore for ChanCore {
                 stream.content_height,
                 140.0,
                 unread_start_index,
-            ),
+            )
+            .with_viewport_index_ratios(stream.viewport_index_ratios),
         )]
     }
 

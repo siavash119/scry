@@ -442,7 +442,8 @@ where
                 content_h,
                 140.0,
                 None,
-            ),
+            )
+            .with_viewport_index_ratios(uf.and_then(|s| s.viewport_index_ratios)),
         ))
     }
 
