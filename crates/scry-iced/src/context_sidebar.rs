@@ -730,8 +730,13 @@ fn view_minimap_widget<'a, M: Clone + 'a>(
 const MINIMAP_TRACK_INSET_Y: f32 = 2.0;
 
 #[inline]
+fn minimap_track_height(bounds_h: f32) -> f32 {
+    (bounds_h - 2.0 * MINIMAP_TRACK_INSET_Y).max(1.0)
+}
+
+#[inline]
 fn minimap_pointer_ratio(rel_y: f32, bounds_h: f32) -> f32 {
-    let track_h = (bounds_h - 2.0 * MINIMAP_TRACK_INSET_Y).max(1.0);
+    let track_h = minimap_track_height(bounds_h);
     ((rel_y - MINIMAP_TRACK_INSET_Y) / track_h).clamp(0.0, 1.0)
 }
 
@@ -739,6 +744,7 @@ fn minimap_pointer_ratio(rel_y: f32, bounds_h: f32) -> f32 {
 struct MinimapWidgetState {
     is_dragging: bool,
     hover_y: Option<f32>,
+    last_scrub_ratio: Option<f32>,
 }
 
 struct MinimapWidget<'a, M> {
@@ -788,6 +794,7 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
                     state.is_dragging = true;
                     state.hover_y = Some(pos.y);
                     let ratio = minimap_pointer_ratio(pos.y, bounds.height);
+                    state.last_scrub_ratio = Some(ratio);
                     shell.publish((self.on_action)(
                         ContextSidebarAction::MinimapScrubRatio(ratio),
                     ));
@@ -797,19 +804,30 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.is_dragging {
                     state.is_dragging = false;
+                    state.last_scrub_ratio = None;
                     shell.request_redraw();
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if state.is_dragging {
-                    // Track vertical scrub continuously even if pointer drifts outside the 52px rail.
+                    // Track vertical scrub continuously even if pointer drifts outside the 52px rail,
+                    // skipping redundant emissions when the pointer hasn't moved vertically.
                     if let Some(abs_pos) = cursor.position() {
                         let rel_y = (abs_pos.y - bounds.y).clamp(0.0, bounds.height);
-                        state.hover_y = Some(rel_y);
+                        let track_h = minimap_track_height(bounds.height);
                         let ratio = minimap_pointer_ratio(rel_y, bounds.height);
-                        shell.publish((self.on_action)(
-                            ContextSidebarAction::MinimapScrubRatio(ratio),
-                        ));
+                        let min_delta = (0.5 / track_h).max(1e-5);
+                        if state.last_scrub_ratio.is_none_or(|prev| {
+                            (prev - ratio).abs() >= min_delta
+                                || (ratio == 0.0 && prev > 0.0)
+                                || (ratio == 1.0 && prev < 1.0)
+                        }) {
+                            state.hover_y = Some(rel_y);
+                            state.last_scrub_ratio = Some(ratio);
+                            shell.publish((self.on_action)(
+                                ContextSidebarAction::MinimapScrubRatio(ratio),
+                            ));
+                        }
                         shell.capture_event();
                     }
                 } else if let Some(pos) = cursor.position_in(bounds) {

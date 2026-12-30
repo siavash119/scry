@@ -763,7 +763,10 @@ fn ui_minimap_painter(
                     let _ = resp.clone().on_hover_text_at_pointer(hovered_item.tooltip.as_str());
                 }
             }
-            if resp.clicked() || resp.dragged() {
+            if resp.clicked()
+                || resp.drag_started()
+                || (resp.dragged() && resp.drag_delta().y.abs() > 0.01)
+            {
                 actions.push(ContextSidebarAction::MinimapScrubRatio(ratio));
             }
         }
@@ -851,7 +854,8 @@ mod tests {
                     density: 0.0,
                     tooltip: "#3/3".to_string(),
                 },
-            ],
+            ]
+            .into(),
         });
 
         let mut expanded = HashSet::new();

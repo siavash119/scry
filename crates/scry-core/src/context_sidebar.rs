@@ -4,6 +4,8 @@
 //! `Vec<ContextSidebarPanelSpec>` once; all native frontends render the docked
 //! right-edge pane identically with zero toolkit leakage into core or plugin logic.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::icons::IconId;
@@ -152,7 +154,7 @@ pub struct MinimapSpec {
     pub viewport_end_ratio: f32,
     /// Optional index of the first unread item (e.g. Chan threads).
     pub unread_start_index: Option<usize>,
-    pub items: Vec<MinimapItem>,
+    pub items: Arc<[MinimapItem]>,
 }
 
 impl MinimapSpec {
@@ -182,7 +184,7 @@ impl MinimapSpec {
     /// The viewport band always reflects `scroll_y` / `viewport_h` / `effective_content_h`
     /// truthfully so mouse-wheel scrolling is never snapped back to `focused_index`.
     pub fn from_stream_items(
-        items: Vec<MinimapItem>,
+        items: impl Into<Arc<[MinimapItem]>>,
         focused_index: Option<usize>,
         scroll_y: f32,
         viewport_h: f32,
@@ -190,6 +192,7 @@ impl MinimapSpec {
         avg_item_h: f32,
         unread_start_index: Option<usize>,
     ) -> Self {
+        let items = items.into();
         let total = items.len();
         let effective_content_h =
             Self::effective_content_height(total, viewport_h, content_h, avg_item_h);
@@ -519,7 +522,8 @@ mod tests {
                     density: 0.0,
                     tooltip: format!("#{}/4", i + 1),
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         };
         assert_eq!(spec.index_for_ratio(-0.5), Some(0));
         assert_eq!(spec.index_for_ratio(0.0), Some(0));
@@ -567,7 +571,7 @@ mod tests {
                 viewport_start_ratio: 0.0,
                 viewport_end_ratio: 1.0 / total as f32,
                 unread_start_index: None,
-                items,
+                items: items.into(),
             };
 
             // Hover tooltip index must always equal click/drag scrub target index (e.g. N=3, r=0.30).

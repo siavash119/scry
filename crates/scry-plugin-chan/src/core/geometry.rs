@@ -1617,6 +1617,15 @@ impl PostCardLayoutParams {
             max_card_width: settings.effective_post_card_max_width(),
         }
     }
+
+    /// Builds a [`crate::model::session::HeadlessBoundsLayoutKey`] for per-tab bounds caching.
+    pub fn cache_key(self) -> crate::model::session::HeadlessBoundsLayoutKey {
+        crate::model::session::HeadlessBoundsLayoutKey {
+            font_scale_bits: self.font_scale.to_bits(),
+            width_mode: self.width_mode,
+            max_card_width_bits: self.max_card_width.to_bits(),
+        }
+    }
 }
 
 /// Clamps `session.focused_idx` into the visible scroll viewport using toolkit-free `UniversalCardSpec` math.
@@ -1650,9 +1659,10 @@ pub fn sync_viewport_headless(
     layout: PostCardLayoutParams,
     clamp_focus: bool,
 ) -> bool {
-    session.sync_viewport_with_estimator(
+    session.sync_viewport_with_estimator_cached(
         tab_kind,
         filters,
+        Some(layout.cache_key()),
         |model_session, item, item_is_container, stream_index| {
             estimate_stream_post_height_headless(
                 model_session,
@@ -1684,6 +1694,7 @@ pub fn scrub_minimap_ratio_headless(
         tab_kind,
         filters,
         vis_idx,
+        layout.cache_key(),
         |model_session, item, item_is_container, stream_index| {
             estimate_stream_post_height_headless(
                 model_session,
@@ -2573,5 +2584,162 @@ mod tests {
             None,
             "Gallery mode clamp sync must leave viewport_index_band None"
         );
+    }
+
+    #[test]
+    fn test_chan_minimap_drag_1000_posts_uses_bounds_and_item_caches_and_invalidates() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use crate::model::api::Thread;
+        use crate::model::tab::ChanRoute;
+
+        let mut posts = Vec::with_capacity(1000);
+        for i in 0..1000u64 {
+            posts.push(Post {
+                no: 5000 + i,
+                resto: if i == 0 { 0 } else { 5000 },
+                com: Some(format!(
+                    "<span class=\"quote\">&gt;post #{i}</span> with some realistic comment text for cache benchmarking."
+                )),
+                tim: if i % 4 == 0 { Some(1_700_000_000 + i) } else { None },
+                ext: if i % 4 == 0 { Some(".jpg".to_string()) } else { None },
+                w: if i % 4 == 0 { Some(800) } else { None },
+                h: if i % 4 == 0 { Some(600) } else { None },
+                ..Post::default()
+            });
+        }
+        let mut session = TabSession::default();
+        session.set_thread_data(Some(Thread {
+            posts,
+            ..Thread::default()
+        }));
+        session.record_scrolled_viewport(0.0, 48.0, 900.0, 700.0, 0.0, false);
+
+        let tab_kind = TabKind::View(ChanRoute::Thread {
+            site: "4chan".to_string(),
+            board_code: "g".to_string(),
+            thread_no: 5000,
+            title: String::new(),
+        });
+        let layout = PostCardLayoutParams {
+            font_scale: 1.0,
+            width_mode: PostCardWidthMode::Expand,
+            max_card_width: 0.0,
+        };
+
+        // Warm headless bounds cache once, then measure 100 consecutive scrub steps.
+        let _ = scrub_minimap_ratio_headless(&mut session, &tab_kind, &[], 0.0, 1000, layout);
+        let t0 = std::time::Instant::now();
+        for step in 1..=100usize {
+            let ratio = step as f32 / 100.0;
+            let (idx, y) =
+                scrub_minimap_ratio_headless(&mut session, &tab_kind, &[], ratio, 1000, layout);
+            assert!(idx < 1000 && y.is_finite());
+        }
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "100 cached minimap drags on 1,000 posts must be fast, took {elapsed:?}"
+        );
+
+        // Verify headless_bounds_cache invalidates when layout_epoch bumps (e.g. post height change).
+        let estimate_calls = AtomicUsize::new(0);
+        let _ = session.estimate_scroll_y_for_visible_index(
+            &tab_kind,
+            &[],
+            500,
+            layout.cache_key(),
+            |_, _, _, _| {
+                estimate_calls.fetch_add(1, Ordering::Relaxed);
+                150.0
+            },
+        );
+        assert_eq!(
+            estimate_calls.load(Ordering::Relaxed),
+            0,
+            "cache hit must skip per-post height estimation"
+        );
+        session.invalidate_post_layout(5000);
+        let _ = session.estimate_scroll_y_for_visible_index(
+            &tab_kind,
+            &[],
+            500,
+            layout.cache_key(),
+            |_, _, _, _| {
+                estimate_calls.fetch_add(1, Ordering::Relaxed);
+                150.0
+            },
+        );
+        assert_eq!(
+            estimate_calls.load(Ordering::Relaxed),
+            1000,
+            "layout_epoch bump must invalidate headless_bounds_cache"
+        );
+
+        // Verify minimap_items_cache returns the exact same Arc across repeated frames and
+        // invalidates when in-page search query changes.
+        let vis = session.stream_visibility("g", &[]);
+        let build_calls = AtomicUsize::new(0);
+        let first = session.cached_or_build_minimap_items(&vis, false, || {
+            build_calls.fetch_add(1, Ordering::Relaxed);
+            vec![scry_core::MinimapItem {
+                item_key: 5000,
+                has_media: true,
+                is_search_match: false,
+                is_highlight: true,
+                density: 0.0,
+                tooltip: "#1/1000".to_string(),
+            }]
+        });
+        for _ in 0..50 {
+            let again = session.cached_or_build_minimap_items(&vis, false, || {
+                build_calls.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            });
+            assert!(Arc::ptr_eq(&first, &again));
+        }
+        assert_eq!(build_calls.load(Ordering::Relaxed), 1);
+
+        session.set_in_page_search_query("benchmark".to_string());
+        let searched = session.cached_or_build_minimap_items(&vis, true, || {
+            build_calls.fetch_add(1, Ordering::Relaxed);
+            vec![scry_core::MinimapItem {
+                item_key: 5000,
+                has_media: true,
+                is_search_match: true,
+                is_highlight: true,
+                density: 0.0,
+                tooltip: "#1/1000".to_string(),
+            }]
+        });
+        assert_eq!(build_calls.load(Ordering::Relaxed), 2);
+        assert!(!Arc::ptr_eq(&first, &searched));
+
+        // Changing query while search_active remains true must also invalidate minimap_items_cache.
+        session.set_in_page_search_query("other".to_string());
+        let searched2 = session.cached_or_build_minimap_items(&vis, true, || {
+            build_calls.fetch_add(1, Ordering::Relaxed);
+            vec![scry_core::MinimapItem {
+                item_key: 5000,
+                has_media: true,
+                is_search_match: false,
+                is_highlight: true,
+                density: 0.0,
+                tooltip: "#1/1000".to_string(),
+            }]
+        });
+        assert_eq!(build_calls.load(Ordering::Relaxed), 3);
+        assert!(!Arc::ptr_eq(&searched, &searched2));
+
+        // Toggling poster-ID [Only] filter must invalidate minimap_items_cache too.
+        session.toggle_poster_id_highlight("abc123");
+        session.toggle_poster_id_filter_only(None);
+        let vis_filtered = session.stream_visibility("g", &[]);
+        let filtered_items = session.cached_or_build_minimap_items(&vis_filtered, true, || {
+            build_calls.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        });
+        assert_eq!(build_calls.load(Ordering::Relaxed), 4);
+        assert!(!Arc::ptr_eq(&searched2, &filtered_items));
     }
 }

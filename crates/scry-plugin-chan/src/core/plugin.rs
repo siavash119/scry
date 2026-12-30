@@ -1925,48 +1925,52 @@ impl PluginCore for ChanCore {
             }
             let total = vis.visible_indices.len();
             let raw_total = thread.posts.len();
-            let replies_map = thread.replies_map();
-            let items: Vec<scry_core::MinimapItem> = vis
-                .visible_indices
-                .iter()
-                .enumerate()
-                .filter_map(|(vis_idx, &raw_idx)| {
-                    let p = thread.posts.get(raw_idx)?;
-                    let reply_count = replies_map.get(&p.no).map_or(0, Vec::len);
-                    let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
-                    let is_search_match = search_active
-                        && matcher.matches_any(&[
-                            &plain,
-                            p.sub.as_deref().unwrap_or(""),
-                            p.name.as_str(),
-                        ]);
-                    let is_you = sess.is_you_post(p.no);
-                    let snippet = p
-                        .sub
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(plain.trim());
-                    let preview = if snippet.is_empty() {
-                        format!("No.{}", p.no)
-                    } else {
-                        format!("No.{} · {snippet}", p.no)
-                    };
-                    Some(scry_core::MinimapItem {
-                        item_key: p.no,
-                        has_media: p.has_file(),
-                        is_search_match,
-                        is_highlight: raw_idx == 0 || is_you,
-                        density: (reply_count as f32 / 8.0).clamp(0.0, 1.0),
-                        tooltip: scry_core::MinimapItem::format_tooltip(vis_idx, total, &preview),
+            let items = sess.cached_or_build_minimap_items(&vis, search_active, || {
+                let replies_map = thread.replies_map();
+                vis.visible_indices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(vis_idx, &raw_idx)| {
+                        let p = thread.posts.get(raw_idx)?;
+                        let reply_count = replies_map.get(&p.no).map_or(0, Vec::len);
+                        let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
+                        let is_search_match = search_active
+                            && matcher.matches_any(&[
+                                &plain,
+                                p.sub.as_deref().unwrap_or(""),
+                                p.name.as_str(),
+                            ]);
+                        let is_you = sess.is_you_post(p.no);
+                        let snippet = p
+                            .sub
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(plain.trim());
+                        let preview = if snippet.is_empty() {
+                            format!("No.{}", p.no)
+                        } else {
+                            format!("No.{} · {snippet}", p.no)
+                        };
+                        Some(scry_core::MinimapItem {
+                            item_key: p.no,
+                            has_media: p.has_file(),
+                            is_search_match,
+                            is_highlight: raw_idx == 0 || is_you,
+                            density: (reply_count as f32 / 8.0).clamp(0.0, 1.0),
+                            tooltip: scry_core::MinimapItem::format_tooltip(
+                                vis_idx, total, &preview,
+                            ),
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            });
             let unread = sess.unread_count();
             let unread_start = if unread > 0 && unread < raw_total {
                 let raw_unread_start = raw_total.saturating_sub(unread);
-                vis.visible_indices
-                    .iter()
-                    .position(|&raw_idx| raw_idx >= raw_unread_start)
+                let pos = vis
+                    .visible_indices
+                    .partition_point(|&raw_idx| raw_idx < raw_unread_start);
+                (pos < vis.visible_indices.len()).then_some(pos)
             } else {
                 None
             };
@@ -1977,46 +1981,43 @@ impl PluginCore for ChanCore {
                 return Vec::new();
             }
             let total = vis.visible_indices.len();
-            let items: Vec<scry_core::MinimapItem> = vis
-                .visible_indices
-                .iter()
-                .enumerate()
-                .filter_map(|(vis_idx, &raw_idx)| {
-                    let m = merged.get(raw_idx)?;
-                    let p = &m.post;
-                    let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
-                    let is_search_match = search_active && matcher.matches_any(&[&plain]);
-                    let preview = if plain.trim().is_empty() {
-                        format!("/{}/ No.{}", m.board_code, p.no)
-                    } else {
-                        format!("/{}/ {}", m.board_code, plain.trim())
-                    };
-                    Some(scry_core::MinimapItem {
-                        item_key: p.no,
-                        has_media: p.has_file(),
-                        is_search_match,
-                        is_highlight: p.resto == 0,
-                        density: 0.0,
-                        tooltip: scry_core::MinimapItem::format_tooltip(vis_idx, total, &preview),
+            let items = sess.cached_or_build_minimap_items(&vis, search_active, || {
+                vis.visible_indices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(vis_idx, &raw_idx)| {
+                        let m = merged.get(raw_idx)?;
+                        let p = &m.post;
+                        let plain = strip_chan_html_snippet(p.com.as_deref().unwrap_or(""));
+                        let is_search_match = search_active && matcher.matches_any(&[&plain]);
+                        let preview = if plain.trim().is_empty() {
+                            format!("/{}/ No.{}", m.board_code, p.no)
+                        } else {
+                            format!("/{}/ {}", m.board_code, plain.trim())
+                        };
+                        Some(scry_core::MinimapItem {
+                            item_key: p.no,
+                            has_media: p.has_file(),
+                            is_search_match,
+                            is_highlight: p.resto == 0,
+                            density: 0.0,
+                            tooltip: scry_core::MinimapItem::format_tooltip(
+                                vis_idx, total, &preview,
+                            ),
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            });
             (items, None)
         } else {
             return Vec::new();
         };
 
-        let focused_vis_idx = vis
-            .visible_indices
-            .iter()
-            .position(|&raw_idx| raw_idx == stream.focused_idx)
-            .or_else(|| {
-                (!items.is_empty()).then(|| {
-                    vis.visible_indices
-                        .partition_point(|&raw_idx| raw_idx < stream.focused_idx)
-                        .min(items.len().saturating_sub(1))
-                })
-            });
+        let focused_vis_idx = (!items.is_empty()).then(|| {
+            vis.visible_indices
+                .binary_search(&stream.focused_idx)
+                .unwrap_or_else(|pos| pos.min(items.len().saturating_sub(1)))
+        });
 
         vec![scry_core::ContextSidebarPanelSpec::minimap(
             scry_core::MinimapSpec::from_stream_items(

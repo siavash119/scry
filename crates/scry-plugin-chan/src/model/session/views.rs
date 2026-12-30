@@ -1,13 +1,99 @@
 use super::*;
 
 type RawBoundsLayout = (Vec<(usize, f32, f32)>, f32);
+type SharedBoundsLayout = (std::sync::Arc<[(usize, f32, f32)]>, f32);
+type StreamFingerprint = (usize, u64, u64, usize);
+
+/// Shared stream + visibility identity shared by [`CachedHeadlessBounds`] and [`CachedMinimapItems`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VisibilityCacheIdentity {
+    fingerprint: StreamFingerprint,
+    route_epoch: u64,
+    stream_items_epoch: u64,
+    board_code: String,
+    view_mode: ThreadViewMode,
+    show_archive_subposts: bool,
+    search_filter: String,
+    active_poster_id: Option<String>,
+    poster_id_filter_only: bool,
+    selected_sig: u64,
+    you_sig: u64,
+    filters_sig: u64,
+}
+
+impl VisibilityCacheIdentity {
+    fn from_vis(vis: &StreamVisibilityCache, revisions: SessionRevisions) -> Self {
+        Self {
+            fingerprint: vis.fingerprint,
+            route_epoch: revisions.route_epoch,
+            stream_items_epoch: revisions.stream_items_epoch,
+            board_code: vis.board_code.clone(),
+            view_mode: vis.view_mode,
+            show_archive_subposts: vis.show_archive_subposts,
+            search_filter: vis.search_filter.clone(),
+            active_poster_id: vis.active_poster_id.clone(),
+            poster_id_filter_only: vis.poster_id_filter_only,
+            selected_sig: vis.selected_sig,
+            you_sig: vis.you_sig,
+            filters_sig: vis.filters_sig,
+        }
+    }
+
+    fn matches(&self, vis: &StreamVisibilityCache, revisions: SessionRevisions) -> bool {
+        self.fingerprint == vis.fingerprint
+            && self.route_epoch == revisions.route_epoch
+            && self.stream_items_epoch == revisions.stream_items_epoch
+            && self.board_code == vis.board_code
+            && self.view_mode == vis.view_mode
+            && self.show_archive_subposts == vis.show_archive_subposts
+            && self.search_filter == vis.search_filter
+            && self.active_poster_id == vis.active_poster_id
+            && self.poster_id_filter_only == vis.poster_id_filter_only
+            && self.selected_sig == vis.selected_sig
+            && self.you_sig == vis.you_sig
+            && self.filters_sig == vis.filters_sig
+    }
+}
+
+/// Cache key for headless per-post bounds stored on [`TabSession`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadlessBoundsLayoutKey {
+    pub font_scale_bits: u32,
+    pub width_mode: crate::model::settings::PostCardWidthMode,
+    pub max_card_width_bits: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamBoundsCacheKey {
+    vis: VisibilityCacheIdentity,
+    is_container: bool,
+    layout_epoch: u64,
+    layout: HeadlessBoundsLayoutKey,
+    viewport_w_px: i32,
+    viewport_h_px: i32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedHeadlessBounds {
+    key: StreamBoundsCacheKey,
+    raw_bounds: std::sync::Arc<[(usize, f32, f32)]>,
+    raw_total_h: f32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedMinimapItems {
+    vis: VisibilityCacheIdentity,
+    search_active: bool,
+    search_query: String,
+    items: std::sync::Arc<[scry_core::MinimapItem]>,
+}
 
 /// Estimated scroll destination and per-card bounds produced when scrubbing a variable-height
 /// Chan post stream via the minimap.
 #[derive(Debug, Clone)]
 pub struct EstimatedScrubTarget {
     pub target_y: f32,
-    pub raw_bounds: Vec<(usize, f32, f32)>,
+    pub raw_bounds: std::sync::Arc<[(usize, f32, f32)]>,
     pub raw_total_h: f32,
 }
 
@@ -1046,19 +1132,48 @@ impl TabSession {
         self.sync_viewport_with_estimator(tab_kind, filters, estimate_fn, true)
     }
 
-    fn build_post_stream_raw_bounds(
+    /// Returns cached `Arc<[scry_core::MinimapItem]>` for the current stream, visibility, search,
+    /// and `(You)` state, invoking `build_fn` only on cache miss so per-frame minimap projection
+    /// during dragging/scrolling is `O(1)` with zero HTML stripping or `String` allocations.
+    pub fn cached_or_build_minimap_items(
+        &self,
+        vis: &StreamVisibilityCache,
+        search_active: bool,
+        build_fn: impl FnOnce() -> Vec<scry_core::MinimapItem>,
+    ) -> std::sync::Arc<[scry_core::MinimapItem]> {
+        if let Ok(guard) = self.minimap_items_cache.read()
+            && let Some(ref cached) = *guard
+            && cached.vis.matches(vis, self.revisions)
+            && cached.search_active == search_active
+            && (!search_active || cached.search_query == self.in_page_search_query)
+        {
+            return std::sync::Arc::clone(&cached.items);
+        }
+        let items: std::sync::Arc<[scry_core::MinimapItem]> = build_fn().into();
+        let entry = std::sync::Arc::new(CachedMinimapItems {
+            vis: VisibilityCacheIdentity::from_vis(vis, self.revisions),
+            search_active,
+            search_query: if search_active {
+                self.in_page_search_query.clone()
+            } else {
+                String::new()
+            },
+            items: std::sync::Arc::clone(&items),
+        });
+        if let Ok(mut guard) = self.minimap_items_cache.write() {
+            *guard = Some(entry);
+        }
+        items
+    }
+
+    fn build_post_stream_raw_bounds_with_vis(
         &self,
         tab_kind: &TabKind,
-        filters: &[FilterRule],
+        vis: &StreamVisibilityCache,
         estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
     ) -> Option<RawBoundsLayout> {
         let stream = self.post_stream(tab_kind)?;
         let is_container = matches!(tab_kind, TabKind::Container);
-        let default_board = match tab_kind {
-            TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
-            _ => "",
-        };
-        let vis = self.stream_visibility(default_board, filters);
         let stream_index = self.stream_index();
         let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::with_capacity(vis.visible_indices.len());
         let mut cursor = 12.0f32;
@@ -1075,9 +1190,70 @@ impl TabSession {
         Some((raw_bounds, cursor.max(1.0)))
     }
 
-    /// Computes per-card bounds via `estimate_fn` to update `stream.viewport_index_band`
-    /// (for accurate item-index minimap framing) and optionally clamps `focused_idx` when
-    /// `clamp_focus` is `true`.
+    fn build_post_stream_raw_bounds(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
+    ) -> Option<RawBoundsLayout> {
+        let default_board = match tab_kind {
+            TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let vis = self.stream_visibility(default_board, filters);
+        self.build_post_stream_raw_bounds_with_vis(tab_kind, &vis, estimate_fn)
+    }
+
+    fn cached_or_build_post_stream_raw_bounds(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        layout_key: HeadlessBoundsLayoutKey,
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
+    ) -> Option<SharedBoundsLayout> {
+        let is_container = matches!(tab_kind, TabKind::Container);
+        let default_board = match tab_kind {
+            TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let vis = self.stream_visibility(default_board, filters);
+        let viewport_w_px = self.stream.viewport_width.round() as i32;
+        let viewport_h_px = self.stream.viewport_height.round() as i32;
+        if let Ok(guard) = self.headless_bounds_cache.read()
+            && let Some(ref cached) = *guard
+            && cached.key.vis.matches(&vis, self.revisions)
+            && cached.key.is_container == is_container
+            && cached.key.layout_epoch == self.revisions.layout_epoch
+            && cached.key.layout == layout_key
+            && cached.key.viewport_w_px == viewport_w_px
+            && cached.key.viewport_h_px == viewport_h_px
+        {
+            return Some((std::sync::Arc::clone(&cached.raw_bounds), cached.raw_total_h));
+        }
+        let (bounds_vec, raw_total_h) =
+            self.build_post_stream_raw_bounds_with_vis(tab_kind, &vis, estimate_fn)?;
+        let raw_bounds: std::sync::Arc<[(usize, f32, f32)]> = bounds_vec.into();
+        let entry = std::sync::Arc::new(CachedHeadlessBounds {
+            key: StreamBoundsCacheKey {
+                vis: VisibilityCacheIdentity::from_vis(&vis, self.revisions),
+                is_container,
+                layout_epoch: self.revisions.layout_epoch,
+                layout: layout_key,
+                viewport_w_px,
+                viewport_h_px,
+            },
+            raw_bounds: std::sync::Arc::clone(&raw_bounds),
+            raw_total_h,
+        });
+        if let Ok(mut guard) = self.headless_bounds_cache.write() {
+            *guard = Some(entry);
+        }
+        Some((raw_bounds, raw_total_h))
+    }
+
+    /// Computes per-card bounds via `estimate_fn` (reusing `headless_bounds_cache` when
+    /// `layout_key` is provided on non-Gallery post streams) to update `stream.viewport_index_band`
+    /// and optionally clamp `focused_idx` when `clamp_focus` is `true`.
     ///
     /// In `ThreadViewMode::Gallery`, multi-column media tiles are used only for focus clamping;
     /// `viewport_index_band` is cleared so the post-space minimap uses uniform pixel-space ratios
@@ -1089,7 +1265,22 @@ impl TabSession {
         estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
         clamp_focus: bool,
     ) -> bool {
-        let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::new();
+        self.sync_viewport_with_estimator_cached(tab_kind, filters, None, estimate_fn, clamp_focus)
+    }
+
+    /// Like [`Self::sync_viewport_with_estimator`], but caches computed post-stream bounds on
+    /// `TabSession` keyed by `layout_key` + session revisions so repeated scroll/scrub passes are
+    /// `O(log N)` instead of re-estimating every card.
+    pub fn sync_viewport_with_estimator_cached(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        layout_key: Option<HeadlessBoundsLayoutKey>,
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
+        clamp_focus: bool,
+    ) -> bool {
+        let mut owned_bounds: Vec<(usize, f32, f32)> = Vec::new();
+        let mut cached_bounds: Option<std::sync::Arc<[(usize, f32, f32)]>> = None;
         let mut raw_total_h = 0.0f32;
         let is_gallery = self.view_mode == ThreadViewMode::Gallery;
 
@@ -1116,15 +1307,22 @@ impl TabSession {
                     let row_idx = tile_i / cols;
                     let top = 16.0 + (row_idx as f32) * 232.0;
                     let bottom = top + 220.0;
-                    raw_bounds.push((tile.item.index, top, bottom));
+                    owned_bounds.push((tile.item.index, top, bottom));
                 }
                 let total_rows = tiles.len().div_ceil(cols);
                 raw_total_h = (32.0 + (total_rows as f32) * 232.0).max(1.0);
             }
-        } else if let Some((bounds, total_h)) =
-            self.build_post_stream_raw_bounds(tab_kind, filters, estimate_fn)
+        } else if let Some(lkey) = layout_key
+            && let Some((arc_bounds, total_h)) =
+                self.cached_or_build_post_stream_raw_bounds(tab_kind, filters, lkey, &estimate_fn)
         {
-            raw_bounds = bounds;
+            cached_bounds = Some(arc_bounds);
+            raw_total_h = total_h;
+        } else if layout_key.is_none()
+            && let Some((bounds, total_h)) =
+                self.build_post_stream_raw_bounds(tab_kind, filters, &estimate_fn)
+        {
+            owned_bounds = bounds;
             raw_total_h = total_h;
         } else if let TabKind::View(ChanRoute::Board { board_code, .. }) = tab_kind
             && let Some(index) = self.board_data()
@@ -1137,14 +1335,19 @@ impl TabSession {
                 let h = 220.0 + (thread.replies().len() as f32) * 115.0;
                 let top = cursor;
                 let bottom = cursor + h;
-                raw_bounds.push((idx, top, bottom));
+                owned_bounds.push((idx, top, bottom));
                 cursor = bottom + 16.0;
             }
             raw_total_h = cursor.max(1.0);
         }
 
+        let bounds_slice: &[(usize, f32, f32)] = match cached_bounds.as_deref() {
+            Some(slice) => slice,
+            None => &owned_bounds,
+        };
+
         if clamp_focus {
-            let moved = self.clamp_focus_to_bounds(&raw_bounds, raw_total_h);
+            let moved = self.clamp_focus_to_bounds(bounds_slice, raw_total_h);
             if is_gallery {
                 self.stream.viewport_index_band = None;
             }
@@ -1154,13 +1357,14 @@ impl TabSession {
             false
         } else {
             self.stream
-                .update_viewport_index_ratios_from_bounds(&raw_bounds, raw_total_h);
+                .update_viewport_index_ratios_from_bounds(bounds_slice, raw_total_h);
             false
         }
     }
 
-    /// Estimates the exact scroll offset `target_y` (along with the per-card `(raw_bounds, raw_total_h)`)
-    /// needed to bring `target_vis_idx` into view on variable-height post streams.
+    /// Estimates the exact scroll offset `target_y` (along with the cached per-card
+    /// `(raw_bounds, raw_total_h)`) needed to bring `target_vis_idx` into view on variable-height
+    /// post streams.
     ///
     /// Returns `None` in `Gallery` mode or when no visible post stream is present.
     pub fn estimate_scroll_y_for_visible_index(
@@ -1168,13 +1372,14 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
         target_vis_idx: usize,
+        layout_key: HeadlessBoundsLayoutKey,
         estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
     ) -> Option<EstimatedScrubTarget> {
         if self.view_mode == ThreadViewMode::Gallery {
             return None;
         }
         let (raw_bounds, raw_total_h) =
-            self.build_post_stream_raw_bounds(tab_kind, filters, estimate_fn)?;
+            self.cached_or_build_post_stream_raw_bounds(tab_kind, filters, layout_key, estimate_fn)?;
         if raw_bounds.is_empty() {
             return None;
         }

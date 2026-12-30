@@ -29,6 +29,7 @@ mod tests;
 
 pub use filtering::*;
 pub use types::*;
+pub use views::{EstimatedScrubTarget, HeadlessBoundsLayoutKey};
 
 /// Toolkit-free per-tab domain session owning a route-typed [`RouteSession`], sibling [`PostDraft`],
 /// embedded [`scry_core::VirtualStream`] (including [`scry_core::InlineReplyTree`], per-path
@@ -77,6 +78,10 @@ pub struct TabSession {
     pub catalog_navigation_mode_override: Option<scry_core::CatalogNavigationMode>,
     stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
     visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
+    headless_bounds_cache:
+        std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<views::CachedHeadlessBounds>>>>,
+    minimap_items_cache:
+        std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<views::CachedMinimapItems>>>>,
 }
 
 /// Precomputed per-post backlink map (`post_key -> [reply_post_keys]`) for a cached thread.
@@ -126,6 +131,8 @@ impl Default for TabSession {
             catalog_navigation_mode_override: None,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            headless_bounds_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            minimap_items_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
     }
 }
