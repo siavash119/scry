@@ -4555,7 +4555,7 @@ impl PluginCore for XCore {
                 140.0,
                 None,
             )
-            .with_viewport_index_ratios(tab.stream.viewport_index_ratios),
+            .with_viewport_index_ratios(tab.stream.effective_viewport_index_ratios()),
         )]
     }
 

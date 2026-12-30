@@ -1,5 +1,16 @@
 use super::*;
 
+type RawBoundsLayout = (Vec<(usize, f32, f32)>, f32);
+
+/// Estimated scroll destination and per-card bounds produced when scrubbing a variable-height
+/// Chan post stream via the minimap.
+#[derive(Debug, Clone)]
+pub struct EstimatedScrubTarget {
+    pub target_y: f32,
+    pub raw_bounds: Vec<(usize, f32, f32)>,
+    pub raw_total_h: f32,
+}
+
 impl TabSession {
     pub fn thread_session(&self) -> Option<&ThreadSession> {
         match &self.route {
@@ -35,6 +46,7 @@ impl TabSession {
             self.load_error = None;
         }
         self.thread_session_mut().thread = thread;
+        self.stream.viewport_index_band = None;
         self.bump_route_epoch();
     }
 
@@ -1034,9 +1046,42 @@ impl TabSession {
         self.sync_viewport_with_estimator(tab_kind, filters, estimate_fn, true)
     }
 
-    /// Computes per-card bounds via `estimate_fn` to update `stream.viewport_index_ratios`
+    fn build_post_stream_raw_bounds(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
+    ) -> Option<RawBoundsLayout> {
+        let stream = self.post_stream(tab_kind)?;
+        let is_container = matches!(tab_kind, TabKind::Container);
+        let default_board = match tab_kind {
+            TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let vis = self.stream_visibility(default_board, filters);
+        let stream_index = self.stream_index();
+        let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::with_capacity(vis.visible_indices.len());
+        let mut cursor = 12.0f32;
+        for &orig_idx in &vis.visible_indices {
+            let Some(item) = stream.get(orig_idx) else {
+                continue;
+            };
+            let h = estimate_fn(self, &item, is_container, &stream_index);
+            let top = cursor;
+            let bottom = cursor + h;
+            raw_bounds.push((item.index, top, bottom));
+            cursor = bottom + 12.0;
+        }
+        Some((raw_bounds, cursor.max(1.0)))
+    }
+
+    /// Computes per-card bounds via `estimate_fn` to update `stream.viewport_index_band`
     /// (for accurate item-index minimap framing) and optionally clamps `focused_idx` when
     /// `clamp_focus` is `true`.
+    ///
+    /// In `ThreadViewMode::Gallery`, multi-column media tiles are used only for focus clamping;
+    /// `viewport_index_band` is cleared so the post-space minimap uses uniform pixel-space ratios
+    /// rather than multi-column tile bounds.
     pub fn sync_viewport_with_estimator(
         &mut self,
         tab_kind: &TabKind,
@@ -1046,15 +1091,14 @@ impl TabSession {
     ) -> bool {
         let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::new();
         let mut raw_total_h = 0.0f32;
+        let is_gallery = self.view_mode == ThreadViewMode::Gallery;
 
-        if let Some(stream) = self.post_stream(tab_kind) {
-            let is_container = matches!(tab_kind, TabKind::Container);
-            let default_board = match tab_kind {
-                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
-                _ => "",
-            };
-            let vis = self.stream_visibility(default_board, filters);
-            if self.view_mode == ThreadViewMode::Gallery {
+        if is_gallery {
+            if let Some(stream) = self.post_stream(tab_kind) {
+                let default_board = match tab_kind {
+                    TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+                    _ => "",
+                };
                 use crate::core::geometry::{
                     GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
                 };
@@ -1076,47 +1120,83 @@ impl TabSession {
                 }
                 let total_rows = tiles.len().div_ceil(cols);
                 raw_total_h = (32.0 + (total_rows as f32) * 232.0).max(1.0);
-            } else {
-                let stream_index = self.stream_index();
-                let mut cursor = 12.0f32;
-                for &orig_idx in &vis.visible_indices {
-                    let Some(item) = stream.get(orig_idx) else {
-                        continue;
-                    };
-                    let h = estimate_fn(self, &item, is_container, &stream_index);
-                    let top = cursor;
-                    let bottom = cursor + h;
-                    raw_bounds.push((item.index, top, bottom));
-                    cursor = bottom + 12.0;
-                }
-                raw_total_h = cursor.max(1.0);
             }
-        } else {
-            if let TabKind::View(ChanRoute::Board { board_code, .. }) = tab_kind
-                && let Some(index) = self.board_data()
-            {
-                let mut cursor = 16.0f32;
-                for (idx, thread) in index.threads.iter().enumerate() {
-                    if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
-                        continue;
-                    }
-                    let h = 220.0 + (thread.replies().len() as f32) * 115.0;
-                    let top = cursor;
-                    let bottom = cursor + h;
-                    raw_bounds.push((idx, top, bottom));
-                    cursor = bottom + 16.0;
+        } else if let Some((bounds, total_h)) =
+            self.build_post_stream_raw_bounds(tab_kind, filters, estimate_fn)
+        {
+            raw_bounds = bounds;
+            raw_total_h = total_h;
+        } else if let TabKind::View(ChanRoute::Board { board_code, .. }) = tab_kind
+            && let Some(index) = self.board_data()
+        {
+            let mut cursor = 16.0f32;
+            for (idx, thread) in index.threads.iter().enumerate() {
+                if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
+                    continue;
                 }
-                raw_total_h = cursor.max(1.0);
+                let h = 220.0 + (thread.replies().len() as f32) * 115.0;
+                let top = cursor;
+                let bottom = cursor + h;
+                raw_bounds.push((idx, top, bottom));
+                cursor = bottom + 16.0;
             }
+            raw_total_h = cursor.max(1.0);
         }
 
         if clamp_focus {
-            self.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
+            let moved = self.clamp_focus_to_bounds(&raw_bounds, raw_total_h);
+            if is_gallery {
+                self.stream.viewport_index_band = None;
+            }
+            moved
+        } else if is_gallery {
+            self.stream.viewport_index_band = None;
+            false
         } else {
             self.stream
                 .update_viewport_index_ratios_from_bounds(&raw_bounds, raw_total_h);
             false
         }
+    }
+
+    /// Estimates the exact scroll offset `target_y` (along with the per-card `(raw_bounds, raw_total_h)`)
+    /// needed to bring `target_vis_idx` into view on variable-height post streams.
+    ///
+    /// Returns `None` in `Gallery` mode or when no visible post stream is present.
+    pub fn estimate_scroll_y_for_visible_index(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        target_vis_idx: usize,
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
+    ) -> Option<EstimatedScrubTarget> {
+        if self.view_mode == ThreadViewMode::Gallery {
+            return None;
+        }
+        let (raw_bounds, raw_total_h) =
+            self.build_post_stream_raw_bounds(tab_kind, filters, estimate_fn)?;
+        if raw_bounds.is_empty() {
+            return None;
+        }
+        let scale = self.stream.raw_bounds_scale(raw_total_h);
+        let total_h = (raw_total_h * scale).max(1.0);
+        let vh = if self.stream.viewport_height.is_finite() && self.stream.viewport_height > 0.0 {
+            self.stream.viewport_height
+        } else {
+            700.0
+        };
+        let max_scroll = (total_h - vh).max(0.0);
+        let clamped_idx = target_vis_idx.min(raw_bounds.len() - 1);
+        let target_y = if clamped_idx == 0 {
+            0.0
+        } else {
+            (raw_bounds[clamped_idx].1 * scale).clamp(0.0, max_scroll)
+        };
+        Some(EstimatedScrubTarget {
+            target_y,
+            raw_bounds,
+            raw_total_h,
+        })
     }
 
     /// Returns `true` if `post_no` is tracked as a `(You)` post on the active site in this tab session.

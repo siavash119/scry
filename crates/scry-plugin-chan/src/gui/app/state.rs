@@ -612,31 +612,35 @@ impl ChanTabViewCache {
         width_mode: PostCardWidthMode,
         max_card_width: f32,
     ) -> bool {
-        self.sync_viewport_with_card_width(
+        self.sync_viewport_with_layout(
             session,
             tab_kind,
             filters,
-            font_scale,
-            width_mode,
-            max_card_width,
+            crate::core::geometry::PostCardLayoutParams {
+                font_scale,
+                width_mode,
+                max_card_width,
+            },
             true,
         )
     }
 
-    /// Updates `session.stream().viewport_index_ratios` using `MeasuredLayoutCache` + `PostCard`
+    /// Updates `session.stream().viewport_index_band` using `MeasuredLayoutCache` + `PostCard`
     /// height estimation, and optionally clamps `focused_idx` into the visible viewport when
     /// `clamp_focus` is `true`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sync_viewport_with_card_width(
+    pub fn sync_viewport_with_layout(
         &mut self,
         session: &mut TabSession,
         tab_kind: &TabKind,
         filters: &[FilterRule],
-        font_scale: f32,
-        width_mode: PostCardWidthMode,
-        max_card_width: f32,
+        layout: crate::core::geometry::PostCardLayoutParams,
         clamp_focus: bool,
     ) -> bool {
+        let crate::core::geometry::PostCardLayoutParams {
+            font_scale,
+            width_mode,
+            max_card_width,
+        } = layout;
         let is_container = matches!(tab_kind, TabKind::Container);
         let vw = if session.viewport_width() > 120.0 {
             session.viewport_width()
@@ -658,40 +662,42 @@ impl ChanTabViewCache {
             max_card_width,
             scry_core::TimestampDisplayMode::SystemTime,
         );
-        let cache = Arc::clone(&self.measured_layout_cache);
         let new_est: std::cell::RefCell<Vec<(u64, f32)>> = std::cell::RefCell::new(Vec::new());
-        let changed = session.sync_viewport_with_estimator(
-            tab_kind,
-            filters,
-            |model_session, item, item_is_container, stream_index| {
-                let cache_key =
-                    stream_item_cache_key(item_is_container, item.board_code, item.post.no);
-                if let Ok(guard) = cache.read()
-                    && let Some(h) = guard.get_any_height(expected_key, cache_key)
-                {
-                    return h;
-                }
-                let (_, h) = compute_stream_post_card_geometry(
-                    model_session,
-                    item,
-                    stream_index,
-                    crate::gui::components::post_card::StreamPostGeometryParams {
-                        is_container: item_is_container,
-                        font_scale,
-                        viewport_width: vw,
-                        viewport_height: vh,
-                        width_mode,
-                        max_card_width,
-                        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
-                    },
-                    false,
-                    false,
-                );
-                new_est.borrow_mut().push((cache_key, h));
-                h
-            },
-            clamp_focus,
-        );
+        let changed = {
+            let cache_guard = self.measured_layout_cache.read().ok();
+            session.sync_viewport_with_estimator(
+                tab_kind,
+                filters,
+                |model_session, item, item_is_container, stream_index| {
+                    let cache_key =
+                        stream_item_cache_key(item_is_container, item.board_code, item.post.no);
+                    if let Some(guard) = cache_guard.as_ref()
+                        && let Some(h) = guard.get_any_height(expected_key, cache_key)
+                    {
+                        return h;
+                    }
+                    let (_, h) = compute_stream_post_card_geometry(
+                        model_session,
+                        item,
+                        stream_index,
+                        crate::gui::components::post_card::StreamPostGeometryParams {
+                            is_container: item_is_container,
+                            font_scale,
+                            viewport_width: vw,
+                            viewport_height: vh,
+                            width_mode,
+                            max_card_width,
+                            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+                        },
+                        false,
+                        false,
+                    );
+                    new_est.borrow_mut().push((cache_key, h));
+                    h
+                },
+                clamp_focus,
+            )
+        };
         let new_est = new_est.into_inner();
         if !new_est.is_empty()
             && let Ok(mut guard) = self.measured_layout_cache.write()

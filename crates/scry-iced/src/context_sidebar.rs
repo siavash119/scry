@@ -886,7 +886,12 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
             if let Some(unread_idx) = self.spec.unread_start_index
                 && unread_idx < total
             {
-                let uy = track_y + (unread_idx as f32 / total as f32) * track_h;
+                let uy = track_y
+                    + MinimapSpec::centered_bar_y(
+                        (unread_idx as f32 / total as f32) * track_h,
+                        1.5,
+                        track_h,
+                    );
                 fill_rect(
                     renderer,
                     bounds.x + 2.0,
@@ -897,14 +902,9 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
                 );
             }
 
-            let slot_h = (track_h / total as f32).clamp(1.5, 6.0);
             for (idx, item) in self.spec.items.iter().enumerate() {
-                let y = track_y
-                    + if total == 1 {
-                        track_h * 0.5
-                    } else {
-                        (idx as f32 / (total - 1) as f32) * (track_h - slot_h).max(0.0)
-                    };
+                let (slot_off, slot_h) = MinimapSpec::item_slot_px(idx, total, track_h);
+                let y = track_y + slot_off;
                 if item.density > 0.05 {
                     let dw = (track_w * (0.25 + 0.65 * item.density)).min(track_w);
                     fill_rect(
@@ -952,11 +952,11 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
                 && fidx < total
             {
                 let fy = track_y
-                    + if total == 1 {
-                        track_h * 0.5
-                    } else {
-                        (fidx as f32 / (total - 1) as f32) * (track_h - 3.0).max(0.0)
-                    };
+                    + MinimapSpec::centered_bar_y(
+                        MinimapSpec::item_center_y(fidx, total, track_h),
+                        3.0,
+                        track_h,
+                    );
                 fill_rect(
                     renderer,
                     bounds.x + 2.0,
@@ -968,10 +968,12 @@ impl<'a, M: Clone + 'a> AdvancedWidget<M, Theme, Renderer> for MinimapWidget<'a,
             }
 
             if let Some(hy) = state.hover_y {
+                let crosshair_y =
+                    (bounds.y + hy).clamp(track_y, track_y + (track_h - 1.0).max(0.0));
                 fill_rect(
                     renderer,
                     bounds.x + 2.0,
-                    bounds.y + hy,
+                    crosshair_y,
                     (w - 4.0).max(2.0),
                     1.0,
                     with_alpha(p.text_primary, 0.6),

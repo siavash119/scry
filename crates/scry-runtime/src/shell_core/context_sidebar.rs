@@ -443,7 +443,7 @@ where
                 140.0,
                 None,
             )
-            .with_viewport_index_ratios(uf.and_then(|s| s.viewport_index_ratios)),
+            .with_viewport_index_ratios(uf.and_then(|s| s.effective_viewport_index_ratios())),
         ))
     }
 

@@ -1591,6 +1591,34 @@ pub fn estimate_stream_post_height_headless(
     .1
 }
 
+/// Card-layout parameters shared by Chan viewport synchronization and minimap scrubbing.
+#[derive(Debug, Clone, Copy)]
+pub struct PostCardLayoutParams {
+    pub font_scale: f32,
+    pub width_mode: PostCardWidthMode,
+    pub max_card_width: f32,
+}
+
+impl PostCardLayoutParams {
+    /// Builds [`PostCardLayoutParams`] directly from [`crate::model::settings::AppSettings`].
+    pub fn from_settings(settings: &crate::model::settings::AppSettings) -> Self {
+        Self::with_font_scale(settings, settings.effective_post_font_scale())
+    }
+
+    /// Builds [`PostCardLayoutParams`] from [`crate::model::settings::AppSettings`] with an
+    /// explicit view `font_scale` override.
+    pub fn with_font_scale(
+        settings: &crate::model::settings::AppSettings,
+        font_scale: f32,
+    ) -> Self {
+        Self {
+            font_scale,
+            width_mode: settings.post_card_width_mode,
+            max_card_width: settings.effective_post_card_max_width(),
+        }
+    }
+}
+
 /// Clamps `session.focused_idx` into the visible scroll viewport using toolkit-free `UniversalCardSpec` math.
 pub fn clamp_focus_to_viewport_headless(
     session: &mut TabSession,
@@ -1600,7 +1628,29 @@ pub fn clamp_focus_to_viewport_headless(
     width_mode: PostCardWidthMode,
     max_card_width: f32,
 ) -> bool {
-    session.clamp_focus_to_viewport_with_estimator(
+    sync_viewport_headless(
+        session,
+        tab_kind,
+        filters,
+        PostCardLayoutParams {
+            font_scale,
+            width_mode,
+            max_card_width,
+        },
+        true,
+    )
+}
+
+/// Updates `session.stream().viewport_index_band` (and optionally clamps `focused_idx` when
+/// `clamp_focus` is `true`) using toolkit-free `UniversalCardSpec` height estimation.
+pub fn sync_viewport_headless(
+    session: &mut TabSession,
+    tab_kind: &TabKind,
+    filters: &[FilterRule],
+    layout: PostCardLayoutParams,
+    clamp_focus: bool,
+) -> bool {
+    session.sync_viewport_with_estimator(
         tab_kind,
         filters,
         |model_session, item, item_is_container, stream_index| {
@@ -1609,12 +1659,49 @@ pub fn clamp_focus_to_viewport_headless(
                 item,
                 item_is_container,
                 stream_index,
-                font_scale,
-                width_mode,
-                max_card_width,
+                layout.font_scale,
+                layout.width_mode,
+                layout.max_card_width,
             )
         },
+        clamp_focus,
     )
+}
+
+/// Scrubs a Chan post stream to minimap `ratio` (`0.0..=1.0`), estimating the exact pixel scroll
+/// offset for the target visible item on variable-height streams and seeding `viewport_index_band`
+/// immediately so the minimap viewport band aligns on the very first frame.
+pub fn scrub_minimap_ratio_headless(
+    session: &mut TabSession,
+    tab_kind: &TabKind,
+    filters: &[FilterRule],
+    ratio: f32,
+    vis_total: usize,
+    layout: PostCardLayoutParams,
+) -> (usize, f32) {
+    let (vis_idx, linear_y) = session.scrub_minimap_ratio(ratio, vis_total, 140.0);
+    if let Some(target) = session.estimate_scroll_y_for_visible_index(
+        tab_kind,
+        filters,
+        vis_idx,
+        |model_session, item, item_is_container, stream_index| {
+            estimate_stream_post_height_headless(
+                model_session,
+                item,
+                item_is_container,
+                stream_index,
+                layout.font_scale,
+                layout.width_mode,
+                layout.max_card_width,
+            )
+        },
+    ) {
+        session.set_scroll_y(target.target_y);
+        session.update_viewport_index_band(&target.raw_bounds, target.raw_total_h);
+        (vis_idx, target.target_y)
+    } else {
+        (vis_idx, linear_y)
+    }
 }
 
 /// Canonical outer pixel width (`190.0`px) for a `Gallery` grid card across Iced and `egui`.
@@ -2405,6 +2492,86 @@ mod tests {
         assert!(
             rel.as_deref().is_some_and(|s| s.ends_with("ago") || s == "just now"),
             "expected relative timestamp, got {rel:?}"
+        );
+    }
+
+    #[test]
+    fn test_chan_minimap_variable_height_scrub_and_gallery_mode_band_safety() {
+        use crate::model::api::Thread;
+        use crate::model::session::ThreadViewMode;
+        use crate::model::tab::ChanRoute;
+
+        // Build a thread where posts 0..10 have huge long comments (tall cards) and posts 10..40
+        // have short 1-line comments so pixel space and item-index space diverge significantly.
+        let mut posts = Vec::with_capacity(40);
+        let long_com = "This is a very long paragraph repeated many times. ".repeat(35);
+        for i in 0..40u64 {
+            posts.push(Post {
+                no: 1000 + i,
+                resto: if i == 0 { 0 } else { 1000 },
+                com: Some(if i < 10 {
+                    long_com.clone()
+                } else {
+                    format!("short reply #{i}")
+                }),
+                tim: if i % 2 == 0 { Some(1_700_000_000 + i) } else { None },
+                ext: if i % 2 == 0 { Some(".jpg".to_string()) } else { None },
+                w: if i % 2 == 0 { Some(800) } else { None },
+                h: if i % 2 == 0 { Some(600) } else { None },
+                ..Post::default()
+            });
+        }
+        let mut session = TabSession::default();
+        session.set_thread_data(Some(Thread {
+            posts,
+            ..Thread::default()
+        }));
+        session.record_scrolled_viewport(0.0, 48.0, 900.0, 600.0, 0.0, false);
+
+        let tab_kind = TabKind::View(ChanRoute::Thread {
+            site: "4chan".to_string(),
+            board_code: "g".to_string(),
+            thread_no: 1000,
+            title: String::new(),
+        });
+        let layout = PostCardLayoutParams {
+            font_scale: 1.0,
+            width_mode: PostCardWidthMode::Expand,
+            max_card_width: 0.0,
+        };
+
+        // 1. Scrubbing to ratio = 0.25 (post #10/40) must jump past the 10 tall posts and
+        // immediately seed viewport_index_band starting at ~0.25 (not linear pixel ratio).
+        let (vis_idx, target_y) =
+            scrub_minimap_ratio_headless(&mut session, &tab_kind, &[], 0.25, 40, layout);
+        assert_eq!(vis_idx, 10);
+        assert!(
+            target_y > 1500.0,
+            "scrubbing to post #10 past 10 tall cards must jump past their height, got target_y={target_y}"
+        );
+        let (start_r, end_r) = session
+            .stream()
+            .effective_viewport_index_ratios()
+            .expect("scrub_minimap_ratio_headless must seed viewport_index_band immediately");
+        assert!(
+            (start_r - 0.25).abs() < 0.03 && end_r > start_r,
+            "seeded viewport_index_band must frame post #10 (~0.25), got ({start_r}, {end_r})"
+        );
+
+        // 2. Switching to Gallery mode must never populate viewport_index_band from tile bounds.
+        session.set_view_mode_raw(ThreadViewMode::Gallery);
+        assert_eq!(session.stream().effective_viewport_index_ratios(), None);
+        sync_viewport_headless(&mut session, &tab_kind, &[], layout, false);
+        assert_eq!(
+            session.stream().effective_viewport_index_ratios(),
+            None,
+            "Gallery mode BandOnly sync must leave viewport_index_band None"
+        );
+        sync_viewport_headless(&mut session, &tab_kind, &[], layout, true);
+        assert_eq!(
+            session.stream().effective_viewport_index_ratios(),
+            None,
+            "Gallery mode clamp sync must leave viewport_index_band None"
         );
     }
 }

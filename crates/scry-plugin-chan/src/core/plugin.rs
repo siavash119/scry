@@ -2028,7 +2028,7 @@ impl PluginCore for ChanCore {
                 140.0,
                 unread_start_index,
             )
-            .with_viewport_index_ratios(stream.viewport_index_ratios),
+            .with_viewport_index_ratios(stream.effective_viewport_index_ratios()),
         )]
     }
 
@@ -2073,7 +2073,18 @@ impl PluginCore for ChanCore {
         if vis_total == 0 {
             return PluginOutcome::none();
         }
-        let (vis_idx, target_y) = sess.scrub_minimap_ratio(ratio, vis_total, 140.0);
+        let tab_kind = match route {
+            Some(r) => TabKind::View(r.clone()),
+            None => TabKind::Container,
+        };
+        let (vis_idx, target_y) = crate::core::geometry::scrub_minimap_ratio_headless(
+            sess,
+            &tab_kind,
+            &self.compiled_filters,
+            ratio,
+            vis_total,
+            crate::core::geometry::PostCardLayoutParams::from_settings(&self.settings),
+        );
         let raw_idx = vis
             .visible_indices
             .get(vis_idx)
@@ -2920,7 +2931,7 @@ mod display_name_tests {
         let ContextSidebarBody::Minimap(ref spec2) = panels2[0].body else {
             panic!("expected minimap");
         };
-        assert_eq!(spec2.focused_index, Some(149));
+        assert_eq!(spec2.focused_index, Some(150));
         assert!(
             (spec2.viewport_start_ratio - 0.75).abs() < 0.05,
             "during minimap click/scrub to 0.75, viewport band should track ~0.75, got {}..{}",

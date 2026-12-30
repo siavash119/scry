@@ -210,7 +210,7 @@ impl MinimapSpec {
     }
 
     /// Overrides the pixel-derived viewport band with exact item-index-space ratios
-    /// (`VirtualStream::viewport_index_ratios`) when present and finite, so the minimap
+    /// (`VirtualStream::effective_viewport_index_ratios`) when present and finite, so the minimap
     /// viewport rectangle aligns 1:1 with item-index-plotted ticks and the focused-post bar
     /// even when cards have variable heights.
     pub fn with_viewport_index_ratios(mut self, ratios: Option<(f32, f32)>) -> Self {
@@ -262,9 +262,49 @@ impl MinimapSpec {
         (y0, band_h)
     }
 
-    /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to the corresponding item index.
-    pub fn index_for_ratio(&self, ratio: f32) -> Option<usize> {
-        if self.items.is_empty() {
+    /// Computes track-local `(slot_top_y, slot_height)` in pixels for item `idx` (`0..total`)
+    /// in `[i / total, (i + 1) / total]` bin space, centered inside its bin and clamped to
+    /// `[0.0, track_h]`.
+    pub fn item_slot_px(idx: usize, total: usize, track_h: f32) -> (f32, f32) {
+        if total == 0 || !track_h.is_finite() || track_h <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let h = track_h.max(0.0);
+        let clamped_idx = idx.min(total - 1);
+        let bin_h = h / total as f32;
+        let bin_top = (clamped_idx as f32 / total as f32) * h;
+        let slot_h = bin_h.clamp(1.5, 6.0).min(h);
+        let center = bin_top + bin_h * 0.5;
+        let top = (center - slot_h * 0.5).clamp(0.0, (h - slot_h).max(0.0));
+        (top, slot_h)
+    }
+
+    /// Computes track-local center Y in pixels for item `idx` (`0..total`) in
+    /// `[i / total, (i + 1) / total]` bin space.
+    pub fn item_center_y(idx: usize, total: usize, track_h: f32) -> f32 {
+        if total == 0 || !track_h.is_finite() || track_h <= 0.0 {
+            return 0.0;
+        }
+        let clamped_idx = idx.min(total - 1);
+        (((clamped_idx as f32) + 0.5) / total as f32) * track_h
+    }
+
+    /// Computes track-local top Y in pixels for a horizontal indicator bar of height `bar_h`
+    /// centered on `center_y`, clamped to `[0.0, (track_h - bar_h).max(0.0)]`.
+    pub fn centered_bar_y(center_y: f32, bar_h: f32, track_h: f32) -> f32 {
+        if !track_h.is_finite() || track_h <= 0.0 {
+            return 0.0;
+        }
+        let h = track_h.max(0.0);
+        let bh = if bar_h.is_finite() { bar_h.max(0.0) } else { 0.0 };
+        let cy = if center_y.is_finite() { center_y } else { 0.0 };
+        (cy - bh * 0.5).clamp(0.0, (h - bh).max(0.0))
+    }
+
+    /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to an item index in `0..total`
+    /// using `[i / total, (i + 1) / total]` bin space.
+    pub fn index_for_ratio_with_len(ratio: f32, total: usize) -> Option<usize> {
+        if total == 0 {
             return None;
         }
         let clamped = if ratio.is_finite() {
@@ -272,8 +312,13 @@ impl MinimapSpec {
         } else {
             0.0
         };
-        let max_idx = self.items.len().saturating_sub(1);
-        Some(((clamped * self.items.len() as f32).floor() as usize).min(max_idx))
+        let max_idx = total.saturating_sub(1);
+        Some(((clamped * total as f32).floor() as usize).min(max_idx))
+    }
+
+    /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to the corresponding item index.
+    pub fn index_for_ratio(&self, ratio: f32) -> Option<usize> {
+        Self::index_for_ratio_with_len(ratio, self.items.len())
     }
 
     /// Maps a normalized vertical pointer ratio (`0.0..=1.0`) to its [`MinimapItem`].
@@ -446,7 +491,7 @@ mod tests {
             140.0,
             None,
         )
-        .with_viewport_index_ratios(vs.viewport_index_ratios);
+        .with_viewport_index_ratios(vs.effective_viewport_index_ratios());
         assert!(
             (aligned.viewport_start_ratio - 0.25).abs() < 0.01,
             "viewport_start_ratio must align with item #50 (0.25), not pixel ratio (0.526), got {}",
@@ -500,5 +545,134 @@ mod tests {
             clamp_context_sidebar_split_ratio(0.95),
             MAX_CONTEXT_SIDEBAR_SPLIT_RATIO
         );
+    }
+
+    #[test]
+    fn minimap_bin_space_hover_click_slot_and_focus_bar_are_consistent() {
+        let track_h = 300.0f32;
+        for total in [1usize, 2, 3, 4, 10] {
+            let items: Vec<MinimapItem> = (0..total)
+                .map(|i| MinimapItem {
+                    item_key: i as u64 + 1,
+                    has_media: false,
+                    is_search_match: false,
+                    is_highlight: false,
+                    density: 0.0,
+                    tooltip: format!("#{}/{total}", i + 1),
+                })
+                .collect();
+            let spec = MinimapSpec {
+                total_items: total,
+                focused_index: Some(0),
+                viewport_start_ratio: 0.0,
+                viewport_end_ratio: 1.0 / total as f32,
+                unread_start_index: None,
+                items,
+            };
+
+            // Hover tooltip index must always equal click/drag scrub target index (e.g. N=3, r=0.30).
+            let mut vs = crate::VirtualStream::<()>::new();
+            for ratio in [0.0f32, 0.15, 0.30, 0.49, 0.50, 0.66, 0.99, 1.0] {
+                let hovered = spec.index_for_ratio(ratio).expect("non-empty minimap");
+                let (clicked, _) = vs.scrub_minimap_ratio(ratio, total, 140.0);
+                assert_eq!(
+                    hovered, clicked,
+                    "hover index ({hovered}) must equal click index ({clicked}) for total={total}, ratio={ratio}"
+                );
+            }
+
+            // Every item's tick slot and focus-bar center must lie inside its bin [i/N, (i+1)/N].
+            for idx in 0..total {
+                let bin_top = (idx as f32 / total as f32) * track_h;
+                let bin_bot = ((idx + 1) as f32 / total as f32) * track_h;
+                let (slot_top, slot_h) = MinimapSpec::item_slot_px(idx, total, track_h);
+                let center_y = MinimapSpec::item_center_y(idx, total, track_h);
+                assert!(
+                    center_y >= bin_top && center_y <= bin_bot,
+                    "center_y={center_y} outside bin [{bin_top}, {bin_bot}] for idx={idx}, total={total}"
+                );
+                assert!(
+                    slot_top >= 0.0 && slot_top + slot_h <= track_h + 0.01,
+                    "slot [{slot_top}, {}] overflows track_h={track_h}",
+                    slot_top + slot_h
+                );
+                let slot_mid = slot_top + slot_h * 0.5;
+                assert!(
+                    (slot_mid - center_y).abs() < 0.01,
+                    "slot midpoint ({slot_mid}) must match item_center_y ({center_y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_index_band_auto_invalidates_on_scroll_and_updates_on_suppressed_scroll() {
+        let mut vs = crate::VirtualStream::<()>::new();
+        let heights = vec![400.0, 400.0, 120.0, 120.0, 120.0, 120.0];
+        let mut raw_bounds = Vec::new();
+        let mut cursor = 12.0f32;
+        for (i, &h) in heights.iter().enumerate() {
+            raw_bounds.push((i, cursor, cursor + h));
+            cursor += h + 12.0;
+        }
+        vs.viewport_height = 300.0;
+        vs.content_height = cursor;
+        vs.scroll_y = 0.0;
+        vs.update_viewport_index_ratios_from_bounds(&raw_bounds, cursor);
+        assert!(vs.effective_viewport_index_ratios().is_some());
+
+        // PartialEq must detect viewport_index_band changes.
+        let mut vs_copy = vs.clone();
+        vs_copy.viewport_index_band = None;
+        assert_ne!(vs, vs_copy);
+
+        // Mutating scroll_y without refreshing bounds must auto-invalidate the band (no freeze!).
+        vs.scroll_y = 500.0;
+        assert_eq!(vs.effective_viewport_index_ratios(), None);
+
+        // on_scrolled with suppress_next_scroll_focus_clamp=true still refreshes the band.
+        vs.suppress_next_scroll_focus_clamp = true;
+        let outcome = vs.on_scrolled(
+            crate::ScrollViewportMetrics {
+                scroll_y: 820.0,
+                viewport_y: 48.0,
+                viewport_width: 900.0,
+                viewport_height: 300.0,
+                content_height: cursor,
+            },
+            &heights,
+            12.0,
+            12.0,
+        );
+        assert!(outcome.accepted);
+        assert!(!outcome.focus_clamped);
+        let (s, e) = vs
+            .effective_viewport_index_ratios()
+            .expect("suppressed on_scrolled must still refresh viewport_index_band");
+        assert!(
+            s > 0.30 && e > s,
+            "refreshed band at scroll_y=820 should be past the two 400px cards, got ({s}, {e})"
+        );
+
+        // Programmatic scroll/scrub clears viewport_index_band while setting scroll_y; a subsequent
+        // deadband on_scrolled report with matching metrics must still repopulate the band.
+        vs.viewport_index_band = None;
+        let deadband_outcome = vs.on_scrolled(
+            crate::ScrollViewportMetrics {
+                scroll_y: 820.0,
+                viewport_y: 48.0,
+                viewport_width: 900.0,
+                viewport_height: 300.0,
+                content_height: cursor,
+            },
+            &heights,
+            12.0,
+            12.0,
+        );
+        assert!(!deadband_outcome.accepted);
+        let (ds, de) = vs
+            .effective_viewport_index_ratios()
+            .expect("deadband on_scrolled must repopulate an invalidated viewport_index_band");
+        assert!((ds - s).abs() < 1e-5 && (de - e).abs() < 1e-5);
     }
 }

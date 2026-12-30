@@ -464,6 +464,7 @@ impl TabSession {
         self.dirty_all_epoch = self.revisions.layout_epoch;
         self.dirty_base_epoch = self.revisions.layout_epoch;
         self.dirty_posts_buf.clear();
+        self.stream.viewport_index_band = None;
     }
 
     /// Invalidates layouts of all root posts that currently have expanded media on this tab.
@@ -548,6 +549,15 @@ impl TabSession {
         self.stream.scroll_y = scroll_y.max(0.0);
     }
 
+    pub fn update_viewport_index_band(
+        &mut self,
+        raw_bounds: &[(usize, f32, f32)],
+        raw_total_h: f32,
+    ) {
+        self.stream
+            .update_viewport_index_ratios_from_bounds(raw_bounds, raw_total_h);
+    }
+
     pub fn scrub_minimap_ratio(&mut self, ratio: f32, total: usize, avg_item_h: f32) -> (usize, f32) {
         let (target_idx, target_y) = self
             .stream
@@ -562,7 +572,7 @@ impl TabSession {
 
     pub fn reset_scroll_and_focus(&mut self) {
         self.stream.scroll_y = 0.0;
-        self.stream.viewport_index_ratios = None;
+        self.stream.viewport_index_band = None;
         self.stream.focused_idx = 0;
         self.stream.sub_focus = None;
         self.stream.active_attachments.clear();
@@ -659,6 +669,7 @@ impl TabSession {
         } else {
             (base_y + delta).max(0.0)
         };
+        self.stream.viewport_index_band = None;
         if clear_realign {
             self.stream.pending_scroll_realign = None;
         }
@@ -1191,13 +1202,13 @@ impl TabSession {
         match target {
             StreamScrollTarget::SnapStart => {
                 self.stream.scroll_y = 0.0;
-                self.stream.viewport_index_ratios = None;
+                self.stream.viewport_index_band = None;
                 self.stream.pending_scroll_realign = None;
                 self.stream.suppress_next_scroll_focus_clamp = true;
             }
             StreamScrollTarget::SnapEnd => {
                 self.stream.scroll_y = self.stream.content_height.max(1_000_000.0);
-                self.stream.viewport_index_ratios = None;
+                self.stream.viewport_index_band = None;
                 self.stream.pending_scroll_realign = None;
                 self.stream.suppress_next_scroll_focus_clamp = true;
                 if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {

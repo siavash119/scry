@@ -1309,7 +1309,23 @@ impl PluginView<ChanCore> for ChanIcedView {
                             new_content_h,
                             false,
                         );
+                        let card_layout = crate::core::geometry::PostCardLayoutParams::with_font_scale(
+                            &core.settings,
+                            font_scale,
+                        );
                         if info.within_deadband && !had_pending_realign {
+                            if s.view_mode() != ThreadViewMode::Gallery
+                                && s.stream().effective_viewport_index_ratios().is_none()
+                                && let Some(ref kind) = active_kind
+                            {
+                                vcache.sync_viewport_with_layout(
+                                    s,
+                                    kind,
+                                    &core.compiled_filters,
+                                    card_layout,
+                                    false,
+                                );
+                            }
                             (None, false)
                         } else {
                             let inserted = vcache.ensure_comment_contents_for_scroll(s);
@@ -1324,13 +1340,11 @@ impl PluginView<ChanCore> for ChanIcedView {
                                     && !info.y_unchanged
                                     && realign.is_none()
                                     && s.stream().pending_scroll_realign.is_none();
-                                vcache.sync_viewport_with_card_width(
+                                vcache.sync_viewport_with_layout(
                                     s,
                                     kind,
                                     &core.compiled_filters,
-                                    font_scale,
-                                    core.settings.post_card_width_mode,
-                                    core.settings.effective_post_card_max_width(),
+                                    card_layout,
                                     should_clamp,
                                 );
                             }

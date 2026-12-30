@@ -6,7 +6,7 @@ use scry_plugin_sdk::{
     StreamScrollerKind,
 };
 
-use crate::core::geometry::clamp_focus_to_viewport_headless;
+use crate::core::geometry::{PostCardLayoutParams, sync_viewport_headless};
 use crate::core::message::{IngestionPhase, Message, PostStreamMessage, QuickReplyMessage};
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
@@ -653,7 +653,21 @@ impl ChanCore {
                             vp.content_height,
                             vp.suppress_focus_clamp,
                         );
+                        let headless_layout =
+                            PostCardLayoutParams::with_font_scale(&self.settings, font_scale);
                         if info.within_deadband && !had_realign {
+                            if state.view_mode() != crate::model::session::ThreadViewMode::Gallery
+                                && state.stream().effective_viewport_index_ratios().is_none()
+                                && let Some(ref kind) = active_kind
+                            {
+                                sync_viewport_headless(
+                                    state,
+                                    kind,
+                                    &self.compiled_filters,
+                                    headless_layout,
+                                    false,
+                                );
+                            }
                             (None, false)
                         } else {
                             let tr = active_kind.as_ref().and_then(|kind| {
@@ -662,25 +676,31 @@ impl ChanCore {
                                     !info.suppress_clamp,
                                 )
                             });
-                            if !info.suppress_clamp
+                            let should_clamp = !info.suppress_clamp
                                 && !info.y_unchanged
                                 && tr.is_none()
-                                && state.pending_scroll_realign().is_none()
-                            {
-                                if let Some(resolved_idx) = vp.clamped_focused_idx {
-                                    if resolved_idx != state.focused_idx() {
-                                        state.focus_item(resolved_idx);
-                                    }
-                                } else if let Some(ref kind) = active_kind {
-                                    clamp_focus_to_viewport_headless(
+                                && state.pending_scroll_realign().is_none();
+                            if should_clamp && let Some(resolved_idx) = vp.clamped_focused_idx {
+                                if resolved_idx != state.focused_idx() {
+                                    state.focus_item(resolved_idx);
+                                }
+                                if let Some(ref kind) = active_kind {
+                                    sync_viewport_headless(
                                         state,
                                         kind,
                                         &self.compiled_filters,
-                                        font_scale,
-                                        self.settings.post_card_width_mode,
-                                        self.settings.effective_post_card_max_width(),
+                                        headless_layout,
+                                        false,
                                     );
                                 }
+                            } else if let Some(ref kind) = active_kind {
+                                sync_viewport_headless(
+                                    state,
+                                    kind,
+                                    &self.compiled_filters,
+                                    headless_layout,
+                                    should_clamp,
+                                );
                             }
                             (tr, true)
                         }

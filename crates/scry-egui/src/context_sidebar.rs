@@ -659,22 +659,26 @@ fn ui_minimap_painter(
         if let Some(unread_idx) = spec.unread_start_index
             && unread_idx < total
         {
-            let uy = track_rect.top() + (unread_idx as f32 / total as f32) * h;
-            painter.line_segment(
-                [Pos2::new(rect.left() + 2.0, uy), Pos2::new(rect.right() - 2.0, uy)],
-                Stroke::new(1.5, p.accent_orange),
+            let uy = track_rect.top()
+                + MinimapSpec::centered_bar_y(
+                    (unread_idx as f32 / total as f32) * h,
+                    1.5,
+                    h,
+                );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + 2.0, uy),
+                    Vec2::new((rect.width() - 4.0).max(2.0), 1.5),
+                ),
+                0.0,
+                p.accent_orange,
             );
         }
 
         // Item ticks
-        let slot_h = (h / total as f32).clamp(1.5, 6.0);
         for (idx, item) in spec.items.iter().enumerate() {
-            let y = track_rect.top()
-                + if total == 1 {
-                    h * 0.5
-                } else {
-                    (idx as f32 / (total - 1) as f32) * (h - slot_h).max(0.0)
-                };
+            let (slot_off, slot_h) = MinimapSpec::item_slot_px(idx, total, h);
+            let y = track_rect.top() + slot_off;
             if item.density > 0.05 {
                 let dw = (track_w * (0.25 + 0.65 * item.density)).min(track_w);
                 painter.rect_filled(
@@ -723,11 +727,11 @@ fn ui_minimap_painter(
             && fidx < total
         {
             let fy = track_rect.top()
-                + if total == 1 {
-                    h * 0.5
-                } else {
-                    (fidx as f32 / (total - 1) as f32) * (h - 3.0).max(0.0)
-                };
+                + MinimapSpec::centered_bar_y(
+                    MinimapSpec::item_center_y(fidx, total, h),
+                    3.0,
+                    h,
+                );
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rect.left() + 2.0, fy),
@@ -742,9 +746,16 @@ fn ui_minimap_painter(
             let ratio = ((pos.y - track_rect.top()) / h).clamp(0.0, 1.0);
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                painter.line_segment(
-                    [Pos2::new(rect.left() + 2.0, pos.y), Pos2::new(rect.right() - 2.0, pos.y)],
-                    Stroke::new(1.0, with_alpha(p.text_primary, 0.6)),
+                let crosshair_y = pos
+                    .y
+                    .clamp(track_rect.top(), track_rect.top() + (h - 1.0).max(0.0));
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(rect.left() + 2.0, crosshair_y),
+                        Vec2::new((rect.width() - 4.0).max(2.0), 1.0),
+                    ),
+                    0.0,
+                    with_alpha(p.text_primary, 0.6),
                 );
                 if let Some((_, hovered_item)) = spec.item_for_ratio(ratio)
                     && !hovered_item.tooltip.is_empty()

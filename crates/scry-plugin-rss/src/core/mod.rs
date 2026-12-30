@@ -2528,7 +2528,7 @@ impl PluginCore for RssCore {
                 120.0,
                 None,
             )
-            .with_viewport_index_ratios(sess.stream.viewport_index_ratios),
+            .with_viewport_index_ratios(sess.stream.effective_viewport_index_ratios()),
         )]
     }
 

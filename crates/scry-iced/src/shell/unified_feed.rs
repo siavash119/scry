@@ -58,7 +58,10 @@ impl BrowserShell {
             ctrl.stream.jump_list = core_stream.jump_list;
             if core_stream.suppress_next_scroll_focus_clamp {
                 ctrl.stream.scroll_y = core_stream.scroll_y;
+                ctrl.stream.viewport_index_band = core_stream.viewport_index_band;
                 ctrl.stream.suppress_next_scroll_focus_clamp = true;
+            } else if ctrl.stream.viewport_index_band.is_none() {
+                ctrl.stream.viewport_index_band = core_stream.viewport_index_band;
             }
             if core_stream.viewport_width > 0.0 {
                 ctrl.stream.viewport_width = core_stream.viewport_width;
