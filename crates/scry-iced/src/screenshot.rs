@@ -2,7 +2,6 @@
 //! `UnifiedFeed` screenshot renderer for `scry-iced`.
 
 use std::any::Any;
-use std::io::Cursor;
 use std::sync::Arc;
 
 use iced::advanced::layout::Limits;
@@ -10,6 +9,7 @@ use iced::advanced::renderer::Headless;
 use iced::advanced::{Layout, Widget as _};
 use iced::widget::{column, container};
 use iced::{Element, Length, Rectangle, Size, Widget as _};
+use image::ImageEncoder as _;
 use scry_core::CardWidthMode;
 use scry_runtime::{RenderedScreenshot, SharedPrivateBytes, UnifiedFeedScreenshotJob};
 
@@ -83,11 +83,15 @@ pub fn render_element_to_png_with_mode<M>(
         palette.bg_base,
     );
 
-    let img = image::RgbaImage::from_raw(phys_w, phys_h, rgba.clone())
-        .ok_or_else(|| "Failed to construct RGBA image buffer from screenshot".to_string())?;
+    let expected_rgba_bytes = (phys_w as usize)
+        .saturating_mul(phys_h as usize)
+        .saturating_mul(4);
+    if rgba.len() != expected_rgba_bytes {
+        return Err("Failed to construct RGBA image buffer from screenshot".to_string());
+    }
     let mut png_bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+    image::codecs::png::PngEncoder::new(&mut png_bytes)
+        .write_image(&rgba, phys_w, phys_h, image::ExtendedColorType::Rgba8)
         .map_err(|e| format!("PNG encoding failed: {e}"))?;
 
     Ok((phys_w, phys_h, rgba, png_bytes))

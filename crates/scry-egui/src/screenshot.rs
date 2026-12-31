@@ -154,9 +154,9 @@ pub fn render_egui_offscreen_with_options(
     private_bytes: SharedPrivateBytes,
     mut ui_fn: impl FnMut(&mut egui::Ui),
 ) -> Result<RenderedScreenshot, String> {
-    use std::io::Cursor;
     use std::sync::Arc;
     use std::time::Duration;
+    use image::ImageEncoder as _;
 
     let _headless_guard = match HEADLESS_WGPU_LOCK.lock() {
         Ok(guard) => guard,
@@ -284,6 +284,10 @@ pub fn render_egui_offscreen_with_options(
         .saturating_mul(phys_h as usize)
         .saturating_mul(4);
     let mut full_rgba = Vec::with_capacity(total_rgba_bytes);
+    // Reusable CPU-cached row scratch buffer: mapped GPU `MAP_READ` memory may be uncached /
+    // write-combined, so bulk-copying each row before per-pixel alpha unmultiplication avoids
+    // severe byte-by-byte readback slowdowns (emilk/egui#9021).
+    let mut row_buf = vec![0u8; unpadded_bytes_per_row as usize];
 
     let mut tile_y_px: u32 = 0;
     while tile_y_px < phys_h {
@@ -404,15 +408,15 @@ pub fn render_egui_offscreen_with_options(
                 let Some(row_slice) = mapped.get(start..end) else {
                     return Err("Offscreen staging buffer smaller than expected row stride".to_string());
                 };
-                for &[r, g, b, a] in row_slice.as_chunks::<4>().0 {
-                    if a == 255 || a == 0 {
-                        full_rgba.extend_from_slice(&[r, g, b, a]);
-                    } else {
-                        let unmult = egui::Color32::from_rgba_premultiplied(r, g, b, a)
+                row_buf.copy_from_slice(row_slice);
+                for px in row_buf.as_chunks_mut::<4>().0 {
+                    let a = px[3];
+                    if a != 255 && a != 0 {
+                        *px = egui::Color32::from_rgba_premultiplied(px[0], px[1], px[2], a)
                             .to_srgba_unmultiplied();
-                        full_rgba.extend_from_slice(&unmult);
                     }
                 }
+                full_rgba.extend_from_slice(&row_buf);
             }
         }
         staging_buffer.unmap();
@@ -424,11 +428,14 @@ pub fn render_egui_offscreen_with_options(
         renderer.free_texture(tex_id);
     }
 
-    let img = image::RgbaImage::from_raw(phys_w, phys_h, full_rgba.clone())
-        .ok_or_else(|| "Failed to construct RGBA image from offscreen wgpu readback".to_string())?;
+    if full_rgba.len() != total_rgba_bytes {
+        return Err(
+            "Failed to construct RGBA image from offscreen wgpu readback".to_string(),
+        );
+    }
     let mut png_bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+    image::codecs::png::PngEncoder::new(&mut png_bytes)
+        .write_image(&full_rgba, phys_w, phys_h, image::ExtendedColorType::Rgba8)
         .map_err(|e| format!("PNG encoding failed: {e}"))?;
 
     Ok(RenderedScreenshot {
