@@ -5506,6 +5506,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "scraper",
  "scry-core",
  "scry-egui",
  "scry-iced",

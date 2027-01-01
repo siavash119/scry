@@ -8,6 +8,7 @@ pub mod index;
 pub(crate) mod lynxchan;
 pub mod post;
 pub mod posting;
+pub(crate) mod umi_galaxy;
 
 pub use archive::Archive;
 pub use board::{Board, BoardCooldowns, BoardsResponse};
@@ -256,9 +257,7 @@ pub(crate) fn parse_site_boards(json_str: &str, site: &ChanSite) -> Result<Board
     match site.dialect {
         ChanDialect::FourChan => parse_boards(json_str),
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_boards(json_str),
-        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
-            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
-        )),
+        ChanDialect::UmiGalaxy => umi_galaxy::parse_umi_galaxy_boards(json_str),
     }
 }
 
@@ -282,9 +281,7 @@ pub(crate) fn parse_site_catalog(
             Ok(pages)
         }
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_catalog(json_str, &site.id, board),
-        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
-            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
-        )),
+        ChanDialect::UmiGalaxy => umi_galaxy::parse_umi_galaxy_catalog(json_str, &site.id, board),
     }
 }
 
@@ -301,9 +298,9 @@ pub(crate) fn parse_site_thread(
             Ok(thread)
         }
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_thread(json_str, &site.id, board),
-        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
-            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
-        )),
+        ChanDialect::UmiGalaxy => {
+            umi_galaxy::parse_umi_galaxy_thread(json_str, &site.id, board, thread_no)
+        }
     }
 }
 
@@ -325,9 +322,7 @@ pub(crate) fn parse_site_index_page(
             Ok(page)
         }
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_index_page(json_str, &site.id, board),
-        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
-            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
-        )),
+        ChanDialect::UmiGalaxy => umi_galaxy::parse_umi_galaxy_index_page(json_str, &site.id, board),
     }
 }
 

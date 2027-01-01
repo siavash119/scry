@@ -1615,6 +1615,15 @@ impl ChanClient {
                                     reason: Some(reason.to_string()),
                                 };
                             }
+                            if self.site.dialect == ChanDialect::UmiGalaxy
+                                && super::umi_galaxy::is_soft_404(&text)
+                            {
+                                self.ingest_response_cookies_from_headers(url, &headers, false);
+                                let domain = self.cookie_domain_for_url(url);
+                                self.cookie_store.clear_cf_challenged(&domain);
+                                self.rate_limiter.record_success(&bucket);
+                                return TransportOutcome::NotFound;
+                            }
                             self.ingest_response_cookies_from_headers(url, &headers, true);
                             let domain = self.cookie_domain_for_url(url);
                             self.cookie_store.clear_cf_challenged(&domain);
@@ -1748,12 +1757,19 @@ impl ChanClient {
     ) -> Result<BoardsResponse, ApiError> {
         let site = self.site.clone();
         match site.dialect {
-            ChanDialect::FourChan => {
+            ChanDialect::FourChan | ChanDialect::UmiGalaxy => {
                 let url = site.boards_url();
+                let cache_fname = if site.dialect == ChanDialect::UmiGalaxy {
+                    "boards.html"
+                } else {
+                    "boards.json"
+                };
                 let has_cached_boards = store
-                    .and_then(|s| s.load_cached_file("_meta", "boards.json"))
-                    .is_some_and(|c| parse_site_boards(&c, &site).is_ok());
-                let fallback_path = store.map(|s| s.cached_file_path("_meta", "boards.json"));
+                    .and_then(|s| s.load_cached_file("_meta", cache_fname))
+                    .is_some_and(|c| {
+                        parse_site_boards(&c, &site).is_ok_and(|p| !p.boards.is_empty())
+                    });
+                let fallback_path = store.map(|s| s.cached_file_path("_meta", cache_fname));
                 let ims = if has_cached_boards {
                     self.resolve_ims_validator(&url, store, fallback_path.as_deref())
                 } else {
@@ -1762,8 +1778,9 @@ impl ChanClient {
                 match self.send_conditional_get(&url, ims).await {
                     TransportOutcome::NotModified => {
                         if let Some(s) = store
-                            && let Some(cached) = s.load_cached_file("_meta", "boards.json")
+                            && let Some(cached) = s.load_cached_file("_meta", cache_fname)
                             && let Ok(parsed) = parse_site_boards(&cached, &site)
+                            && !parsed.boards.is_empty()
                         {
                             return Ok(parsed);
                         }
@@ -1772,7 +1789,7 @@ impl ChanClient {
                         let parsed = parse_site_boards(&text, &site)?;
                         self.flush_validator_to_store(&url, store);
                         if let Some(s) = store {
-                            s.save_cached_file("_meta", "boards.json", &text);
+                            s.save_cached_file("_meta", cache_fname, &text);
                         }
                         return Ok(parsed);
                     }
@@ -1794,8 +1811,9 @@ impl ChanClient {
                     TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
                 }
                 if let Some(s) = store
-                    && let Some(cached) = s.load_cached_file("_meta", "boards.json")
+                    && let Some(cached) = s.load_cached_file("_meta", cache_fname)
                     && let Ok(parsed) = parse_site_boards(&cached, &site)
+                    && !parsed.boards.is_empty()
                 {
                     return Ok(parsed);
                 }
@@ -1878,9 +1896,6 @@ impl ChanClient {
                     ApiError::NotFound(format!("Boards directory unavailable on {}", site.id))
                 }))
             }
-            ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
-                "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
-            )),
         }
     }
 

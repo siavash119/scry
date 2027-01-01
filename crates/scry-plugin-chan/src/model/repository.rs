@@ -2155,9 +2155,11 @@ impl ScopedChanRepo {
         stale_after_mins: u32,
     ) -> (IngestionPhase, Result<PreparedBoardData, String>) {
         let clean_b = ArchiveStore::clean_board(board_code);
-        if self.client.site.dialect == ChanDialect::FourChan
-            && let Some(BoardSpec::Multi(boards)) =
-                BoardSpec::parse_for_dialect(&clean_b, ChanDialect::FourChan)
+        if matches!(
+            self.client.site.dialect,
+            ChanDialect::FourChan | ChanDialect::UmiGalaxy
+        ) && let Some(BoardSpec::Multi(boards)) =
+            BoardSpec::parse_for_dialect(&clean_b, self.client.site.dialect)
         {
             if let RepoStorageScope::Public { archive, .. } = &self.storage {
                 let archive_cloned = archive.clone();
@@ -2249,11 +2251,13 @@ impl ScopedChanRepo {
         page: u32,
     ) -> Result<PreparedBoardData, String> {
         let clean_b = ArchiveStore::clean_board(board_code);
-        if self.client.site.dialect == ChanDialect::FourChan
-            && matches!(
-                BoardSpec::parse_for_dialect(&clean_b, ChanDialect::FourChan),
-                Some(BoardSpec::Multi(_))
-            )
+        if matches!(
+            self.client.site.dialect,
+            ChanDialect::FourChan | ChanDialect::UmiGalaxy
+        ) && matches!(
+            BoardSpec::parse_for_dialect(&clean_b, self.client.site.dialect),
+            Some(BoardSpec::Multi(_))
+        )
         {
             let cat = self.fetch_multiboard_catalog_progressive(&clean_b, |_| {}).await?;
             let index = synthesize_multiboard_index_page(&cat.threads, page);
