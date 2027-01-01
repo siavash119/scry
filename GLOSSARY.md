@@ -354,6 +354,10 @@ _Avoid_: RawRegex, FilterRegex, SearchPattern
 A styled inline text run carrying semantic tone, optional interactive link target, emphasis, spoiler state, and search-match highlight state for uniform rich body rendering across **UniversalCard**s and **PluginView**s.
 _Avoid_: MarkupToken, StyledChunk, TextFragment
 
+**LinkEmbed**:
+An inline third-party link preview card (such as a YouTube video or X post) interleaved inside a **UniversalCard** body beneath the line referencing its URL, governed by a global loading policy (`Off`, `Click-to-Load`, or `Auto-Load`, always `Click-to-Load` with zero disk writes in `PrivateTab`s) and distinct from native post media attachments.
+_Avoid_: EmbedCard, LinkPreview, OEmbedWidget
+
 **ThemePreset**:
 A named built-in color palette selectable globally for the browser shell or as a `PluginThemeOverride`, and usable as a starting seed for custom semantic color overrides.
 _Avoid_: StylePreset, ColorSkin, ThemeSkin
