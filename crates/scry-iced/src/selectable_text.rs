@@ -1198,6 +1198,22 @@ impl<SubKey> HydratedBodyPool<SubKey> {
         self.entries
             .retain(|k, _| predicate(k.item_key, k.sub_key.as_ref()));
     }
+
+    /// Removes any hydrated chunk entries for `(item_key, sub_key)` with `attachment_idx >= from_chunk`.
+    pub fn truncate_chunks_from(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+        from_chunk: usize,
+    ) where
+        SubKey: PartialEq,
+    {
+        self.entries.retain(|k, _| {
+            !(k.item_key == item_key
+                && k.sub_key.as_ref() == sub_key
+                && k.attachment_idx >= from_chunk)
+        });
+    }
 }
 
 impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
@@ -1207,7 +1223,16 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
     }
 
     pub fn get(&self, item_key: u64, sub_key: Option<&SubKey>) -> Option<&HydratedBodyEntry> {
-        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.get_chunk(item_key, sub_key, 0)
+    }
+
+    pub fn get_chunk(
+        &self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+        chunk_idx: usize,
+    ) -> Option<&HydratedBodyEntry> {
+        let key = StreamItemKey::with_attachment(item_key, sub_key.cloned(), chunk_idx);
         self.entries.get(&key)
     }
 
@@ -1224,7 +1249,18 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
     /// preserving any existing up-to-date buffer so active selections and laid-out line coordinates
     /// remain intact, and minting a fresh [`ContentGeneration`] when text changes.
     pub fn ensure_entry(&mut self, item_key: u64, sub_key: Option<SubKey>, text: &str) {
-        let key = StreamItemKey::new(item_key, sub_key);
+        self.ensure_chunk(item_key, sub_key, 0, text);
+    }
+
+    /// Ensures a hydrated [`HydratedBodyEntry`] exists for `(item_key, sub_key, chunk_idx)`.
+    pub fn ensure_chunk(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        chunk_idx: usize,
+        text: &str,
+    ) {
+        let key = StreamItemKey::with_attachment(item_key, sub_key, chunk_idx);
         let up_to_date = self
             .entries
             .get(&key)
@@ -1268,7 +1304,10 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
         }
 
         if total_len > VIRTUAL_STREAM_THRESHOLD {
-            self.entries.retain(|k, _| active_keys.contains(k));
+            self.entries.retain(|k, _| {
+                active_keys.contains(k)
+                    || active_keys.contains(&StreamItemKey::new(k.item_key, k.sub_key.clone()))
+            });
         }
     }
 
@@ -1283,7 +1322,20 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
         event: SelectableBodyEvent,
         highlighter: &dyn BodyLineHighlighter<T>,
     ) -> BodyInteractionOutcome<T> {
-        let key = StreamItemKey::new(item_key, sub_key);
+        self.apply_chunk_event(item_key, sub_key, 0, fallback_text, event, highlighter)
+    }
+
+    /// Processes a [`SelectableBodyEvent`] for an interleaved body text chunk at `chunk_idx`.
+    pub fn apply_chunk_event<T: 'static>(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        chunk_idx: usize,
+        fallback_text: Option<&str>,
+        event: SelectableBodyEvent,
+        highlighter: &dyn BodyLineHighlighter<T>,
+    ) -> BodyInteractionOutcome<T> {
+        let key = StreamItemKey::with_attachment(item_key, sub_key, chunk_idx);
         if !self.entries.contains_key(&key)
             && let Some(txt) = fallback_text
         {

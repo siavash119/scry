@@ -713,9 +713,13 @@ impl ChanCore {
                     } else {
                         self.update_thread_unread_count(tabs, topo, out, id);
                     }
+                    let embed_task =
+                        self.schedule_autoload_link_embeds_for_tab(tabs, topo, id);
                     if let (Some(kind), Some(tr)) = (active_kind, realign_tr) {
-                        return self.apply_session_transition(tabs, topo, out, &kind, tr);
+                        let tr_task = self.apply_session_transition(tabs, topo, out, &kind, tr);
+                        return PluginTask::batch(vec![tr_task, embed_task]);
                     }
+                    return embed_task;
                 }
                 PluginTask::none()
             }
@@ -1368,6 +1372,135 @@ impl ChanCore {
                     has_file: false,
                 },
             ),
+            PostStreamMessage::LoadLinkEmbed { key, post_no } => {
+                let Some(id) = active_id else {
+                    return PluginTask::none();
+                };
+                let is_private = self.is_tab_private(tabs, topo, id);
+                let effective_mode = self.link_embed_mode.effective_for_privacy(is_private);
+                if effective_mode == scry_core::LinkEmbedMode::Off {
+                    return PluginTask::none();
+                }
+                let state = tabs.entry_or_default(id, is_private);
+                if let Some(existing) = state.link_embed_state(&key)
+                    && matches!(
+                        existing,
+                        scry_core::LinkEmbedState::Loading | scry_core::LinkEmbedState::Loaded(_)
+                    )
+                {
+                    return PluginTask::none();
+                }
+                // Check non-blocking RAM cache first to avoid unnecessary async round-trips.
+                if let Some(cached) = self.link_embed_service.peek_cached(&key, is_private) {
+                    crate::core::link_embed::hydrate_private_embed_thumbnail(
+                        &self.link_embed_service,
+                        media.private_bytes(),
+                        is_private,
+                        &cached,
+                    );
+                    state.set_link_embed_state(
+                        &key,
+                        scry_core::LinkEmbedState::loaded(cached),
+                        post_no,
+                    );
+                    return PluginTask::none();
+                }
+                state.set_link_embed_state(&key, scry_core::LinkEmbedState::Loading, post_no);
+                let svc = self.link_embed_service.clone();
+                let proxy = self.repo.proxy_policy();
+                let req_key = key.clone();
+                PluginTask::perform(
+                    async move { svc.resolve(&req_key, is_private, &proxy).await },
+                    move |result| {
+                        Message::PostStream(PostStreamMessage::LinkEmbedResolved {
+                            tab_id: id,
+                            key,
+                            is_private,
+                            post_no,
+                            result,
+                        })
+                    },
+                )
+            }
+            PostStreamMessage::LinkEmbedResolved {
+                tab_id,
+                key,
+                is_private,
+                post_no,
+                result,
+            } => {
+                let Some(state) = tabs.get_mut(tab_id) else {
+                    return PluginTask::none();
+                };
+                match result {
+                    Ok(data) => {
+                        crate::core::link_embed::hydrate_private_embed_thumbnail(
+                            &self.link_embed_service,
+                            media.private_bytes(),
+                            is_private,
+                            &data,
+                        );
+                        state.set_link_embed_state(
+                            &key,
+                            scry_core::LinkEmbedState::loaded(data),
+                            post_no,
+                        );
+                    }
+                    Err(err) => {
+                        state.set_link_embed_state(
+                            &key,
+                            scry_core::LinkEmbedState::Failed(err),
+                            post_no,
+                        );
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::OpenLinkEmbedPrimary { key, raw_url } => {
+                let is_sandboxed = self
+                    .plugin_ctx
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.is_sandboxed);
+                match key.provider {
+                    scry_core::LinkEmbedProvider::YouTube => {
+                        let play_url =
+                            crate::core::link_embed::resolve_embed_browser_url(&key, &raw_url);
+                        if let Err(err) = self.media_player.play_url(&play_url, is_sandboxed)
+                            && let Some(id) = active_id
+                        {
+                            out.push_tab_toast(
+                                id,
+                                scry_core::TabToast::error(format!(
+                                    "Failed to launch media player: {err}"
+                                )),
+                                None,
+                            );
+                        }
+                    }
+                    scry_core::LinkEmbedProvider::X => {
+                        let is_private = active_id
+                            .is_some_and(|id| self.is_tab_private(tabs, topo, id));
+                        out.cross_url_actions.push(CrossUrlRequest {
+                            source_tab: active_id,
+                            url: key.canonical_url,
+                            mode: if is_private {
+                                CrossUrlMode::OpenPrivateChild
+                            } else {
+                                CrossUrlMode::OpenChild
+                            },
+                        });
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::OpenLinkEmbedBrowser { url } => {
+                out.cross_url_actions.push(CrossUrlRequest {
+                    source_tab: active_id,
+                    url,
+                    mode: CrossUrlMode::ForceExternal,
+                });
+                PluginTask::none()
+            }
             PostStreamMessage::QuickReply(qr_msg) => {
                 self.handle_quick_reply_message(tabs, topo, out, qr_msg)
             }

@@ -462,9 +462,12 @@ impl ChanCore {
                         );
                         self.settings_state.sync_cookies(&self.cookie_store);
                         let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
+                        let embed_task =
+                            self.schedule_autoload_link_embeds_for_tab(tabs, topo, tab_id);
                         if needs_catchup {
                             return PluginTask::batch(vec![
                                 ef_task,
+                                embed_task,
                                 fetch_board_remote(
                                     self.scoped_repo_for_tab(tabs, topo, tab_id),
                                     tab_id,
@@ -473,7 +476,7 @@ impl ChanCore {
                                 ),
                             ]);
                         }
-                        return ef_task;
+                        return PluginTask::batch(vec![ef_task, embed_task]);
                     }
                     Err(err_str) => {
                         let is_priv = self.is_tab_private(tabs, topo, tab_id);
@@ -515,7 +518,8 @@ impl ChanCore {
                     },
                 );
                 let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
-                PluginTask::batch(vec![main_task, ef_task])
+                let embed_task = self.schedule_autoload_link_embeds_for_tab(tabs, topo, tab_id);
+                PluginTask::batch(vec![main_task, ef_task, embed_task])
             }
             Message::CrossQuoteResolved {
                 tab_id,
@@ -774,6 +778,7 @@ impl ChanCore {
                         prepared,
                     );
                     tasks.push(self.schedule_extra_flags_for_tab(tabs, topo, tab_id));
+                    tasks.push(self.schedule_autoload_link_embeds_for_tab(tabs, topo, tab_id));
                 }
                 if needs_catchup {
                     tasks.push(fetch_container_remote(
@@ -1326,6 +1331,142 @@ impl ChanCore {
         )
     }
 
+    /// Schedules background `LinkEmbed` resolution for visible posts when global
+    /// `link_embed_mode == AutoLoad` on a non-private tab.
+    ///
+    /// Always respects `LinkEmbedMode::effective_for_privacy(is_private)`: `PrivateTab`s are
+    /// downgraded to `ClickToLoad` and NEVER auto-fetch embeds.
+    pub(crate) fn schedule_autoload_link_embeds_for_tab(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> PluginTask<Message> {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        self.schedule_autoload_link_embeds_for_tab_with_privacy(tabs, tab_id, is_private)
+    }
+
+    pub(crate) fn schedule_autoload_link_embeds_for_tab_with_privacy(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> PluginTask<Message> {
+        if self.link_embed_mode.effective_for_privacy(is_private)
+            != scry_core::LinkEmbedMode::AutoLoad
+        {
+            return PluginTask::none();
+        }
+        let Some(state) = tabs.get_mut(tab_id) else {
+            return PluginTask::none();
+        };
+        let mut to_fetch: Vec<(scry_core::LinkEmbedKey, u64)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        // Inspect visible window of posts (cap initial batch to 24 unique embeds).
+        let mut post_comments: Vec<(u64, String)> = Vec::new();
+        if let Some(thread) = state.thread_data() {
+            let vp_h = state.stream().viewport_height.max(600.0);
+            let range = scry_core::visible_stream_hint_range(
+                state.stream(),
+                thread.posts.len(),
+                vp_h,
+                140.0,
+            );
+            for post in &thread.posts[range] {
+                if let Some(clean) = post.clean_com() {
+                    post_comments.push((post.no, clean));
+                }
+            }
+        } else if !state.merged_posts().is_empty() {
+            let vp_h = state.stream().viewport_height.max(600.0);
+            let range = scry_core::visible_stream_hint_range(
+                state.stream(),
+                state.merged_posts().len(),
+                vp_h,
+                140.0,
+            );
+            for item in &state.merged_posts()[range] {
+                if let Some(clean) = item.post.clean_com() {
+                    post_comments.push((item.post.no, clean));
+                }
+            }
+        } else if let Some(bp) = state.board_data() {
+            for th in bp.threads.iter().take(12) {
+                for post in &th.posts {
+                    if let Some(clean) = post.clean_com() {
+                        post_comments.push((post.no, clean));
+                    }
+                }
+            }
+        }
+
+        for (post_no, clean) in post_comments {
+            for (key, _raw) in scry_core::extract_embed_keys_from_text(&clean) {
+                let ck = key.cache_key();
+                if !seen.insert(ck) {
+                    continue;
+                }
+                if state.link_embed_state(&key).is_some() {
+                    continue;
+                }
+                if let Some(cached) = self.link_embed_service.peek_cached(&key, is_private) {
+                    state.set_link_embed_state(
+                        &key,
+                        scry_core::LinkEmbedState::loaded(cached),
+                        post_no,
+                    );
+                    continue;
+                }
+                state.set_link_embed_state(&key, scry_core::LinkEmbedState::Loading, post_no);
+                to_fetch.push((key, post_no));
+                if to_fetch.len() >= 24 {
+                    break;
+                }
+            }
+            if to_fetch.len() >= 24 {
+                break;
+            }
+        }
+
+        if to_fetch.is_empty() {
+            return PluginTask::none();
+        }
+
+        let proxy = self.repo.proxy_policy();
+        let tasks: Vec<PluginTask<Message>> = to_fetch
+            .into_iter()
+            .map(|(key, post_no)| {
+                let svc = self.link_embed_service.clone();
+                let proxy = proxy.clone();
+                let req_key = key.clone();
+                PluginTask::perform(
+                    async move {
+                        svc.resolve_with_priority(
+                            &req_key,
+                            is_private,
+                            &proxy,
+                            scry_plugin_sdk::RequestPriority::Background,
+                        )
+                        .await
+                    },
+                    move |result| {
+                        Message::PostStream(
+                            crate::core::message::PostStreamMessage::LinkEmbedResolved {
+                                tab_id,
+                                key,
+                                is_private,
+                                post_no,
+                                result,
+                            },
+                        )
+                    },
+                )
+            })
+            .collect();
+        PluginTask::batch(tasks)
+    }
+
     /// Hydrates persisted `archive.db` ExtraFlags for `tab_id` and schedules a cookie-less batch
     /// `get_flags_api2.php` query for unanswered / fresh (`< 60s`) geo-flag posts on 4chan
     /// `/int/`, `/sp/`, `/pol/`, `/bant/` (never in `PrivateTab`s).
@@ -1865,7 +2006,8 @@ impl ChanCore {
             },
         );
         let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
-        PluginTask::batch([load_task, ef_task])
+        let embed_task = self.schedule_autoload_link_embeds_for_tab(tabs, topo, tab_id);
+        PluginTask::batch([load_task, ef_task, embed_task])
     }
 }
 

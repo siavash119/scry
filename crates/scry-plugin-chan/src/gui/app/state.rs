@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
@@ -81,8 +80,12 @@ impl ChanBodyPool {
     }
 
     pub fn entry(&self, path: &[u64]) -> Option<&HydratedBodyEntry> {
+        self.entry_chunk(path, 0)
+    }
+
+    pub fn entry_chunk(&self, path: &[u64], chunk_idx: usize) -> Option<&HydratedBodyEntry> {
         let (root, sub) = Self::split_path(path)?;
-        self.0.get(root, sub.as_ref())
+        self.0.get_chunk(root, sub.as_ref(), chunk_idx)
     }
 
     pub fn get(&self, path: &[u64]) -> Option<&iced::widget::text_editor::Content> {
@@ -90,9 +93,44 @@ impl ChanBodyPool {
     }
 
     pub fn ensure(&mut self, path: &[u64], text: &str) {
-        if let Some((root, sub)) = Self::split_path(path) {
-            self.0.ensure_entry(root, sub, text);
+        self.ensure_with_embeds(path, text, false);
+    }
+
+    /// Ensures hydrated buffer(s) for `path`. For posts with no embeddable URLs (95%+ of posts)
+    /// or when `embeds_enabled == false`, uses a single buffer at `attachment_idx = 0` and clears
+    /// any stale `chunk_idx >= 1` entries. For posts with interleaved `LinkEmbed`s, keys each
+    /// `BodyBlock::Text` chunk at `attachment_idx = chunk_idx` and trims any trailing stale chunks.
+    pub fn ensure_with_embeds(&mut self, path: &[u64], text: &str, embeds_enabled: bool) {
+        let Some((root, sub)) = Self::split_path(path) else {
+            return;
+        };
+        if !embeds_enabled || scry_core::extract_embed_keys_from_text(text).is_empty() {
+            self.0.ensure_entry(root, sub.clone(), text);
+            self.0.truncate_chunks_from(root, sub.as_ref(), 1);
+            return;
         }
+        let blocks = scry_core::split_text_into_body_blocks(
+            vec![scry_core::RichTextSpan::<()>::plain(text)],
+            |key, raw_url, _| scry_core::LinkEmbedSpec {
+                key,
+                raw_url,
+                state: scry_core::LinkEmbedState::Unloaded,
+                on_load: None,
+                on_primary: None,
+                on_open_browser: None,
+                hint_id: None,
+            },
+        );
+        let mut chunk_idx = 0usize;
+        for block in blocks {
+            if let scry_core::BodyBlock::Text(spans) = block {
+                let chunk_text: String = spans.into_iter().map(|s| s.text).collect();
+                self.0
+                    .ensure_chunk(root, sub.clone(), chunk_idx, &chunk_text);
+                chunk_idx += 1;
+            }
+        }
+        self.0.truncate_chunks_from(root, sub.as_ref(), chunk_idx);
     }
 
     pub fn retain_paths(&mut self, mut keep: impl FnMut(&[u64]) -> bool) {
@@ -196,12 +234,15 @@ impl ChanTabViewCache {
             self.comment_contents.clear();
             let _ = self.sync_body_pool(session);
         } else if rev.comments_epoch != prev.comments_epoch {
+            let embeds_enabled =
+                session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
             if let DirtyPosts::Posts(post_nos) = dirty {
                 for &no in post_nos {
                     if self.comment_contents.contains_key(&[no]) {
                         let text = session.clean_comment_for_post(None, no);
                         if !text.is_empty() {
-                            self.comment_contents.ensure(&[no], &text);
+                            self.comment_contents
+                                .ensure_with_embeds(&[no], &text, embeds_enabled);
                         }
                     }
                 }
@@ -213,7 +254,8 @@ impl ChanTabViewCache {
                 child_path.push(*target_no);
                 let text = session.clean_comment_for_post(None, *target_no);
                 if !text.is_empty() {
-                    self.comment_contents.ensure(&child_path, &text);
+                    self.comment_contents
+                        .ensure_with_embeds(&child_path, &text, embeds_enabled);
                 }
                 active_nested.push(child_path);
             }
@@ -293,12 +335,15 @@ impl ChanTabViewCache {
                     }
                 }
             }
+            let embeds_enabled =
+                session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
             let mut inserted = false;
             for (no, text) in to_ensure {
                 if !self.comment_contents.contains_key(&[no]) {
                     inserted = true;
                 }
-                self.comment_contents.ensure(&[no], &text);
+                self.comment_contents
+                    .ensure_with_embeds(&[no], &text, embeds_enabled);
             }
             return inserted;
         }
@@ -319,12 +364,15 @@ impl ChanTabViewCache {
                     (!clean.is_empty()).then_some((t.no, clean))
                 })
                 .collect();
+            let embeds_enabled =
+                session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
             let mut inserted = false;
             for (no, text) in items {
                 if !self.comment_contents.contains_key(&[no]) {
                     inserted = true;
                 }
-                self.comment_contents.ensure(&[no], &text);
+                self.comment_contents
+                    .ensure_with_embeds(&[no], &text, embeds_enabled);
             }
             return inserted;
         }
@@ -467,47 +515,55 @@ impl ChanTabViewCache {
             (vis_len, plan, hydrated, nested, focused_extra)
         };
 
+        let embeds_enabled =
+            session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
         let mut inserted_new = false;
         let mut extra_retained: Vec<StreamItemKey<NestedReplyPath>> =
             Vec::with_capacity(nested_entries.len() + 1);
+        let mut active_roots: HashSet<u64> =
+            HashSet::with_capacity(plan.mounted_count().saturating_add(2));
 
         for (child_path, text) in nested_entries {
             if let Some(&root_no) = child_path.first() {
                 if !self.comment_contents.contains_key(&child_path) {
                     inserted_new = true;
                 }
-                self.comment_contents.ensure(&child_path, &text);
+                self.comment_contents
+                    .ensure_with_embeds(&child_path, &text, embeds_enabled);
                 extra_retained.push(StreamItemKey::sub(root_no, child_path));
             }
         }
 
         if let Some((f_no, f_text)) = focused_root_entry {
-            if !self.comment_contents.contains_key(&[f_no]) {
+            let safe_f = scry_core::clamp_stream_item_key(f_no);
+            if !self.comment_contents.contains_key(&[safe_f]) {
                 inserted_new = true;
             }
-            self.comment_contents.ensure(&[f_no], &f_text);
-            extra_retained.push(StreamItemKey::root(f_no));
+            self.comment_contents
+                .ensure_with_embeds(&[safe_f], &f_text, embeds_enabled);
+            extra_retained.push(StreamItemKey::root(safe_f));
+            active_roots.insert(safe_f);
         }
 
         for vis_i in plan.hydration_indices() {
             if let Some((post_no, text)) = hydrated_items.get(&vis_i)
                 && !text.is_empty()
-                && !self.comment_contents.contains_key(&[*post_no])
             {
-                inserted_new = true;
+                let safe_key = scry_core::clamp_stream_item_key(*post_no);
+                if !self.comment_contents.contains_key(&[safe_key]) {
+                    inserted_new = true;
+                }
+                self.comment_contents
+                    .ensure_with_embeds(&[safe_key], text, embeds_enabled);
+                active_roots.insert(safe_key);
             }
         }
 
-        self.comment_contents
-            .0
-            .sync_with_plan(total_vis, &plan, &extra_retained, |vis_i| {
-                let (post_no, text) = hydrated_items.get(&vis_i)?;
-                Some((*post_no, Cow::Borrowed(text.as_str())))
-            });
-
         self.comment_contents.0.retain(|root, sub| match sub {
             Some(path) => extra_retained.contains(&StreamItemKey::sub(root, path.clone())),
-            None => true,
+            None => {
+                total_vis <= scry_core::VIRTUAL_STREAM_THRESHOLD || active_roots.contains(&root)
+            }
         });
 
         inserted_new
@@ -579,6 +635,7 @@ impl ChanTabViewCache {
                 width_mode,
                 max_card_width,
                 timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+                for_screenshot: false,
             },
         )
     }
@@ -688,6 +745,7 @@ impl ChanTabViewCache {
                             width_mode,
                             max_card_width,
                             timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+                            for_screenshot: false,
                         },
                         false,
                         false,
@@ -730,9 +788,12 @@ impl ChanTabViewCache {
         if self.comment_contents.contains_key(path) {
             return;
         }
+        let embeds_enabled =
+            session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
         let text = session.clean_comment_for_post(None, post_no);
         if !text.is_empty() {
-            self.comment_contents.ensure(path, &text);
+            self.comment_contents
+                .ensure_with_embeds(path, &text, embeds_enabled);
         }
     }
 
@@ -761,20 +822,26 @@ impl ChanTabViewCache {
     /// Ensures the root comment buffer for `post_no` is populated and matches current cleaned/annotated text,
     /// preserving any existing up-to-date buffer (and minting a fresh `ContentGeneration` if changed).
     pub fn ensure_comment_content_for_post_no(&mut self, session: &TabSession, post_no: u64) {
+        let embeds_enabled =
+            session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
         let text = session.clean_comment_for_post(None, post_no);
         if !text.is_empty() {
-            self.comment_contents.ensure(&[post_no], &text);
+            self.comment_contents
+                .ensure_with_embeds(&[post_no], &text, embeds_enabled);
         }
     }
 
     /// Ensures comment buffers are populated for every root post in `post_nos` plus any expanded nested replies
     /// (used for unvirtualized offscreen `PostScreenshot` rendering and incremental thread appends).
     pub fn ensure_comment_contents_for_posts(&mut self, session: &TabSession, post_nos: &[u64]) {
+        let embeds_enabled =
+            session.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off;
         for &no in post_nos {
             if !self.comment_contents.contains_key(&[no]) {
                 let text = session.clean_comment_for_post(None, no);
                 if !text.is_empty() {
-                    self.comment_contents.ensure(&[no], &text);
+                    self.comment_contents
+                        .ensure_with_embeds(&[no], &text, embeds_enabled);
                 }
             }
         }
@@ -856,6 +923,18 @@ impl ChanTabViewCache {
         post_no: u64,
         event: SelectableBodyEvent,
     ) -> CommentInteractionOutcome {
+        self.apply_comment_chunk_body_event(session, tab_kind, path, post_no, 0, event)
+    }
+
+    pub fn apply_comment_chunk_body_event(
+        &mut self,
+        session: &mut TabSession,
+        tab_kind: Option<&TabKind>,
+        path: NestedReplyPath,
+        post_no: u64,
+        chunk_idx: usize,
+        event: SelectableBodyEvent,
+    ) -> CommentInteractionOutcome {
         let Some((root_no, sub_opt)) = ChanBodyPool::split_path(&path) else {
             return CommentInteractionOutcome::None;
         };
@@ -866,13 +945,14 @@ impl ChanTabViewCache {
             session.focus_comment_path(tab_kind, &path, post_no);
             self.ensure_comment_for_nested_path(session, &path, post_no);
         }
-        let fallback = (!self.comment_contents.contains_key(&path))
+        let fallback = (chunk_idx == 0 && !self.comment_contents.contains_key(&path))
             .then(|| session.clean_comment_for_post(tab_kind, post_no))
             .filter(|s| !s.is_empty());
         let hl = chan_body_highlighter();
-        let out = self.comment_contents.0.apply_event(
+        let out = self.comment_contents.0.apply_chunk_event(
             root_no,
             sub_opt,
+            chunk_idx,
             fallback.as_deref(),
             event,
             hl.as_ref(),

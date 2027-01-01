@@ -383,7 +383,15 @@ where
             let purged = self.media.purge_cached_media();
             fx.purged_private_media_keys.extend(purged);
         }
-        self.router.as_mut().sync_shell_settings(&self.settings);
+        let active_tab = self
+            .workspace
+            .focused_window()
+            .and_then(|w| w.active_tab_id());
+        fx.plugin_tasks.extend(
+            self.router
+                .as_mut()
+                .sync_shell_settings_with_tasks(&self.settings, active_tab),
+        );
         self.settings
             .sync_cookie_import_sources_to_host(&self.router);
         fx.view_events.push(ViewLifecycleStep::ShellSettingsChanged);

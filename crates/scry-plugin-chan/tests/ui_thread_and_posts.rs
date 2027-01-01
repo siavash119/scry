@@ -6251,6 +6251,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         width_mode: CardWidthMode::Tight,
         max_card_width: 0.0,
         timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+        for_screenshot: false,
     };
     let stream_u_spec = build_stream_post_universal_card_spec(
         st,

@@ -250,6 +250,24 @@ pub enum PostStreamMessage {
         browser_url: String,
         action: scry_core::AuthRecoveryAction,
     },
+    LoadLinkEmbed {
+        key: scry_core::LinkEmbedKey,
+        post_no: u64,
+    },
+    LinkEmbedResolved {
+        tab_id: TabId,
+        key: scry_core::LinkEmbedKey,
+        is_private: bool,
+        post_no: u64,
+        result: Result<scry_core::LinkEmbedData, String>,
+    },
+    OpenLinkEmbedPrimary {
+        key: scry_core::LinkEmbedKey,
+        raw_url: String,
+    },
+    OpenLinkEmbedBrowser {
+        url: String,
+    },
     QuickReply(QuickReplyMessage),
 }
 

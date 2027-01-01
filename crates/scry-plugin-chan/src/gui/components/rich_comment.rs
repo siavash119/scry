@@ -152,6 +152,20 @@ pub enum QuoteAction {
     },
 }
 
+/// Bundled parameters for rendering a `ChanPlugin` post comment with optional `(You)` annotations,
+/// math tags, interleaved `LinkEmbed`s, and `for_screenshot` chrome suppression.
+#[derive(Clone, Copy)]
+pub struct ChanCommentRenderParams<'a> {
+    pub raw_com: &'a str,
+    pub current_path: &'a [u64],
+    pub post_no: u64,
+    pub base_font_size: f32,
+    pub you_posts: &'a std::collections::HashMap<u64, String>,
+    pub op_no: Option<u64>,
+    pub enable_math_tags: bool,
+    pub for_screenshot: bool,
+}
+
 /// Renders a selectable comment widget backed by scry's [`build_selectable_body`] and
 /// [`scry_iced::HydratedBodyPool`], with `>>quote` / `>greentext` / URL highlighting,
 /// single-click quote/URL activation, and right-click quote jumping, falling back to interactive
@@ -165,44 +179,63 @@ pub fn render_selectable_comment<'a>(
     base_font_size: f32,
 ) -> Element<'a, ChanIcedEvent> {
     let op_no = ctx.tab_state.thread_data().and_then(|t| t.op()).map(|op| op.no);
-    render_selectable_comment_with_you(
+    render_selectable_comment_with_params(
         ctx,
+        ChanCommentRenderParams {
+            raw_com,
+            current_path,
+            post_no,
+            base_font_size,
+            you_posts: ctx.tab_state.you_posts(),
+            op_no,
+            enable_math_tags: ctx.board_has_math_tags(board_code),
+            for_screenshot: false,
+        },
+    )
+}
+
+pub fn render_selectable_comment_with_params<'a>(
+    ctx: ViewContext<'a, '_>,
+    params: ChanCommentRenderParams<'_>,
+) -> Element<'a, ChanIcedEvent> {
+    let ChanCommentRenderParams {
         raw_com,
         current_path,
         post_no,
         base_font_size,
-        ctx.tab_state.you_posts(),
+        you_posts,
         op_no,
-        ctx.board_has_math_tags(board_code),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_selectable_comment_with_you<'a>(
-    ctx: ViewContext<'a, '_>,
-    raw_com: &str,
-    current_path: &[u64],
-    post_no: u64,
-    base_font_size: f32,
-    you_posts: &std::collections::HashMap<u64, String>,
-    op_no: Option<u64>,
-    enable_math_tags: bool,
-) -> Element<'a, ChanIcedEvent> {
+        enable_math_tags,
+        for_screenshot: _,
+    } = params;
     let index = ctx.tab_state.stream_index();
-    let resolve_annotated = || {
-        let clean = index
+    let resolve_clean = || {
+        index
             .clean_comments
             .get(&post_no)
             .cloned()
-            .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
+            .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com))
+    };
+    let resolve_annotated = || {
+        let clean = resolve_clean();
         crate::model::api::annotate_quote_references(&clean, you_posts, op_no)
     };
+
+    let effective_embed_mode = ctx
+        .tab_state
+        .effective_link_embed_mode()
+        .effective_for_privacy(ctx.is_private);
+    if effective_embed_mode != scry_core::LinkEmbedMode::Off {
+        let clean = resolve_clean();
+        if !scry_core::extract_embed_keys_from_text(&clean).is_empty() {
+            return render_interleaved_comment_blocks(ctx, &clean, params);
+        }
+    }
 
     if ctx.hint_mode.is_some_and(|h| h.active) {
         let annotated = resolve_annotated();
         let matcher = ctx.tab_state.active_highlight_matcher().map(|(_, m)| m);
-        let scale = ctx.font_scale.clamp(0.5, 3.0);
-        let s_body = (base_font_size * scale).round().max(8.0);
+        let s_body = scry_core::scaled_font_pt(base_font_size, ctx.font_scale);
         let path_key = crate::core::plugin::chan_hint_path_key(current_path);
         let mut span_idx = 0usize;
         let mut raw_spans =
@@ -258,8 +291,7 @@ pub fn render_selectable_comment_with_you<'a>(
         }
         crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
         if spans.iter().any(|s| s.highlight) {
-            let scale = ctx.font_scale.clamp(0.5, 3.0);
-            let s_body = (base_font_size * scale).round().max(8.0);
+            let s_body = scry_core::scaled_font_pt(base_font_size, ctx.font_scale);
             let path_vec = current_path.to_vec();
             return scry_iced::render_rich_text_spans_with_hover(
                 &spans,
@@ -313,8 +345,7 @@ pub fn render_selectable_comment_with_you<'a>(
                 )
             })
         {
-            let scale = ctx.font_scale.clamp(0.5, 3.0);
-            let s_body = (base_font_size * scale).round().max(8.0);
+            let s_body = scry_core::scaled_font_pt(base_font_size, ctx.font_scale);
             let path_vec = current_path.to_vec();
             return scry_iced::render_rich_text_spans_with_hover(
                 &spans,
@@ -346,6 +377,7 @@ pub fn render_selectable_comment_with_you<'a>(
                 ViewEvent::View(ChanViewMessage::PostStreamCommentBodyEvent {
                     path: path_vec.clone(),
                     post_no,
+                    chunk_idx: 0,
                     event,
                 })
             },
@@ -376,15 +408,165 @@ pub fn render_selectable_comment_with_you<'a>(
     }
 }
 
+fn render_interleaved_comment_blocks<'a>(
+    ctx: ViewContext<'a, '_>,
+    clean: &str,
+    params: ChanCommentRenderParams<'_>,
+) -> Element<'a, ChanIcedEvent> {
+    let ChanCommentRenderParams {
+        raw_com,
+        current_path,
+        post_no,
+        base_font_size,
+        you_posts,
+        op_no,
+        enable_math_tags,
+        for_screenshot,
+    } = params;
+    let annotated = crate::model::api::annotate_quote_references(clean, you_posts, op_no);
+    let s_body = scry_core::scaled_font_pt(base_font_size, ctx.font_scale);
+    let path_key = crate::core::plugin::chan_hint_path_key(current_path);
+    let hint_active = !for_screenshot && ctx.hint_mode.is_some_and(|h| h.active);
+    let matcher = if for_screenshot {
+        None
+    } else {
+        ctx.tab_state.active_highlight_matcher().map(|(_, m)| m)
+    };
+
+    let mut raw_spans =
+        build_comment_rich_spans_with_matcher(&annotated, matcher, enable_math_tags);
+    if ctx.tab_state.is_post_spoiler_revealed(post_no) {
+        scry_core::RichTextSpan::reveal_spoilers_in_spans(&mut raw_spans);
+    }
+    crate::core::quote_hover::chan_mark_parent_ref_spans(&mut raw_spans, current_path);
+    for sp in &mut raw_spans {
+        if let Some(ref target) = sp.link {
+            sp.hover_preview_key = crate::core::quote_hover::chan_quote_hover_key(target);
+        }
+    }
+
+    let spans: Vec<scry_core::RichTextSpan<ChanIcedEvent>> = {
+        let base_spans = if hint_active {
+            let mut span_idx = 0usize;
+            scry_core::inject_hint_badges_in_spans(raw_spans, ctx.hint_mode, |_| {
+                let id = format!("chan:span:{path_key}:{span_idx}");
+                span_idx += 1;
+                Some(id)
+            })
+        } else {
+            raw_spans
+        };
+        let path_vec = current_path.to_vec();
+        base_spans
+            .into_iter()
+            .map(|sp| scry_core::RichTextSpan {
+                text: sp.text,
+                style: sp.style,
+                link: sp.link.map(|target| {
+                    post_stream_event(PostStreamMessage::QuoteLeftClicked {
+                        path: path_vec.clone(),
+                        target,
+                    })
+                }),
+                underline: sp.underline,
+                bold: sp.bold,
+                highlight: sp.highlight,
+                is_parent_ref: sp.is_parent_ref,
+                hover_preview_key: sp.hover_preview_key,
+            })
+            .collect()
+    };
+
+    let blocks = scry_core::split_text_into_body_blocks(spans, |key, raw_url, embed_idx| {
+        crate::core::link_embed::build_chan_link_embed_spec(
+            ctx.tab_state,
+            key,
+            raw_url,
+            post_no,
+            &path_key,
+            embed_idx,
+            post_stream_event,
+        )
+    });
+
+    let use_plain_pool = !for_screenshot
+        && !hint_active
+        && matcher.is_none()
+        && !contains_rich_inline_markup(raw_com)
+        && !(enable_math_tags && contains_math_or_eqn_tag(raw_com))
+        && current_path.len() < 2;
+
+    let embed_opts = scry_iced::LinkEmbedRenderOptions::new(ctx.palette, ctx.font_scale)
+        .for_screenshot(for_screenshot)
+        .with_hint_mode((!for_screenshot).then_some(ctx.hint_mode).flatten())
+        .with_media_cache(Some(ctx.media))
+        .with_private_bytes(Some(ctx.repo.private_bytes()));
+
+    let mut col: iced::widget::Column<Element<'a, ChanIcedEvent>> =
+        iced::widget::Column::new().spacing(scry_core::LINK_EMBED_VERTICAL_GAP_PX);
+    let mut chunk_idx = 0usize;
+
+    for block in blocks {
+        match block {
+            scry_core::BodyBlock::Text(chunk_spans) => {
+                if use_plain_pool
+                    && let Some(entry) = ctx
+                        .view_cache
+                        .comment_contents
+                        .entry_chunk(current_path, chunk_idx)
+                {
+                    let path_vec = current_path.to_vec();
+                    let ci = chunk_idx;
+                    col = col.push(scry_iced::build_selectable_body_with_hover(
+                        &entry.content,
+                        Some(entry.generation.get()),
+                        chan_body_highlighter(),
+                        SelectableBodyStyle::new(ctx.palette, ctx.font_scale, base_font_size),
+                        ctx.hover_channel.cloned(),
+                        move |event| {
+                            ViewEvent::View(ChanViewMessage::PostStreamCommentBodyEvent {
+                                path: path_vec.clone(),
+                                post_no,
+                                chunk_idx: ci,
+                                event,
+                            })
+                        },
+                    ));
+                } else {
+                    col = col.push(scry_iced::render_rich_text_spans_with_hover(
+                        &chunk_spans,
+                        s_body,
+                        ctx.palette.text_primary,
+                        ctx.palette,
+                        !for_screenshot,
+                        false,
+                        (!for_screenshot)
+                            .then_some(ctx.hover_channel)
+                            .flatten()
+                            .cloned(),
+                        |ev| ev,
+                    ));
+                }
+                chunk_idx += 1;
+            }
+            scry_core::BodyBlock::LinkEmbed(spec) => {
+                if let Some(el) = scry_iced::view_link_embed(&spec, &embed_opts) {
+                    col = col.push(el);
+                }
+            }
+        }
+    }
+
+    col.boxed()
+}
+
 fn render_static_rich_spans<'a, Message: 'a>(
     spans: Vec<scry_core::RichTextSpan<QuoteTarget>>,
     base_font_size: f32,
     font_scale: f32,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
-    let s_body = (base_font_size * font_scale.clamp(0.5, 3.0))
-        .round()
-        .max(8.0);
+    let s_body = scry_core::scaled_font_pt(base_font_size, font_scale);
     let iced_spans = build_iced_rich_text_spans::<std::convert::Infallible>(
         &spans
             .into_iter()
@@ -519,7 +701,11 @@ pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
         on_event,
     );
 
-    let scale = ctx.font_scale.clamp(0.5, 3.0);
+    let scale = if ctx.font_scale.is_finite() {
+        ctx.font_scale.clamp(0.5, 3.0)
+    } else {
+        1.0
+    };
     let max_height = if ctx.op_comment_max_height > 0.0 && ctx.op_comment_max_height.is_finite() {
         (ctx.op_comment_max_height * scale).round()
     } else {
@@ -589,8 +775,7 @@ pub fn render_cleaned_comment_with_clickable_quotes_hover<'a, Message: 'a + Clon
     hover_channel: Option<&scry_iced::QuoteHoverChannel>,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Element<'a, Message> {
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = (13.0 * scale).round();
+    let s_body = scry_core::scaled_font_pt(13.0, font_scale);
     let line_height_px = (s_body * 1.3).round();
     let mut com_column = column![].spacing(0);
     let mut in_multiline_code = false;
@@ -767,8 +952,7 @@ pub fn render_comment_static_with_math<'a, Message: 'a>(
     palette: &AppPalette,
     enable_math_tags: bool,
 ) -> Element<'a, Message> {
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = (13.0 * scale).round();
+    let s_body = scry_core::scaled_font_pt(13.0, font_scale);
     let clean = crate::model::api::clean_html_comment(raw_com);
     if clean.is_empty() {
         return Space::new().boxed();

@@ -71,6 +71,8 @@ pub struct TabSession {
     cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
     cross_threads_replies: HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>>,
     negative_cross_posts: std::collections::HashSet<(String, u64)>,
+    link_embed_states: HashMap<String, scry_core::LinkEmbedState>,
+    effective_link_embed_mode: scry_core::LinkEmbedMode,
     revisions: SessionRevisions,
     dirty_base_epoch: u64,
     dirty_all_epoch: u64,
@@ -124,6 +126,8 @@ impl Default for TabSession {
             cross_threads: HashMap::new(),
             cross_threads_replies: HashMap::new(),
             negative_cross_posts: std::collections::HashSet::new(),
+            link_embed_states: HashMap::new(),
+            effective_link_embed_mode: scry_core::LinkEmbedMode::default(),
             revisions: SessionRevisions::default(),
             dirty_base_epoch: 0,
             dirty_all_epoch: 0,
@@ -159,6 +163,98 @@ impl TabSession {
 
     pub fn archive_state_mut(&mut self) -> &mut scry_core::ThreadArchiveState {
         &mut self.archive_state
+    }
+
+    pub fn link_embed_state(&self, key: &scry_core::LinkEmbedKey) -> Option<&scry_core::LinkEmbedState> {
+        self.link_embed_states.get(&key.cache_key())
+    }
+
+    pub fn link_embed_states(&self) -> &HashMap<String, scry_core::LinkEmbedState> {
+        &self.link_embed_states
+    }
+
+    pub fn set_link_embed_state(
+        &mut self,
+        key: &scry_core::LinkEmbedKey,
+        state: scry_core::LinkEmbedState,
+        post_no: u64,
+    ) {
+        let target_ck = key.cache_key();
+        self.link_embed_states.insert(target_ck.clone(), state);
+
+        // Invalidate every post in this tab referencing `key` (not just the triggering `post_no`),
+        // so duplicate embed URLs across multiple posts never keep stale Unloaded heights.
+        let mut affected: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        affected.insert(post_no);
+
+        let comment_has_key = |raw_com: &str| -> bool {
+            if !raw_com.contains(&key.item_id) {
+                return false;
+            }
+            let clean = crate::model::api::clean_html_comment(raw_com);
+            scry_core::extract_embed_keys_from_text(&clean)
+                .iter()
+                .any(|(k, _)| k.cache_key() == target_ck)
+        };
+
+        if let Some(thread) = self.thread_data() {
+            for post in &thread.posts {
+                if post.com.as_deref().is_some_and(comment_has_key) {
+                    affected.insert(post.no);
+                    affected.insert(post.stream_key());
+                }
+            }
+        }
+        for item in self.merged_posts() {
+            if item.post.com.as_deref().is_some_and(comment_has_key) {
+                affected.insert(item.post.no);
+                affected.insert(item.post.stream_key());
+            }
+        }
+        if let Some(bp) = self.board_data() {
+            for th in &bp.threads {
+                for post in &th.posts {
+                    if post.com.as_deref().is_some_and(comment_has_key) {
+                        affected.insert(post.no);
+                    }
+                }
+            }
+        }
+        if let Some(catalog) = self.catalog_data() {
+            for ct in catalog {
+                if ct.com.as_deref().is_some_and(comment_has_key) {
+                    affected.insert(ct.no);
+                }
+            }
+        }
+        // If any expanded nested reply references `key`, invalidate its root card as well.
+        for (parent_path, quoted_no) in self.nested_quotes() {
+            if let Some(&root_no) = parent_path.first()
+                && affected.contains(quoted_no)
+            {
+                affected.insert(root_no);
+            }
+        }
+
+        for no in affected {
+            self.invalidate_post_layout(no);
+        }
+    }
+
+    pub fn effective_link_embed_mode(&self) -> scry_core::LinkEmbedMode {
+        self.effective_link_embed_mode
+    }
+
+    pub fn set_effective_link_embed_mode(&mut self, mode: scry_core::LinkEmbedMode) {
+        if self.effective_link_embed_mode != mode {
+            let toggled_off = (self.effective_link_embed_mode == scry_core::LinkEmbedMode::Off)
+                != (mode == scry_core::LinkEmbedMode::Off);
+            self.effective_link_embed_mode = mode;
+            if toggled_off {
+                self.revisions.comments_epoch = self.revisions.comments_epoch.saturating_add(1);
+            }
+            self.invalidate_all_layouts();
+        }
     }
 
     pub fn is_permanently_archived(&self) -> bool {

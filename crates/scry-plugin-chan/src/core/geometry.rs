@@ -1314,6 +1314,47 @@ pub struct StreamPostGeometryParams {
     pub width_mode: PostCardWidthMode,
     pub max_card_width: f32,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,
+    pub for_screenshot: bool,
+}
+
+/// Computes `(extra_height, min_inner_width)` contributed by inline `LinkEmbed` cards in a
+/// post's cleaned comment body.
+pub fn estimate_post_link_embeds_geometry(
+    clean_comment: Option<&str>,
+    session: &TabSession,
+    effective_mode: scry_core::LinkEmbedMode,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> (f32, f32) {
+    if effective_mode == scry_core::LinkEmbedMode::Off {
+        return (0.0, 0.0);
+    }
+    let Some(text) = clean_comment.filter(|s| !s.is_empty()) else {
+        return (0.0, 0.0);
+    };
+    let embeds = scry_core::extract_embed_keys_from_text(text);
+    if embeds.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut total_h = 0.0f32;
+    let mut any_visible = false;
+    for (key, _raw_url) in &embeds {
+        let state = session
+            .link_embed_state(key)
+            .cloned()
+            .unwrap_or(scry_core::LinkEmbedState::Unloaded);
+        let h = scry_core::estimate_link_embed_height(&state, font_scale, for_screenshot);
+        if h > 0.0 {
+            total_h += h + scry_core::LINK_EMBED_VERTICAL_GAP_PX;
+            any_visible = true;
+        }
+    }
+    let min_w = if any_visible {
+        (scry_core::LINK_EMBED_MIN_CARD_WIDTH_PX * font_scale.clamp(0.5, 3.0)).round()
+    } else {
+        0.0
+    };
+    (total_h, min_w)
 }
 
 /// Builds the canonical [`UniversalCardSpec`] for a root stream `PostCard` (`Thread` or
@@ -1459,6 +1500,14 @@ pub fn build_stream_post_universal_card_spec<'a>(
         .delete_confirm()
         .is_some_and(|dc| dc.post_no == post.no);
 
+    let (embed_extra_h, embed_min_w) = estimate_post_link_embeds_geometry(
+        clean_comment,
+        session,
+        session.effective_link_embed_mode(),
+        scale,
+        params.for_screenshot,
+    );
+
     let spec = build_post_universal_card_spec(PostCardSpecParams {
         post,
         font_scale: scale,
@@ -1490,8 +1539,8 @@ pub fn build_stream_post_universal_card_spec<'a>(
         body_max_collapsed_height: None,
         is_body_expanded: false,
         footer_min_width: 0.0,
-        extra_children_height,
-        min_inner_width: nested_min_inner_width,
+        extra_children_height: extra_children_height + embed_extra_h,
+        min_inner_width: nested_min_inner_width.max(embed_min_w),
     });
     if post.attachment_count() >= 2 {
         spec.with_media_items(post_media_items_spec_from_metadata(
@@ -1583,6 +1632,7 @@ pub fn estimate_stream_post_height_headless(
             width_mode,
             max_card_width,
             timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+            for_screenshot: false,
         },
         false,
         false,

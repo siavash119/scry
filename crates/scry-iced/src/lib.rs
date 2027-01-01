@@ -12,6 +12,7 @@ pub mod icons;
 pub mod input_capture;
 pub mod ipc;
 pub mod keybind_help;
+pub mod link_embed;
 pub mod media;
 pub mod media_grid;
 pub mod media_lightbox;
@@ -98,6 +99,7 @@ pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, ipc_listener_subscription,
     send_external_open_if_running, try_forward_for_profile, try_send_urls_to_running_instance,
 };
+pub use link_embed::{LinkEmbedRenderOptions, view_link_embed};
 pub use media::{
     AspectFittedImage, BuiltCardMedia, CardMedia, CardMediaKind, DecodedRgbaBuffer,
     ExternalMediaPlayer, GifAnimation, GifFrame, GifFrameRgba,

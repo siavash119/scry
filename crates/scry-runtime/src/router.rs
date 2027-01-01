@@ -931,7 +931,11 @@ trait ErasedPluginCore: Send + 'static {
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
     fn on_cookies_updated(&mut self);
-    fn on_shell_settings_changed(&mut self, settings: &ShellSettings);
+    fn on_shell_settings_changed(
+        &mut self,
+        settings: &ShellSettings,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<RouterMessage>;
     fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy);
     fn archive_screenshot_dir_erased(
         &self,
@@ -1831,8 +1835,16 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.on_cookies_updated();
     }
 
-    fn on_shell_settings_changed(&mut self, settings: &ShellSettings) {
+    fn on_shell_settings_changed(
+        &mut self,
+        settings: &ShellSettings,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<RouterMessage> {
         self.core.on_shell_settings_changed(settings);
+        let pid = self.core.id();
+        self.core
+            .on_shell_settings_changed_with_tabs(settings, &mut self.tabs, active_tab)
+            .map(move |m| RouterMessage::new(pid, m))
     }
 
     fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
@@ -2458,24 +2470,38 @@ impl RuntimeRouter {
             if let Some(cs) = entry.plugin.cookie_store() {
                 cs.sync_shell_privacy_policy(shell_settings);
             }
-            entry.plugin.on_shell_settings_changed(shell_settings);
+            tasks.extend(entry.plugin.on_shell_settings_changed(shell_settings, None));
             entry.plugin.on_proxy_policy_changed(effective);
         }
         tasks
     }
 
     pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
+        let _ = self.sync_shell_settings_with_tasks(shell_settings, None);
+    }
+
+    pub fn sync_shell_settings_with_tasks(
+        &mut self,
+        shell_settings: &ShellSettings,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<RouterMessage> {
         let cli_override = self.cli_proxy_override.clone();
+        let mut tasks = PluginTask::none();
         for entry in &mut self.entries {
             if let Some(cs) = entry.plugin.cookie_store() {
                 cs.sync_shell_privacy_policy(shell_settings);
             }
-            entry.plugin.on_shell_settings_changed(shell_settings);
+            tasks.extend(
+                entry
+                    .plugin
+                    .on_shell_settings_changed(shell_settings, active_tab),
+            );
             let effective = shell_settings
                 .network_proxy
                 .effective_for_plugin(entry.plugin.id(), cli_override.as_ref());
             entry.plugin.on_proxy_policy_changed(effective);
         }
+        tasks
     }
 
     pub fn plugin_archive_screenshot_dir(

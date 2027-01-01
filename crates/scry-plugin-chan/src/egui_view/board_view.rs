@@ -25,7 +25,9 @@ use crate::egui_view::media::{
     show_egui_post_media,
 };
 use crate::egui_view::post_card::{push_comment_interaction_message, render_scaled_status_pill};
-use crate::egui_view::rich_comment::render_selectable_rich_comment;
+use crate::egui_view::rich_comment::{
+    SelectableRichCommentParams, render_selectable_rich_comment,
+};
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
     egui_board_thread_card_id, egui_nested_post_card_id, egui_post_comment_id,
@@ -876,20 +878,26 @@ pub fn ui_board_view(
                             move |ui| {
                                 if let Some(act) = render_selectable_rich_comment(
                                     ui,
-                                    Some(com_id),
-                                    Some(comment_cache),
-                                    raw_com,
-                                    false,
-                                    session.you_posts(),
-                                    Some(op.no),
-                                    session.dirty_all_epoch(),
-                                    session.active_highlight_matcher(),
-                                    &path_for_com,
-                                    13.0,
-                                    scale,
-                                    &p,
-                                    true,
-                                    enable_math_tags,
+                                    SelectableRichCommentParams {
+                                        tab_id: None,
+                                        comment_id: Some(com_id),
+                                        cache: Some(comment_cache),
+                                        raw_or_clean: raw_com,
+                                        is_already_clean: false,
+                                        you_posts: session.you_posts(),
+                                        op_no: Some(op.no),
+                                        clear_epoch: session.dirty_all_epoch(),
+                                        search_highlight: session.active_highlight_matcher(),
+                                        current_path: &path_for_com,
+                                        base_font_size: 13.0,
+                                        font_scale: scale,
+                                        palette: &p,
+                                        interactive_quotes: true,
+                                        hint_mode: None,
+                                        enable_math_tags,
+                                        reveal_spoilers: false,
+                                        hint_span_offset: 0,
+                                    },
                                 ) && let Ok(mut g) = msg_ref.try_borrow_mut()
                                 {
                                     push_comment_interaction_message(act, &mut g);
@@ -1355,20 +1363,26 @@ fn render_board_preview_reply(
                 card = card.body(move |ui| {
                     if let Some(act) = render_selectable_rich_comment(
                         ui,
-                        Some(com_id),
-                        Some(comment_cache),
-                        raw_com,
-                        false,
-                        session.you_posts(),
-                        Some(reply.op_no()),
-                        session.dirty_all_epoch(),
-                        session.active_highlight_matcher(),
-                        &path_for_com,
-                        13.0,
-                        scale,
-                        &p,
-                        true,
-                        enable_math_tags,
+                        SelectableRichCommentParams {
+                            tab_id: None,
+                            comment_id: Some(com_id),
+                            cache: Some(comment_cache),
+                            raw_or_clean: raw_com,
+                            is_already_clean: false,
+                            you_posts: session.you_posts(),
+                            op_no: Some(reply.op_no()),
+                            clear_epoch: session.dirty_all_epoch(),
+                            search_highlight: session.active_highlight_matcher(),
+                            current_path: &path_for_com,
+                            base_font_size: 13.0,
+                            font_scale: scale,
+                            palette: &p,
+                            interactive_quotes: true,
+                            hint_mode: None,
+                            enable_math_tags,
+                            reveal_spoilers: false,
+                            hint_span_offset: 0,
+                        },
                     ) && let Ok(mut g) = msg_ref.try_borrow_mut()
                     {
                         push_comment_interaction_message(act, &mut g);

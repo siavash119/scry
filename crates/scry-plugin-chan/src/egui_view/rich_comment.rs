@@ -121,31 +121,55 @@ pub fn find_span_screen_rect(
     scry_egui::find_span_screen_rect(galley, label_rect, spans_by_char_range, predicate)
 }
 
+/// Parameters for [`render_selectable_rich_comment`].
+pub struct SelectableRichCommentParams<'a> {
+    pub tab_id: Option<scry_core::TabId>,
+    pub comment_id: Option<Id>,
+    pub cache: Option<&'a RichCommentCache>,
+    pub raw_or_clean: &'a str,
+    pub is_already_clean: bool,
+    pub you_posts: &'a HashMap<u64, String>,
+    pub op_no: Option<u64>,
+    pub clear_epoch: u64,
+    pub search_highlight: Option<(&'a str, &'a CompiledTextMatcher)>,
+    pub current_path: &'a [u64],
+    pub base_font_size: f32,
+    pub font_scale: f32,
+    pub palette: &'a AppPalette,
+    pub interactive_quotes: bool,
+    pub hint_mode: Option<&'a scry_core::HintModeState>,
+    pub enable_math_tags: bool,
+    pub reveal_spoilers: bool,
+    pub hint_span_offset: usize,
+}
+
+/// Counts the number of distinct interactive link spans (matching `inject_hint_badges_in_spans`
+/// deduplication of contiguous spans sharing the same `link`) in an annotated comment chunk.
+pub fn count_interactive_comment_spans(annotated: &str, enable_math_tags: bool) -> usize {
+    let spans = build_comment_rich_spans_with_math(annotated, &[], enable_math_tags);
+    let mut count = 0usize;
+    let mut prev_link: Option<QuoteTarget> = None;
+    for span in spans {
+        let is_same_as_prev = span.link.is_some() && span.link == prev_link;
+        if span.link.is_some() && !is_same_as_prev {
+            count += 1;
+        }
+        prev_link = span.link;
+    }
+    count
+}
+
 /// Renders a selectable `egui::Label::new(Arc::clone(&galley)).selectable(true)` comment via
 /// [`scry_egui::show_selectable_rich_text`] with cached `Galley` reuse, inline search-match
-/// span highlighting, drag-selection preservation, wheel-scroll pass-through, and left/right-click
-/// quote & URL hit-testing.
-#[allow(clippy::too_many_arguments)]
+/// span highlighting, drag-selection preservation, wheel-scroll pass-through, optional `HintMode`
+/// badge injection (with `hint_span_offset` for multi-chunk interleaved embed comments), and
+/// left/right-click quote & URL hit-testing.
 pub fn render_selectable_rich_comment(
     ui: &mut Ui,
-    comment_id: Option<Id>,
-    cache: Option<&RichCommentCache>,
-    raw_or_clean: &str,
-    is_already_clean: bool,
-    you_posts: &HashMap<u64, String>,
-    op_no: Option<u64>,
-    clear_epoch: u64,
-    search_highlight: Option<(&str, &CompiledTextMatcher)>,
-    current_path: &[u64],
-    base_font_size: f32,
-    font_scale: f32,
-    palette: &AppPalette,
-    interactive_quotes: bool,
-    enable_math_tags: bool,
+    params: SelectableRichCommentParams<'_>,
 ) -> Option<CommentSpanInteraction> {
-    render_selectable_rich_comment_hinted(
-        ui,
-        None,
+    let SelectableRichCommentParams {
+        tab_id,
         comment_id,
         cache,
         raw_or_clean,
@@ -159,35 +183,12 @@ pub fn render_selectable_rich_comment(
         font_scale,
         palette,
         interactive_quotes,
-        None,
+        hint_mode,
         enable_math_tags,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_selectable_rich_comment_hinted(
-    ui: &mut Ui,
-    tab_id: Option<scry_core::TabId>,
-    comment_id: Option<Id>,
-    cache: Option<&RichCommentCache>,
-    raw_or_clean: &str,
-    is_already_clean: bool,
-    you_posts: &HashMap<u64, String>,
-    op_no: Option<u64>,
-    clear_epoch: u64,
-    search_highlight: Option<(&str, &CompiledTextMatcher)>,
-    current_path: &[u64],
-    base_font_size: f32,
-    font_scale: f32,
-    palette: &AppPalette,
-    interactive_quotes: bool,
-    hint_mode: Option<&scry_core::HintModeState>,
-    enable_math_tags: bool,
-    reveal_spoilers: bool,
-) -> Option<CommentSpanInteraction> {
-    let scale = font_scale.clamp(0.5, 3.0);
-    let font_size = (base_font_size * scale).round().max(9.0);
+        reveal_spoilers,
+        hint_span_offset,
+    } = params;
+    let font_size = scry_core::scaled_font_pt(base_font_size, font_scale).max(9.0);
     let you_posts_sig = you_posts.keys().fold(you_posts.len() as u64, |acc, &no| {
         acc ^ no.wrapping_mul(0x9E37_79B9_7F4A_7C15)
     });
@@ -212,6 +213,7 @@ pub fn render_selectable_rich_comment_hinted(
     {
         1u8.hash(&mut sig_h);
         hm.state_hash().hash(&mut sig_h);
+        hint_span_offset.hash(&mut sig_h);
     }
     if current_path.is_empty() {
         raw_or_clean.hash(&mut sig_h);
@@ -249,7 +251,7 @@ pub fn render_selectable_rich_comment_hinted(
             crate::core::quote_hover::chan_mark_parent_ref_spans(&mut spans, current_path);
             if interactive_quotes && hint_mode.is_some_and(|h| h.active) {
                 let path_key = crate::core::plugin::chan_hint_path_key(current_path);
-                let mut span_idx = 0usize;
+                let mut span_idx = hint_span_offset;
                 let spans = scry_core::inject_hint_badges_in_spans(
                     spans,
                     hint_mode,

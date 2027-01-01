@@ -13,6 +13,7 @@ pub mod hint_mode;
 pub mod icons;
 pub mod input;
 pub mod keybind_help;
+pub mod link_embed;
 pub mod media;
 pub mod media_grid;
 pub mod media_lightbox;
@@ -107,6 +108,7 @@ pub use plugin::{
     ViewPlugin, unimplemented_route_placeholder,
 };
 pub use keybind_help::{render_keybind_cheat_sheet_png, show_keybind_help};
+pub use link_embed::{EguiLinkEmbedOptions, show_link_embed};
 pub use quick_switcher::show_quick_switcher;
 pub use quote_hover_preview::{
     EguiQuoteHoverHit, maybe_paint_quote_hover_target_border, paint_quote_hover_target_border,

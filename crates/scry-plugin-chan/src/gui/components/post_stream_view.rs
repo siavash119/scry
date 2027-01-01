@@ -28,7 +28,7 @@ use crate::gui::components::post_card::{
     build_thread_post_media_items_with_zoom, compute_stream_post_card_geometry,
     post_media_spec_from_metadata, resolve_universal_post_card_width, stream_item_cache_key,
 };
-use crate::gui::components::rich_comment::{render_selectable_comment_with_you, QuoteAction};
+use crate::gui::components::rich_comment::QuoteAction;
 use crate::gui::components::thread_view::{
     gallery_post_card_id, post_body_card_id, post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
@@ -463,6 +463,7 @@ impl PostStreamView {
                                         width_mode: ctx.post_card_width_mode,
                                         max_card_width: ctx.post_card_max_width,
                                         timestamp_display_mode: ctx.timestamp_display_mode,
+                                        for_screenshot: false,
                                     },
                                     is_matched,
                                     exact,
@@ -856,15 +857,18 @@ impl PostStreamView {
         let enable_math_tags = ctx.board_has_math_tags(board_code);
         let op_no = Some(ctx.tab_state.op_no_for_post(post, false));
         let com_element: Option<Element<'a, ChanIcedEvent>> = post.com.as_ref().map(|com| {
-            render_selectable_comment_with_you(
+            crate::gui::components::rich_comment::render_selectable_comment_with_params(
                 ctx,
-                com,
-                &current_path,
-                post_key,
-                13.0,
-                ctx.tab_state.you_posts(),
-                op_no,
-                enable_math_tags,
+                crate::gui::components::rich_comment::ChanCommentRenderParams {
+                    raw_com: com,
+                    current_path: &current_path,
+                    post_no: post_key,
+                    base_font_size: 13.0,
+                    you_posts: ctx.tab_state.you_posts(),
+                    op_no,
+                    enable_math_tags,
+                    for_screenshot,
+                },
             )
         });
 
@@ -920,6 +924,7 @@ impl PostStreamView {
                             width_mode: ctx.post_card_width_mode,
                             max_card_width: ctx.post_card_max_width,
                             timestamp_display_mode: ctx.timestamp_display_mode,
+                            for_screenshot,
                         },
                         is_matched,
                     );

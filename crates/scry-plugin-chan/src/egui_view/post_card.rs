@@ -752,29 +752,30 @@ pub fn render_stream_post_card(
             };
             let enable_math_tags = env.repo.board_has_math_tags(env.is_private, board_code);
             let op_no = Some(env.session.op_no_for_post(post, false));
+            let post_no_for_embeds = post.no;
             card = card.body(move |ui| {
-                if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
+                let mut tmp = Vec::new();
+                render_egui_post_comment_with_embeds(
                     ui,
-                    env.tab_id,
-                    com_id,
-                    comment_cache,
-                    com_str,
-                    is_clean,
-                    env.session.you_posts(),
-                    op_no,
-                    env.session.dirty_all_epoch(),
-                    search_hl,
-                    &path_for_com,
-                    13.0,
-                    scale,
-                    &p,
-                    !for_screenshot,
-                    env.hint_mode,
-                    enable_math_tags,
-                    env.session.is_post_spoiler_revealed(post.no),
-                ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                    env,
+                    EguiCommentRenderParams {
+                        com_id,
+                        comment_cache,
+                        com_str,
+                        is_clean,
+                        you_posts: env.session.you_posts(),
+                        op_no,
+                        search_hl,
+                        current_path: &path_for_com,
+                        post_no: post_no_for_embeds,
+                        enable_math_tags,
+                    },
+                    &mut tmp,
+                );
+                if !tmp.is_empty()
+                    && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                 {
-                    push_comment_interaction_message(act, &mut g);
+                    g.extend(tmp);
                 }
             });
         }
@@ -1445,29 +1446,30 @@ fn render_projected_nested_replies(
                                 env.repo.board_has_math_tags(env.is_private, child_board);
                             let nested_op_no =
                                 Some(env.session.op_no_for_post(quoted_post, info.is_cross));
+                            let nested_post_no = quoted_post.no;
                             card = card.body(move |ui| {
-                                if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment_hinted(
+                                let mut tmp = Vec::new();
+                                render_egui_post_comment_with_embeds(
                                     ui,
-                                    env.tab_id,
-                                    com_id,
-                                    comment_cache,
-                                    com_str,
-                                    is_clean,
-                                    child_you_map,
-                                    nested_op_no,
-                                    env.session.dirty_all_epoch(),
-                                    search_hl,
-                                    &path_for_com,
-                                    13.0,
-                                    scale,
-                                    &p,
-                                    !for_screenshot,
-                                    env.hint_mode,
-                                    enable_math_tags,
-                                    env.session.is_post_spoiler_revealed(quoted_post.no),
-                                ) && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                                    env,
+                                    EguiCommentRenderParams {
+                                        com_id,
+                                        comment_cache,
+                                        com_str,
+                                        is_clean,
+                                        you_posts: child_you_map,
+                                        op_no: nested_op_no,
+                                        search_hl,
+                                        current_path: &path_for_com,
+                                        post_no: nested_post_no,
+                                        enable_math_tags,
+                                    },
+                                    &mut tmp,
+                                );
+                                if !tmp.is_empty()
+                                    && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                                 {
-                                    push_comment_interaction_message(act, &mut g);
+                                    g.extend(tmp);
                                 }
                             });
                         }
@@ -1897,6 +1899,161 @@ pub(crate) fn render_scaled_status_pill(
         Stroke::NONE,
         fg,
     );
+}
+
+struct EguiCommentRenderParams<'a> {
+    com_id: Option<egui::Id>,
+    comment_cache: Option<&'a RichCommentCache>,
+    com_str: &'a str,
+    is_clean: bool,
+    you_posts: &'a HashMap<u64, String>,
+    op_no: Option<u64>,
+    search_hl: Option<(&'a str, &'a scry_plugin_sdk::CompiledTextMatcher)>,
+    current_path: &'a [u64],
+    post_no: u64,
+    enable_math_tags: bool,
+}
+
+fn render_egui_post_comment_with_embeds(
+    ui: &mut Ui,
+    env: StreamCardEnv<'_>,
+    params: EguiCommentRenderParams<'_>,
+    out_messages: &mut Vec<Message>,
+) {
+    let p = *env.palette;
+    let scale = env.font_scale.clamp(0.5, 3.0);
+    let for_screenshot = env.for_screenshot;
+    let reveal_spoilers = env.session.is_post_spoiler_revealed(params.post_no);
+    let effective_embed_mode = env
+        .session
+        .effective_link_embed_mode()
+        .effective_for_privacy(env.is_private);
+    let clean_for_embeds = if params.is_clean {
+        std::borrow::Cow::Borrowed(params.com_str)
+    } else {
+        std::borrow::Cow::Owned(crate::model::api::clean_html_comment(params.com_str))
+    };
+    let has_embeds = effective_embed_mode != scry_core::LinkEmbedMode::Off
+        && !scry_core::extract_embed_keys_from_text(&clean_for_embeds).is_empty();
+
+    if !has_embeds {
+        if let Some(act) = crate::egui_view::rich_comment::render_selectable_rich_comment(
+            ui,
+            crate::egui_view::rich_comment::SelectableRichCommentParams {
+                tab_id: env.tab_id,
+                comment_id: params.com_id,
+                cache: params.comment_cache,
+                raw_or_clean: params.com_str,
+                is_already_clean: params.is_clean,
+                you_posts: params.you_posts,
+                op_no: params.op_no,
+                clear_epoch: env.session.dirty_all_epoch(),
+                search_highlight: params.search_hl,
+                current_path: params.current_path,
+                base_font_size: 13.0,
+                font_scale: scale,
+                palette: &p,
+                interactive_quotes: !for_screenshot,
+                hint_mode: env.hint_mode,
+                enable_math_tags: params.enable_math_tags,
+                reveal_spoilers,
+                hint_span_offset: 0,
+            },
+        ) {
+            push_comment_interaction_message(act, out_messages);
+        }
+        return;
+    }
+
+    let path_key = crate::core::plugin::chan_hint_path_key(params.current_path);
+    let blocks = scry_core::split_text_into_body_blocks(
+        vec![scry_core::RichTextSpan::<PostStreamMessage>::plain(
+            clean_for_embeds.as_ref(),
+        )],
+        |key, raw_url, embed_idx| {
+            crate::core::link_embed::build_chan_link_embed_spec(
+                env.session,
+                key,
+                raw_url,
+                params.post_no,
+                &path_key,
+                embed_idx,
+                |ps_msg| ps_msg,
+            )
+        },
+    );
+
+    let embed_opts = scry_egui::EguiLinkEmbedOptions::new(&p, scale, ui.available_width())
+        .for_screenshot(for_screenshot)
+        .with_hint_mode((!for_screenshot).then_some(env.hint_mode).flatten());
+
+    ui.spacing_mut().item_spacing.y = scry_core::LINK_EMBED_VERTICAL_GAP_PX;
+    let mut chunk_idx = 0usize;
+    let mut span_offset = 0usize;
+    for (block_idx, block) in blocks.into_iter().enumerate() {
+        match block {
+            scry_core::BodyBlock::Text(text_spans) => {
+                let chunk_text: String = text_spans.into_iter().map(|s| s.text).collect();
+                let chunk_id = params
+                    .com_id
+                    .map(|id| id.with(("chunk", chunk_idx)))
+                    .or_else(|| {
+                        Some(egui::Id::unique((
+                            "chan_egui_rich_chunk",
+                            params.current_path,
+                            chunk_idx,
+                        )))
+                    });
+                if let Some(act) =
+                    crate::egui_view::rich_comment::render_selectable_rich_comment(
+                        ui,
+                        crate::egui_view::rich_comment::SelectableRichCommentParams {
+                            tab_id: env.tab_id,
+                            comment_id: chunk_id,
+                            cache: None,
+                            raw_or_clean: &chunk_text,
+                            is_already_clean: true,
+                            you_posts: params.you_posts,
+                            op_no: params.op_no,
+                            clear_epoch: env.session.dirty_all_epoch(),
+                            search_highlight: params.search_hl,
+                            current_path: params.current_path,
+                            base_font_size: 13.0,
+                            font_scale: scale,
+                            palette: &p,
+                            interactive_quotes: !for_screenshot,
+                            hint_mode: env.hint_mode,
+                            enable_math_tags: params.enable_math_tags,
+                            reveal_spoilers,
+                            hint_span_offset: span_offset,
+                        },
+                    )
+                {
+                    push_comment_interaction_message(act, out_messages);
+                }
+                let annotated_chunk = crate::model::api::post::annotate_quote_references(
+                    &chunk_text,
+                    params.you_posts,
+                    params.op_no,
+                );
+                span_offset += crate::egui_view::rich_comment::count_interactive_comment_spans(
+                    &annotated_chunk,
+                    params.enable_math_tags,
+                );
+                chunk_idx += 1;
+            }
+            scry_core::BodyBlock::LinkEmbed(spec) => {
+                if let Some(ps_msg) = scry_egui::show_link_embed(
+                    ui,
+                    ("chan_link_embed", params.current_path, params.post_no, block_idx),
+                    &spec,
+                    &embed_opts,
+                ) {
+                    out_messages.push(Message::PostStream(ps_msg));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn push_comment_interaction_message(

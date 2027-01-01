@@ -2468,6 +2468,19 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn on_shell_settings_changed(&mut self, _settings: &scry_core::ShellSettings) {}
 
+    /// Optional hook invoked after [`Self::on_shell_settings_changed`] with mutable access to
+    /// this plugin's live [`PluginTabStore`] and the active tab ID (if known), allowing plugins
+    /// to propagate global `ShellSettings` changes (such as `link_embed_mode`) across all open
+    /// tabs and schedule follow-up background tasks (such as `AutoLoad` embed resolution).
+    fn on_shell_settings_changed_with_tabs(
+        &mut self,
+        _settings: &scry_core::ShellSettings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+        _active_tab: Option<TabId>,
+    ) -> PluginTask<Self::Message> {
+        PluginTask::none()
+    }
+
     /// Notified by `ShellCore` when the effective [`scry_core::ProxyPolicy`] for this plugin
     /// changes (at startup or live from Settings), allowing plugins to rebuild HTTP clients
     /// without restarting.

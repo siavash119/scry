@@ -2019,6 +2019,8 @@ async fn unified_archive_inheritance_shared_keybinds_and_unarchive_semantics() {
         post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
         timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         card_layout: scry_core::CardLayoutSettings::default(),
+        embed_cache_dir: data_dir.join("embed_cache"),
+        link_embed_mode: scry_core::LinkEmbedMode::default(),
     };
     let init_task = core.init(&ctx, XSettings::default(), &mut tabs);
     let store = core.store().cloned().expect("store");

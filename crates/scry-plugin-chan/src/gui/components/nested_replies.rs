@@ -12,7 +12,9 @@ use crate::gui::components::post_card::{
     PostCard, PostMediaLayoutConfig, build_thread_post_media_items_with_zoom,
     resolve_universal_post_card_width,
 };
-use crate::gui::components::rich_comment::{QuoteAction, render_selectable_comment_with_you};
+use crate::gui::components::rich_comment::{
+    ChanCommentRenderParams, QuoteAction, render_selectable_comment_with_params,
+};
 use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::iced_view::{ChanIcedEvent, post_stream_event};
@@ -275,15 +277,18 @@ fn render_projected_nested_nodes<'a>(
                 let enable_math_tags = ctx.board_has_math_tags(info.board_code);
                 let nested_op_no = Some(ctx.tab_state.op_no_for_post(quoted_post, info.is_cross));
                 let comment_el = quoted_post.com.as_deref().map(|com| {
-                    render_selectable_comment_with_you(
+                    render_selectable_comment_with_params(
                         ctx,
-                        com,
-                        &child_path,
-                        info.comment_cache_key,
-                        13.0,
-                        child_you_map,
-                        nested_op_no,
-                        enable_math_tags,
+                        ChanCommentRenderParams {
+                            raw_com: com,
+                            current_path: &child_path,
+                            post_no: info.comment_cache_key,
+                            base_font_size: 13.0,
+                            you_posts: child_you_map,
+                            op_no: nested_op_no,
+                            enable_math_tags,
+                            for_screenshot,
+                        },
                     )
                 });
 

@@ -129,6 +129,7 @@ pub enum ChanViewMessage {
     PostStreamCommentBodyEvent {
         path: Vec<u64>,
         post_no: u64,
+        chunk_idx: usize,
         event: scry_iced::SelectableBodyEvent,
     },
     PostStreamCommentRightClicked {
@@ -1445,6 +1446,7 @@ impl PluginView<ChanCore> for ChanIcedView {
             ChanViewMessage::PostStreamCommentBodyEvent {
                 path,
                 post_no,
+                chunk_idx,
                 event,
             } => self.handle_post_stream_comment_interaction(
                 core,
@@ -1452,7 +1454,9 @@ impl PluginView<ChanCore> for ChanIcedView {
                 state,
                 topo,
                 path,
-                |vc, s, kind, p| vc.apply_comment_body_event(s, kind, p, post_no, event),
+                |vc, s, kind, p| {
+                    vc.apply_comment_chunk_body_event(s, kind, p, post_no, chunk_idx, event)
+                },
             ),
             ChanViewMessage::PostStreamCommentRightClicked {
                 path,

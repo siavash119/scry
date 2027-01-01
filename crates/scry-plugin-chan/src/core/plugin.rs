@@ -96,6 +96,9 @@ impl ChanCore {
         self.settings_state.extra_flags_cache_dir = ef_dir.clone();
         self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
+        self.link_embed_service =
+            scry_plugin_sdk::LinkEmbedService::new(Some(ctx.embed_cache_dir.clone()));
+        self.link_embed_mode = ctx.link_embed_mode;
         self.media_player =
             scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command)
                 .with_proxy_policy(ctx.proxy_policy.clone());
@@ -402,6 +405,9 @@ impl PluginCore for ChanCore {
         self.settings_state.extra_flags_cache_dir = ef_dir.clone();
         self.repo.set_extra_flags_cache_dir(ef_dir);
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
+        self.link_embed_service =
+            scry_plugin_sdk::LinkEmbedService::new(Some(ctx.embed_cache_dir.clone()));
+        self.link_embed_mode = ctx.link_embed_mode;
         self.media_player =
             scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command)
                 .with_proxy_policy(ctx.proxy_policy.clone());
@@ -700,6 +706,13 @@ impl PluginCore for ChanCore {
         let topo = state.topology;
         let tabs = state.tabs;
         self.sync_update_ctx(ctx, state.media);
+        if let Some(active_id) = topo.active_tab {
+            let is_private = self.is_tab_private(tabs, topo, active_id);
+            let eff_mode = self.link_embed_mode.effective_for_privacy(is_private);
+            if let Some(sess) = tabs.get_mut(active_id) {
+                sess.set_effective_link_embed_mode(eff_mode);
+            }
+        }
         let mut out = ChanOutcome::none();
         let task = self.update_inner(tabs, state.media, topo, &mut out, msg);
         if !self.pending_open_tab_focus.is_empty() {
@@ -1175,6 +1188,7 @@ impl PluginCore for ChanCore {
         self.hover_fetch_generations.remove(&tab_id);
         if is_private {
             self.last_clipboard_payload = None;
+            self.link_embed_service.clear_private_cache();
         }
     }
 
@@ -1207,6 +1221,7 @@ impl PluginCore for ChanCore {
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive = settings.archive;
         self.global_card_layout = settings.card_layout;
+        self.link_embed_mode = settings.link_embed_mode;
         self.settings.sync_effective_card_layout(self.global_card_layout);
         if self.settings.card_layout_override.inherit_global {
             self.settings_state.card_layout_max_width_draft =
@@ -1639,6 +1654,31 @@ impl PluginCore for ChanCore {
         }
 
         subs
+    }
+
+    fn on_shell_settings_changed_with_tabs(
+        &mut self,
+        settings: &scry_core::ShellSettings,
+        tabs: &mut PluginTabStore<TabSession>,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<Message> {
+        let mode = settings.link_embed_mode;
+        self.link_embed_mode = mode;
+        for tab_id in tabs.live_ids() {
+            let is_private = tabs.is_tab_private(tab_id);
+            let eff = mode.effective_for_privacy(is_private);
+            if let Some(sess) = tabs.get_mut(tab_id) {
+                sess.set_effective_link_embed_mode(eff);
+            }
+        }
+        if mode == scry_core::LinkEmbedMode::AutoLoad
+            && let Some(tid) = active_tab
+            && tabs.contains_live(tid)
+            && !tabs.is_tab_private(tid)
+        {
+            return self.schedule_autoload_link_embeds_for_tab_with_privacy(tabs, tid, false);
+        }
+        PluginTask::none()
     }
 
     fn archive_screenshot_dir(
@@ -2277,6 +2317,54 @@ impl PluginCore for ChanCore {
             return PluginOutcome::none().with_nav(Some(tab_id), nav);
         }
 
+        if let Some(rest) = target_id.strip_prefix("embed:") {
+            let mut parts = rest.splitn(2, ':');
+            let Some(post_no_str) = parts.next() else {
+                return PluginOutcome::none();
+            };
+            let Some(raw_url) = parts.next() else {
+                return PluginOutcome::none();
+            };
+            let Ok(post_no) = post_no_str.parse::<u64>() else {
+                return PluginOutcome::none();
+            };
+            let Some(key) = scry_core::LinkEmbedKey::parse(raw_url) else {
+                return PluginOutcome::none();
+            };
+            let is_loaded = state
+                .tabs
+                .get(tab_id)
+                .and_then(|s| s.link_embed_state(&key))
+                .is_some_and(scry_core::LinkEmbedState::is_loaded)
+                || self.link_embed_service.peek_cached(&key, is_private).is_some();
+            let browser_url = crate::core::link_embed::resolve_embed_browser_url(&key, raw_url);
+            let ps_msg = match (is_loaded, kind) {
+                (_, scry_core::HintActivationKind::Secondary) => {
+                    crate::core::message::PostStreamMessage::OpenLinkEmbedBrowser {
+                        url: browser_url,
+                    }
+                }
+                (true, _) => crate::core::message::PostStreamMessage::OpenLinkEmbedPrimary {
+                    key,
+                    raw_url: raw_url.to_string(),
+                },
+                (false, _) => crate::core::message::PostStreamMessage::LoadLinkEmbed {
+                    key,
+                    post_no,
+                },
+            };
+            let msg = crate::core::message::Message::PostStream(ps_msg);
+            let ctx = scry_plugin_sdk::PluginUpdateContext {
+                active_tab: Some(tab_id),
+                is_private,
+                current_window: None,
+                window_size: scry_core::Size2D::new(1200.0, 800.0),
+                modifiers: scry_core::KeyModifiers::default(),
+                ..Default::default()
+            };
+            return self.update(ctx, state, msg);
+        }
+
         if let Some(rest) = target_id.strip_prefix("quote:") {
             let mut parts = rest.splitn(3, ':');
             let Some(path_str) = parts.next() else {
@@ -2462,6 +2550,21 @@ fn collect_chan_post_hint_targets(
                     }
                     CommentToken::Text(_) => {}
                 }
+            }
+        }
+        if sess.effective_link_embed_mode() != scry_core::LinkEmbedMode::Off {
+            for (embed_idx, (key, raw_url)) in
+                scry_core::extract_embed_keys_from_text(&cleaned).into_iter().enumerate()
+            {
+                let id = crate::core::link_embed::chan_embed_hint_id(&path_key, embed_idx);
+                let tid = format!("embed:{}:{raw_url}", post.no);
+                out.push(scry_core::HintCandidate::plugin_action(
+                    id,
+                    plugin_id,
+                    tab_id,
+                    tid,
+                    Some(key.canonical_url),
+                ));
             }
         }
     }

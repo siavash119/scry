@@ -202,12 +202,13 @@ pub use keybind::{
     shell_command_category, spoiler_reveal_keybind_specs,
 };
 pub use link_embed::{
-    BodyBlock, LINK_EMBED_STUB_HEIGHT_PX, LINK_EMBED_X_CARD_MAX_HEIGHT_PX,
-    LINK_EMBED_X_CARD_MIN_HEIGHT_PX, LINK_EMBED_YOUTUBE_CARD_HEIGHT_PX,
-    LINK_EMBED_YOUTUBE_THUMB_HEIGHT_PX, LINK_EMBED_YOUTUBE_THUMB_WIDTH_PX, LinkEmbedData,
-    LinkEmbedKey, LinkEmbedProvider, LinkEmbedSpec, LinkEmbedState, ParsedLinkEmbedUrl,
-    extract_embed_keys_from_text, extract_embed_keys_in_order, parse_link_embed_url,
-    split_text_into_body_blocks,
+    BodyBlock, LINK_EMBED_MIN_CARD_WIDTH_PX, LINK_EMBED_STUB_HEIGHT_PX,
+    LINK_EMBED_VERTICAL_GAP_PX, LINK_EMBED_X_CARD_MAX_HEIGHT_PX, LINK_EMBED_X_CARD_MIN_HEIGHT_PX,
+    LINK_EMBED_YOUTUBE_CARD_HEIGHT_PX, LINK_EMBED_YOUTUBE_THUMB_HEIGHT_PX,
+    LINK_EMBED_YOUTUBE_THUMB_WIDTH_PX, LinkEmbedData, LinkEmbedKey, LinkEmbedProvider,
+    LinkEmbedSpec, LinkEmbedState, ParsedLinkEmbedUrl, clamp_x_embed_body_lines,
+    estimate_link_embed_height, extract_embed_keys_from_text, extract_embed_keys_in_order,
+    parse_link_embed_url, split_text_into_body_blocks, truncate_link_embed_snippet,
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, nested_card_surface_rgba, parse_hex_rgba,

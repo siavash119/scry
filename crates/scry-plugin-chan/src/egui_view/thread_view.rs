@@ -409,6 +409,7 @@ pub fn ui_post_stream(
         width_mode,
         max_card_width,
         timestamp_display_mode: ctx.timestamp_display_mode,
+        for_screenshot: false,
     };
 
     let env = StreamCardEnv {

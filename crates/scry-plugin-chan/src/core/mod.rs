@@ -5,6 +5,7 @@
 
 pub(crate) mod agent_bridge;
 pub mod geometry;
+pub(crate) mod link_embed;
 pub mod message;
 pub mod page_spec;
 pub mod plugin;
@@ -12,6 +13,9 @@ pub mod quote_hover;
 pub mod screenshot;
 pub mod tasks;
 pub mod update;
+
+#[cfg(test)]
+mod link_embed_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -237,6 +241,8 @@ pub struct ChanCore {
     pub extra_flags_png_404: std::collections::HashSet<String>,
     pub extra_flags_cache_dir: PathBuf,
     pub pending_open_tab_focus: HashMap<TabId, u64>,
+    pub link_embed_service: scry_plugin_sdk::LinkEmbedService,
+    pub link_embed_mode: scry_core::LinkEmbedMode,
 }
 
 impl Default for ChanCore {
@@ -309,6 +315,8 @@ impl ChanCore {
             extra_flags_png_404: std::collections::HashSet::new(),
             extra_flags_cache_dir,
             pending_open_tab_focus: HashMap::new(),
+            link_embed_service: scry_plugin_sdk::LinkEmbedService::new(None),
+            link_embed_mode: scry_core::LinkEmbedMode::default(),
         }
     }
 

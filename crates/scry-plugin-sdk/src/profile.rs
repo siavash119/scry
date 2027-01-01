@@ -509,6 +509,8 @@ impl ShellProfile {
             post_font_size: shell_settings.post_font_size,
             timestamp_display_mode: shell_settings.timestamp_display_mode,
             card_layout: shell_settings.card_layout,
+            embed_cache_dir: self.data_dir.join("embed_cache"),
+            link_embed_mode: shell_settings.link_embed_mode,
         }
     }
 }
@@ -548,6 +550,11 @@ pub struct PluginContext {
     pub post_font_size: u16,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub card_layout: scry_core::CardLayoutSettings,
+    /// Shared app-wide rolling cache directory for `LinkEmbed` metadata and thumbnails
+    /// (`<data_dir>/embed_cache/`).
+    pub embed_cache_dir: PathBuf,
+    /// Global `LinkEmbed` loading policy from `ShellSettings` (`Off` / `ClickToLoad` / `AutoLoad`).
+    pub link_embed_mode: scry_core::LinkEmbedMode,
 }
 
 impl PluginContext {

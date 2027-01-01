@@ -28,6 +28,114 @@ pub const LINK_EMBED_X_CARD_MIN_HEIGHT_PX: f32 = 72.0;
 /// Maximum card height (in logical pixels) for a resolved X quote `LinkEmbed` (2–4 line cap).
 pub const LINK_EMBED_X_CARD_MAX_HEIGHT_PX: f32 = 120.0;
 
+/// Vertical spacing (in logical pixels) between interleaved `BodyBlock` elements.
+pub const LINK_EMBED_VERTICAL_GAP_PX: f32 = 6.0;
+
+/// Minimum logical width (in pixels) reserved for an inline `LinkEmbed` card.
+pub const LINK_EMBED_MIN_CARD_WIDTH_PX: f32 = 280.0;
+
+/// Deterministic logical height estimate for a single [`LinkEmbedState`] card at `font_scale`.
+///
+/// When `for_screenshot` is `true`, non-`Loaded` states return `0.0` because unloaded/loading/
+/// failed stubs are suppressed from offscreen screenshots.
+pub fn estimate_link_embed_height(
+    state: &LinkEmbedState,
+    font_scale: f32,
+    for_screenshot: bool,
+) -> f32 {
+    let scale = font_scale.clamp(0.5, 3.0);
+    match state {
+        LinkEmbedState::Unloaded | LinkEmbedState::Loading | LinkEmbedState::Failed(_) => {
+            if for_screenshot {
+                0.0
+            } else {
+                (LINK_EMBED_STUB_HEIGHT_PX * scale).round()
+            }
+        }
+        LinkEmbedState::Loaded(data) => match data.provider {
+            LinkEmbedProvider::YouTube => {
+                (LINK_EMBED_YOUTUBE_CARD_HEIGHT_PX * scale)
+                    .max(LINK_EMBED_YOUTUBE_THUMB_HEIGHT_PX + 8.0)
+                    .round()
+            }
+            LinkEmbedProvider::X => {
+                let min_h = (LINK_EMBED_X_CARD_MIN_HEIGHT_PX * scale).round();
+                let max_h = (LINK_EMBED_X_CARD_MAX_HEIGHT_PX * scale).round();
+                let body = data.body_text.as_deref().unwrap_or("");
+                let clamped = clamp_x_embed_body_lines(body, 4, 240);
+                let line_count = clamped
+                    .lines()
+                    .map(|l| l.chars().count().max(1).div_ceil(60))
+                    .sum::<usize>()
+                    .clamp(1, 4);
+                let header_and_pad = 36.0 * scale;
+                let line_h = 17.0 * scale;
+                (header_and_pad + line_h * line_count as f32)
+                    .clamp(min_h, max_h)
+                    .round()
+            }
+        },
+    }
+}
+
+/// Clamps an X embed quote body to at most `max_lines` lines and `max_chars` characters,
+/// appending `…` when truncated. Always preserves UTF-8 char boundaries.
+pub fn clamp_x_embed_body_lines(text: &str, max_lines: usize, max_chars: usize) -> String {
+    let max_lines = max_lines.max(1);
+    let max_chars = max_chars.max(16);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut char_count = 0usize;
+    let mut truncated = false;
+    for (idx, line) in trimmed.lines().enumerate() {
+        if idx >= max_lines {
+            truncated = true;
+            break;
+        }
+        if idx > 0 {
+            if char_count + 1 >= max_chars {
+                truncated = true;
+                break;
+            }
+            out.push('\n');
+            char_count += 1;
+        }
+        for ch in line.chars() {
+            if char_count + 1 >= max_chars {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+            char_count += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        let trimmed_end = out.trim_end();
+        format!("{trimmed_end}…")
+    } else {
+        out
+    }
+}
+
+/// Truncates a display URL or title snippet safely on UTF-8 char boundaries for compact bars.
+pub fn truncate_link_embed_snippet(raw: &str, max_chars: usize) -> String {
+    let max_chars = max_chars.max(8);
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 /// Supported third-party providers for inline [`LinkEmbedSpec`] preview cards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -880,5 +988,65 @@ mod tests {
             }
             _ => panic!("expected closing Text block"),
         }
+    }
+
+    #[test]
+    fn test_estimate_link_embed_height_and_screenshot_suppression() {
+        assert_eq!(
+            estimate_link_embed_height(&LinkEmbedState::Unloaded, 1.0, false),
+            LINK_EMBED_STUB_HEIGHT_PX
+        );
+        assert_eq!(
+            estimate_link_embed_height(&LinkEmbedState::Unloaded, 1.0, true),
+            0.0
+        );
+        assert_eq!(
+            estimate_link_embed_height(&LinkEmbedState::Loading, 1.0, true),
+            0.0
+        );
+        assert_eq!(
+            estimate_link_embed_height(&LinkEmbedState::Failed("err".into()), 1.0, true),
+            0.0
+        );
+
+        let yt = LinkEmbedState::loaded(LinkEmbedData {
+            provider: LinkEmbedProvider::YouTube,
+            canonical_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            display_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            title: "Video Title".into(),
+            author_name: "Channel".into(),
+            author_handle: None,
+            body_text: None,
+            timestamp_label: None,
+            thumbnail_url: None,
+            thumbnail_media_key: None,
+        });
+        assert_eq!(
+            estimate_link_embed_height(&yt, 1.0, false),
+            LINK_EMBED_YOUTUBE_CARD_HEIGHT_PX
+        );
+        assert_eq!(
+            estimate_link_embed_height(&yt, 1.0, true),
+            LINK_EMBED_YOUTUBE_CARD_HEIGHT_PX
+        );
+
+        let x = LinkEmbedState::loaded(LinkEmbedData {
+            provider: LinkEmbedProvider::X,
+            canonical_url: "https://x.com/jack/status/20".into(),
+            display_url: "https://x.com/jack/status/20".into(),
+            title: "jack (@jack)".into(),
+            author_name: "jack".into(),
+            author_handle: Some("@jack".into()),
+            body_text: Some("just setting up my twttr".into()),
+            timestamp_label: Some("March 21, 2006".into()),
+            thumbnail_url: None,
+            thumbnail_media_key: None,
+        });
+        let x_h = estimate_link_embed_height(&x, 1.0, false);
+        assert!((LINK_EMBED_X_CARD_MIN_HEIGHT_PX..=LINK_EMBED_X_CARD_MAX_HEIGHT_PX).contains(&x_h));
+        assert_eq!(estimate_link_embed_height(&x, 1.0, true), x_h);
+
+        let clamped = clamp_x_embed_body_lines("a\nb\nc\nd\ne\nf", 4, 240);
+        assert_eq!(clamped, "a\nb\nc\nd…");
     }
 }

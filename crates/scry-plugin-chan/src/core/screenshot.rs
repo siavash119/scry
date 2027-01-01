@@ -198,6 +198,63 @@ impl ChanScreenshotJob {
         };
 
         let mut session = state.clone();
+        let effective_embed_mode = core.link_embed_mode.effective_for_privacy(is_private);
+        session.set_effective_link_embed_mode(effective_embed_mode);
+        if effective_embed_mode != scry_core::LinkEmbedMode::Off {
+            let mut cached_embeds: Vec<(u64, scry_core::LinkEmbedKey, scry_core::LinkEmbedData)> =
+                Vec::new();
+            let root_post_nos: std::collections::HashSet<u64> =
+                plan.post_nos.iter().copied().collect();
+            let mut target_post_nos = root_post_nos.clone();
+            for (parent_path, quoted_no) in session.nested_quotes() {
+                if parent_path
+                    .first()
+                    .is_some_and(|root| root_post_nos.contains(root))
+                {
+                    target_post_nos.insert(*quoted_no);
+                }
+            }
+            let mut seen_keys = std::collections::HashSet::new();
+            let mut collect_from_post = |post: &crate::model::api::post::Post| {
+                if !target_post_nos.contains(&post.no) {
+                    return;
+                }
+                if let Some(clean) = post.clean_com() {
+                    for (key, _) in scry_core::extract_embed_keys_from_text(&clean) {
+                        if !seen_keys.insert(key.cache_key()) {
+                            continue;
+                        }
+                        if session.link_embed_state(&key).is_none()
+                            && let Some(data) =
+                                core.link_embed_service.peek_cached(&key, is_private)
+                        {
+                            cached_embeds.push((post.no, key, data));
+                        }
+                    }
+                }
+            };
+            if let Some(thread) = session.thread_data() {
+                for post in &thread.posts {
+                    collect_from_post(post);
+                }
+            }
+            for item in session.merged_posts() {
+                collect_from_post(&item.post);
+            }
+            for (post_no, key, data) in cached_embeds {
+                crate::core::link_embed::hydrate_private_embed_thumbnail(
+                    &core.link_embed_service,
+                    repo.private_bytes(),
+                    is_private,
+                    &data,
+                );
+                session.set_link_embed_state(
+                    &key,
+                    scry_core::LinkEmbedState::loaded(data),
+                    post_no,
+                );
+            }
+        }
         session.set_focused_nested_path(None);
         session.set_view_mode_raw(plan.view_mode);
         session.set_viewport_size(render_width, render_height);
