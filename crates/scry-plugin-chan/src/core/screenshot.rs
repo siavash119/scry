@@ -224,11 +224,23 @@ impl ChanScreenshotJob {
                         if !seen_keys.insert(key.cache_key()) {
                             continue;
                         }
-                        if session.link_embed_state(&key).is_none()
-                            && let Some(data) =
-                                core.link_embed_service.peek_cached(&key, is_private)
-                        {
-                            cached_embeds.push((post.no, key, data));
+                        match session.link_embed_state(&key) {
+                            Some(scry_core::LinkEmbedState::Loaded(data)) => {
+                                crate::core::link_embed::hydrate_private_embed_thumbnail(
+                                    &core.link_embed_service,
+                                    repo.private_bytes(),
+                                    is_private,
+                                    data,
+                                );
+                            }
+                            None => {
+                                if let Some(data) =
+                                    core.link_embed_service.peek_cached(&key, is_private)
+                                {
+                                    cached_embeds.push((post.no, key, data));
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }

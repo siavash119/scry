@@ -96,7 +96,8 @@ pub use link_embed::{
     EMBED_X_BUCKET, EMBED_YOUTUBE_BUCKET, LinkEmbedAction, LinkEmbedEndpoints,
     LinkEmbedResolvedEvent, LinkEmbedService, LinkEmbedServiceConfig, MAX_EMBED_THUMB_BYTES,
     MAX_OEMBED_JSON_BYTES, PluginLinkEmbedHost, decode_link_embed_hint_payload,
-    encode_link_embed_hint_payload, resolve_embed_browser_url,
+    encode_link_embed_hint_payload, hydrate_private_embed_thumbnail_for_tab,
+    resolve_embed_browser_url,
 };
 pub use math::{FormattedMath, format_latex_to_unicode};
 pub use media::{

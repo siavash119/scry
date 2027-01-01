@@ -1105,3 +1105,75 @@ fn test_plugin_event_tab_lifecycle_syncs_effective_link_embed_mode_and_autoload_
         "TabActivated with AutoLoad on a non-private tab must schedule link embed fetches"
     );
 }
+
+#[test]
+fn test_private_tab_already_loaded_youtube_embed_thumbnail_hydrated_in_screenshot_job() {
+    let sandbox = TestSandbox::new("chan_private_loaded_embed_screenshot");
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.root());
+    let ctx = profile.plugin_context(CHAN_PLUGIN_ID);
+
+    let mut core = ChanCore::new();
+    let mut tabs: PluginTabStore<TabSession> = PluginTabStore::new();
+    let _ = core.init(&ctx, core.settings(), &mut tabs);
+
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let (resolved_data, server_handle) = rt.block_on(async {
+        let (base, handle) = spawn_mock_youtube_oembed_server().await;
+        let mut cfg =
+            scry_plugin_sdk::LinkEmbedServiceConfig::new(Some(ctx.embed_cache_dir.clone()));
+        cfg.endpoints = scry_plugin_sdk::LinkEmbedEndpoints {
+            youtube_oembed_base: base.clone(),
+            youtube_thumb_base: base.clone(),
+            x_oembed_base: base,
+            allow_loopback_http: true,
+        };
+        core.link_embed_service = scry_plugin_sdk::LinkEmbedService::with_config(cfg);
+
+        let yt_key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt key");
+        let data = core
+            .link_embed_service
+            .resolve(&yt_key, true, &scry_core::ProxyPolicy::direct())
+            .await
+            .expect("private resolve");
+        (data, handle)
+    });
+    server_handle.abort();
+
+    let yt_key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt key");
+    let thumb_key = resolved_data
+        .thumbnail_media_key
+        .clone()
+        .expect("private ephemeral thumbnail key");
+    let eph_key = thumb_key
+        .as_ephemeral_key()
+        .expect("ephemeral key")
+        .to_string();
+
+    let route = make_thread_route();
+    let (priv_ws, priv_tab) = build_workspace_with_thread_tab(&route, true);
+    let sess = tabs.entry_or_default(priv_tab, true);
+    sess.set_thread_data(Some(make_thread_with_embeds()));
+    // Pre-populate session state as ALREADY Loaded (the live tab path before taking a screenshot).
+    sess.set_link_embed_state(&yt_key, LinkEmbedState::loaded(resolved_data), 101);
+
+    let topo: ChanTopology<'_> =
+        PluginTopology::new(&priv_ws, CHAN_PLUGIN_ID, Some(priv_tab), &[]);
+    let job = ChanScreenshotJob::from_tab_session(
+        &mut core,
+        &mut tabs,
+        topo,
+        priv_tab,
+        ScreenshotScope::EntireThread,
+    )
+    .expect("build PrivateTab ChanScreenshotJob");
+
+    assert!(job.is_private);
+    assert!(
+        job.repo
+            .private_bytes()
+            .read()
+            .expect("read job private_bytes")
+            .contains_key(&eph_key),
+        "already-loaded PrivateTab YouTube embed must have its ephemeral thumbnail hydrated into ChanScreenshotJob repo.private_bytes()"
+    );
+}

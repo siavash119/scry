@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -212,6 +213,7 @@ struct LinkEmbedServiceInner {
     public_mem: Mutex<EmbedMemCache>,
     private_mem: Mutex<EmbedMemCache>,
     private_thumbs: Mutex<HashMap<String, Arc<[u8]>>>,
+    private_generation: AtomicU64,
 }
 
 /// Shared cookieless, proxy-routed, rate-limited service for resolving YouTube and X
@@ -241,6 +243,7 @@ impl LinkEmbedService {
                 public_mem: Mutex::new(EmbedMemCache::default()),
                 private_mem: Mutex::new(EmbedMemCache::default()),
                 private_thumbs: Mutex::new(HashMap::new()),
+                private_generation: AtomicU64::new(0),
             }),
         }
     }
@@ -269,8 +272,11 @@ impl LinkEmbedService {
 
     /// Purges all RAM-only `PrivateTab` metadata and thumbnail bytes.
     pub fn clear_private_cache(&self) {
-        lock_unpoisoned(&self.inner.private_mem).entries.clear();
-        lock_unpoisoned(&self.inner.private_thumbs).clear();
+        self.inner.private_generation.fetch_add(1, Ordering::AcqRel);
+        let mut mem = lock_unpoisoned(&self.inner.private_mem);
+        let mut thumbs = lock_unpoisoned(&self.inner.private_thumbs);
+        mem.entries.clear();
+        thumbs.clear();
     }
 
     /// Resolves `key` using the interactive priority lane, checking in-memory cache, rolling disk
@@ -327,6 +333,7 @@ impl LinkEmbedService {
         }
 
         // 3. Coalesced cookieless, proxy-routed, rate-limited upstream fetch.
+        let captured_gen = self.inner.private_generation.load(Ordering::Acquire);
         let bucket = match key.provider {
             LinkEmbedProvider::YouTube => EMBED_YOUTUBE_BUCKET,
             LinkEmbedProvider::X => EMBED_X_BUCKET,
@@ -348,7 +355,8 @@ impl LinkEmbedService {
                     }
                     LinkEmbedProvider::X => svc.fetch_x(&owned_key, &owned_proxy).await?,
                 };
-                svc.store_resolved(&owned_key, is_private, fetched).await
+                svc.store_resolved(&owned_key, is_private, captured_gen, fetched)
+                    .await
             })
             .await
     }
@@ -577,6 +585,7 @@ impl LinkEmbedService {
         &self,
         key: &LinkEmbedKey,
         is_private: bool,
+        captured_gen: u64,
         (mut data, thumb): (LinkEmbedData, Option<(Vec<u8>, &'static str)>),
     ) -> Result<LinkEmbedData, String> {
         let now = unix_now_secs();
@@ -584,16 +593,20 @@ impl LinkEmbedService {
 
         if is_private {
             // Strictly in-memory: ZERO disk reads or writes!
+            // Lock `private_mem` first (matching `clear_private_cache` lock order) and verify
+            // `private_generation` so an in-flight private fetch can never repopulate caches
+            // after `clear_private_cache()`.
+            let mut guard = lock_unpoisoned(&self.inner.private_mem);
+            if self.inner.private_generation.load(Ordering::Acquire) != captured_gen {
+                return Ok(data);
+            }
             if let Some((bytes, _ext)) = thumb {
                 let eph_key = format!("embed:thumb:{cache_key}");
                 lock_unpoisoned(&self.inner.private_thumbs)
                     .insert(eph_key.clone(), Arc::from(bytes));
                 data.thumbnail_media_key = Some(MediaKey::Ephemeral(eph_key));
             }
-            let evicted = {
-                let mut guard = lock_unpoisoned(&self.inner.private_mem);
-                guard.insert(cache_key, data.clone(), now, self.inner.max_entries)
-            };
+            let evicted = guard.insert(cache_key, data.clone(), now, self.inner.max_entries);
             if !evicted.is_empty() {
                 let mut thumbs = lock_unpoisoned(&self.inner.private_thumbs);
                 for item in evicted {
@@ -979,6 +992,31 @@ pub struct LinkEmbedResolvedEvent {
     pub result: Result<Box<LinkEmbedData>, String>,
 }
 
+/// Hydrates an ephemeral `private://` thumbnail byte buffer from [`LinkEmbedService`] into
+/// `media` scoped to `tab_id` via [`crate::media::MediaStore::store_ephemeral_bytes`], ensuring
+/// per-tab ephemeral eviction (`MediaStore::purge_tab_ephemeral`) reclaims private embed
+/// thumbnails on tab close while keeping `PrivateTab` rendering zero-disk.
+pub fn hydrate_private_embed_thumbnail_for_tab(
+    service: &LinkEmbedService,
+    media: &crate::media::MediaStore,
+    tab_id: scry_core::TabId,
+    is_private: bool,
+    data: &LinkEmbedData,
+) {
+    if is_private
+        && let Some(ref mk) = data.thumbnail_media_key
+        && let Some(bytes) = service.peek_private_thumbnail_bytes(mk)
+    {
+        media.store_ephemeral_bytes(
+            tab_id,
+            scry_core::EphemeralMediaRole::Thumbnail,
+            true,
+            mk,
+            bytes,
+        );
+    }
+}
+
 /// Resolves the playback/browser URL for a [`LinkEmbedKey`], preserving any YouTube `&t=` start
 /// timestamp parsed from `raw_url`.
 pub fn resolve_embed_browser_url(key: &LinkEmbedKey, raw_url: &str) -> String {
@@ -1169,18 +1207,7 @@ impl PluginLinkEmbedHost {
         is_private: bool,
         data: &LinkEmbedData,
     ) {
-        if is_private
-            && let Some(ref mk) = data.thumbnail_media_key
-            && let Some(bytes) = self.service.peek_private_thumbnail_bytes(mk)
-        {
-            media.store_ephemeral_bytes(
-                tab_id,
-                scry_core::EphemeralMediaRole::Thumbnail,
-                true,
-                mk,
-                bytes,
-            );
-        }
+        hydrate_private_embed_thumbnail_for_tab(&self.service, media, tab_id, is_private, data);
     }
 
     /// Projects `spans` into interleaved [`scry_core::BodyBlock`]s for a `StreamCardSpec`.
@@ -2287,5 +2314,109 @@ mod tests {
         );
         assert!(host.state_for(21, &yt_key, true).is_loaded());
         assert!(media.get_private_bytes(&thumb_key).is_some());
+    }
+
+    #[tokio::test]
+    async fn test_clear_private_cache_during_inflight_resolve_never_repopulates_private_caches() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let base = format!("http://{addr}");
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+
+        tokio::spawn(async move {
+            let mut held_once = false;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let entered_req = Arc::clone(&entered_bg);
+                let release_req = Arc::clone(&release_bg);
+                let should_hold = !held_once;
+                held_once = true;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    if should_hold && path.starts_with("/oembed?") {
+                        entered_req.notify_one();
+                        release_req.notified().await;
+                    }
+                    let (ct, body): (&str, Vec<u8>) = if path.starts_with("/oembed?") {
+                        (
+                            "application/json",
+                            br#"{"title":"Inflight Private Video","author_name":"Secret"}"#
+                                .to_vec(),
+                        )
+                    } else {
+                        ("image/jpeg", SAMPLE_JPEG.to_vec())
+                    };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_private_gen_race");
+        let cache_dir = sandbox.join("embed_cache");
+        let svc = loopback_service(&base, Some(cache_dir), DEFAULT_EMBED_CACHE_TTL, 32);
+        let key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt key");
+
+        // Start a private resolution that pauses inside the upstream oEmbed request.
+        let svc_task = svc.clone();
+        let key_task = key.clone();
+        let resolve_handle = tokio::spawn(async move {
+            svc_task
+                .resolve(&key_task, true, &ProxyPolicy::direct())
+                .await
+        });
+
+        // Wait until the upstream fetch is in-flight, then purge private caches.
+        entered.notified().await;
+        svc.clear_private_cache();
+        release.notify_one();
+
+        let resolved = resolve_handle
+            .await
+            .expect("join resolve")
+            .expect("resolve completes");
+        assert_eq!(resolved.title, "Inflight Private Video");
+
+        // Stale in-flight private resolution must NOT repopulate `private_mem` or `private_thumbs`.
+        assert!(
+            svc.peek_cached(&key, true).is_none(),
+            "clear_private_cache during in-flight resolve must prevent private_mem repopulation"
+        );
+        assert!(
+            lock_unpoisoned(&svc.inner.private_thumbs).is_empty(),
+            "clear_private_cache during in-flight resolve must prevent private_thumbs repopulation"
+        );
+
+        // Also verify a subsequent fresh private resolution after the purge succeeds and caches normally.
+        let fresh = svc
+            .resolve(&key, true, &ProxyPolicy::direct())
+            .await
+            .expect("fresh private resolve");
+        assert!(svc.peek_cached(&key, true).is_some());
+        let thumb_key = fresh
+            .thumbnail_media_key
+            .as_ref()
+            .expect("fresh ephemeral thumb key");
+        assert_eq!(
+            svc.peek_private_thumbnail_bytes(thumb_key).as_deref(),
+            Some(SAMPLE_JPEG)
+        );
     }
 }
