@@ -332,6 +332,11 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_link_embed_mode(&mut self, mode: scry_core::LinkEmbedMode) {
+        self.settings.link_embed_mode = mode;
+        self.persist_shell_settings();
+    }
+
     pub fn set_smooth_keyboard_scrolling(&mut self, enabled: bool) {
         self.settings.smooth_keyboard_scrolling = enabled;
         self.persist_shell_settings();
@@ -608,6 +613,10 @@ impl SettingsController {
             }
             ShellSettingsMessage::SetImageScalingMode(mode) => {
                 self.set_image_scaling_mode(mode);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetLinkEmbedMode(mode) => {
+                self.set_link_embed_mode(mode);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetMediaResidencyPolicy(policy) => {
@@ -2223,6 +2232,43 @@ impl SettingsController {
         }
         cards.push(scaling_card);
 
+        // 2b. Inline Link Embeds (YouTube & X)
+        let link_embed_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::LinkEmbedMode::ALL
+                .iter()
+                .map(|&mode| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_link_embed_mode_{}", mode.id()),
+                        mode.label(),
+                        self.settings.link_embed_mode == mode,
+                        ShellSettingsMessage::SetLinkEmbedMode(mode),
+                    )
+                })
+                .collect();
+        let mut link_embed_card = SettingsCardSpec::new(
+            "Link Embeds",
+            vec![SettingsControlSpec::SegmentedChoices {
+                label: Some("Loading Policy".to_string()),
+                description: Some(
+                    "Controls how inline YouTube and X link preview cards load inside post bodies. Private tabs always enforce Click to Load with zero disk caching."
+                        .to_string(),
+                ),
+                options: link_embed_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            }],
+        )
+        .with_subtitle(
+            "Fetch cookieless oEmbed previews and thumbnails through the active network proxy. Defaults to Click to Load so anonymous browsing never leaks reader IPs without consent.",
+        );
+        if self.settings.link_embed_mode != scry_core::LinkEmbedMode::default() {
+            link_embed_card = link_embed_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::SetLinkEmbedMode(scry_core::LinkEmbedMode::default()),
+            );
+        }
+        cards.push(link_embed_card);
+
         // 2. Media Memory & Residency
         let cur_res_policy = self.settings.media_residency_policy;
         let cur_pin_scope = self.settings.media_pin_scope;
@@ -2472,7 +2518,7 @@ mod tests {
             ]
         );
 
-        // 2. "media" section owns the 3 media/playback cards; "appearance" does not duplicate them
+        // 2. "media" section owns the 4 media/playback cards; "appearance" does not duplicate them
         let media_spec = core
             .settings()
             .global_section_spec("media", core.router());
@@ -2482,6 +2528,7 @@ mod tests {
             vec![
                 "External Media Playback",
                 "Expanded Image Scaling",
+                "Link Embeds",
                 "Media Memory & Residency",
             ]
         );

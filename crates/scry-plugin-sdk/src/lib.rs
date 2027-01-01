@@ -12,6 +12,7 @@ pub mod cli_screenshot;
 pub mod cookies;
 pub mod document_store;
 pub mod http;
+pub mod link_embed;
 pub mod math;
 pub mod media;
 pub mod media_hydration;
@@ -88,6 +89,12 @@ pub use http::{
     build_origin_http_client, build_origin_http_client_with_proxy, build_public_cookieless_client,
     build_public_cookieless_client_with_proxy, is_loopback_url, test_proxy_connectivity,
     test_proxy_connectivity_url,
+};
+pub use link_embed::{
+    DEFAULT_EMBED_CACHE_MAX_ENTRIES, DEFAULT_EMBED_CACHE_TTL, DEFAULT_EMBED_HTTP_TIMEOUT,
+    DEFAULT_X_OEMBED_BASE, DEFAULT_YOUTUBE_OEMBED_BASE, DEFAULT_YOUTUBE_THUMB_BASE,
+    EMBED_X_BUCKET, EMBED_YOUTUBE_BUCKET, LinkEmbedEndpoints, LinkEmbedService,
+    LinkEmbedServiceConfig, MAX_EMBED_THUMB_BYTES, MAX_OEMBED_JSON_BYTES,
 };
 pub use math::{FormattedMath, format_latex_to_unicode};
 pub use media::{

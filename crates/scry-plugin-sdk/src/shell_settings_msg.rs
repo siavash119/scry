@@ -63,6 +63,7 @@ pub enum ShellSettingsMessage {
     SetSidebarTabStyle(SidebarTabStyle),
     SetTimestampDisplayMode(scry_core::TimestampDisplayMode),
     SetImageScalingMode(ImageScalingMode),
+    SetLinkEmbedMode(scry_core::LinkEmbedMode),
     SetMediaResidencyPolicy(scry_core::MediaResidencyPolicy),
     SetMediaPinScope(scry_core::MediaPinScope),
     StepMediaWarmBudgetMib(i32),

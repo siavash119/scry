@@ -1,0 +1,1465 @@
+//! Cookieless, proxy-routed, rate-limited [`LinkEmbedService`] for resolving YouTube and X
+//! inline link preview cards (`oEmbed` metadata + YouTube `mqdefault.jpg` thumbnails) backed by
+//! a bounded TTL rolling `<data_dir>/embed_cache/` (and strictly in-memory when `is_private`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use scry_core::{
+    LinkEmbedData, LinkEmbedKey, LinkEmbedProvider, MediaKey, ProxyPolicy, decode_html_entities,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::http::{
+    IMAGE_ACCEPT_HEADER, apply_rate_limit_backoff, build_public_cookieless_client_with_proxy,
+    log_http_error, log_http_request, log_http_response, read_response_bytes_capped,
+};
+use crate::rate_limiter::{
+    EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
+};
+use crate::verified_io::{sha256_hex, verify_media_payload, write_atomic_0600};
+
+/// Default TTL (`24 hours`) for cached `LinkEmbed` metadata and thumbnails.
+pub const DEFAULT_EMBED_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Default maximum entry count in the rolling `<data_dir>/embed_cache/` and private RAM cache.
+pub const DEFAULT_EMBED_CACHE_MAX_ENTRIES: usize = 512;
+
+/// Default HTTP request timeout for oEmbed and thumbnail fetches.
+pub const DEFAULT_EMBED_HTTP_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// Hard byte cap (`64 KiB`) on oEmbed JSON responses.
+pub const MAX_OEMBED_JSON_BYTES: usize = 64 * 1024;
+
+/// Hard byte cap (`2 MiB`) on embed thumbnail image responses.
+pub const MAX_EMBED_THUMB_BYTES: usize = 2 * 1024 * 1024;
+
+/// Rate-limiter bucket for YouTube oEmbed and thumbnail fetches.
+pub const EMBED_YOUTUBE_BUCKET: &str = "embed:youtube";
+
+/// Rate-limiter bucket for X oEmbed fetches.
+pub const EMBED_X_BUCKET: &str = "embed:x";
+
+/// Default production YouTube oEmbed origin.
+pub const DEFAULT_YOUTUBE_OEMBED_BASE: &str = "https://www.youtube.com";
+
+/// Default production YouTube thumbnail CDN origin.
+pub const DEFAULT_YOUTUBE_THUMB_BASE: &str = "https://i.ytimg.com";
+
+/// Default production X oEmbed origin (`publish.x.com` directly avoids the `publish.twitter.com` 301).
+pub const DEFAULT_X_OEMBED_BASE: &str = "https://publish.x.com";
+
+/// Configurable upstream endpoint bases for [`LinkEmbedService`] (overrideable for loopback HTTP tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkEmbedEndpoints {
+    pub youtube_oembed_base: String,
+    pub youtube_thumb_base: String,
+    pub x_oembed_base: String,
+    pub allow_loopback_http: bool,
+}
+
+impl Default for LinkEmbedEndpoints {
+    fn default() -> Self {
+        Self {
+            youtube_oembed_base: DEFAULT_YOUTUBE_OEMBED_BASE.to_string(),
+            youtube_thumb_base: DEFAULT_YOUTUBE_THUMB_BASE.to_string(),
+            x_oembed_base: DEFAULT_X_OEMBED_BASE.to_string(),
+            allow_loopback_http: false,
+        }
+    }
+}
+
+/// Configuration for [`LinkEmbedService`].
+#[derive(Debug, Clone)]
+pub struct LinkEmbedServiceConfig {
+    pub cache_dir: Option<PathBuf>,
+    pub ttl: Duration,
+    pub max_entries: usize,
+    pub timeout: Duration,
+    pub endpoints: LinkEmbedEndpoints,
+    pub rate_limiter: EndpointRateLimiter,
+}
+
+impl LinkEmbedServiceConfig {
+    pub fn new(cache_dir: Option<PathBuf>) -> Self {
+        Self {
+            cache_dir,
+            ttl: DEFAULT_EMBED_CACHE_TTL,
+            max_entries: DEFAULT_EMBED_CACHE_MAX_ENTRIES,
+            timeout: DEFAULT_EMBED_HTTP_TIMEOUT,
+            endpoints: LinkEmbedEndpoints::default(),
+            rate_limiter: default_embed_rate_limiter(),
+        }
+    }
+}
+
+fn default_embed_rate_limiter() -> EndpointRateLimiter {
+    let mut cfg = EndpointRateLimitConfig::default();
+    let bucket_cfg = EndpointBucketConfig::new(Duration::from_millis(250)).with_burst(4);
+    cfg.bucket_overrides
+        .insert(EMBED_YOUTUBE_BUCKET.to_string(), bucket_cfg);
+    cfg.bucket_overrides
+        .insert(EMBED_X_BUCKET.to_string(), bucket_cfg);
+    EndpointRateLimiter::new(cfg)
+}
+
+#[derive(Debug, Clone)]
+struct CachedEmbedEntry {
+    fetched_at_secs: u64,
+    last_used_seq: u64,
+    data: LinkEmbedData,
+}
+
+#[derive(Debug, Default)]
+struct EmbedMemCache {
+    next_seq: u64,
+    entries: HashMap<String, CachedEmbedEntry>,
+}
+
+impl EmbedMemCache {
+    fn get_fresh(&mut self, cache_key: &str, now_secs: u64, ttl_secs: u64) -> Option<LinkEmbedData> {
+        let is_expired = self
+            .entries
+            .get(cache_key)
+            .is_some_and(|e| now_secs.saturating_sub(e.fetched_at_secs) >= ttl_secs);
+        if is_expired {
+            self.entries.remove(cache_key);
+            return None;
+        }
+        let seq = self.next_seq.wrapping_add(1);
+        self.next_seq = seq;
+        if let Some(entry) = self.entries.get_mut(cache_key) {
+            entry.last_used_seq = seq;
+            Some(entry.data.clone())
+        } else {
+            None
+        }
+    }
+
+    fn peek_fresh(&self, cache_key: &str, now_secs: u64, ttl_secs: u64) -> Option<LinkEmbedData> {
+        let entry = self.entries.get(cache_key)?;
+        if now_secs.saturating_sub(entry.fetched_at_secs) >= ttl_secs {
+            return None;
+        }
+        Some(entry.data.clone())
+    }
+
+    fn insert(
+        &mut self,
+        cache_key: String,
+        data: LinkEmbedData,
+        now_secs: u64,
+        max_entries: usize,
+    ) -> Vec<LinkEmbedData> {
+        let seq = self.next_seq.wrapping_add(1);
+        self.next_seq = seq;
+        self.entries.insert(
+            cache_key,
+            CachedEmbedEntry {
+                fetched_at_secs: now_secs,
+                last_used_seq: seq,
+                data,
+            },
+        );
+        let cap = max_entries.max(1);
+        let mut evicted = Vec::new();
+        while self.entries.len() > cap {
+            let oldest_key = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| (v.last_used_seq, v.fetched_at_secs))
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest_key else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&k) {
+                evicted.push(removed.data);
+            }
+        }
+        evicted
+    }
+
+    fn remove_by_stems(&mut self, evicted_stems: &[String]) {
+        if evicted_stems.is_empty() {
+            return;
+        }
+        let stem_set: HashSet<&str> = evicted_stems.iter().map(String::as_str).collect();
+        self.entries
+            .retain(|cache_key, _| !stem_set.contains(entry_stem(cache_key).as_str()));
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DiskEmbedRecord {
+    fetched_at_secs: u64,
+    #[serde(default)]
+    fetched_at_micros: u64,
+    data: LinkEmbedData,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_filename: Option<String>,
+}
+
+#[derive(Debug)]
+struct LinkEmbedServiceInner {
+    cache_dir: Option<PathBuf>,
+    ttl_secs: u64,
+    max_entries: usize,
+    timeout: Duration,
+    endpoints: LinkEmbedEndpoints,
+    rate_limiter: EndpointRateLimiter,
+    public_mem: Mutex<EmbedMemCache>,
+    private_mem: Mutex<EmbedMemCache>,
+    private_thumbs: Mutex<HashMap<String, Arc<[u8]>>>,
+}
+
+/// Shared cookieless, proxy-routed, rate-limited service for resolving YouTube and X
+/// [`LinkEmbedData`] previews.
+#[derive(Clone, Debug)]
+pub struct LinkEmbedService {
+    inner: Arc<LinkEmbedServiceInner>,
+}
+
+impl LinkEmbedService {
+    /// Creates a service backed by `cache_dir` (e.g. `<data_dir>/embed_cache/`) with default
+    /// production endpoints, 24h TTL, and 512-entry rolling cap.
+    pub fn new(cache_dir: Option<PathBuf>) -> Self {
+        Self::with_config(LinkEmbedServiceConfig::new(cache_dir))
+    }
+
+    /// Creates a service with explicit configuration (endpoints, TTL, max entries, rate limiter).
+    pub fn with_config(config: LinkEmbedServiceConfig) -> Self {
+        Self {
+            inner: Arc::new(LinkEmbedServiceInner {
+                cache_dir: config.cache_dir,
+                ttl_secs: config.ttl.as_secs().max(1),
+                max_entries: config.max_entries.max(1),
+                timeout: config.timeout,
+                endpoints: config.endpoints,
+                rate_limiter: config.rate_limiter,
+                public_mem: Mutex::new(EmbedMemCache::default()),
+                private_mem: Mutex::new(EmbedMemCache::default()),
+                private_thumbs: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Non-blocking $O(1)$ in-memory cache lookup suitable for `view()` and `PostScreenshot`.
+    ///
+    /// Never performs disk I/O or network requests. When `is_private == true`, reads exclusively
+    /// from the private in-memory cache.
+    pub fn peek_cached(&self, key: &LinkEmbedKey, is_private: bool) -> Option<LinkEmbedData> {
+        let now = unix_now_secs();
+        let cache_key = key.cache_key();
+        let guard = if is_private {
+            lock_unpoisoned(&self.inner.private_mem)
+        } else {
+            lock_unpoisoned(&self.inner.public_mem)
+        };
+        guard.peek_fresh(&cache_key, now, self.inner.ttl_secs)
+    }
+
+    /// Returns RAM-only verified thumbnail bytes stored for a `PrivateTab` [`MediaKey::Ephemeral`].
+    pub fn peek_private_thumbnail_bytes(&self, media_key: &MediaKey) -> Option<Arc<[u8]>> {
+        let key_str = media_key.as_ephemeral_key()?;
+        let guard = lock_unpoisoned(&self.inner.private_thumbs);
+        guard.get(key_str).cloned()
+    }
+
+    /// Purges all RAM-only `PrivateTab` metadata and thumbnail bytes.
+    pub fn clear_private_cache(&self) {
+        lock_unpoisoned(&self.inner.private_mem).entries.clear();
+        lock_unpoisoned(&self.inner.private_thumbs).clear();
+    }
+
+    /// Resolves `key` using the interactive priority lane, checking in-memory cache, rolling disk
+    /// cache (skipped when `is_private == true`), and finally coalesced cookieless HTTP fetches.
+    pub async fn resolve(
+        &self,
+        key: &LinkEmbedKey,
+        is_private: bool,
+        proxy: &ProxyPolicy,
+    ) -> Result<LinkEmbedData, String> {
+        self.resolve_with_priority(key, is_private, proxy, RequestPriority::Interactive)
+            .await
+    }
+
+    /// Resolves `key` with an explicit [`RequestPriority`] lane (`Interactive` for click-to-load,
+    /// `Background` for auto-load).
+    pub async fn resolve_with_priority(
+        &self,
+        key: &LinkEmbedKey,
+        is_private: bool,
+        proxy: &ProxyPolicy,
+        priority: RequestPriority,
+    ) -> Result<LinkEmbedData, String> {
+        let cache_key = key.cache_key();
+        let now = unix_now_secs();
+
+        // 1. In-memory cache hit check (strictly partitioned by `is_private`).
+        {
+            let mut guard = if is_private {
+                lock_unpoisoned(&self.inner.private_mem)
+            } else {
+                lock_unpoisoned(&self.inner.public_mem)
+            };
+            if let Some(hit) = guard.get_fresh(&cache_key, now, self.inner.ttl_secs) {
+                return Ok(hit);
+            }
+        }
+
+        // 2. Rolling disk cache check (NEVER read or write disk when `is_private == true`).
+        if !is_private && let Some(cache_dir) = self.inner.cache_dir.clone() {
+            let ck = cache_key.clone();
+            let ttl_secs = self.inner.ttl_secs;
+            let disk_hit = tokio::task::spawn_blocking(move || {
+                read_disk_cache_entry(&cache_dir, &ck, now, ttl_secs)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(data) = disk_hit {
+                let mut guard = lock_unpoisoned(&self.inner.public_mem);
+                guard.insert(cache_key, data.clone(), now, self.inner.max_entries);
+                return Ok(data);
+            }
+        }
+
+        // 3. Coalesced cookieless, proxy-routed, rate-limited upstream fetch.
+        let bucket = match key.provider {
+            LinkEmbedProvider::YouTube => EMBED_YOUTUBE_BUCKET,
+            LinkEmbedProvider::X => EMBED_X_BUCKET,
+        };
+        let coalesce_key = format!("{}:{}", if is_private { "priv" } else { "pub" }, cache_key);
+        let svc = self.clone();
+        let owned_key = key.clone();
+        let owned_proxy = proxy.clone();
+        self.inner
+            .rate_limiter
+            .coalesce(bucket, &coalesce_key, priority, move |inflight| async move {
+                svc.inner
+                    .rate_limiter
+                    .acquire_for_inflight(&inflight, priority)
+                    .await;
+                let fetched = match owned_key.provider {
+                    LinkEmbedProvider::YouTube => {
+                        svc.fetch_youtube(&owned_key, &owned_proxy).await?
+                    }
+                    LinkEmbedProvider::X => svc.fetch_x(&owned_key, &owned_proxy).await?,
+                };
+                svc.store_resolved(&owned_key, is_private, fetched).await
+            })
+            .await
+    }
+
+    async fn fetch_oembed_json(
+        &self,
+        url: &str,
+        bucket: &str,
+        context: &str,
+        proxy: &ProxyPolicy,
+    ) -> Result<Vec<u8>, String> {
+        let label = if bucket == EMBED_YOUTUBE_BUCKET {
+            "YouTube oEmbed"
+        } else {
+            "X oEmbed"
+        };
+        let client = build_public_cookieless_client_with_proxy(
+            url,
+            self.inner.timeout,
+            self.inner.endpoints.allow_loopback_http,
+            context,
+            proxy,
+        )
+        .await?;
+
+        log_http_request("link_embed", "GET", url, context);
+        let started = std::time::Instant::now();
+        let resp = client.get(url).send().await.map_err(|e| {
+            let msg = format!("{label} request failed: {e}");
+            log_http_error("link_embed", "GET", url, &msg);
+            msg
+        })?;
+
+        let status = resp.status();
+        let retry_after = header_str(resp.headers(), "retry-after");
+        if matches!(status.as_u16(), 429 | 503) {
+            apply_rate_limit_backoff(
+                &self.inner.rate_limiter,
+                bucket,
+                status.as_u16(),
+                retry_after.as_deref(),
+                None,
+            );
+        }
+        // Note: reqwest client has no cookie_store enabled, so all `Set-Cookie` headers are ignored.
+        let body = read_response_bytes_capped(resp, MAX_OEMBED_JSON_BYTES, label).await?;
+        log_http_response(
+            "link_embed",
+            "GET",
+            url,
+            status.as_u16(),
+            started.elapsed().as_millis(),
+            body.len(),
+        );
+
+        // Must check HTTP 200 OK before JSON parsing (YouTube returns 404 plain text, X returns HTML).
+        if status != reqwest::StatusCode::OK {
+            return Err(format!("{label} returned HTTP {}", status.as_u16()));
+        }
+        self.inner.rate_limiter.record_success(bucket);
+        Ok(body)
+    }
+
+    async fn fetch_youtube(
+        &self,
+        key: &LinkEmbedKey,
+        proxy: &ProxyPolicy,
+    ) -> Result<(LinkEmbedData, Option<(Vec<u8>, &'static str)>), String> {
+        let base = self.inner.endpoints.youtube_oembed_base.trim_end_matches('/');
+        let encoded_url = percent_encode_query_value(&key.canonical_url);
+        let oembed_url = format!("{base}/oembed?url={encoded_url}&format=json");
+
+        let body = self
+            .fetch_oembed_json(&oembed_url, EMBED_YOUTUBE_BUCKET, "youtube_oembed", proxy)
+            .await?;
+
+        let payload: YouTubeOEmbedResponse = serde_json::from_slice(&body)
+            .map_err(|e| format!("Invalid YouTube oEmbed JSON: {e}"))?;
+
+        let thumb_base = self.inner.endpoints.youtube_thumb_base.trim_end_matches('/');
+        let thumb_url = format!("{thumb_base}/vi/{}/mqdefault.jpg", key.item_id);
+        let verified_thumb = self.fetch_youtube_thumbnail(&thumb_url, proxy).await;
+
+        let data = LinkEmbedData {
+            provider: LinkEmbedProvider::YouTube,
+            canonical_url: key.canonical_url.clone(),
+            display_url: key.canonical_url.clone(),
+            title: payload.title.trim().to_string(),
+            author_name: payload.author_name.trim().to_string(),
+            author_handle: None,
+            body_text: None,
+            timestamp_label: None,
+            thumbnail_url: verified_thumb.as_ref().map(|_| thumb_url),
+            thumbnail_media_key: None,
+        };
+
+        Ok((data, verified_thumb))
+    }
+
+    /// Fetches `mqdefault.jpg` from `i.ytimg.com` (or configured test base).
+    ///
+    /// **CRITICAL:** Strictly checks `status == 200 OK` **BEFORE** `verify_media_payload` so
+    /// `i.ytimg.com`'s valid 1,097-byte HTTP `404` grey placeholder JPEG is always rejected.
+    async fn fetch_youtube_thumbnail(
+        &self,
+        thumb_url: &str,
+        proxy: &ProxyPolicy,
+    ) -> Option<(Vec<u8>, &'static str)> {
+        let client = build_public_cookieless_client_with_proxy(
+            thumb_url,
+            self.inner.timeout,
+            self.inner.endpoints.allow_loopback_http,
+            "youtube_thumb",
+            proxy,
+        )
+        .await
+        .ok()?;
+
+        log_http_request("link_embed", "GET", thumb_url, "youtube_thumb");
+        let started = std::time::Instant::now();
+        let resp = match client
+            .get(thumb_url)
+            .header(reqwest::header::ACCEPT, IMAGE_ACCEPT_HEADER)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                log_http_error(
+                    "link_embed",
+                    "GET",
+                    thumb_url,
+                    &format!("YouTube thumbnail request failed: {e}"),
+                );
+                return None;
+            }
+        };
+
+        let status = resp.status();
+        let retry_after = header_str(resp.headers(), "retry-after");
+        if matches!(status.as_u16(), 429 | 503) {
+            apply_rate_limit_backoff(
+                &self.inner.rate_limiter,
+                EMBED_YOUTUBE_BUCKET,
+                status.as_u16(),
+                retry_after.as_deref(),
+                None,
+            );
+        }
+
+        // Reject non-200 BEFORE reading/sniffing magic bytes (blocks 404 placeholder JPEGs).
+        if status != reqwest::StatusCode::OK {
+            log_http_response(
+                "link_embed",
+                "GET",
+                thumb_url,
+                status.as_u16(),
+                started.elapsed().as_millis(),
+                0,
+            );
+            return None;
+        }
+
+        let bytes = read_response_bytes_capped(resp, MAX_EMBED_THUMB_BYTES, "YouTube thumbnail")
+            .await
+            .ok()?;
+        log_http_response(
+            "link_embed",
+            "GET",
+            thumb_url,
+            status.as_u16(),
+            started.elapsed().as_millis(),
+            bytes.len(),
+        );
+
+        let fmt = verify_media_payload(&bytes, None).ok()?;
+        Some((bytes, fmt.dot_extension()))
+    }
+
+    async fn fetch_x(
+        &self,
+        key: &LinkEmbedKey,
+        proxy: &ProxyPolicy,
+    ) -> Result<(LinkEmbedData, Option<(Vec<u8>, &'static str)>), String> {
+        let normalized_url = normalize_x_oembed_url(&key.canonical_url);
+        let base = self.inner.endpoints.x_oembed_base.trim_end_matches('/');
+        let encoded_url = percent_encode_query_value(&normalized_url);
+        let oembed_url = format!("{base}/oembed?url={encoded_url}&omit_script=true");
+
+        let body = self
+            .fetch_oembed_json(&oembed_url, EMBED_X_BUCKET, "x_oembed", proxy)
+            .await?;
+
+        let payload: XOEmbedResponse =
+            serde_json::from_slice(&body).map_err(|e| format!("Invalid X oEmbed JSON: {e}"))?;
+
+        let (body_text, timestamp_label) = parse_x_oembed_blockquote(&payload.html);
+        let author_handle = extract_x_handle_from_author_url(payload.author_url.as_deref());
+        let display_url = payload
+            .url
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| normalized_url.clone());
+        let author_name = decode_html_entities(payload.author_name.trim());
+        let title = match &author_handle {
+            Some(handle) => format!("{author_name} ({handle})"),
+            None => author_name.clone(),
+        };
+
+        let data = LinkEmbedData {
+            provider: LinkEmbedProvider::X,
+            canonical_url: normalized_url,
+            display_url,
+            title,
+            author_name,
+            author_handle,
+            body_text,
+            timestamp_label,
+            thumbnail_url: None,
+            thumbnail_media_key: None,
+        };
+
+        Ok((data, None))
+    }
+
+    async fn store_resolved(
+        &self,
+        key: &LinkEmbedKey,
+        is_private: bool,
+        (mut data, thumb): (LinkEmbedData, Option<(Vec<u8>, &'static str)>),
+    ) -> Result<LinkEmbedData, String> {
+        let now = unix_now_secs();
+        let cache_key = key.cache_key();
+
+        if is_private {
+            // Strictly in-memory: ZERO disk reads or writes!
+            if let Some((bytes, _ext)) = thumb {
+                let eph_key = format!("embed:thumb:{cache_key}");
+                lock_unpoisoned(&self.inner.private_thumbs)
+                    .insert(eph_key.clone(), Arc::from(bytes));
+                data.thumbnail_media_key = Some(MediaKey::Ephemeral(eph_key));
+            }
+            let evicted = {
+                let mut guard = lock_unpoisoned(&self.inner.private_mem);
+                guard.insert(cache_key, data.clone(), now, self.inner.max_entries)
+            };
+            if !evicted.is_empty() {
+                let mut thumbs = lock_unpoisoned(&self.inner.private_thumbs);
+                for item in evicted {
+                    if let Some(MediaKey::Ephemeral(ek)) = item.thumbnail_media_key {
+                        thumbs.remove(&ek);
+                    }
+                }
+            }
+            return Ok(data);
+        }
+
+        // Public mode: persist to rolling `<data_dir>/embed_cache/` if configured.
+        let mut evicted_stems = Vec::new();
+        if let Some(cache_dir) = self.inner.cache_dir.clone() {
+            let ck = cache_key.clone();
+            let max_entries = self.inner.max_entries;
+            let data_for_disk = data.clone();
+            let (persisted, evicted) = tokio::task::spawn_blocking(move || {
+                write_disk_cache_entry(&cache_dir, &ck, data_for_disk, thumb, now, max_entries)
+            })
+            .await
+            .map_err(|e| format!("Embed cache persistence task failed: {e}"))??;
+            data = persisted;
+            evicted_stems = evicted;
+        }
+
+        {
+            let mut guard = lock_unpoisoned(&self.inner.public_mem);
+            guard.remove_by_stems(&evicted_stems);
+            guard.insert(cache_key, data.clone(), now, self.inner.max_entries);
+        }
+        Ok(data)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Upstream DTOs & HTML/URL helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct YouTubeOEmbedResponse {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    author_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct XOEmbedResponse {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    author_name: String,
+    #[serde(default)]
+    author_url: Option<String>,
+    #[serde(default)]
+    html: String,
+}
+
+fn normalize_x_oembed_url(url: &str) -> String {
+    if let Some(idx) = url.find("/i/web/status/") {
+        let before = &url[..idx];
+        let after = &url[idx + "/i/web/status/".len()..];
+        format!("{before}/i/status/{after}")
+    } else {
+        url.to_string()
+    }
+}
+
+fn extract_x_handle_from_author_url(author_url: Option<&str>) -> Option<String> {
+    let raw = author_url?.trim().trim_end_matches('/');
+    let (_, handle) = raw.rsplit_once('/')?;
+    let clean = handle.trim_start_matches('@');
+    if clean.is_empty()
+        || clean.len() > 32
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    Some(format!("@{clean}"))
+}
+
+/// Extracts `(tweet_text, timestamp_label)` from X oEmbed's `<blockquote class="twitter-tweet">`
+/// HTML payload, converting `<br>` to newlines, stripping tags, and decoding HTML entities.
+pub(crate) fn parse_x_oembed_blockquote(html: &str) -> (Option<String>, Option<String>) {
+    let lower = html.to_ascii_lowercase();
+
+    // 1. Extract tweet body inside `<p ...>...</p>`.
+    let mut p_end_byte: usize = 0;
+    let body_text = if let Some(p_open) = lower.find("<p")
+        && let Some(rel_gt) = html[p_open..].find('>')
+    {
+        let content_start = p_open + rel_gt + 1;
+        if let Some(rel_close) = lower[content_start..].find("</p>") {
+            let content_end = content_start + rel_close;
+            p_end_byte = content_end + "</p>".len();
+            let raw_inner = &html[content_start..content_end];
+            let cleaned = strip_html_tags_preserving_br(raw_inner);
+            let decoded = decode_html_entities(&cleaned).trim().to_string();
+            if decoded.is_empty() {
+                None
+            } else {
+                Some(decoded)
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 2. Extract trailing date string inside the last `<a ...>...</a>` after `</p>`.
+    let tail = if p_end_byte <= html.len() && html.is_char_boundary(p_end_byte) {
+        &html[p_end_byte..]
+    } else {
+        html
+    };
+    let tail_lower = tail.to_ascii_lowercase();
+    let timestamp_label = if let Some(a_open) = tail_lower.rfind("<a")
+        && let Some(rel_gt) = tail[a_open..].find('>')
+    {
+        let text_start = a_open + rel_gt + 1;
+        if let Some(rel_close) = tail_lower[text_start..].find("</a>") {
+            let raw_date = &tail[text_start..text_start + rel_close];
+            let cleaned = strip_html_tags_preserving_br(raw_date);
+            let decoded = decode_html_entities(&cleaned).trim().to_string();
+            if decoded.is_empty() {
+                None
+            } else {
+                Some(decoded)
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (body_text, timestamp_label)
+}
+
+fn strip_html_tags_preserving_br(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            break;
+        };
+        let tag = after_lt[..gt].trim();
+        let tag_lower = tag.to_ascii_lowercase();
+        if tag_lower == "br"
+            || tag_lower == "br/"
+            || tag_lower.starts_with("br ")
+            || tag_lower.starts_with("br/")
+        {
+            out.push('\n');
+        }
+        rest = &after_lt[gt + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn percent_encode_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0x0F) as usize]));
+        }
+    }
+    out
+}
+
+fn header_str(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded rolling disk cache (`<data_dir>/embed_cache/`)
+// ---------------------------------------------------------------------------
+
+fn entry_stem(cache_key: &str) -> String {
+    sha256_hex(cache_key.as_bytes())
+}
+
+fn read_disk_cache_entry(
+    cache_dir: &Path,
+    cache_key: &str,
+    now_secs: u64,
+    ttl_secs: u64,
+) -> Option<LinkEmbedData> {
+    let stem = entry_stem(cache_key);
+    let json_path = cache_dir.join(format!("{stem}.json"));
+    let raw = std::fs::read(&json_path).ok()?;
+    let mut record: DiskEmbedRecord = serde_json::from_slice(&raw).ok()?;
+
+    if now_secs.saturating_sub(record.fetched_at_secs) >= ttl_secs {
+        let _ = std::fs::remove_file(&json_path);
+        if let Some(ref tf) = record.thumb_filename {
+            let _ = std::fs::remove_file(cache_dir.join(tf));
+        }
+        return None;
+    }
+
+    if let Some(ref tf) = record.thumb_filename {
+        let thumb_path = cache_dir.join(tf);
+        if thumb_path.exists() {
+            record.data.thumbnail_media_key = Some(MediaKey::Disk(thumb_path));
+        } else {
+            record.data.thumbnail_media_key = None;
+        }
+    }
+    Some(record.data)
+}
+
+fn write_disk_cache_entry(
+    cache_dir: &Path,
+    cache_key: &str,
+    mut data: LinkEmbedData,
+    thumb: Option<(Vec<u8>, &'static str)>,
+    now_secs: u64,
+    max_entries: usize,
+) -> Result<(LinkEmbedData, Vec<String>), String> {
+    std::fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("Failed to create embed cache dir: {e}"))?;
+
+    let stem = entry_stem(cache_key);
+    let thumb_filename = if let Some((bytes, dot_ext)) = thumb {
+        let filename = format!("{stem}{dot_ext}");
+        let thumb_path = cache_dir.join(&filename);
+        write_atomic_0600(&thumb_path, &bytes)
+            .map_err(|e| format!("Failed to write embed thumbnail: {e}"))?;
+        data.thumbnail_media_key = Some(MediaKey::Disk(thumb_path));
+        Some(filename)
+    } else {
+        None
+    };
+
+    let now_micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.as_micros() % 1_000_000) as u64)
+        .unwrap_or(0);
+    let record = DiskEmbedRecord {
+        fetched_at_secs: now_secs,
+        fetched_at_micros: now_micros,
+        data: data.clone(),
+        thumb_filename,
+    };
+    let json_bytes = serde_json::to_vec(&record)
+        .map_err(|e| format!("Failed to serialize embed cache record: {e}"))?;
+    let json_path = cache_dir.join(format!("{stem}.json"));
+    write_atomic_0600(&json_path, &json_bytes)
+        .map_err(|e| format!("Failed to write embed cache record: {e}"))?;
+
+    let evicted_stems = enforce_disk_cache_cap(cache_dir, max_entries, &stem);
+    Ok((data, evicted_stems))
+}
+
+struct DiskCacheEntryMeta {
+    is_kept: bool,
+    ts_secs: u64,
+    ts_micros: u64,
+    json_path: PathBuf,
+    stem: Option<String>,
+    thumb_filename: Option<String>,
+}
+
+fn enforce_disk_cache_cap(cache_dir: &Path, max_entries: usize, keep_stem: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(cache_dir) else {
+        return Vec::new();
+    };
+    let keep_filename = format!("{keep_stem}.json");
+    let mut records: Vec<DiskCacheEntryMeta> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let is_kept = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == keep_filename);
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+        let (ts_secs, ts_micros, thumb_filename) = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<DiskEmbedRecord>(&b).ok())
+            .map(|r| (r.fetched_at_secs, r.fetched_at_micros, r.thumb_filename))
+            .unwrap_or_else(|| {
+                let mtime = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                (mtime, 0, None)
+            });
+        records.push(DiskCacheEntryMeta {
+            is_kept,
+            ts_secs,
+            ts_micros,
+            json_path: path,
+            stem,
+            thumb_filename,
+        });
+    }
+
+    let cap = max_entries.max(1);
+    if records.len() <= cap {
+        return Vec::new();
+    }
+    // Never evict the just-written entry (`is_kept == true` sorts last); otherwise evict oldest first.
+    records.sort_by(|a, b| {
+        (a.is_kept, a.ts_secs, a.ts_micros, &a.json_path)
+            .cmp(&(b.is_kept, b.ts_secs, b.ts_micros, &b.json_path))
+    });
+    let to_remove = records.len().saturating_sub(cap);
+    let mut evicted_stems = Vec::with_capacity(to_remove);
+    for meta in records.into_iter().take(to_remove) {
+        let _ = std::fs::remove_file(&meta.json_path);
+        if let Some(tf) = meta.thumb_filename {
+            let _ = std::fs::remove_file(cache_dir.join(tf));
+        }
+        if let Some(stem) = meta.stem {
+            evicted_stems.push(stem);
+        }
+    }
+    evicted_stems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Minimal valid JPEG bytes (SOI + APP0 + EOI) accepted by `verify_media_payload`.
+    const SAMPLE_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xFF\xD9";
+
+    #[derive(Clone)]
+    struct MockResponse {
+        status_line: &'static str,
+        content_type: &'static str,
+        extra_headers: Vec<(&'static str, &'static str)>,
+        body: Vec<u8>,
+    }
+
+    async fn spawn_loopback_server<F>(handler: F) -> (String, Arc<AtomicUsize>)
+    where
+        F: Fn(&str, &str) -> MockResponse + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let handler = Arc::new(handler);
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let h = Arc::clone(&handler);
+                let hits_req = Arc::clone(&hits_bg);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    hits_req.fetch_add(1, Ordering::SeqCst);
+
+                    let resp = h(path, &req);
+                    let mut head = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        resp.status_line,
+                        resp.content_type,
+                        resp.body.len()
+                    );
+                    for (k, v) in resp.extra_headers {
+                        head.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&resp.body).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://{addr}"), hits)
+    }
+
+    fn loopback_service(
+        base: &str,
+        cache_dir: Option<PathBuf>,
+        ttl: Duration,
+        max_entries: usize,
+    ) -> LinkEmbedService {
+        let mut cfg = LinkEmbedServiceConfig::new(cache_dir);
+        cfg.ttl = ttl;
+        cfg.max_entries = max_entries;
+        cfg.endpoints = LinkEmbedEndpoints {
+            youtube_oembed_base: base.to_string(),
+            youtube_thumb_base: base.to_string(),
+            x_oembed_base: base.to_string(),
+            allow_loopback_http: true,
+        };
+        // Fast rate limiter for deterministic unit tests.
+        let rl = EndpointRateLimitConfig {
+            enforce_rate_limits: true,
+            default_bucket: EndpointBucketConfig::new(Duration::ZERO).with_burst(16),
+            ..Default::default()
+        };
+        cfg.rate_limiter = EndpointRateLimiter::new(rl);
+        LinkEmbedService::with_config(cfg)
+    }
+
+    #[tokio::test]
+    async fn test_youtube_oembed_and_thumb_http_200_and_404_jpeg_rejected() {
+        let (base, hits) = spawn_loopback_server(|path, _req| {
+            if path.starts_with("/oembed?") && path.contains("dQw4w9WgXcQ") {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "application/json",
+                    extra_headers: vec![],
+                    body: br#"{"title":"Rick Astley - Never Gonna Give You Up","author_name":"Rick Astley"}"#.to_vec(),
+                }
+            } else if path == "/vi/dQw4w9WgXcQ/mqdefault.jpg" {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "image/jpeg",
+                    extra_headers: vec![],
+                    body: SAMPLE_JPEG.to_vec(),
+                }
+            } else if path.starts_with("/oembed?") && path.contains("NO_THUMB_11") {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "application/json",
+                    extra_headers: vec![],
+                    body: br#"{"title":"Video With 404 Placeholder Thumb","author_name":"Tester"}"#.to_vec(),
+                }
+            } else if path == "/vi/NO_THUMB_11/mqdefault.jpg" {
+                // Simulates i.ytimg.com returning a valid JPEG body with HTTP 404!
+                MockResponse {
+                    status_line: "404 Not Found",
+                    content_type: "image/jpeg",
+                    extra_headers: vec![],
+                    body: SAMPLE_JPEG.to_vec(),
+                }
+            } else {
+                MockResponse {
+                    status_line: "404 Not Found",
+                    content_type: "application/json; charset=UTF-8",
+                    extra_headers: vec![],
+                    body: b"Not Found".to_vec(),
+                }
+            }
+        })
+        .await;
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_yt");
+        let cache_dir = sandbox.join("embed_cache");
+        let svc = loopback_service(&base, Some(cache_dir.clone()), DEFAULT_EMBED_CACHE_TTL, 32);
+
+        // 1. Valid YouTube video -> oEmbed + mqdefault.jpg persisted to disk cache.
+        let key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ?si=track").expect("yt key");
+        assert!(svc.peek_cached(&key, false).is_none());
+        let resolved = svc
+            .resolve(&key, false, &ProxyPolicy::direct())
+            .await
+            .expect("resolve valid yt");
+        assert_eq!(resolved.title, "Rick Astley - Never Gonna Give You Up");
+        assert_eq!(resolved.author_name, "Rick Astley");
+        let thumb_path = resolved
+            .thumbnail_media_key
+            .as_ref()
+            .and_then(MediaKey::as_disk_path)
+            .expect("disk thumbnail path");
+        assert!(thumb_path.exists());
+        assert_eq!(std::fs::read(thumb_path).expect("read thumb"), SAMPLE_JPEG);
+        assert!(svc.peek_cached(&key, false).is_some());
+
+        // 2. HTTP 404 returning valid JPEG bytes MUST be rejected before magic-byte sniffing.
+        let key_404_thumb =
+            LinkEmbedKey::parse("https://www.youtube.com/watch?v=NO_THUMB_11").expect("key");
+        let resolved_404_thumb = svc
+            .resolve(&key_404_thumb, false, &ProxyPolicy::direct())
+            .await
+            .expect("oembed succeeds even when thumb 404s");
+        assert!(
+            resolved_404_thumb.thumbnail_media_key.is_none(),
+            "404 JPEG placeholder must be rejected"
+        );
+        assert!(resolved_404_thumb.thumbnail_url.is_none());
+
+        // 3. Deleted/nonexistent video returning HTTP 404 plain text fails cleanly.
+        let missing =
+            LinkEmbedKey::parse("https://www.youtube.com/watch?v=00000000000").expect("missing");
+        let err = svc
+            .resolve(&missing, false, &ProxyPolicy::direct())
+            .await
+            .expect_err("404 oEmbed should fail");
+        assert!(err.contains("404"), "err={err}");
+        assert!(hits.load(Ordering::SeqCst) >= 5);
+    }
+
+    #[tokio::test]
+    async fn test_x_oembed_cookieless_entity_decoding_i_web_normalization_and_404() {
+        let saw_cookie_header = Arc::new(AtomicUsize::new(0));
+        let saw_i_web_path = Arc::new(AtomicUsize::new(0));
+        let saw_cookie_bg = Arc::clone(&saw_cookie_header);
+        let saw_i_web_bg = Arc::clone(&saw_i_web_path);
+
+        let (base, _hits) = spawn_loopback_server(move |path, req| {
+            if req.to_ascii_lowercase().contains("\ncookie:") {
+                saw_cookie_bg.fetch_add(1, Ordering::SeqCst);
+            }
+            if path.contains("%2Fi%2Fweb%2Fstatus%2F") || path.contains("/i/web/status/") {
+                saw_i_web_bg.fetch_add(1, Ordering::SeqCst);
+            }
+            if path.starts_with("/oembed?") && path.contains("omit_script=true") && path.contains("status%2F20") {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "application/json; charset=utf-8",
+                    extra_headers: vec![
+                        ("Set-Cookie", "guest_id=v1%3A999; Domain=.x.com; Path=/"),
+                        ("Set-Cookie", "personalization_id=abc; Path=/"),
+                    ],
+                    body: br#"{
+                        "url": "https://x.com/jack/status/20",
+                        "author_name": "jack &amp; co",
+                        "author_url": "https://x.com/jack",
+                        "html": "<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">just setting up my twttr &amp; &lt;3<br>line 2 <a href=\"https://t.co/x\">link</a></p>&mdash; jack (@jack) <a href=\"https://x.com/jack/status/20?ref_src=twsrc%5Etfw\">March 21, 2006</a></blockquote>\n"
+                    }"#.to_vec(),
+                }
+            } else {
+                MockResponse {
+                    status_line: "404 Not Found",
+                    content_type: "text/html; charset=utf-8",
+                    extra_headers: vec![],
+                    body: b"<!DOCTYPE html><html><body>Not Found</body></html>".to_vec(),
+                }
+            }
+        })
+        .await;
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_x");
+        let svc = loopback_service(
+            &base,
+            Some(sandbox.join("embed_cache")),
+            DEFAULT_EMBED_CACHE_TTL,
+            32,
+        );
+
+        // `/i/web/status/20` is normalized to `/i/status/20` before querying oEmbed.
+        let key = LinkEmbedKey::parse("https://x.com/i/web/status/20").expect("x key");
+        assert_eq!(key.canonical_url, "https://x.com/i/status/20");
+
+        let resolved = svc
+            .resolve(&key, false, &ProxyPolicy::direct())
+            .await
+            .expect("resolve x oembed");
+        assert_eq!(resolved.author_name, "jack & co");
+        assert_eq!(resolved.author_handle.as_deref(), Some("@jack"));
+        assert_eq!(
+            resolved.body_text.as_deref(),
+            Some("just setting up my twttr & <3\nline 2 link")
+        );
+        assert_eq!(resolved.timestamp_label.as_deref(), Some("March 21, 2006"));
+        assert_eq!(saw_i_web_path.load(Ordering::SeqCst), 0);
+
+        // Second request (404 tweet) must never send back Set-Cookie headers from the first response.
+        let missing = LinkEmbedKey::parse("https://x.com/jack/status/999999").expect("missing x");
+        let err = svc
+            .resolve(&missing, false, &ProxyPolicy::direct())
+            .await
+            .expect_err("404 HTML error page rejected");
+        assert!(err.contains("404"), "err={err}");
+        assert_eq!(
+            saw_cookie_header.load(Ordering::SeqCst),
+            0,
+            "cookieless client must ignore Set-Cookie and never send Cookie headers"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_rolling_disk_cache_hit_ttl_expiry_and_eviction() {
+        let (base, hits) = spawn_loopback_server(|path, _req| {
+            if path.starts_with("/oembed?") {
+                let id = if path.contains("AAAAAAAAAAA") {
+                    "AAA"
+                } else if path.contains("BBBBBBBBBBB") {
+                    "BBB"
+                } else {
+                    "CCC"
+                };
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "application/json",
+                    extra_headers: vec![],
+                    body: format!(r#"{{"title":"Title {id}","author_name":"Author {id}"}}"#)
+                        .into_bytes(),
+                }
+            } else {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "image/jpeg",
+                    extra_headers: vec![],
+                    body: SAMPLE_JPEG.to_vec(),
+                }
+            }
+        })
+        .await;
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_cache");
+        let cache_dir = sandbox.join("embed_cache");
+
+        // Cap at 2 entries.
+        let svc1 = loopback_service(&base, Some(cache_dir.clone()), Duration::from_secs(3600), 2);
+        let k1 = LinkEmbedKey::parse("https://youtu.be/AAAAAAAAAAA").expect("k1");
+        let k2 = LinkEmbedKey::parse("https://youtu.be/BBBBBBBBBBB").expect("k2");
+        let k3 = LinkEmbedKey::parse("https://youtu.be/CCCCCCCCCCC").expect("k3");
+
+        let _ = svc1
+            .resolve(&k1, false, &ProxyPolicy::direct())
+            .await
+            .expect("k1");
+        let hits_after_k1 = hits.load(Ordering::SeqCst);
+
+        // Fresh service instance with empty RAM cache hits rolling disk cache with 0 network requests!
+        let svc2 = loopback_service(&base, Some(cache_dir.clone()), Duration::from_secs(3600), 2);
+        let from_disk = svc2
+            .resolve(&k1, false, &ProxyPolicy::direct())
+            .await
+            .expect("disk cache hit");
+        assert_eq!(from_disk.title, "Title AAA");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            hits_after_k1,
+            "disk cache hit must not issue HTTP requests"
+        );
+
+        // Insert k2 and k3 -> cap of 2 evicts oldest entry on disk.
+        let _ = svc1
+            .resolve(&k2, false, &ProxyPolicy::direct())
+            .await
+            .expect("k2");
+        let _ = svc1
+            .resolve(&k3, false, &ProxyPolicy::direct())
+            .await
+            .expect("k3");
+        let json_count = std::fs::read_dir(&cache_dir)
+            .expect("read cache dir")
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .count();
+        assert_eq!(json_count, 2, "rolling disk cache must stay bounded at max_entries=2");
+
+        // TTL expiry: backdate an entry's fetched_at_secs and verify fresh service refetches it.
+        let k3_json = cache_dir.join(format!("{}.json", entry_stem(&k3.cache_key())));
+        let mut rec: DiskEmbedRecord =
+            serde_json::from_slice(&std::fs::read(&k3_json).expect("read k3 json"))
+                .expect("parse k3 json");
+        rec.fetched_at_secs = 1; // expired long ago
+        write_atomic_0600(&k3_json, &serde_json::to_vec(&rec).expect("ser")).expect("write");
+
+        let hits_before_expired = hits.load(Ordering::SeqCst);
+        let svc3 = loopback_service(&base, Some(cache_dir), Duration::from_secs(60), 2);
+        let _ = svc3
+            .resolve(&k3, false, &ProxyPolicy::direct())
+            .await
+            .expect("refetch expired k3");
+        assert!(
+            hits.load(Ordering::SeqCst) > hits_before_expired,
+            "expired disk entry must trigger a fresh upstream fetch"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_private_tab_zero_disk_write_and_isolation() {
+        let (base, _hits) = spawn_loopback_server(|path, _req| {
+            if path.starts_with("/oembed?") {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "application/json",
+                    extra_headers: vec![],
+                    body: br#"{"title":"Private Video","author_name":"Secret"}"#.to_vec(),
+                }
+            } else {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "image/jpeg",
+                    extra_headers: vec![],
+                    body: SAMPLE_JPEG.to_vec(),
+                }
+            }
+        })
+        .await;
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_private");
+        let cache_dir = sandbox.join("embed_cache");
+        let svc = loopback_service(&base, Some(cache_dir.clone()), DEFAULT_EMBED_CACHE_TTL, 32);
+
+        let key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt key");
+        let resolved = svc
+            .resolve(&key, true, &ProxyPolicy::direct())
+            .await
+            .expect("private resolve");
+        assert_eq!(resolved.title, "Private Video");
+
+        // Zero disk directory or files created in PrivateTab mode.
+        assert!(
+            !cache_dir.exists(),
+            "PrivateTab embed resolution must never create or write to disk cache"
+        );
+
+        // Thumbnail is stored strictly in RAM under MediaKey::Ephemeral.
+        let thumb_key = resolved
+            .thumbnail_media_key
+            .as_ref()
+            .expect("ephemeral thumb key");
+        assert!(thumb_key.is_ephemeral());
+        assert_eq!(
+            svc.peek_private_thumbnail_bytes(thumb_key)
+                .as_deref(),
+            Some(SAMPLE_JPEG)
+        );
+
+        // Partitioned from public cache.
+        assert!(svc.peek_cached(&key, true).is_some());
+        assert!(svc.peek_cached(&key, false).is_none());
+
+        // Teardown clears all private data.
+        svc.clear_private_cache();
+        assert!(svc.peek_cached(&key, true).is_none());
+        assert!(svc.peek_private_thumbnail_bytes(thumb_key).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_disk_eviction_purges_matching_mru_entry_from_public_mem() {
+        let (base, _hits) = spawn_loopback_server(|path, _req| {
+            if path.starts_with("/oembed?") {
+                let id = if path.contains("AAAAAAAAAAA") {
+                    "AAA"
+                } else if path.contains("BBBBBBBBBBB") {
+                    "BBB"
+                } else {
+                    "CCC"
+                };
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "application/json",
+                    extra_headers: vec![],
+                    body: format!(r#"{{"title":"Title {id}","author_name":"Author {id}"}}"#)
+                        .into_bytes(),
+                }
+            } else {
+                MockResponse {
+                    status_line: "200 OK",
+                    content_type: "image/jpeg",
+                    extra_headers: vec![],
+                    body: SAMPLE_JPEG.to_vec(),
+                }
+            }
+        })
+        .await;
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_eviction_sync");
+        let cache_dir = sandbox.join("embed_cache");
+        let svc = loopback_service(&base, Some(cache_dir.clone()), Duration::from_secs(3600), 2);
+
+        let k1 = LinkEmbedKey::parse("https://youtu.be/AAAAAAAAAAA").expect("k1");
+        let k2 = LinkEmbedKey::parse("https://youtu.be/BBBBBBBBBBB").expect("k2");
+        let k3 = LinkEmbedKey::parse("https://youtu.be/CCCCCCCCCCC").expect("k3");
+
+        let d1 = svc
+            .resolve(&k1, false, &ProxyPolicy::direct())
+            .await
+            .expect("k1");
+        let k1_thumb = d1
+            .thumbnail_media_key
+            .as_ref()
+            .and_then(MediaKey::as_disk_path)
+            .expect("k1 disk thumb")
+            .to_path_buf();
+        assert!(k1_thumb.exists());
+
+        // Ensure k1 has strictly older disk timestamp than k2.
+        let k1_json = cache_dir.join(format!("{}.json", entry_stem(&k1.cache_key())));
+        let mut rec1: DiskEmbedRecord =
+            serde_json::from_slice(&std::fs::read(&k1_json).expect("read k1 json"))
+                .expect("parse k1 json");
+        rec1.fetched_at_secs = rec1.fetched_at_secs.saturating_sub(10);
+        write_atomic_0600(&k1_json, &serde_json::to_vec(&rec1).expect("ser")).expect("write");
+
+        let _d2 = svc
+            .resolve(&k2, false, &ProxyPolicy::direct())
+            .await
+            .expect("k2");
+
+        // Touch k1 so it becomes MRU in `public_mem` while remaining oldest FIFO on disk.
+        let _ = svc
+            .resolve(&k1, false, &ProxyPolicy::direct())
+            .await
+            .expect("touch k1 MRU");
+
+        // Insert k3: disk cap (=2) evicts oldest FIFO (k1) + its thumbnail; `public_mem` MUST
+        // also purge k1 so it never holds a dangling `MediaKey::Disk` path!
+        let _d3 = svc
+            .resolve(&k3, false, &ProxyPolicy::direct())
+            .await
+            .expect("k3");
+
+        assert!(!k1_thumb.exists(), "k1 thumbnail should be evicted from disk");
+        assert!(
+            svc.peek_cached(&k1, false).is_none(),
+            "k1 must be purged from public_mem after disk eviction"
+        );
+
+        for key in [&k1, &k2, &k3] {
+            if let Some(cached) = svc.peek_cached(key, false)
+                && let Some(path) = cached
+                    .thumbnail_media_key
+                    .as_ref()
+                    .and_then(MediaKey::as_disk_path)
+            {
+                assert!(
+                    path.exists(),
+                    "public_mem entry {} must never hold a dangling MediaKey::Disk path: {}",
+                    key.cache_key(),
+                    path.display()
+                );
+            }
+        }
+    }
+}

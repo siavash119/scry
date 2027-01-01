@@ -1739,6 +1739,7 @@ impl SettingsController {
             | ShellSettingsMessage::SetSidebarTabStyle(_)
             | ShellSettingsMessage::SetTimestampDisplayMode(_)
             | ShellSettingsMessage::SetImageScalingMode(_)
+            | ShellSettingsMessage::SetLinkEmbedMode(_)
             | ShellSettingsMessage::SetMediaResidencyPolicy(_)
             | ShellSettingsMessage::SetMediaPinScope(_)
             | ShellSettingsMessage::StepMediaWarmBudgetMib(_)
@@ -2292,5 +2293,87 @@ mod tests {
 
         let reloaded = SettingsController::load(profile);
         assert_eq!(reloaded.shell_settings().effective_post_font_size(), 13);
+    }
+
+    #[test]
+    fn test_link_embed_mode_settings_control_and_reset() {
+        use crate::settings_spec::SettingsControlSpec;
+
+        let sandbox = scry_core::TestSandbox::new("link_embed_mode_control");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+        let mut ctrl = SettingsController::load(profile.clone());
+        let mut router = RuntimeRouter::new();
+
+        // Default is ClickToLoad with no reset button on the Link Embeds card.
+        assert_eq!(
+            ctrl.shell_settings().link_embed_mode,
+            scry_core::LinkEmbedMode::ClickToLoad
+        );
+        let initial_spec = ctrl.global_section_spec("media", &router);
+        let card = initial_spec
+            .cards
+            .iter()
+            .find(|c| c.title == "Link Embeds")
+            .expect("Link Embeds card in media section");
+        assert!(card.reset_action.is_none());
+        let opts = card
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                SettingsControlSpec::SegmentedChoices { options, .. } => Some(options),
+                _ => None,
+            })
+            .expect("SegmentedChoices control for Link Embeds");
+        assert_eq!(opts.len(), 3);
+        assert!(opts.iter().any(|o| o.label == "Off" && !o.is_active));
+        assert!(opts.iter().any(|o| o.label == "Click to Load" && o.is_active));
+        assert!(opts.iter().any(|o| o.label == "Auto-Load" && !o.is_active));
+
+        // Update via ShellSettingsMessage::SetLinkEmbedMode -> persists & shows Reset.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetLinkEmbedMode(scry_core::LinkEmbedMode::AutoLoad),
+                true,
+            ),
+            &mut router,
+        );
+        assert_eq!(
+            ctrl.shell_settings().link_embed_mode,
+            scry_core::LinkEmbedMode::AutoLoad
+        );
+        let modified_spec = ctrl.global_section_spec("media", &router);
+        let modified_card = modified_spec
+            .cards
+            .iter()
+            .find(|c| c.title == "Link Embeds")
+            .expect("Link Embeds card");
+        let reset_btn = modified_card
+            .reset_action
+            .as_ref()
+            .expect("Reset button when modified");
+        assert_eq!(reset_btn.0, "Reset");
+
+        let reloaded = SettingsController::load(profile.clone());
+        assert_eq!(
+            reloaded.shell_settings().link_embed_mode,
+            scry_core::LinkEmbedMode::AutoLoad
+        );
+
+        // Trigger the Reset button message -> restores ClickToLoad.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(reset_btn.1.clone(), true),
+            &mut router,
+        );
+        assert_eq!(
+            ctrl.shell_settings().link_embed_mode,
+            scry_core::LinkEmbedMode::ClickToLoad
+        );
+        let reset_spec = ctrl.global_section_spec("media", &router);
+        let reset_card = reset_spec
+            .cards
+            .iter()
+            .find(|c| c.title == "Link Embeds")
+            .expect("Link Embeds card");
+        assert!(reset_card.reset_action.is_none());
     }
 }

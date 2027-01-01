@@ -910,6 +910,56 @@ impl DesktopNotificationMode {
     }
 }
 
+/// Global loading policy for inline YouTube and X `LinkEmbed` cards across stream plugins.
+///
+/// Defaults to [`LinkEmbedMode::ClickToLoad`] so browsing anonymous imageboards never leaks
+/// reader IPs to third-party embed endpoints without explicit user consent. `PrivateTab`s always
+/// downgrade [`LinkEmbedMode::AutoLoad`] to [`LinkEmbedMode::ClickToLoad`] via
+/// [`Self::effective_for_privacy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkEmbedMode {
+    /// Disable inline link embed cards entirely.
+    Off,
+    /// Render compact click-to-load stubs; fetch oEmbed metadata/thumbnails only on click.
+    #[default]
+    ClickToLoad,
+    /// Automatically resolve inline link embeds for visible posts (downgraded to `ClickToLoad`
+    /// in `PrivateTab`s).
+    AutoLoad,
+}
+
+impl LinkEmbedMode {
+    pub const ALL: &'static [Self] = &[Self::Off, Self::ClickToLoad, Self::AutoLoad];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ClickToLoad => "click_to_load",
+            Self::AutoLoad => "auto_load",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::ClickToLoad => "Click to Load",
+            Self::AutoLoad => "Auto-Load",
+        }
+    }
+
+    /// Returns the effective loading policy for a tab, always downgrading `AutoLoad` to
+    /// `ClickToLoad` when `is_private` is `true` so `PrivateTab`s never issue automatic
+    /// third-party embed requests.
+    pub fn effective_for_privacy(self, is_private: bool) -> Self {
+        if is_private && self == Self::AutoLoad {
+            Self::ClickToLoad
+        } else {
+            self
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
     #[serde(default = "default_ui_scale")]
@@ -930,6 +980,11 @@ pub struct ShellSettings {
     pub sidebar_tab_style: SidebarTabStyle,
     #[serde(default)]
     pub image_scaling_mode: ImageScalingMode,
+    /// Global loading policy for inline YouTube and X `LinkEmbed` cards (`Off`, `ClickToLoad`
+    /// default, or `AutoLoad`). `PrivateTab`s always downgrade `AutoLoad` to `ClickToLoad` with
+    /// zero disk writes.
+    #[serde(default)]
+    pub link_embed_mode: LinkEmbedMode,
     #[serde(default)]
     pub timestamp_display_mode: TimestampDisplayMode,
     #[serde(default)]
@@ -1100,6 +1155,7 @@ impl Default for ShellSettings {
             keep_sidebar_global_theme: false,
             sidebar_tab_style: SidebarTabStyle::default(),
             image_scaling_mode: ImageScalingMode::default(),
+            link_embed_mode: LinkEmbedMode::default(),
             timestamp_display_mode: TimestampDisplayMode::default(),
             media_residency_policy: MediaResidencyPolicy::default(),
             media_pin_scope: MediaPinScope::default(),
@@ -2598,5 +2654,61 @@ mod tests {
         assert!(chan_help.contains("--start-minimized"));
         let x_help = format_shell_help("scry-x", "scry-x", true, &[]);
         assert!(x_help.contains("--start-minimized"));
+    }
+
+    #[test]
+    fn test_link_embed_mode_defaults_privacy_and_serde() {
+        assert_eq!(LinkEmbedMode::default(), LinkEmbedMode::ClickToLoad);
+        assert_eq!(
+            LinkEmbedMode::Off.effective_for_privacy(false),
+            LinkEmbedMode::Off
+        );
+        assert_eq!(
+            LinkEmbedMode::Off.effective_for_privacy(true),
+            LinkEmbedMode::Off
+        );
+        assert_eq!(
+            LinkEmbedMode::ClickToLoad.effective_for_privacy(false),
+            LinkEmbedMode::ClickToLoad
+        );
+        assert_eq!(
+            LinkEmbedMode::ClickToLoad.effective_for_privacy(true),
+            LinkEmbedMode::ClickToLoad
+        );
+        assert_eq!(
+            LinkEmbedMode::AutoLoad.effective_for_privacy(false),
+            LinkEmbedMode::AutoLoad
+        );
+        // PrivateTab must always downgrade AutoLoad -> ClickToLoad.
+        assert_eq!(
+            LinkEmbedMode::AutoLoad.effective_for_privacy(true),
+            LinkEmbedMode::ClickToLoad
+        );
+
+        // Existing shell.json without link_embed_mode deserializes cleanly to ClickToLoad.
+        let legacy: ShellSettings =
+            serde_json::from_str(r#"{"theme":"dark"}"#).expect("legacy shell.json");
+        assert_eq!(legacy.link_embed_mode, LinkEmbedMode::ClickToLoad);
+
+        // Snake-case serde roundtrip across all variants + ShellSettings persistence.
+        for (mode, expected_json) in [
+            (LinkEmbedMode::Off, "\"off\""),
+            (LinkEmbedMode::ClickToLoad, "\"click_to_load\""),
+            (LinkEmbedMode::AutoLoad, "\"auto_load\""),
+        ] {
+            let encoded = serde_json::to_string(&mode).expect("serialize mode");
+            assert_eq!(encoded, expected_json);
+            let decoded: LinkEmbedMode = serde_json::from_str(&encoded).expect("deserialize mode");
+            assert_eq!(decoded, mode);
+        }
+
+        let mut settings = ShellSettings::default();
+        assert_eq!(settings.link_embed_mode, LinkEmbedMode::ClickToLoad);
+        settings.link_embed_mode = LinkEmbedMode::AutoLoad;
+        let sandbox = TestSandbox::new("link_embed_mode_settings");
+        let path = sandbox.join("shell.json");
+        settings.save_to(&path).expect("save shell.json");
+        let reloaded = ShellSettings::load_from(&path).expect("reload shell.json");
+        assert_eq!(reloaded.link_embed_mode, LinkEmbedMode::AutoLoad);
     }
 }

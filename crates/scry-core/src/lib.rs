@@ -14,6 +14,7 @@ pub mod hint_mode;
 pub mod icons;
 pub mod bookmarks;
 pub mod keybind;
+pub mod link_embed;
 pub mod palette;
 pub mod profile;
 pub mod proxy;
@@ -200,6 +201,14 @@ pub use keybind::{
     parse_keybind_sequence_csv, parse_plugin_sequence_csv, parse_shell_chord_csv,
     shell_command_category, spoiler_reveal_keybind_specs,
 };
+pub use link_embed::{
+    BodyBlock, LINK_EMBED_STUB_HEIGHT_PX, LINK_EMBED_X_CARD_MAX_HEIGHT_PX,
+    LINK_EMBED_X_CARD_MIN_HEIGHT_PX, LINK_EMBED_YOUTUBE_CARD_HEIGHT_PX,
+    LINK_EMBED_YOUTUBE_THUMB_HEIGHT_PX, LINK_EMBED_YOUTUBE_THUMB_WIDTH_PX, LinkEmbedData,
+    LinkEmbedKey, LinkEmbedProvider, LinkEmbedSpec, LinkEmbedState, ParsedLinkEmbedUrl,
+    extract_embed_keys_from_text, extract_embed_keys_in_order, parse_link_embed_url,
+    split_text_into_body_blocks,
+};
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, nested_card_surface_rgba, parse_hex_rgba,
     quote_link_color_rgba, resolve_theme_colors,
@@ -222,7 +231,7 @@ pub use profile::{
     DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DEFAULT_SHELL_USER_AGENT,
     DEFAULT_TAB_FONT_SIZE_PT, DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB, DEFAULT_UI_FONT_SIZE_PT,
     DEFAULT_UI_SCALE, DEFAULT_YT_DLP_COMMAND, DesktopNotificationMode, DockablePanelPrefs,
-    EphemeralMediaRole, ExternalOpenRequest, FocusScrollAlignment, ImageScalingMode, MAX_MEDIA_WARM_BUDGET_MIB, MAX_POST_FONT_SIZE_PT,
+    EphemeralMediaRole, ExternalOpenRequest, FocusScrollAlignment, ImageScalingMode, LinkEmbedMode, MAX_MEDIA_WARM_BUDGET_MIB, MAX_POST_FONT_SIZE_PT,
     MAX_TAB_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT, MAX_UI_SCALE, MEDIA_WARM_BUDGET_STEP_MIB,
     MIN_MEDIA_WARM_BUDGET_MIB, MIN_POST_FONT_SIZE_PT, MIN_SETTINGS_WINDOW_HEIGHT,
     MIN_SETTINGS_WINDOW_WIDTH, MIN_TAB_FONT_SIZE_PT, MIN_UI_FONT_SIZE_PT, MIN_UI_SCALE,
