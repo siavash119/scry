@@ -2151,24 +2151,22 @@ fn parse_quote_href_target(raw_href: &str) -> Option<QuoteLinkTarget> {
         .filter(|s| !s.is_empty())
         .collect();
 
-    let [board_raw, kind_seg, thread_str, ..] = segs.as_slice() else {
-        return None;
+    let (board_raw, thread_str) = match segs.as_slice() {
+        [explore, board_raw, thread_str, ..] if explore.eq_ignore_ascii_case("explore") => {
+            (*board_raw, *thread_str)
+        }
+        [board_raw, kind_seg, thread_str, ..]
+            if kind_seg.eq_ignore_ascii_case("thread")
+                || kind_seg.eq_ignore_ascii_case("res")
+                || kind_seg.eq_ignore_ascii_case("last") =>
+        {
+            (*board_raw, *thread_str)
+        }
+        _ => return None,
     };
-    if !kind_seg.eq_ignore_ascii_case("thread")
-        && !kind_seg.eq_ignore_ascii_case("res")
-        && !kind_seg.eq_ignore_ascii_case("last")
-    {
-        return None;
-    }
-    let board_code = board_raw.to_ascii_lowercase();
-    if board_code.is_empty()
-        || board_code.len() > 32
-        || !board_code
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return None;
-    }
+    let board_code = super::endpoint::BoardCode::parse(board_raw)?
+        .as_str()
+        .to_string();
     let clean_thread_str = thread_str
         .strip_suffix(".html")
         .or_else(|| thread_str.strip_suffix(".json"))
@@ -4603,5 +4601,49 @@ mod tests {
         assert!(!contains_rich_inline_markup("<span class=\"quote\">&gt;greentext</span>"));
         assert!(contains_rich_inline_markup("<s>spoiler</s>"));
         assert!(contains_rich_inline_markup("<pre class=\"prettyprint\">x</pre>"));
+    }
+
+    #[test]
+    fn test_extract_html_quote_targets_supports_umi_galaxy_explore_hrefs() {
+        let html = concat!(
+            r#"<a href="/explore/technology/1560/guns-blades-armaments#p3498" class="lp-ql lp-ql-x" data-q="3498">&gt;&gt;3498 &#8594;</a>"#,
+            "<br>",
+            r#"<a href="/explore/anime-manga/133#p200" class="lp-ql lp-ql-x">&gt;&gt;200</a>"#,
+            "<br>",
+            r#"<a href="https://umigalaxy.com/explore/general/1442/global-thread#q1500" class="lp-ql">&gt;&gt;1500</a>"#,
+            "<br>",
+            r#"<a href="/explore/technology/1529" class="lp-ql">&gt;&gt;1529</a>"#,
+            "<br>",
+            r#"<a href="/explore/technology/codex#p10">codex</a>"#,
+            r#"<a href="/explore/-bad/123#p456">&gt;&gt;456</a>"#,
+            r#"<a href="/explore/bad-/123#p457">&gt;&gt;457</a>"#,
+            r#"<a href="/profile/void#p10">profile</a>"#
+        );
+        let targets = extract_html_quote_targets(html);
+        assert_eq!(
+            targets,
+            vec![
+                QuoteLinkTarget {
+                    board_code: "technology".to_string(),
+                    thread_no: 1560,
+                    post_no: 3498,
+                },
+                QuoteLinkTarget {
+                    board_code: "anime-manga".to_string(),
+                    thread_no: 133,
+                    post_no: 200,
+                },
+                QuoteLinkTarget {
+                    board_code: "general".to_string(),
+                    thread_no: 1442,
+                    post_no: 1500,
+                },
+                QuoteLinkTarget {
+                    board_code: "technology".to_string(),
+                    thread_no: 1529,
+                    post_no: 1529,
+                },
+            ]
+        );
     }
 }

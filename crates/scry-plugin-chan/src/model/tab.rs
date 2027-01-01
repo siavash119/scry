@@ -40,20 +40,12 @@ impl ChanRoute {
             }
             Self::Custom { .. } => return None,
         };
-        if raw.is_empty()
-            || matches!(
-                raw.to_ascii_lowercase().as_str(),
-                "4chan" | "4channel" | "4chan.org"
-            )
-        {
+        if raw.is_empty() {
             Some(SiteId::four_chan())
-        } else if matches!(
-            raw.to_ascii_lowercase().as_str(),
-            "8chan" | "8chan.moe" | "8chan.se" | "8chan.cc"
-        ) {
-            Some(SiteId::eight_chan_moe())
         } else {
-            SiteId::parse(raw).or_else(|| SiteId::slugify(raw))
+            SiteId::resolve_builtin_alias(raw)
+                .or_else(|| SiteId::parse(raw))
+                .or_else(|| SiteId::slugify(raw))
         }
     }
 
@@ -88,21 +80,10 @@ impl ChanRoute {
 
 fn builtin_or_shorthand_site_for_route(site: &str) -> Option<ChanSite> {
     let trimmed = site.trim();
-    if trimmed.is_empty()
-        || matches!(
-            trimmed.to_ascii_lowercase().as_str(),
-            "4chan" | "4channel" | "4chan.org"
-        )
-    {
-        Some(ChanSite::four_chan())
-    } else if matches!(
-        trimmed.to_ascii_lowercase().as_str(),
-        "8chan" | "8chan.moe" | "8chan.se" | "8chan.cc"
-    ) {
-        Some(ChanSite::eight_chan_moe())
-    } else {
-        None
+    if trimmed.is_empty() {
+        return Some(ChanSite::four_chan());
     }
+    SiteId::resolve_builtin_alias(trimmed).and_then(|id| ChanSite::builtin_preset(&id))
 }
 
 impl RouteMeta for ChanRoute {

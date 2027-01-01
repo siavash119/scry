@@ -13,6 +13,8 @@ use super::post::encode_archive_subpost_key;
 pub const FOUR_CHAN_SITE_ID: &str = "4chan";
 /// Canonical built-in [`SiteId`] string for `8chan.moe` (`"8chan.moe"`).
 pub const EIGHT_CHAN_MOE_SITE_ID: &str = "8chan.moe";
+/// Canonical built-in [`SiteId`] string for Umi Galaxy (`"umigalaxy.com"`).
+pub const UMI_GALAXY_SITE_ID: &str = "umigalaxy.com";
 
 /// Validated, lowercase, filesystem- and URI-safe identifier for a registered [`ChanSite`]
 /// (e.g. `"4chan"`, `"8chan.moe"`, `"lain-lynx"`).
@@ -32,6 +34,10 @@ impl SiteId {
 
     pub fn eight_chan_moe() -> Self {
         Self(Arc::from(EIGHT_CHAN_MOE_SITE_ID))
+    }
+
+    pub fn umi_galaxy() -> Self {
+        Self(Arc::from(UMI_GALAXY_SITE_ID))
     }
 
     /// Validates and normalizes a raw [`SiteId`] slug (`1..=64` ASCII `[a-z0-9._-]` chars,
@@ -93,7 +99,34 @@ impl SiteId {
     }
 
     pub fn is_builtin(&self) -> bool {
-        matches!(self.as_str(), FOUR_CHAN_SITE_ID | EIGHT_CHAN_MOE_SITE_ID)
+        matches!(
+            self.as_str(),
+            FOUR_CHAN_SITE_ID | EIGHT_CHAN_MOE_SITE_ID | UMI_GALAXY_SITE_ID
+        )
+    }
+
+    /// Resolves a built-in site name, shorthand alias, or known host string to its canonical
+    /// built-in [`SiteId`] (`"4chan"`, `"8chan.moe"`, or `"umigalaxy.com"`).
+    pub fn resolve_builtin_alias(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let normalized = lower.strip_prefix("www.").unwrap_or(&lower);
+        match normalized {
+            "4chan"
+            | "4channel"
+            | "4chan.org"
+            | "4channel.org"
+            | "4cdn.org"
+            | "boards.4chan.org"
+            | "boards.4channel.org"
+            | "a.4cdn.org" => Some(Self::four_chan()),
+            "8chan" | "8chan.moe" | "8chan.se" | "8chan.cc" => Some(Self::eight_chan_moe()),
+            "umigalaxy" | "umigalaxy.com" | "slop.umigalaxy.com" => Some(Self::umi_galaxy()),
+            _ => None,
+        }
     }
 }
 
@@ -157,6 +190,7 @@ pub enum ChanDialect {
     #[default]
     FourChan,
     LynxChan,
+    UmiGalaxy,
 }
 
 impl ChanDialect {
@@ -164,6 +198,7 @@ impl ChanDialect {
         match self {
             Self::FourChan => "4chan",
             Self::LynxChan => "LynxChan",
+            Self::UmiGalaxy => "Umi Galaxy",
         }
     }
 
@@ -171,25 +206,38 @@ impl ChanDialect {
         match self {
             Self::FourChan => "four_chan",
             Self::LynxChan => "lynx_chan",
+            Self::UmiGalaxy => "umi_galaxy",
         }
+    }
+
+    pub const fn supports_posting(self) -> bool {
+        crate::model::draft::SiteCapabilities::for_dialect(self).supports_posting
     }
 }
 
-/// Validated, lowercase single-board identifier (`1..=32` ASCII `[a-z0-9_]` characters).
+/// Validated, lowercase single-board identifier (`1..=32` ASCII `[a-z0-9_-]` characters,
+/// starting and ending with `[a-z0-9]`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BoardCode(Arc<str>);
 
 impl BoardCode {
-    /// Validates and normalizes a single board code (`1..=32` ASCII `[a-z0-9_]` characters).
+    /// Validates and normalizes a single board code (`1..=32` ASCII `[a-z0-9_-]` characters,
+    /// starting and ending with `[a-z0-9]`).
     pub fn parse(raw: &str) -> Option<Self> {
         let cleaned = raw.trim().trim_matches('/');
         if cleaned.is_empty() || cleaned.len() > 32 {
             return None;
         }
         let lower = cleaned.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let first = bytes.first().copied()?;
+        let last = bytes.last().copied()?;
+        if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
+            return None;
+        }
         if !lower
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         {
             return None;
         }
@@ -290,6 +338,8 @@ impl BoardSpec {
             if cleaned.eq_ignore_ascii_case("sfw") {
                 return Some(Self::Overboard(OverboardKind::Sfw));
             }
+        } else if dialect == ChanDialect::UmiGalaxy && cleaned.eq_ignore_ascii_case("overboard") {
+            return Some(Self::Overboard(OverboardKind::All));
         }
         if cleaned.contains('+') {
             let mut unique: Vec<BoardCode> = Vec::new();
@@ -392,8 +442,12 @@ pub struct ChanSite {
 pub const DEFAULT_CHAN_COOKIE_DOMAIN: &str = "4chan.org";
 /// Default primary cookie domain key for `8chan.moe` (`8chan.moe`).
 pub const EIGHT_CHAN_MOE_COOKIE_DOMAIN: &str = "8chan.moe";
+/// Default primary cookie domain key for Umi Galaxy (`umigalaxy.com`).
+pub const UMI_GALAXY_COOKIE_DOMAIN: &str = "umigalaxy.com";
 
 const EIGHT_CHAN_MOE_BASE_URL: &str = "https://8chan.moe";
+const UMI_GALAXY_BASE_URL: &str = "https://umigalaxy.com";
+const UMI_GALAXY_MEDIA_BASE_URL: &str = "https://media.umigalaxy.com";
 
 static FALLBACK_FOUR_CHAN_SITE: LazyLock<ChanSite> = LazyLock::new(ChanSite::four_chan);
 
@@ -434,11 +488,25 @@ impl ChanSite {
         }
     }
 
-    /// Returns the canonical built-in preset for `id` if `id` is `"4chan"` or `"8chan.moe"`.
+    /// Standard Umi Galaxy endpoint configuration (`ChanDialect::UmiGalaxy`, read-only Lite SSR).
+    pub fn umi_galaxy() -> Self {
+        Self {
+            id: SiteId::umi_galaxy(),
+            name: "Umi Galaxy".to_string(),
+            dialect: ChanDialect::UmiGalaxy,
+            api_base: UMI_GALAXY_BASE_URL.to_string(),
+            image_base: UMI_GALAXY_MEDIA_BASE_URL.to_string(),
+            static_base: UMI_GALAXY_BASE_URL.to_string(),
+            sys_base: UMI_GALAXY_BASE_URL.to_string(),
+        }
+    }
+
+    /// Returns the canonical built-in preset for `id` if `id` is `"4chan"`, `"8chan.moe"`, or `"umigalaxy.com"`.
     pub fn builtin_preset(id: &SiteId) -> Option<Self> {
         match id.as_str() {
             FOUR_CHAN_SITE_ID => Some(Self::four_chan()),
             EIGHT_CHAN_MOE_SITE_ID => Some(Self::eight_chan_moe()),
+            UMI_GALAXY_SITE_ID => Some(Self::umi_galaxy()),
             _ => None,
         }
     }
@@ -508,6 +576,9 @@ impl ChanSite {
             if d == EIGHT_CHAN_MOE_COOKIE_DOMAIN || d.ends_with(".8chan.moe") {
                 return EIGHT_CHAN_MOE_COOKIE_DOMAIN.to_string();
             }
+            if d == UMI_GALAXY_COOKIE_DOMAIN || d.ends_with(".umigalaxy.com") {
+                return UMI_GALAXY_COOKIE_DOMAIN.to_string();
+            }
         }
         if !api_dom.is_empty() {
             api_dom
@@ -515,6 +586,8 @@ impl ChanSite {
             sys_dom
         } else if self.dialect == ChanDialect::LynxChan {
             EIGHT_CHAN_MOE_COOKIE_DOMAIN.to_string()
+        } else if self.dialect == ChanDialect::UmiGalaxy {
+            UMI_GALAXY_COOKIE_DOMAIN.to_string()
         } else {
             DEFAULT_CHAN_COOKIE_DOMAIN.to_string()
         }
@@ -545,6 +618,13 @@ impl ChanSite {
                 aliases.push(norm);
             }
         }
+        if primary == UMI_GALAXY_COOKIE_DOMAIN {
+            for extra in ["media.umigalaxy.com", "slop.umigalaxy.com"] {
+                if !aliases.iter().any(|a| a == extra) {
+                    aliases.push(extra.to_string());
+                }
+            }
+        }
         let spec = scry_core::CookieDomainSpec::new(&primary).with_aliases(aliases);
         if self.dialect == ChanDialect::LynxChan || primary == EIGHT_CHAN_MOE_COOKIE_DOMAIN {
             spec.with_access_cookies([
@@ -559,6 +639,8 @@ impl ChanSite {
                 "captchaexpiration",
                 "bypass",
             ])
+        } else if self.dialect == ChanDialect::UmiGalaxy || primary == UMI_GALAXY_COOKIE_DOMAIN {
+            spec
         } else {
             spec.with_default_bare_cookie_name("4chan_pass")
         }
@@ -572,6 +654,13 @@ impl ChanSite {
                 "https://boards.4channel.org/".to_string()
             } else {
                 format!("https://boards.4chan.org/{b}/")
+            }
+        } else if self.dialect == ChanDialect::UmiGalaxy {
+            let base = self.api_base.trim().trim_end_matches('/');
+            if b.is_empty() {
+                format!("{base}/explore")
+            } else {
+                format!("{base}/explore/{b}")
             }
         } else {
             let base = self.api_base.trim().trim_end_matches('/');
@@ -639,6 +728,13 @@ impl ChanSite {
                     format!("{base}/{b}/{page}.html")
                 }
             }
+            ChanDialect::UmiGalaxy => {
+                if page <= 1 {
+                    format!("{base}/explore/{b}")
+                } else {
+                    format!("{base}/explore/{b}?page={page}")
+                }
+            }
         }
     }
 
@@ -649,6 +745,7 @@ impl ChanSite {
         match self.dialect {
             ChanDialect::FourChan => format!("{base}/{b}/catalog"),
             ChanDialect::LynxChan => format!("{base}/{b}/catalog.html"),
+            ChanDialect::UmiGalaxy => format!("{base}/explore/{b}/catalog"),
         }
     }
 
@@ -670,6 +767,10 @@ impl ChanSite {
                 Some(p) => format!("{base}/{b}/res/{thread_no}.html#{p}"),
                 None => format!("{base}/{b}/res/{thread_no}.html"),
             },
+            ChanDialect::UmiGalaxy => match post_no {
+                Some(p) => format!("{base}/explore/{b}/{thread_no}#p{p}"),
+                None => format!("{base}/explore/{b}/{thread_no}"),
+            },
         }
     }
 
@@ -690,11 +791,13 @@ impl ChanSite {
         format!("{base}/{}", trimmed.trim_start_matches('/'))
     }
 
-    /// URL for boards list endpoint (`/boards.json` on `FourChan`, `/webring.json` on `LynxChan`).
+    /// URL for boards list endpoint (`/boards.json` on `FourChan`, `/webring.json` on `LynxChan`,
+    /// `/explore` on `UmiGalaxy`).
     pub fn boards_url(&self) -> String {
         match self.dialect {
             ChanDialect::FourChan => format!("{}/boards.json", self.api_base),
             ChanDialect::LynxChan => format!("{}/webring.json", self.api_base),
+            ChanDialect::UmiGalaxy => format!("{}/explore", self.api_base),
         }
     }
 
@@ -708,9 +811,16 @@ impl ChanSite {
         format!("{}/boards.js?json=1&page={}", self.api_base, page.max(1))
     }
 
-    /// URL for catalog endpoint: `/{board}/catalog.json`
+    /// URL for catalog endpoint (`/{board}/catalog.json` on `FourChan`/`LynxChan`,
+    /// `/explore/{board}/catalog` on `UmiGalaxy`).
     pub fn catalog_url(&self, board: &str) -> String {
-        format!("{}/{}/catalog.json", self.api_base, board.trim_matches('/'))
+        let b = board.trim_matches('/');
+        match self.dialect {
+            ChanDialect::FourChan | ChanDialect::LynxChan => {
+                format!("{}/{}/catalog.json", self.api_base, b)
+            }
+            ChanDialect::UmiGalaxy => format!("{}/explore/{}/catalog", self.api_base, b),
+        }
     }
 
     /// URL for threads index endpoint: `/{board}/threads.json`
@@ -718,23 +828,33 @@ impl ChanSite {
         format!("{}/{}/threads.json", self.api_base, board.trim_matches('/'))
     }
 
-    /// URL for a single index page: `/{board}/{page}.json` (e.g. page 1 is `1.json`)
+    /// URL for a single index page (`/{board}/{page}.json` on `FourChan`/`LynxChan`,
+    /// `/explore/{board}[?page={page}]` on `UmiGalaxy`).
     pub fn index_page_url(&self, board: &str, page: u32) -> String {
-        format!(
-            "{}/{}/{}.json",
-            self.api_base,
-            board.trim_matches('/'),
-            page.max(1)
-        )
+        let b = board.trim_matches('/');
+        let p = page.max(1);
+        match self.dialect {
+            ChanDialect::FourChan | ChanDialect::LynxChan => {
+                format!("{}/{}/{}.json", self.api_base, b, p)
+            }
+            ChanDialect::UmiGalaxy => {
+                if p <= 1 {
+                    format!("{}/explore/{}", self.api_base, b)
+                } else {
+                    format!("{}/explore/{}?page={}", self.api_base, b, p)
+                }
+            }
+        }
     }
 
     /// URL for a full thread endpoint (`/{board}/thread/{thread_no}.json` on `FourChan`,
-    /// `/{board}/res/{thread_no}.json` on `LynxChan`).
+    /// `/{board}/res/{thread_no}.json` on `LynxChan`, `/explore/{board}/{thread_no}` on `UmiGalaxy`).
     pub fn thread_url(&self, board: &str, thread_no: u64) -> String {
         let b = board.trim_matches('/');
         match self.dialect {
             ChanDialect::FourChan => format!("{}/{}/thread/{}.json", self.api_base, b, thread_no),
             ChanDialect::LynxChan => format!("{}/{}/res/{}.json", self.api_base, b, thread_no),
+            ChanDialect::UmiGalaxy => format!("{}/explore/{}/{}", self.api_base, b, thread_no),
         }
     }
 
@@ -745,6 +865,7 @@ impl ChanSite {
         match self.dialect {
             ChanDialect::FourChan => format!("{}/{}/archive.json", self.api_base, b),
             ChanDialect::LynxChan => format!("{}/archives.js?json=1&boards={}", self.api_base, b),
+            ChanDialect::UmiGalaxy => format!("{}/explore/{}/archive", self.api_base, b),
         }
     }
 
@@ -914,18 +1035,31 @@ impl ChanSite {
         crate::model::draft::SiteCapabilities::for_dialect(self.dialect)
     }
 
+    /// Returns `true` when this site's dialect supports posting, replying, and deletion.
+    pub fn supports_posting(&self) -> bool {
+        self.capabilities().supports_posting
+    }
+
     /// Normalizes trimmed URL fields, falling back any empty field to the built-in preset for
-    /// this site's dialect (`ChanSite::four_chan` or `ChanSite::eight_chan_moe`).
+    /// this site's dialect (`ChanSite::four_chan`, `ChanSite::eight_chan_moe`, or `ChanSite::umi_galaxy`).
+    /// Returns the canonical built-in [`ChanSite`] preset for `dialect`.
+    pub fn default_for_dialect(dialect: ChanDialect) -> Self {
+        match dialect {
+            ChanDialect::FourChan => Self::four_chan(),
+            ChanDialect::LynxChan => Self::eight_chan_moe(),
+            ChanDialect::UmiGalaxy => Self::umi_galaxy(),
+        }
+    }
+
     pub fn normalize(&mut self) {
         if self.id == EIGHT_CHAN_MOE_SITE_ID {
             self.dialect = ChanDialect::LynxChan;
         } else if self.id == FOUR_CHAN_SITE_ID {
             self.dialect = ChanDialect::FourChan;
+        } else if self.id == UMI_GALAXY_SITE_ID {
+            self.dialect = ChanDialect::UmiGalaxy;
         }
-        let def = match self.dialect {
-            ChanDialect::FourChan => Self::four_chan(),
-            ChanDialect::LynxChan => Self::eight_chan_moe(),
-        };
+        let def = Self::default_for_dialect(self.dialect);
         let norm_name = self.name.trim();
         self.name = if norm_name.is_empty() {
             if self.id.is_builtin() {
@@ -959,11 +1093,15 @@ impl ChanSite {
 }
 
 fn default_builtin_sites() -> Vec<ChanSite> {
-    vec![ChanSite::four_chan(), ChanSite::eight_chan_moe()]
+    vec![
+        ChanSite::four_chan(),
+        ChanSite::eight_chan_moe(),
+        ChanSite::umi_galaxy(),
+    ]
 }
 
-/// Multi-site registry owning built-in `"4chan"` and `"8chan.moe"` [`ChanSite`] entries,
-/// optional user-added custom sites, and the selectable `default_site`.
+/// Multi-site registry owning built-in `"4chan"`, `"8chan.moe"`, and `"umigalaxy.com"`
+/// [`ChanSite`] entries, optional user-added custom sites, and the selectable `default_site`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteRegistry {
     #[serde(default = "default_builtin_sites")]
@@ -995,8 +1133,9 @@ impl SiteRegistry {
         reg
     }
 
-    /// Normalizes all sites, deduplicates by [`SiteId`], ensures built-in `"4chan"` and
-    /// `"8chan.moe"` exist, and guarantees `default_site` references a registered site.
+    /// Normalizes all sites, deduplicates by [`SiteId`], ensures built-in `"4chan"`,
+    /// `"8chan.moe"`, and `"umigalaxy.com"` exist, and guarantees `default_site` references a
+    /// registered site.
     pub fn normalize(&mut self) {
         let mut deduped: Vec<ChanSite> = Vec::with_capacity(self.sites.len().max(2));
         for mut site in self.sites.drain(..) {
@@ -1014,6 +1153,14 @@ impl SiteRegistry {
                 .position(|s| s.id == FOUR_CHAN_SITE_ID)
                 .map_or(0, |i| i + 1);
             deduped.insert(insert_idx, ChanSite::eight_chan_moe());
+        }
+        if !deduped.iter().any(|s| s.id == UMI_GALAXY_SITE_ID) {
+            let insert_idx = deduped
+                .iter()
+                .position(|s| s.id == EIGHT_CHAN_MOE_SITE_ID)
+                .or_else(|| deduped.iter().position(|s| s.id == FOUR_CHAN_SITE_ID))
+                .map_or(0, |i| i + 1);
+            deduped.insert(insert_idx, ChanSite::umi_galaxy());
         }
         self.sites = deduped;
         if !self.sites.iter().any(|s| s.id == self.default_site) {
@@ -1092,14 +1239,14 @@ impl SiteRegistry {
         Ok(id)
     }
 
-    /// Resets a built-in site (`"4chan"` or `"8chan.moe"`) back to its factory preset.
+    /// Resets a built-in site (`"4chan"`, `"8chan.moe"`, or `"umigalaxy.com"`) back to its factory preset.
     pub fn reset_site(&mut self, id: &SiteId) -> Option<ChanSite> {
         let preset = ChanSite::builtin_preset(id)?;
         let _ = self.upsert_site(preset.clone());
         Some(preset)
     }
 
-    /// Removes a custom [`ChanSite`] by `id` (rejecting built-in `"4chan"` and `"8chan.moe"`).
+    /// Removes a custom [`ChanSite`] by `id` (rejecting built-in `"4chan"`, `"8chan.moe"`, and `"umigalaxy.com"`).
     /// Resets `default_site` to `"4chan"` when the removed site was the active default.
     pub fn remove_custom_site(&mut self, id: &SiteId) -> Result<ChanSite, String> {
         if id.is_builtin() {
@@ -1149,17 +1296,8 @@ impl SiteRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        if matches!(
-            trimmed.to_ascii_lowercase().as_str(),
-            "4chan" | "4channel" | "4chan.org" | "4channel.org"
-        ) {
-            return Some(SiteId::four_chan());
-        }
-        if matches!(
-            trimmed.to_ascii_lowercase().as_str(),
-            "8chan" | "8chan.moe" | "8chan.se" | "8chan.cc"
-        ) {
-            return Some(SiteId::eight_chan_moe());
+        if let Some(builtin) = SiteId::resolve_builtin_alias(trimmed) {
+            return Some(builtin);
         }
         self.sites
             .iter()
@@ -1252,21 +1390,79 @@ impl SiteRegistry {
             .map(|s| s.dialect)
             .unwrap_or(ChanDialect::FourChan);
 
-        let path = path.split(['#', '?']).next().unwrap_or(path);
-        let segments: Vec<&str> = path
+        let path_no_frag = path.split('#').next().unwrap_or(path);
+        let (path_only, query_opt) = path_no_frag
+            .split_once('?')
+            .map_or((path_no_frag, None), |(p, q)| (p, Some(q)));
+        let query_page = query_opt.and_then(parse_query_page_param);
+        let segments: Vec<&str> = path_only
             .split('/')
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .collect();
 
+        if dialect == ChanDialect::UmiGalaxy
+            && !from_external_archive
+            && (is_explicit_http_url
+                || segments
+                    .first()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("explore")))
+        {
+            let explore_segs = match segments.as_slice() {
+                [] => &[][..],
+                [first, rest @ ..] if first.eq_ignore_ascii_case("explore") => rest,
+                _ => return None,
+            };
+            let target = match explore_segs {
+                [] => Some(SiteParsedTarget::Board {
+                    target: BoardTarget {
+                        site: site_id,
+                        spec: BoardSpec::Overboard(OverboardKind::All),
+                    },
+                    page: query_page.unwrap_or(1),
+                }),
+                [spec_raw] => {
+                    let spec = parse_spec_segment(spec_raw, dialect, false)?;
+                    Some(SiteParsedTarget::Board {
+                        target: BoardTarget {
+                            site: site_id,
+                            spec,
+                        },
+                        page: query_page.unwrap_or(1),
+                    })
+                }
+                [spec_raw, third] if third.eq_ignore_ascii_case("catalog") => {
+                    let spec = parse_spec_segment(spec_raw, dialect, false)?;
+                    Some(SiteParsedTarget::Catalog(BoardTarget {
+                        site: site_id,
+                        spec,
+                    }))
+                }
+                [board_raw, thread_no_str, ..] if !board_raw.eq_ignore_ascii_case("overboard") => {
+                    let thread_no = thread_no_str.parse::<u64>().ok().filter(|&n| n > 0)?;
+                    let board = BoardCode::parse(board_raw)?;
+                    Some(SiteParsedTarget::Thread(ThreadKey {
+                        site: site_id,
+                        board,
+                        thread_no,
+                    }))
+                }
+                _ => None,
+            };
+            return Some((target?, fragment_post));
+        }
+
         let (target, implied_post) = match segments.as_slice() {
-            [] if has_explicit_site && !from_external_archive && dialect == ChanDialect::LynxChan => (
+            [] if has_explicit_site
+                && !from_external_archive
+                && matches!(dialect, ChanDialect::LynxChan | ChanDialect::UmiGalaxy) =>
+            (
                 Some(SiteParsedTarget::Board {
                     target: BoardTarget {
                         site: site_id,
                         spec: BoardSpec::Overboard(OverboardKind::All),
                     },
-                    page: 1,
+                    page: query_page.unwrap_or(1),
                 }),
                 None,
             ),
@@ -1286,7 +1482,7 @@ impl SiteRegistry {
                             site: site_id,
                             spec,
                         },
-                        page: 1,
+                        page: query_page.unwrap_or(1),
                     }),
                     None,
                 )
@@ -1482,22 +1678,23 @@ impl SiteRegistry {
             None => (s, ""),
         };
 
-        if strip_recognized_chan_host(s).is_some() {
-            return Some((SiteId::four_chan(), rest));
-        }
-        if matches!(
-            host_part.to_ascii_lowercase().as_str(),
-            "8chan.moe" | "www.8chan.moe" | "8chan.se" | "www.8chan.se" | "8chan.cc" | "www.8chan.cc"
-        ) {
-            return Some((SiteId::eight_chan_moe(), rest));
+        if host_part.contains('.')
+            && let Some(builtin) = SiteId::resolve_builtin_alias(host_part)
+        {
+            return Some((builtin, rest));
         }
         for site in &self.sites {
-            for base in [
-                &site.api_base,
-                &site.sys_base,
-                &site.image_base,
-                &site.static_base,
-            ] {
+            let bases: &[&String] = if site.dialect == ChanDialect::UmiGalaxy {
+                &[&site.api_base, &site.sys_base, &site.static_base]
+            } else {
+                &[
+                    &site.api_base,
+                    &site.sys_base,
+                    &site.image_base,
+                    &site.static_base,
+                ]
+            };
+            for base in bases {
                 let authority = extract_authority_from_url(base);
                 if !authority.is_empty() && host_matches_configured(host_part, authority) {
                     return Some((site.id.clone(), rest));
@@ -1532,6 +1729,19 @@ fn extract_authority_from_url(url: &str) -> &str {
         .unwrap_or("")
 }
 
+fn parse_query_page_param(query: &str) -> Option<u32> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.trim().eq_ignore_ascii_case("page")
+            && let Ok(page) = v.trim().parse::<u32>()
+            && page >= 1
+        {
+            return Some(page);
+        }
+    }
+    None
+}
+
 fn parse_spec_segment(
     raw: &str,
     dialect: ChanDialect,
@@ -1552,23 +1762,6 @@ pub enum ParsedTarget {
     Thread { board_code: String, thread_no: u64 },
     ArchivePost { board_code: String, post_no: u64 },
     Archive { board_code: Option<String> },
-}
-
-fn strip_recognized_chan_host(s: &str) -> Option<&str> {
-    for prefix in [
-        "boards.4channel.org/",
-        "boards.4chan.org/",
-        "www.4channel.org/",
-        "www.4chan.org/",
-        "4channel.org/",
-        "4chan.org/",
-        "a.4cdn.org/",
-    ] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            return Some(rest);
-        }
-    }
-    None
 }
 
 fn host_matches_configured(host_part: &str, candidate: &str) -> bool {
@@ -2115,6 +2308,348 @@ mod tests {
             reg.default_site,
             SiteId::four_chan(),
             "removing the active default custom site must fall back default_site to 4chan"
+        );
+    }
+
+    #[test]
+    fn test_umi_galaxy_builtin_site_dialect_and_capabilities() {
+        assert_eq!(UMI_GALAXY_SITE_ID, "umigalaxy.com");
+        let id = SiteId::umi_galaxy();
+        assert_eq!(id.as_str(), "umigalaxy.com");
+        assert!(id.is_builtin());
+
+        let site = ChanSite::umi_galaxy();
+        assert_eq!(site.id, id);
+        assert_eq!(site.dialect, ChanDialect::UmiGalaxy);
+        assert_eq!(site.dialect.label(), "Umi Galaxy");
+        assert_eq!(site.dialect.as_key(), "umi_galaxy");
+        assert_eq!(site.api_base, "https://umigalaxy.com");
+        assert_eq!(site.image_base, "https://media.umigalaxy.com");
+        assert_eq!(site.static_base, "https://umigalaxy.com");
+        assert_eq!(site.sys_base, "https://umigalaxy.com");
+        assert!(!site.supports_posting());
+        assert!(!site.capabilities().supports_posting);
+        assert!(ChanSite::four_chan().supports_posting());
+        assert!(ChanSite::eight_chan_moe().supports_posting());
+        assert!(ChanDialect::FourChan.supports_posting());
+        assert!(ChanDialect::LynxChan.supports_posting());
+        assert!(!ChanDialect::UmiGalaxy.supports_posting());
+
+        let cookie_spec = site.cookie_domain_spec();
+        assert_eq!(cookie_spec.primary_domain, "umigalaxy.com");
+        assert_eq!(cookie_spec.default_bare_cookie_name, None);
+        assert!(cookie_spec.alias_domains.iter().any(|a| a == "media.umigalaxy.com"));
+        assert!(cookie_spec.alias_domains.iter().any(|a| a == "slop.umigalaxy.com"));
+
+        let mut reg = SiteRegistry::default();
+        assert_eq!(reg.default_site, SiteId::four_chan());
+        assert!(reg.get(FOUR_CHAN_SITE_ID).is_some());
+        assert!(reg.get(EIGHT_CHAN_MOE_SITE_ID).is_some());
+        assert!(reg.get(UMI_GALAXY_SITE_ID).is_some());
+        assert!(reg.remove_custom_site(&SiteId::umi_galaxy()).is_err());
+        assert_eq!(
+            reg.resolve_site_alias("umigalaxy"),
+            Some(SiteId::umi_galaxy())
+        );
+        assert_eq!(
+            reg.resolve_site_alias("umigalaxy.com"),
+            Some(SiteId::umi_galaxy())
+        );
+        assert_eq!(
+            reg.resolve_site_alias("slop.umigalaxy.com"),
+            Some(SiteId::umi_galaxy())
+        );
+        // Normalize restores missing umigalaxy.com built-in
+        reg.sites.retain(|s| s.id != UMI_GALAXY_SITE_ID);
+        reg.normalize();
+        assert!(reg.get(UMI_GALAXY_SITE_ID).is_some());
+    }
+
+    #[test]
+    fn test_board_code_allows_internal_hyphens_and_enforces_safety() {
+        // Valid single-char, underscore, and internal-hyphen board codes
+        assert_eq!(BoardCode::parse("g").map(|b| b.as_str().to_string()), Some("g".to_string()));
+        assert_eq!(
+            BoardCode::parse("/Anime-Manga/").map(|b| b.as_str().to_string()),
+            Some("anime-manga".to_string())
+        );
+        assert_eq!(
+            BoardCode::parse("a-b_c-1").map(|b| b.as_str().to_string()),
+            Some("a-b_c-1".to_string())
+        );
+        let max_32 = format!("a{}z", "-".repeat(30));
+        assert!(BoardCode::parse(&max_32).is_some());
+        assert!(BoardCode::parse(&format!("a{}z", "b".repeat(31))).is_none());
+
+        // Leading/trailing hyphen or underscore, empty, path traversal, and MultiBoard `+` rejected
+        assert!(BoardCode::parse("").is_none());
+        assert!(BoardCode::parse("-").is_none());
+        assert!(BoardCode::parse("_").is_none());
+        assert!(BoardCode::parse("-anime").is_none());
+        assert!(BoardCode::parse("anime-").is_none());
+        assert!(BoardCode::parse("_anime").is_none());
+        assert!(BoardCode::parse("anime_").is_none());
+        assert!(BoardCode::parse("..").is_none());
+        assert!(BoardCode::parse("a..b").is_none());
+        assert!(BoardCode::parse("anime-manga+technology").is_none());
+
+        // MultiBoard `+` with hyphenated boards works cleanly
+        let multi = BoardSpec::parse_for_dialect("anime-manga+technology+ai", ChanDialect::UmiGalaxy)
+            .expect("hyphenated multi-board must parse");
+        assert_eq!(multi.as_route_code(), "anime-manga+technology+ai");
+        assert_eq!(multi.boards().len(), 3);
+    }
+
+    #[test]
+    fn test_umi_galaxy_url_routing_canonical_urls_and_unclaimed_paths() {
+        let reg = SiteRegistry::default();
+        let archives = default_external_archive_providers();
+        let umi = SiteId::umi_galaxy();
+
+        // Overboard dialect parsing
+        assert_eq!(
+            BoardSpec::parse_for_dialect("overboard", ChanDialect::UmiGalaxy),
+            Some(BoardSpec::Overboard(OverboardKind::All))
+        );
+        // Umi Galaxy has no /sfw/ overboard variant — it parses as a normal single board
+        assert_eq!(
+            BoardSpec::parse_for_dialect("sfw", ChanDialect::UmiGalaxy),
+            Some(BoardSpec::Single(BoardCode::parse("sfw").unwrap()))
+        );
+
+        // Canonical URLs & API URLs
+        let site = ChanSite::umi_galaxy();
+        assert_eq!(site.boards_url(), "https://umigalaxy.com/explore");
+        assert_eq!(
+            site.catalog_url("anime-manga"),
+            "https://umigalaxy.com/explore/anime-manga/catalog"
+        );
+        assert_eq!(
+            site.index_page_url("anime-manga", 1),
+            "https://umigalaxy.com/explore/anime-manga"
+        );
+        assert_eq!(
+            site.index_page_url("technology", 2),
+            "https://umigalaxy.com/explore/technology?page=2"
+        );
+        assert_eq!(
+            site.thread_url("technology", 3721),
+            "https://umigalaxy.com/explore/technology/3721"
+        );
+        assert_eq!(
+            site.canonical_board_uri("anime-manga", 1),
+            "https://umigalaxy.com/explore/anime-manga"
+        );
+        assert_eq!(
+            site.canonical_board_uri("technology", 3),
+            "https://umigalaxy.com/explore/technology?page=3"
+        );
+        assert_eq!(
+            site.canonical_catalog_uri("overboard"),
+            "https://umigalaxy.com/explore/overboard/catalog"
+        );
+        assert_eq!(
+            site.canonical_thread_uri("technology", 3721, None),
+            "https://umigalaxy.com/explore/technology/3721"
+        );
+        assert_eq!(
+            site.canonical_thread_uri("technology", 3721, Some(3750)),
+            "https://umigalaxy.com/explore/technology/3721#p3750"
+        );
+
+        // Bare root & /explore -> overboard page 1
+        let overboard_page1 = (
+            SiteParsedTarget::Board {
+                target: BoardTarget {
+                    site: umi.clone(),
+                    spec: BoardSpec::Overboard(OverboardKind::All),
+                },
+                page: 1,
+            },
+            None,
+        );
+        for url in [
+            "https://umigalaxy.com",
+            "https://umigalaxy.com/",
+            "https://www.umigalaxy.com/",
+            "https://slop.umigalaxy.com/explore",
+            "https://umigalaxy.com/explore",
+            "https://umigalaxy.com/explore/",
+            "https://umigalaxy.com/explore/overboard",
+        ] {
+            assert_eq!(
+                reg.parse_target_url_with_post(url, &archives),
+                Some(overboard_page1.clone()),
+                "expected overboard page 1 for {url}"
+            );
+        }
+
+        // Overboard catalog
+        assert_eq!(
+            reg.parse_target_url_with_post("https://umigalaxy.com/explore/overboard/catalog", &archives),
+            Some((
+                SiteParsedTarget::Catalog(BoardTarget {
+                    site: umi.clone(),
+                    spec: BoardSpec::Overboard(OverboardKind::All),
+                }),
+                None,
+            ))
+        );
+
+        // Board index with hyphenated board, ?page=N, and catalog
+        assert_eq!(
+            reg.parse_target_url_with_post("https://umigalaxy.com/explore/anime-manga", &archives),
+            Some((
+                SiteParsedTarget::Board {
+                    target: BoardTarget {
+                        site: umi.clone(),
+                        spec: BoardSpec::Single(BoardCode::parse("anime-manga").unwrap()),
+                    },
+                    page: 1,
+                },
+                None,
+            ))
+        );
+        assert_eq!(
+            reg.parse_target_url_with_post("https://umigalaxy.com/explore/technology?page=2", &archives),
+            Some((
+                SiteParsedTarget::Board {
+                    target: BoardTarget {
+                        site: umi.clone(),
+                        spec: BoardSpec::Single(BoardCode::parse("technology").unwrap()),
+                    },
+                    page: 2,
+                },
+                None,
+            ))
+        );
+        assert_eq!(
+            reg.parse_target_url_with_post("https://umigalaxy.com/explore/anime-manga/catalog", &archives),
+            Some((
+                SiteParsedTarget::Catalog(BoardTarget {
+                    site: umi.clone(),
+                    spec: BoardSpec::Single(BoardCode::parse("anime-manga").unwrap()),
+                }),
+                None,
+            ))
+        );
+
+        // Thread URLs: bare, with slug, with #p{post} and #q{post}
+        assert_eq!(
+            reg.parse_target_url_with_post("https://umigalaxy.com/explore/technology/1529", &archives),
+            Some((
+                SiteParsedTarget::Thread(ThreadKey {
+                    site: umi.clone(),
+                    board: BoardCode::parse("technology").unwrap(),
+                    thread_no: 1529,
+                }),
+                None,
+            ))
+        );
+        assert_eq!(
+            reg.parse_target_url_with_post(
+                "https://umigalaxy.com/explore/technology/3721/av1g-av1-general#p3750",
+                &archives,
+            ),
+            Some((
+                SiteParsedTarget::Thread(ThreadKey {
+                    site: umi.clone(),
+                    board: BoardCode::parse("technology").unwrap(),
+                    thread_no: 3721,
+                }),
+                Some(3750),
+            ))
+        );
+        assert_eq!(
+            reg.parse_target_url_with_post(
+                "https://umigalaxy.com/explore/anime-manga/133/classic-anime#q140",
+                &archives,
+            ),
+            Some((
+                SiteParsedTarget::Thread(ThreadKey {
+                    site: umi.clone(),
+                    board: BoardCode::parse("anime-manga").unwrap(),
+                    thread_no: 133,
+                }),
+                Some(140),
+            ))
+        );
+
+        // Non-imageboard paths and media host MUST remain unclaimed
+        for unclaimed in [
+            "https://umigalaxy.com/clans",
+            "https://umigalaxy.com/clans/founders-clan",
+            "https://umigalaxy.com/profile",
+            "https://umigalaxy.com/profile/void",
+            "https://umigalaxy.com/media",
+            "https://umigalaxy.com/lists",
+            "https://umigalaxy.com/community",
+            "https://umigalaxy.com/community/clans/founders-clan",
+            "https://umigalaxy.com/about",
+            "https://umigalaxy.com/explore/technology/codex",
+            "https://umigalaxy.com/explore/technology/archive",
+            "https://umigalaxy.com/explore/overboard/123",
+            "https://media.umigalaxy.com/",
+            "https://media.umigalaxy.com/explore/technology/123",
+        ] {
+            assert_eq!(
+                reg.parse_target_url_with_post(unclaimed, &archives),
+                None,
+                "non-imageboard path must stay unclaimed: {unclaimed}"
+            );
+        }
+
+        // Shorthand routing (`umigalaxy:/`, `umigalaxy:/technology?page=2`, `umigalaxy:/anime-manga/catalog`)
+        assert_eq!(
+            reg.parse_target_url_with_post("umigalaxy:/", &archives),
+            Some(overboard_page1)
+        );
+        assert_eq!(
+            reg.parse_target_url_with_post("umigalaxy:/technology?page=2", &archives),
+            Some((
+                SiteParsedTarget::Board {
+                    target: BoardTarget {
+                        site: umi.clone(),
+                        spec: BoardSpec::Single(BoardCode::parse("technology").unwrap()),
+                    },
+                    page: 2,
+                },
+                None,
+            ))
+        );
+        assert_eq!(
+            reg.parse_target_url_with_post("umigalaxy:/anime-manga/catalog", &archives),
+            Some((
+                SiteParsedTarget::Catalog(BoardTarget {
+                    site: umi.clone(),
+                    spec: BoardSpec::Single(BoardCode::parse("anime-manga").unwrap()),
+                }),
+                None,
+            ))
+        );
+
+        // ChanRoute canonical_uri & effective_site_id for Umi Galaxy
+        use crate::model::tab::{ChanRoute, RouteMeta};
+        let route_board = ChanRoute::Board {
+            board_code: "anime-manga".to_string(),
+            page: 2,
+            site: "umigalaxy.com".to_string(),
+        };
+        assert_eq!(route_board.effective_site_id(), Some(umi.clone()));
+        assert_eq!(
+            route_board.canonical_uri().as_deref(),
+            Some("https://umigalaxy.com/explore/anime-manga?page=2")
+        );
+        let route_thread = ChanRoute::Thread {
+            board_code: "technology".to_string(),
+            thread_no: 3721,
+            title: String::new(),
+            site: "umigalaxy".to_string(),
+        };
+        assert_eq!(route_thread.effective_site_id(), Some(umi));
+        assert_eq!(
+            route_thread.canonical_uri().as_deref(),
+            Some("https://umigalaxy.com/explore/technology/3721")
         );
     }
 }

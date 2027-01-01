@@ -22,7 +22,7 @@ pub use endpoint::{
     DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT, DEFAULT_CHAN_API_MIN_INTERVAL_MS,
     DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, EIGHT_CHAN_MOE_SITE_ID, FOUR_CHAN_SITE_ID, OverboardKind,
     RateLimitConfig, RateLimitOrigin, SiteId, SiteParsedTarget, SiteRegistry, ThreadKey,
-    strip_site_title_prefix,
+    UMI_GALAXY_SITE_ID, strip_site_title_prefix,
 };
 pub use external_archive::{
     ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,
@@ -256,6 +256,9 @@ pub(crate) fn parse_site_boards(json_str: &str, site: &ChanSite) -> Result<Board
     match site.dialect {
         ChanDialect::FourChan => parse_boards(json_str),
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_boards(json_str),
+        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
+            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
+        )),
     }
 }
 
@@ -279,6 +282,9 @@ pub(crate) fn parse_site_catalog(
             Ok(pages)
         }
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_catalog(json_str, &site.id, board),
+        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
+            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
+        )),
     }
 }
 
@@ -295,6 +301,9 @@ pub(crate) fn parse_site_thread(
             Ok(thread)
         }
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_thread(json_str, &site.id, board),
+        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
+            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
+        )),
     }
 }
 
@@ -316,6 +325,9 @@ pub(crate) fn parse_site_index_page(
             Ok(page)
         }
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_index_page(json_str, &site.id, board),
+        ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
+            "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
+        )),
     }
 }
 
@@ -324,5 +336,8 @@ pub(crate) fn parse_site_archive(json_str: &str, site: &ChanSite) -> Result<Arch
     match site.dialect {
         ChanDialect::FourChan => parse_archive(json_str),
         ChanDialect::LynxChan => lynxchan::parse_lynxchan_archive(json_str),
+        ChanDialect::UmiGalaxy => Err(ApiError::NotFound(
+            "Umi Galaxy does not provide a remote board archive".to_string(),
+        )),
     }
 }

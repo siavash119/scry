@@ -11,6 +11,7 @@ use crate::model::tab::{ChanRoute, TabKind};
 /// Capability profile of a `ChanSite` / board governing Quick Reply composition and deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteCapabilities {
+    pub supports_posting: bool,
     pub max_attachments_per_post: usize,
     pub max_deletion_password_chars: usize,
     pub requires_new_thread_comment: bool,
@@ -28,6 +29,7 @@ impl Default for SiteCapabilities {
 impl SiteCapabilities {
     pub const fn four_chan() -> Self {
         Self {
+            supports_posting: true,
             max_attachments_per_post: 1,
             max_deletion_password_chars: 16,
             requires_new_thread_comment: false,
@@ -39,6 +41,7 @@ impl SiteCapabilities {
 
     pub const fn lynx_chan() -> Self {
         Self {
+            supports_posting: true,
             max_attachments_per_post: 5,
             max_deletion_password_chars: 8,
             requires_new_thread_comment: true,
@@ -48,10 +51,23 @@ impl SiteCapabilities {
         }
     }
 
+    pub const fn umi_galaxy() -> Self {
+        Self {
+            supports_posting: false,
+            max_attachments_per_post: 0,
+            max_deletion_password_chars: 0,
+            requires_new_thread_comment: false,
+            requires_new_thread_file: false,
+            supports_sage_field: false,
+            supports_file_only_delete: false,
+        }
+    }
+
     pub const fn for_dialect(dialect: ChanDialect) -> Self {
         match dialect {
             ChanDialect::FourChan => Self::four_chan(),
             ChanDialect::LynxChan => Self::lynx_chan(),
+            ChanDialect::UmiGalaxy => Self::umi_galaxy(),
         }
     }
 

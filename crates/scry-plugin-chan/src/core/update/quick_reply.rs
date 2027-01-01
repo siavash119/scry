@@ -2249,6 +2249,13 @@ impl ChanCore {
                             tab_id,
                             QuickReplyMessage::CaptchaLoaded { tab_id, result },
                         ),
+                        FetchedCaptchaPrompt::Unsupported(reason) => Message::QuickReplyForTab(
+                            tab_id,
+                            QuickReplyMessage::CaptchaLoaded {
+                                tab_id,
+                                result: Err(reason),
+                            },
+                        ),
                     },
                 )
             }

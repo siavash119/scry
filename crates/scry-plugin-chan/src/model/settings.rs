@@ -3952,10 +3952,8 @@ fn build_general_section_spec(
     );
 
     let selected_site = state.selected_site(settings);
-    let preset_site = ChanSite::builtin_preset(&selected_site.id).unwrap_or_else(|| match selected_site.dialect {
-        ChanDialect::FourChan => ChanSite::four_chan(),
-        ChanDialect::LynxChan => ChanSite::eight_chan_moe(),
-    });
+    let preset_site = ChanSite::builtin_preset(&selected_site.id)
+        .unwrap_or_else(|| ChanSite::default_for_dialect(selected_site.dialect));
     let site_dirty = state.is_site_config_dirty(settings);
     let site_modified = ChanSite::builtin_preset(&selected_site.id)
         .as_ref()
@@ -4062,6 +4060,12 @@ fn build_general_section_spec(
                     state.site_dialect_input == ChanDialect::LynxChan,
                     SettingsMessage::SelectedSiteDialectChanged(ChanDialect::LynxChan),
                 ),
+                SettingsChoiceOption::new(
+                    "selected_dialect_umi_galaxy",
+                    "Umi Galaxy",
+                    state.site_dialect_input == ChanDialect::UmiGalaxy,
+                    SettingsMessage::SelectedSiteDialectChanged(ChanDialect::UmiGalaxy),
+                ),
             ],
             trailing_badges: Vec::new(),
             reset: None,
@@ -4146,16 +4150,13 @@ fn build_general_section_spec(
 
     let mut site_card = SettingsCardSpec::new("Imageboard Endpoints (ChanSite)", site_controls)
         .with_subtitle(
-            "Multi-site registry pre-seeded with 4chan and 8chan.moe, selectable default site, and per-site endpoint overrides.",
+            "Multi-site registry pre-seeded with 4chan, 8chan.moe, and Umi Galaxy, selectable default site, and per-site endpoint overrides.",
         );
     if registry_modified || site_dirty {
         site_card = site_card.with_reset("Reset Registry", SettingsMessage::ResetSiteRegistry);
     }
 
-    let new_placeholder_base = match state.new_site_dialect {
-        ChanDialect::FourChan => ChanSite::four_chan().api_base,
-        ChanDialect::LynxChan => ChanSite::eight_chan_moe().api_base,
-    };
+    let new_placeholder_base = ChanSite::default_for_dialect(state.new_site_dialect).api_base;
     let add_site_card = SettingsCardSpec::new(
         "Add Custom ChanSite",
         vec![
@@ -4174,6 +4175,12 @@ fn build_general_section_spec(
                         "LynxChan",
                         state.new_site_dialect == ChanDialect::LynxChan,
                         SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+                    ),
+                    SettingsChoiceOption::new(
+                        "new_dialect_umi_galaxy",
+                        "Umi Galaxy",
+                        state.new_site_dialect == ChanDialect::UmiGalaxy,
+                        SettingsMessage::NewSiteDialectSelected(ChanDialect::UmiGalaxy),
                     ),
                 ],
                 trailing_badges: Vec::new(),

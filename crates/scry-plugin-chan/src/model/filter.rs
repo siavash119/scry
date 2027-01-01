@@ -335,10 +335,10 @@ fn hash_optional_string_set(set_opt: &Option<HashSet<String>>, hasher: &mut impl
 
 fn normalize_filter_site_token(raw: &str) -> String {
     let lower = raw.trim().trim_matches('/').to_ascii_lowercase();
-    match lower.as_str() {
-        "4chan.org" | "4channel" | "4channel.org" | "4cdn.org" => "4chan".to_string(),
-        "8chan" | "8chan.se" | "8chan.cc" => "8chan.moe".to_string(),
-        _ => lower,
+    if let Some(builtin) = crate::model::api::endpoint::SiteId::resolve_builtin_alias(&lower) {
+        builtin.as_str().to_string()
+    } else {
+        lower
     }
 }
 
@@ -1083,5 +1083,29 @@ mod tests {
             assert!(!field.description().is_empty());
             assert!(!field.placeholder().is_empty());
         }
+    }
+
+    #[test]
+    fn test_filter_sites_umigalaxy_alias_normalization() {
+        use crate::model::api::endpoint::SiteId;
+
+        let rule = parse_filter_line("/slop/i; sites:umigalaxy;", FilterField::Comment).unwrap();
+        assert!(rule.sites.as_ref().unwrap().contains("umigalaxy.com"));
+
+        let umi_post = Post {
+            no: 42,
+            com: Some("hello slop world".to_string()),
+            site_id: Some(SiteId::umi_galaxy()),
+            ..Default::default()
+        };
+        let four_post = Post {
+            no: 43,
+            com: Some("hello slop world".to_string()),
+            site_id: Some(SiteId::four_chan()),
+            ..Default::default()
+        };
+
+        assert!(rule.matches(&umi_post, "technology"));
+        assert!(!rule.matches(&four_post, "g"));
     }
 }

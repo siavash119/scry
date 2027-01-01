@@ -20,7 +20,13 @@ fn test_value_type_spine_and_multi_site_url_and_shorthand_routing() {
     assert!(BoardCode::parse(&max_32).is_some());
     assert!(BoardCode::parse(&"a".repeat(33)).is_none(), "> 32 chars must fail");
     assert!(BoardCode::parse("").is_none());
-    assert!(BoardCode::parse("bad-dash").is_none(), "dashes must be rejected per [a-z0-9_]");
+    assert_eq!(
+        BoardCode::parse("anime-manga").map(|b| b.as_str().to_string()),
+        Some("anime-manga".to_string()),
+        "internal ASCII hyphens must be accepted per [a-z0-9_-]"
+    );
+    assert!(BoardCode::parse("-leading").is_none(), "leading hyphen must be rejected");
+    assert!(BoardCode::parse("trailing-").is_none(), "trailing hyphen must be rejected");
     assert!(BoardCode::parse("g+v").is_none(), "composite + is BoardSpec::Multi, not BoardCode");
 
     // 2. BoardSpec validation: Single, Multi (2..=10 unique boards), Overboard(All | Sfw)

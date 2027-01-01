@@ -1878,6 +1878,9 @@ impl ChanClient {
                     ApiError::NotFound(format!("Boards directory unavailable on {}", site.id))
                 }))
             }
+            ChanDialect::UmiGalaxy => Err(ApiError::InvalidFormat(
+                "Umi Galaxy HTML ingestion pending Ticket 02".to_string(),
+            )),
         }
     }
 
@@ -5156,5 +5159,27 @@ mod tests {
         let direct2 = scry_core::ProxyPolicy::direct();
         client.set_proxy_policy(&direct2).expect("set direct2");
         assert_eq!(rebuilt.proxy_policy(), direct2);
+    }
+
+    #[tokio::test]
+    async fn test_umi_galaxy_skips_external_archive_fallbacks() {
+        let client = ChanClient::new(ChanSite::umi_galaxy());
+        let thread_err = client
+            .fetch_from_external_archives("technology", 3721, RequestPriority::Interactive)
+            .await
+            .expect_err("UmiGalaxy must skip 4chan-only ExternalArchive thread fallbacks");
+        assert!(
+            thread_err.is_not_found(),
+            "expected NotFound for UmiGalaxy ExternalArchive thread fallback, got: {thread_err}"
+        );
+
+        let post_err = client
+            .resolve_post_from_external_archives("anime-manga", 133, false, RequestPriority::Interactive)
+            .await
+            .expect_err("UmiGalaxy must skip 4chan-only ExternalArchive post lookups");
+        assert!(
+            post_err.is_not_found(),
+            "expected NotFound for UmiGalaxy ExternalArchive post lookup, got: {post_err}"
+        );
     }
 }

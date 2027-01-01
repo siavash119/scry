@@ -127,6 +127,7 @@ pub struct PreparedMergedData {
 pub enum FetchedCaptchaPrompt {
     FourChan(Result<CaptchaChallenge, String>),
     LynxChan(Result<crate::model::api::ImageTextCaptcha, crate::model::api::PostWriteError>),
+    Unsupported(String),
 }
 
 #[derive(Debug, Clone)]
@@ -3721,6 +3722,9 @@ impl ScopedChanRepo {
             ChanDialect::FourChan => FetchedCaptchaPrompt::FourChan(
                 self.fetch_captcha_with_ticket(board, thread_no, ticket)
                     .await,
+            ),
+            ChanDialect::UmiGalaxy => FetchedCaptchaPrompt::Unsupported(
+                "Umi Galaxy is read-only; posting and CAPTCHA are unsupported.".to_string(),
             ),
         }
     }
