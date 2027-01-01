@@ -462,12 +462,9 @@ impl ChanCore {
                         );
                         self.settings_state.sync_cookies(&self.cookie_store);
                         let ef_task = self.schedule_extra_flags_for_tab(tabs, topo, tab_id);
-                        let embed_task =
-                            self.schedule_autoload_link_embeds_for_tab(tabs, topo, tab_id);
                         if needs_catchup {
                             return PluginTask::batch(vec![
                                 ef_task,
-                                embed_task,
                                 fetch_board_remote(
                                     self.scoped_repo_for_tab(tabs, topo, tab_id),
                                     tab_id,
@@ -476,7 +473,7 @@ impl ChanCore {
                                 ),
                             ]);
                         }
-                        return PluginTask::batch(vec![ef_task, embed_task]);
+                        return ef_task;
                     }
                     Err(err_str) => {
                         let is_priv = self.is_tab_private(tabs, topo, tab_id);
@@ -1389,14 +1386,6 @@ impl ChanCore {
             for item in &state.merged_posts()[range] {
                 if let Some(clean) = item.post.clean_com() {
                     post_comments.push((item.post.no, clean));
-                }
-            }
-        } else if let Some(bp) = state.board_data() {
-            for th in bp.threads.iter().take(12) {
-                for post in &th.posts {
-                    if let Some(clean) = post.clean_com() {
-                        post_comments.push((post.no, clean));
-                    }
                 }
             }
         }

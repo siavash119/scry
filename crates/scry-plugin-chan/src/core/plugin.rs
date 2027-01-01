@@ -99,6 +99,13 @@ impl ChanCore {
         self.link_embed_service =
             scry_plugin_sdk::LinkEmbedService::new(Some(ctx.embed_cache_dir.clone()));
         self.link_embed_mode = ctx.link_embed_mode;
+        for tab_id in tabs.live_ids() {
+            let is_private = topo.workspace.is_tab_private(tab_id);
+            let effective = self.link_embed_mode.effective_for_privacy(is_private);
+            if let Some(sess) = tabs.get_mut(tab_id) {
+                sess.set_effective_link_embed_mode(effective);
+            }
+        }
         self.media_player =
             scry_plugin_sdk::ExternalMediaPlayer::with_command(&ctx.external_player_command)
                 .with_proxy_policy(ctx.proxy_policy.clone());
@@ -143,6 +150,9 @@ impl ChanCore {
         let mut tasks = Vec::new();
         for (tab_id, route, badge, is_private) in loaded {
             let state = tabs.entry_or_default(*tab_id, *is_private);
+            state.set_effective_link_embed_mode(
+                self.link_embed_mode.effective_for_privacy(*is_private),
+            );
             state.ensure_default_viewport(def_w, def_h);
             if matches!(route, ChanRoute::Thread { .. }) {
                 state.ensure_thread_route();
@@ -184,8 +194,10 @@ impl ChanCore {
         is_private: bool,
     ) -> ChanOutcome {
         let mut out = ChanOutcome::none();
+        let eff_embed_mode = self.link_embed_mode.effective_for_privacy(is_private);
         let reopen_qr = {
             let s = tabs.entry_or_default(container_id, is_private);
+            s.set_effective_link_embed_mode(eff_embed_mode);
             s.draft().is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, container_id)
         };
         if reopen_qr {
@@ -775,9 +787,11 @@ impl PluginCore for ChanCore {
                 let mut out = ChanOutcome::none();
                 let def_w = self.default_state.viewport_width();
                 let def_h = self.default_state.viewport_height();
+                let eff_embed_mode = self.link_embed_mode.effective_for_privacy(is_private);
                 let reopen_qr_panel = {
                     let s = tabs.entry_or_default(tab_id, is_private);
                     s.ensure_default_viewport(def_w, def_h);
+                    s.set_effective_link_embed_mode(eff_embed_mode);
                     s.draft().is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, tab_id)
                 };
                 if reopen_qr_panel {
@@ -789,7 +803,18 @@ impl PluginCore for ChanCore {
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
                 let task =
                     self.switch_to_tab_kind(tabs, topo, &mut out, tab_id, &TabKind::View(route));
-                out.with_task(task)
+                let embed_task = if !is_private
+                    && self.link_embed_mode == scry_core::LinkEmbedMode::AutoLoad
+                {
+                    self.schedule_autoload_link_embeds_for_tab_with_privacy(tabs, tab_id, false)
+                } else {
+                    PluginTask::none()
+                };
+                if embed_task.is_empty() {
+                    out.with_task(task)
+                } else {
+                    out.with_task(PluginTask::batch(vec![task, embed_task]))
+                }
             }
             PluginEvent::TabOpenedBackground {
                 tab_id,
@@ -797,6 +822,9 @@ impl PluginCore for ChanCore {
                 is_private,
             } => {
                 let mut out = ChanOutcome::none();
+                let eff_embed_mode = self.link_embed_mode.effective_for_privacy(is_private);
+                tabs.entry_or_default(tab_id, is_private)
+                    .set_effective_link_embed_mode(eff_embed_mode);
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
                 let site_id = self.route_site_id(&route);
                 let scoped_repo = self.repo.scoped_for_site(&site_id, is_private);
@@ -856,6 +884,9 @@ impl PluginCore for ChanCore {
                 is_private,
             } => {
                 let mut out = ChanOutcome::none();
+                let eff_embed_mode = self.link_embed_mode.effective_for_privacy(is_private);
+                tabs.entry_or_default(tab_id, is_private)
+                    .set_effective_link_embed_mode(eff_embed_mode);
                 if let ChanRoute::Thread {
                     board_code,
                     thread_no,
@@ -901,6 +932,7 @@ impl PluginCore for ChanCore {
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 self.latest_private_clipboard_screenshot = None;
                 self.last_clipboard_payload = None;
+                self.link_embed_service.clear_private_cache();
                 scry_plugin_sdk::purge_ephemeral_player_files();
                 PluginOutcome::none()
             }
@@ -1188,7 +1220,6 @@ impl PluginCore for ChanCore {
         self.hover_fetch_generations.remove(&tab_id);
         if is_private {
             self.last_clipboard_payload = None;
-            self.link_embed_service.clear_private_cache();
         }
     }
 

@@ -215,9 +215,8 @@ pub fn render_selectable_rich_comment(
         hm.state_hash().hash(&mut sig_h);
         hint_span_offset.hash(&mut sig_h);
     }
-    if current_path.is_empty() {
-        raw_or_clean.hash(&mut sig_h);
-    }
+    comment_id.hash(&mut sig_h);
+    raw_or_clean.hash(&mut sig_h);
     let content_sig = sig_h.finish();
 
     let stable_id =

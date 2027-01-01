@@ -2,14 +2,39 @@
 //! canonical hint-ID formatting, timestamp-preserving browser URL resolution, and `LinkEmbedSpec`
 //! construction shared across `scry-iced` and `scry-egui`.
 
-use scry_core::{LinkEmbedData, LinkEmbedKey, LinkEmbedSpec, LinkEmbedState};
-use scry_plugin_sdk::{LinkEmbedService, SharedPrivateBytes};
+use scry_core::{LinkEmbedData, LinkEmbedKey, LinkEmbedSpec, LinkEmbedState, TabId};
+use scry_plugin_sdk::{LinkEmbedService, MediaStore, SharedPrivateBytes};
 
 use crate::core::message::PostStreamMessage;
 use crate::model::session::TabSession;
 
 /// Hydrates an ephemeral `private://` thumbnail byte buffer from [`LinkEmbedService`] into
-/// `private_bytes` when `is_private` is `true`, keeping `PrivateTab` rendering zero-disk.
+/// `media` scoped to `tab_id` via [`MediaStore::store_ephemeral_bytes`], ensuring per-tab
+/// ephemeral eviction (`MediaStore::purge_tab_ephemeral`) reclaims private embed thumbnails on
+/// tab close while keeping `PrivateTab` rendering zero-disk.
+pub(crate) fn hydrate_private_embed_thumbnail_for_tab(
+    service: &LinkEmbedService,
+    media: &MediaStore,
+    tab_id: TabId,
+    is_private: bool,
+    data: &LinkEmbedData,
+) {
+    if is_private
+        && let Some(ref mk) = data.thumbnail_media_key
+        && let Some(bytes) = service.peek_private_thumbnail_bytes(mk)
+    {
+        media.store_ephemeral_bytes(
+            tab_id,
+            scry_core::EphemeralMediaRole::Thumbnail,
+            true,
+            mk,
+            bytes,
+        );
+    }
+}
+
+/// Hydrates an ephemeral `private://` thumbnail byte buffer from [`LinkEmbedService`] into a
+/// detached `private_bytes` snapshot (strictly for offscreen `ChanScreenshotJob` rendering).
 pub(crate) fn hydrate_private_embed_thumbnail(
     service: &LinkEmbedService,
     private_bytes: &SharedPrivateBytes,

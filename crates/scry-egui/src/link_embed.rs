@@ -20,7 +20,7 @@ use scry_core::{
 
 use crate::hint_mode::ui_inline_hint_badge;
 use crate::icons::{egui_icon, paint_icon, egui_ghost_icon_button};
-use crate::media::media_key_to_uri;
+use crate::media::{media_key_to_uri, trilinear_mipmap_texture_options};
 use crate::theme::AppPalette;
 
 /// Rendering context for [`show_link_embed`].
@@ -362,6 +362,7 @@ fn show_youtube_loaded<M: Clone>(
                             let uri = media_key_to_uri(mk);
                             egui::Image::new(uri)
                                 .fit_to_exact_size(thumb_sz)
+                                .texture_options(trilinear_mipmap_texture_options())
                                 .corner_radius(CornerRadius::same(4))
                                 .paint_at(ui, thumb_rect);
                         } else {

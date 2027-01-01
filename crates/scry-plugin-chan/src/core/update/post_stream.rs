@@ -1392,9 +1392,10 @@ impl ChanCore {
                 }
                 // Check non-blocking RAM cache first to avoid unnecessary async round-trips.
                 if let Some(cached) = self.link_embed_service.peek_cached(&key, is_private) {
-                    crate::core::link_embed::hydrate_private_embed_thumbnail(
+                    crate::core::link_embed::hydrate_private_embed_thumbnail_for_tab(
                         &self.link_embed_service,
-                        media.private_bytes(),
+                        media,
+                        id,
                         is_private,
                         &cached,
                     );
@@ -1434,9 +1435,10 @@ impl ChanCore {
                 };
                 match result {
                     Ok(data) => {
-                        crate::core::link_embed::hydrate_private_embed_thumbnail(
+                        crate::core::link_embed::hydrate_private_embed_thumbnail_for_tab(
                             &self.link_embed_service,
-                            media.private_bytes(),
+                            media,
+                            tab_id,
                             is_private,
                             &data,
                         );

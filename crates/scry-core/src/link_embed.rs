@@ -619,17 +619,27 @@ pub fn extract_embed_keys_from_text(text: &str) -> Vec<(LinkEmbedKey, String)> {
 
 /// Extracts all embeddable `(LinkEmbedKey, raw_url)` pairs from a slice of [`RichTextSpan`]s in
 /// reading order (deduplicating identical keys within the same line, with no per-post cap).
+///
+/// Concatenates adjacent spans within each logical line before scanning so URLs split across
+/// multiple spans (e.g. by in-page search highlighting) are still detected.
 pub fn extract_embed_keys_in_order<M>(spans: &[RichTextSpan<M>]) -> Vec<(LinkEmbedKey, String)> {
     let mut out = Vec::new();
+    let mut line_buf = String::new();
     let mut seen_on_line: HashSet<String> = HashSet::new();
 
     for span in spans {
         for (part_idx, part) in span.text.split('\n').enumerate() {
-            if part_idx > 0 {
+            if part_idx > 0 && !line_buf.is_empty() {
                 seen_on_line.clear();
+                collect_line_embeds(&line_buf, &mut seen_on_line, &mut out);
+                line_buf.clear();
             }
-            collect_line_embeds(part, &mut seen_on_line, &mut out);
+            line_buf.push_str(part);
         }
+    }
+    if !line_buf.is_empty() {
+        seen_on_line.clear();
+        collect_line_embeds(&line_buf, &mut seen_on_line, &mut out);
     }
 
     out
@@ -660,13 +670,16 @@ pub fn split_text_into_body_blocks<M: Clone>(
     let mut blocks: Vec<BodyBlock<M>> = Vec::new();
     let mut current_text: Vec<RichTextSpan<M>> = Vec::new();
     let mut embed_idx: usize = 0;
+    let mut line_buf = String::new();
 
     for line_spans in lines {
+        line_buf.clear();
+        for span in &line_spans {
+            line_buf.push_str(&span.text);
+        }
         let mut line_embeds: Vec<(LinkEmbedKey, String)> = Vec::new();
         let mut seen_on_line: HashSet<String> = HashSet::new();
-        for span in &line_spans {
-            collect_line_embeds(&span.text, &mut seen_on_line, &mut line_embeds);
-        }
+        collect_line_embeds(&line_buf, &mut seen_on_line, &mut line_embeds);
 
         if !current_text.is_empty() {
             current_text.push(RichTextSpan::plain("\n"));
@@ -1048,5 +1061,49 @@ mod tests {
 
         let clamped = clamp_x_embed_body_lines("a\nb\nc\nd\ne\nf", 4, 240);
         assert_eq!(clamped, "a\nb\nc\nd…");
+    }
+
+    #[test]
+    fn test_split_and_extract_detects_url_split_across_highlighted_spans() {
+        let mut hl_span = RichTextSpan::<usize>::plain("tube");
+        hl_span.highlight = true;
+        let spans = vec![
+            RichTextSpan::plain("Watch https://www.you"),
+            hl_span,
+            RichTextSpan::plain(".com/watch?v=dQw4w9WgXcQ now\nTrailing line"),
+        ];
+
+        let extracted = extract_embed_keys_in_order(&spans);
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(extracted[0].0.cache_key(), "yt:dQw4w9WgXcQ");
+        assert_eq!(extracted[0].1, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+
+        let blocks = split_text_into_body_blocks(spans, stub_spec);
+        assert_eq!(blocks.len(), 3, "expected [Text, LinkEmbed, Text]");
+        match &blocks[0] {
+            BodyBlock::Text(line_spans) => {
+                let joined: String = line_spans.iter().map(|s| s.text.as_str()).collect();
+                assert_eq!(joined, "Watch https://www.youtube.com/watch?v=dQw4w9WgXcQ now");
+                assert!(
+                    line_spans.iter().any(|s| s.highlight && s.text == "tube"),
+                    "highlight span must be preserved in preceding Text block"
+                );
+            }
+            _ => panic!("expected Text block at index 0"),
+        }
+        match &blocks[1] {
+            BodyBlock::LinkEmbed(spec) => {
+                assert_eq!(spec.key.cache_key(), "yt:dQw4w9WgXcQ");
+                assert_eq!(spec.raw_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+            }
+            _ => panic!("expected LinkEmbed block at index 1"),
+        }
+        match &blocks[2] {
+            BodyBlock::Text(trailing) => {
+                let joined: String = trailing.iter().map(|s| s.text.as_str()).collect();
+                assert_eq!(joined, "Trailing line");
+            }
+            _ => panic!("expected trailing Text block at index 2"),
+        }
     }
 }

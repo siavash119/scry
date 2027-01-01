@@ -2010,7 +2010,7 @@ fn render_egui_post_comment_with_embeds(
                         crate::egui_view::rich_comment::SelectableRichCommentParams {
                             tab_id: env.tab_id,
                             comment_id: chunk_id,
-                            cache: None,
+                            cache: params.comment_cache,
                             raw_or_clean: &chunk_text,
                             is_already_clean: true,
                             you_posts: params.you_posts,
@@ -2031,15 +2031,17 @@ fn render_egui_post_comment_with_embeds(
                 {
                     push_comment_interaction_message(act, out_messages);
                 }
-                let annotated_chunk = crate::model::api::post::annotate_quote_references(
-                    &chunk_text,
-                    params.you_posts,
-                    params.op_no,
-                );
-                span_offset += crate::egui_view::rich_comment::count_interactive_comment_spans(
-                    &annotated_chunk,
-                    params.enable_math_tags,
-                );
+                if !for_screenshot && env.hint_mode.is_some_and(|h| h.active) {
+                    let annotated_chunk = crate::model::api::post::annotate_quote_references(
+                        &chunk_text,
+                        params.you_posts,
+                        params.op_no,
+                    );
+                    span_offset += crate::egui_view::rich_comment::count_interactive_comment_spans(
+                        &annotated_chunk,
+                        params.enable_math_tags,
+                    );
+                }
                 chunk_idx += 1;
             }
             scry_core::BodyBlock::LinkEmbed(spec) => {
