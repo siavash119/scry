@@ -93,8 +93,10 @@ pub use http::{
 pub use link_embed::{
     DEFAULT_EMBED_CACHE_MAX_ENTRIES, DEFAULT_EMBED_CACHE_TTL, DEFAULT_EMBED_HTTP_TIMEOUT,
     DEFAULT_X_OEMBED_BASE, DEFAULT_YOUTUBE_OEMBED_BASE, DEFAULT_YOUTUBE_THUMB_BASE,
-    EMBED_X_BUCKET, EMBED_YOUTUBE_BUCKET, LinkEmbedEndpoints, LinkEmbedService,
-    LinkEmbedServiceConfig, MAX_EMBED_THUMB_BYTES, MAX_OEMBED_JSON_BYTES,
+    EMBED_X_BUCKET, EMBED_YOUTUBE_BUCKET, LinkEmbedAction, LinkEmbedEndpoints,
+    LinkEmbedResolvedEvent, LinkEmbedService, LinkEmbedServiceConfig, MAX_EMBED_THUMB_BYTES,
+    MAX_OEMBED_JSON_BYTES, PluginLinkEmbedHost, decode_link_embed_hint_payload,
+    encode_link_embed_hint_payload, resolve_embed_browser_url,
 };
 pub use math::{FormattedMath, format_latex_to_unicode};
 pub use media::{

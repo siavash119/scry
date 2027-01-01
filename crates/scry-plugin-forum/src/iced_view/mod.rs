@@ -98,9 +98,16 @@ impl PluginView<ForumCore> for ForumIcedView {
                 &p,
             );
         };
-        let page = project_forum_page_spec(core, tab_id, route, sess, ctx.timestamp_display_mode);
-        let layout_settings = core.settings.effective_card_layout(core.global_card_layout);
         let is_private = snap.is_tab_private(tab_id);
+        let page = project_forum_page_spec(
+            core,
+            tab_id,
+            route,
+            sess,
+            is_private,
+            ctx.timestamp_display_mode,
+        );
+        let layout_settings = core.settings.effective_card_layout(core.global_card_layout);
         let cookie_source = Some((
             core.cookies.cookie_import_source(),
             core.cookies.available_import_sources(),

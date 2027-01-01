@@ -953,6 +953,579 @@ fn enforce_disk_cache_cap(cache_dir: &Path, max_entries: usize, keep_stem: &str)
     evicted_stems
 }
 
+// ---------------------------------------------------------------------------
+// Shared `PluginLinkEmbedHost` coordinator for `StandardPluginView` plugins
+// ---------------------------------------------------------------------------
+
+/// User-initiated action emitted by an interleaved `BodyBlock::LinkEmbed` card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkEmbedAction {
+    /// Click-to-load or retry resolving an `Unloaded` / `Failed` embed card.
+    Load { key: LinkEmbedKey },
+    /// Primary click on a `Loaded` embed card (YouTube -> `ExternalMediaPlayer`; X -> `XPlugin`).
+    OpenPrimary { key: LinkEmbedKey, raw_url: String },
+    /// Secondary "Open in Browser" click (`CrossUrlMode::ForceExternal`).
+    OpenBrowser { url: String },
+}
+
+/// Async completion payload produced by [`PluginLinkEmbedHost::handle_action`] and
+/// [`PluginLinkEmbedHost::schedule_autoload_for_keys`].
+#[derive(Debug, Clone)]
+pub struct LinkEmbedResolvedEvent {
+    pub tab_id: scry_core::TabId,
+    pub key: LinkEmbedKey,
+    pub is_private: bool,
+    pub private_generation: u64,
+    pub result: Result<Box<LinkEmbedData>, String>,
+}
+
+/// Resolves the playback/browser URL for a [`LinkEmbedKey`], preserving any YouTube `&t=` start
+/// timestamp parsed from `raw_url`.
+pub fn resolve_embed_browser_url(key: &LinkEmbedKey, raw_url: &str) -> String {
+    let start_secs = scry_core::parse_link_embed_url(raw_url).and_then(|p| p.start_seconds);
+    key.playback_url(start_secs)
+}
+
+/// Encodes a [`LinkEmbedAction`] into a deterministic `HintMode` action payload string.
+pub fn encode_link_embed_hint_payload(action: &LinkEmbedAction) -> String {
+    match action {
+        LinkEmbedAction::Load { key } => format!("link_embed:load:{}", key.canonical_url),
+        LinkEmbedAction::OpenPrimary { raw_url, .. } => format!("link_embed:primary:{raw_url}"),
+        LinkEmbedAction::OpenBrowser { url } => format!("link_embed:browser:{url}"),
+    }
+}
+
+/// Decodes a `HintMode` action payload produced by [`encode_link_embed_hint_payload`].
+pub fn decode_link_embed_hint_payload(payload: &str) -> Option<LinkEmbedAction> {
+    if let Some(url) = payload.strip_prefix("link_embed:load:") {
+        let key = LinkEmbedKey::parse(url)?;
+        return Some(LinkEmbedAction::Load { key });
+    }
+    if let Some(raw_url) = payload.strip_prefix("link_embed:primary:") {
+        let key = LinkEmbedKey::parse(raw_url)?;
+        return Some(LinkEmbedAction::OpenPrimary {
+            key,
+            raw_url: raw_url.to_string(),
+        });
+    }
+    if let Some(url) = payload.strip_prefix("link_embed:browser:") {
+        return Some(LinkEmbedAction::OpenBrowser {
+            url: url.to_string(),
+        });
+    }
+    None
+}
+
+#[derive(Debug, Default)]
+struct TabLinkEmbedState {
+    is_private: bool,
+    revision: u64,
+    states: HashMap<String, scry_core::LinkEmbedState>,
+}
+
+/// Reusable, toolkit-free per-plugin coordinator for interleaved `BodyBlock::LinkEmbed` state,
+/// `AutoLoad` scheduling, `PrivateTab` isolation, `ExternalMediaPlayer` / `CrossUrlRequest`
+/// dispatch, and `StandardScreenshotJob` private thumbnail hydration.
+#[derive(Debug)]
+pub struct PluginLinkEmbedHost {
+    service: LinkEmbedService,
+    mode: scry_core::LinkEmbedMode,
+    media_player: crate::player::ExternalMediaPlayer,
+    proxy_policy: ProxyPolicy,
+    is_sandboxed: bool,
+    global_revision: u64,
+    private_generation: u64,
+    tabs: HashMap<scry_core::TabId, TabLinkEmbedState>,
+}
+
+impl Default for PluginLinkEmbedHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PluginLinkEmbedHost {
+    pub fn new() -> Self {
+        Self {
+            service: LinkEmbedService::new(None),
+            mode: scry_core::LinkEmbedMode::default(),
+            media_player: crate::player::ExternalMediaPlayer::new(),
+            proxy_policy: ProxyPolicy::system(),
+            is_sandboxed: false,
+            global_revision: 0,
+            private_generation: 0,
+            tabs: HashMap::new(),
+        }
+    }
+
+    pub fn service(&self) -> &LinkEmbedService {
+        &self.service
+    }
+
+    pub fn set_service(&mut self, service: LinkEmbedService) {
+        self.service = service;
+        self.global_revision = self.global_revision.wrapping_add(1);
+    }
+
+    pub fn mode(&self) -> scry_core::LinkEmbedMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: scry_core::LinkEmbedMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.global_revision = self.global_revision.wrapping_add(1);
+        }
+    }
+
+    pub fn effective_mode(&self, is_private: bool) -> scry_core::LinkEmbedMode {
+        self.mode.effective_for_privacy(is_private)
+    }
+
+    pub fn sync_from_context(&mut self, ctx: &crate::profile::PluginContext) {
+        self.service = LinkEmbedService::new(Some(ctx.embed_cache_dir.clone()));
+        self.mode = ctx.link_embed_mode;
+        self.proxy_policy = ctx.proxy_policy.clone();
+        self.is_sandboxed = ctx.is_sandboxed;
+        self.media_player = crate::player::ExternalMediaPlayer::with_command(
+            &ctx.external_player_command,
+        )
+        .with_proxy_policy(ctx.proxy_policy.clone());
+        self.global_revision = self.global_revision.wrapping_add(1);
+    }
+
+    pub fn sync_shell_settings(&mut self, settings: &scry_core::ShellSettings) {
+        if self.mode != settings.link_embed_mode {
+            self.mode = settings.link_embed_mode;
+            self.global_revision = self.global_revision.wrapping_add(1);
+        }
+        self.media_player = crate::player::ExternalMediaPlayer::with_command(
+            &settings.external_player_command,
+        )
+        .with_proxy_policy(self.proxy_policy.clone());
+    }
+
+    pub fn sync_proxy_policy(&mut self, policy: &ProxyPolicy) {
+        self.proxy_policy = policy.clone();
+        self.media_player = self.media_player.clone().with_proxy_policy(policy.clone());
+    }
+
+    pub fn sync_profile_paths(&mut self, embed_cache_dir: PathBuf) {
+        self.service = LinkEmbedService::new(Some(embed_cache_dir));
+        self.global_revision = self.global_revision.wrapping_add(1);
+    }
+
+    pub fn on_tab_closed(&mut self, tab_id: scry_core::TabId) {
+        self.tabs.remove(&tab_id);
+    }
+
+    pub fn on_all_private_closed(&mut self) {
+        self.service.clear_private_cache();
+        self.tabs.retain(|_, st| !st.is_private);
+        self.private_generation = self.private_generation.wrapping_add(1);
+        self.global_revision = self.global_revision.wrapping_add(1);
+    }
+
+    /// Monotonic revision token for `tab_id` suitable for mixing into `StreamPageSpec::state_hash`.
+    pub fn tab_revision(&self, tab_id: scry_core::TabId) -> u64 {
+        let local = self.tabs.get(&tab_id).map_or(0, |st| st.revision);
+        self.global_revision
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(local)
+    }
+
+    /// Deterministic salt mixing `tab_revision(tab_id)` and `effective_mode(is_private)` for
+    /// `StreamPageSpec::state_hash` invalidation across all plugins.
+    pub fn state_hash_salt(&self, tab_id: scry_core::TabId, is_private: bool) -> u64 {
+        self.tab_revision(tab_id)
+            .wrapping_mul(0x517C_C1B7_2722_0A95)
+            ^ (self.effective_mode(is_private) as u64).rotate_left(13)
+    }
+
+    /// Returns the current [`scry_core::LinkEmbedState`] for `key` on `tab_id`, falling back to
+    /// an O(1) RAM cache hit in [`LinkEmbedService::peek_cached`].
+    pub fn state_for(
+        &self,
+        tab_id: scry_core::TabId,
+        key: &LinkEmbedKey,
+        is_private: bool,
+    ) -> scry_core::LinkEmbedState {
+        let ck = key.cache_key();
+        if let Some(st) = self.tabs.get(&tab_id).and_then(|t| t.states.get(&ck)) {
+            return st.clone();
+        }
+        if let Some(cached) = self.service.peek_cached(key, is_private) {
+            return scry_core::LinkEmbedState::loaded(cached);
+        }
+        scry_core::LinkEmbedState::Unloaded
+    }
+
+    /// Hydrates an ephemeral `private://` thumbnail byte buffer from [`LinkEmbedService`] into
+    /// `media` scoped to `tab_id` so per-tab ephemeral cleanup reclaims it on tab close.
+    pub fn hydrate_private_thumbnail_for_tab(
+        &self,
+        media: &crate::media::MediaStore,
+        tab_id: scry_core::TabId,
+        is_private: bool,
+        data: &LinkEmbedData,
+    ) {
+        if is_private
+            && let Some(ref mk) = data.thumbnail_media_key
+            && let Some(bytes) = self.service.peek_private_thumbnail_bytes(mk)
+        {
+            media.store_ephemeral_bytes(
+                tab_id,
+                scry_core::EphemeralMediaRole::Thumbnail,
+                true,
+                mk,
+                bytes,
+            );
+        }
+    }
+
+    /// Projects `spans` into interleaved [`scry_core::BodyBlock`]s for a `StreamCardSpec`.
+    ///
+    /// Returns an empty `Vec` when `effective_mode(is_private) == LinkEmbedMode::Off` or when
+    /// `spans` contains no embeddable YouTube/X URLs (so `StandardPluginView` falls back directly
+    /// to `StreamCardSpec::body_spans` with zero overhead).
+    pub fn project_body_blocks<M: Clone>(
+        &self,
+        prefix: &str,
+        tab_id: scry_core::TabId,
+        item_key: u64,
+        is_private: bool,
+        spans: &[scry_core::RichTextSpan<M>],
+        map_action: impl Fn(LinkEmbedAction) -> M,
+    ) -> Vec<scry_core::BodyBlock<M>> {
+        if self.effective_mode(is_private) == scry_core::LinkEmbedMode::Off {
+            return Vec::new();
+        }
+        if scry_core::extract_embed_keys_in_order(spans).is_empty() {
+            return Vec::new();
+        }
+        scry_core::split_text_into_body_blocks(spans.to_vec(), |key, raw_url, embed_idx| {
+            let state = self.state_for(tab_id, &key, is_private);
+            let browser_url = resolve_embed_browser_url(&key, &raw_url);
+            scry_core::LinkEmbedSpec {
+                key: key.clone(),
+                raw_url: raw_url.clone(),
+                state,
+                on_load: Some(map_action(LinkEmbedAction::Load { key: key.clone() })),
+                on_primary: Some(map_action(LinkEmbedAction::OpenPrimary {
+                    key,
+                    raw_url,
+                })),
+                on_open_browser: Some(map_action(LinkEmbedAction::OpenBrowser {
+                    url: browser_url,
+                })),
+                hint_id: Some(scry_core::stream_link_embed_hint_id(
+                    prefix, item_key, embed_idx,
+                )),
+            }
+        })
+    }
+
+    /// Recursively populates `StreamCardSpec::body_blocks` across a tree of projected
+    /// [`scry_core::NestedCardNode`]s (root cards and all nested children).
+    pub fn apply_to_nested_nodes<M: Clone>(
+        &self,
+        prefix: &str,
+        tab_id: scry_core::TabId,
+        is_private: bool,
+        roots: &mut [scry_core::NestedCardNode<scry_core::StreamCardSpec<M>>],
+        map_action: &impl Fn(LinkEmbedAction) -> M,
+    ) {
+        if self.effective_mode(is_private) == scry_core::LinkEmbedMode::Off {
+            return;
+        }
+        for node in roots {
+            if !node.spec.is_filtered_stub && node.spec.body_blocks.is_empty() {
+                node.spec.body_blocks = self.project_body_blocks(
+                    prefix,
+                    tab_id,
+                    node.spec.item_key,
+                    is_private,
+                    &node.spec.body_spans,
+                    map_action,
+                );
+            }
+            if !node.children.is_empty() {
+                self.apply_to_nested_nodes(
+                    prefix,
+                    tab_id,
+                    is_private,
+                    &mut node.children,
+                    map_action,
+                );
+            }
+        }
+    }
+
+    /// Populates `StreamCardSpec::body_blocks` for offscreen [`scry_core::StandardScreenshotJob`]
+    /// cards using ONLY already-cached [`scry_core::LinkEmbedState::Loaded`] entries (never
+    /// triggering live network fetches), and hydrates any private ephemeral thumbnails into
+    /// `media` scoped to `tab_id` (zero disk writes).
+    pub fn apply_to_screenshot_cards(
+        &self,
+        prefix: &str,
+        tab_id: scry_core::TabId,
+        is_private: bool,
+        cards: &mut [scry_core::StreamCardSpec<()>],
+        media: &crate::media::MediaStore,
+    ) {
+        if self.effective_mode(is_private) == scry_core::LinkEmbedMode::Off {
+            return;
+        }
+        for card in cards {
+            if card.is_filtered_stub || !card.body_blocks.is_empty() {
+                continue;
+            }
+            if scry_core::extract_embed_keys_in_order(&card.body_spans).is_empty() {
+                continue;
+            }
+            let item_key = card.item_key;
+            card.body_blocks = scry_core::split_text_into_body_blocks(
+                card.body_spans.clone(),
+                |key, raw_url, embed_idx| {
+                    let state = match self.state_for(tab_id, &key, is_private) {
+                        scry_core::LinkEmbedState::Loaded(data) => {
+                            self.hydrate_private_thumbnail_for_tab(media, tab_id, is_private, &data);
+                            scry_core::LinkEmbedState::Loaded(data)
+                        }
+                        other => other,
+                    };
+                    scry_core::LinkEmbedSpec {
+                        key,
+                        raw_url,
+                        state,
+                        on_load: None,
+                        on_primary: None,
+                        on_open_browser: None,
+                        hint_id: Some(scry_core::stream_link_embed_hint_id(
+                            prefix, item_key, embed_idx,
+                        )),
+                    }
+                },
+            );
+        }
+    }
+
+    /// Handles a user-triggered [`LinkEmbedAction`] on `tab_id`.
+    pub fn handle_action<R, M: Send + 'static>(
+        &mut self,
+        tab_id: scry_core::TabId,
+        is_private: bool,
+        action: LinkEmbedAction,
+        media: &crate::media::MediaStore,
+        out: &mut crate::plugin::PluginOutcome<R, M>,
+        map_resolved: impl Fn(LinkEmbedResolvedEvent) -> M + Send + Sync + 'static,
+    ) -> crate::plugin::PluginTask<M> {
+        match action {
+            LinkEmbedAction::Load { key } => {
+                if self.effective_mode(is_private) == scry_core::LinkEmbedMode::Off {
+                    return crate::plugin::PluginTask::none();
+                }
+                let ck = key.cache_key();
+                if let Some(existing) = self.tabs.get(&tab_id).and_then(|t| t.states.get(&ck))
+                    && matches!(
+                        existing,
+                        scry_core::LinkEmbedState::Loading | scry_core::LinkEmbedState::Loaded(_)
+                    )
+                {
+                    return crate::plugin::PluginTask::none();
+                }
+                if let Some(cached) = self.service.peek_cached(&key, is_private) {
+                    self.hydrate_private_thumbnail_for_tab(media, tab_id, is_private, &cached);
+                    self.set_tab_state(
+                        tab_id,
+                        is_private,
+                        ck,
+                        scry_core::LinkEmbedState::loaded(cached),
+                    );
+                    return crate::plugin::PluginTask::none();
+                }
+                self.set_tab_state(tab_id, is_private, ck, scry_core::LinkEmbedState::Loading);
+                let svc = self.service.clone();
+                let proxy = self.proxy_policy.clone();
+                let req_key = key.clone();
+                let private_generation = self.private_generation;
+                crate::plugin::PluginTask::perform(
+                    async move { svc.resolve(&req_key, is_private, &proxy).await },
+                    move |result| {
+                        map_resolved(LinkEmbedResolvedEvent {
+                            tab_id,
+                            key,
+                            is_private,
+                            private_generation,
+                            result: result.map(Box::new),
+                        })
+                    },
+                )
+            }
+            LinkEmbedAction::OpenPrimary { key, raw_url } => {
+                match key.provider {
+                    LinkEmbedProvider::YouTube => {
+                        let play_url = resolve_embed_browser_url(&key, &raw_url);
+                        if let Err(err) = self.media_player.play_url(&play_url, self.is_sandboxed) {
+                            out.push_tab_toast(
+                                tab_id,
+                                scry_core::TabToast::error(format!(
+                                    "Failed to launch media player: {err}"
+                                )),
+                                None,
+                            );
+                        }
+                    }
+                    LinkEmbedProvider::X => {
+                        out.cross_url_actions.push(crate::plugin::CrossUrlRequest {
+                            source_tab: Some(tab_id),
+                            url: key.canonical_url,
+                            mode: if is_private {
+                                crate::plugin::CrossUrlMode::OpenPrivateChild
+                            } else {
+                                crate::plugin::CrossUrlMode::OpenChild
+                            },
+                        });
+                    }
+                }
+                crate::plugin::PluginTask::none()
+            }
+            LinkEmbedAction::OpenBrowser { url } => {
+                out.cross_url_actions.push(crate::plugin::CrossUrlRequest {
+                    source_tab: Some(tab_id),
+                    url,
+                    mode: crate::plugin::CrossUrlMode::ForceExternal,
+                });
+                crate::plugin::PluginTask::none()
+            }
+        }
+    }
+
+    /// Applies an async [`LinkEmbedResolvedEvent`] to `tab_id` and hydrates any private thumbnail.
+    ///
+    /// Drops stale private completions whose `private_generation` predates the latest
+    /// [`Self::on_all_private_closed`] purge so closed private sessions can never repopulate
+    /// `self.tabs` or `MediaStore`.
+    pub fn handle_resolved(
+        &mut self,
+        event: LinkEmbedResolvedEvent,
+        media: &crate::media::MediaStore,
+    ) {
+        if event.is_private && event.private_generation != self.private_generation {
+            return;
+        }
+        let ck = event.key.cache_key();
+        match event.result {
+            Ok(data) => {
+                self.hydrate_private_thumbnail_for_tab(media, event.tab_id, event.is_private, &data);
+                self.set_tab_state(
+                    event.tab_id,
+                    event.is_private,
+                    ck,
+                    scry_core::LinkEmbedState::Loaded(data),
+                );
+            }
+            Err(err) => {
+                self.set_tab_state(
+                    event.tab_id,
+                    event.is_private,
+                    ck,
+                    scry_core::LinkEmbedState::Failed(err),
+                );
+            }
+        }
+    }
+
+    /// Schedules background `AutoLoad` resolution for `keys` on `tab_id` when
+    /// `effective_mode(is_private) == LinkEmbedMode::AutoLoad`.
+    ///
+    /// Always returns `PluginTask::none()` for `PrivateTab`s because `AutoLoad` is clamped to
+    /// `ClickToLoad` in private mode.
+    pub fn schedule_autoload_for_keys<M: Send + 'static>(
+        &mut self,
+        tab_id: scry_core::TabId,
+        is_private: bool,
+        keys: impl IntoIterator<Item = LinkEmbedKey>,
+        map_resolved: impl Fn(LinkEmbedResolvedEvent) -> M + Send + Sync + 'static,
+    ) -> crate::plugin::PluginTask<M> {
+        if self.effective_mode(is_private) != scry_core::LinkEmbedMode::AutoLoad {
+            return crate::plugin::PluginTask::none();
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut to_fetch: Vec<LinkEmbedKey> = Vec::new();
+        for key in keys {
+            let ck = key.cache_key();
+            if !seen.insert(ck.clone()) {
+                continue;
+            }
+            if self
+                .tabs
+                .get(&tab_id)
+                .is_some_and(|t| t.states.contains_key(&ck))
+            {
+                continue;
+            }
+            if let Some(cached) = self.service.peek_cached(&key, is_private) {
+                self.set_tab_state(
+                    tab_id,
+                    is_private,
+                    ck,
+                    scry_core::LinkEmbedState::loaded(cached),
+                );
+                continue;
+            }
+            self.set_tab_state(tab_id, is_private, ck, scry_core::LinkEmbedState::Loading);
+            to_fetch.push(key);
+        }
+        if to_fetch.is_empty() {
+            return crate::plugin::PluginTask::none();
+        }
+        let map_fn = Arc::new(map_resolved);
+        let private_generation = self.private_generation;
+        let mut tasks = Vec::with_capacity(to_fetch.len());
+        for key in to_fetch {
+            let svc = self.service.clone();
+            let proxy = self.proxy_policy.clone();
+            let req_key = key.clone();
+            let mf = Arc::clone(&map_fn);
+            tasks.push(crate::plugin::PluginTask::perform(
+                async move {
+                    svc.resolve_with_priority(
+                        &req_key,
+                        is_private,
+                        &proxy,
+                        RequestPriority::Background,
+                    )
+                    .await
+                },
+                move |result| {
+                    mf(LinkEmbedResolvedEvent {
+                        tab_id,
+                        key,
+                        is_private,
+                        private_generation,
+                        result: result.map(Box::new),
+                    })
+                },
+            ));
+        }
+        crate::plugin::PluginTask::batch(tasks)
+    }
+
+    fn set_tab_state(
+        &mut self,
+        tab_id: scry_core::TabId,
+        is_private: bool,
+        cache_key: String,
+        state: scry_core::LinkEmbedState,
+    ) {
+        let entry = self.tabs.entry(tab_id).or_default();
+        entry.is_private = is_private;
+        entry.states.insert(cache_key, state);
+        entry.revision = entry.revision.wrapping_add(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1461,5 +2034,258 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_plugin_link_embed_host_privacy_actions_and_hint_payload_roundtrip() {
+        let sandbox = scry_core::TestSandbox::new("plugin_link_embed_host");
+        let embed_dir = sandbox.join("embed_cache");
+        let mut host = PluginLinkEmbedHost::new();
+        host.sync_profile_paths(embed_dir.clone());
+        host.set_mode(scry_core::LinkEmbedMode::AutoLoad);
+
+        // PrivateTab clamps AutoLoad -> ClickToLoad and schedules zero AutoLoad tasks.
+        assert_eq!(host.effective_mode(false), scry_core::LinkEmbedMode::AutoLoad);
+        assert_eq!(
+            host.effective_mode(true),
+            scry_core::LinkEmbedMode::ClickToLoad
+        );
+        let yt_key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ?t=42s").expect("yt");
+        let x_key = LinkEmbedKey::parse("https://x.com/jack/status/20").expect("x");
+        let priv_task = host.schedule_autoload_for_keys(1, true, [yt_key.clone()], |ev| ev);
+        assert!(priv_task.is_empty());
+        assert!(!embed_dir.exists(), "PrivateTab must never create embed_cache dir");
+
+        // Primary X action emits CrossUrlRequest (OpenChild vs OpenPrivateChild).
+        let media = crate::media::MediaStore::new();
+        let mut out: crate::plugin::PluginOutcome<(), ()> = crate::plugin::PluginOutcome::none();
+        let _ = host.handle_action(
+            7,
+            false,
+            LinkEmbedAction::OpenPrimary {
+                key: x_key.clone(),
+                raw_url: "https://x.com/jack/status/20".into(),
+            },
+            &media,
+            &mut out,
+            |_| (),
+        );
+        assert_eq!(out.cross_url_actions.len(), 1);
+        assert_eq!(out.cross_url_actions[0].url, "https://x.com/jack/status/20");
+        assert!(matches!(
+            out.cross_url_actions[0].mode,
+            crate::plugin::CrossUrlMode::OpenChild
+        ));
+
+        let mut priv_out: crate::plugin::PluginOutcome<(), ()> =
+            crate::plugin::PluginOutcome::none();
+        let _ = host.handle_action(
+            8,
+            true,
+            LinkEmbedAction::OpenPrimary {
+                key: x_key,
+                raw_url: "https://x.com/jack/status/20".into(),
+            },
+            &media,
+            &mut priv_out,
+            |_| (),
+        );
+        assert_eq!(priv_out.cross_url_actions.len(), 1);
+        assert!(matches!(
+            priv_out.cross_url_actions[0].mode,
+            crate::plugin::CrossUrlMode::OpenPrivateChild
+        ));
+
+        // OpenBrowser preserves YouTube &t= start timestamp via ForceExternal.
+        let browser_url =
+            resolve_embed_browser_url(&yt_key, "https://youtu.be/dQw4w9WgXcQ?t=42s");
+        assert_eq!(browser_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s");
+        let mut browser_out: crate::plugin::PluginOutcome<(), ()> =
+            crate::plugin::PluginOutcome::none();
+        let _ = host.handle_action(
+            7,
+            false,
+            LinkEmbedAction::OpenBrowser {
+                url: browser_url.clone(),
+            },
+            &media,
+            &mut browser_out,
+            |_| (),
+        );
+        assert_eq!(browser_out.cross_url_actions.len(), 1);
+        assert_eq!(browser_out.cross_url_actions[0].url, browser_url);
+        assert!(matches!(
+            browser_out.cross_url_actions[0].mode,
+            crate::plugin::CrossUrlMode::ForceExternal
+        ));
+
+        // Hint payload round-trip for Load, OpenPrimary, OpenBrowser.
+        for act in [
+            LinkEmbedAction::Load {
+                key: yt_key.clone(),
+            },
+            LinkEmbedAction::OpenPrimary {
+                key: yt_key,
+                raw_url: "https://youtu.be/dQw4w9WgXcQ?t=42s".into(),
+            },
+            LinkEmbedAction::OpenBrowser {
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s".into(),
+            },
+        ] {
+            let encoded = encode_link_embed_hint_payload(&act);
+            assert_eq!(decode_link_embed_hint_payload(&encoded), Some(act));
+        }
+
+        // Off mode produces empty body_blocks.
+        host.set_mode(scry_core::LinkEmbedMode::Off);
+        let spans = vec![scry_core::RichTextSpan::<()>::plain(
+            "Watch https://youtu.be/dQw4w9WgXcQ",
+        )];
+        assert!(
+            host.project_body_blocks("demo", 1, 10, false, &spans, |_| ())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_plugin_link_embed_host_tab_close_and_stale_private_generation_guard() {
+        let mut host = PluginLinkEmbedHost::new();
+        let mut media = crate::media::MediaStore::new();
+        let yt_key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt");
+        let make_data = |title: &str, thumb: Option<MediaKey>| LinkEmbedData {
+            provider: LinkEmbedProvider::YouTube,
+            canonical_url: yt_key.canonical_url.clone(),
+            display_url: yt_key.canonical_url.clone(),
+            title: title.to_string(),
+            author_name: "Author".to_string(),
+            author_handle: None,
+            body_text: None,
+            timestamp_label: None,
+            thumbnail_url: None,
+            thumbnail_media_key: thumb,
+        };
+
+        // (a) `on_tab_closed(tab_id)` evicts only that tab's embed state without disturbing others.
+        host.handle_resolved(
+            LinkEmbedResolvedEvent {
+                tab_id: 10,
+                key: yt_key.clone(),
+                is_private: false,
+                private_generation: host.private_generation,
+                result: Ok(Box::new(make_data("Tab 10 Video", None))),
+            },
+            &media,
+        );
+        host.handle_resolved(
+            LinkEmbedResolvedEvent {
+                tab_id: 11,
+                key: yt_key.clone(),
+                is_private: false,
+                private_generation: host.private_generation,
+                result: Ok(Box::new(make_data("Tab 11 Video", None))),
+            },
+            &media,
+        );
+        assert!(host.state_for(10, &yt_key, false).is_loaded());
+        assert!(host.state_for(11, &yt_key, false).is_loaded());
+
+        host.on_tab_closed(10);
+        assert!(
+            matches!(
+                host.state_for(10, &yt_key, false),
+                scry_core::LinkEmbedState::Unloaded
+            ),
+            "closed tab embed state must be evicted"
+        );
+        assert!(
+            host.state_for(11, &yt_key, false).is_loaded(),
+            "other open tabs must remain undisturbed"
+        );
+
+        // (b) Stale private `LinkEmbedResolvedEvent` from before `on_all_private_closed()` is
+        // ignored and never repopulates `self.tabs` or `MediaStore`.
+        let stale_gen = host.private_generation;
+        let thumb_key = MediaKey::Ephemeral(format!("embed:thumb:{}", yt_key.cache_key()));
+        // Simulate private thumbnail bytes residing in `service.private_thumbs` before purge.
+        lock_unpoisoned(&host.service.inner.private_thumbs).insert(
+            thumb_key
+                .as_ephemeral_key()
+                .expect("ephemeral key")
+                .to_string(),
+            Arc::from(SAMPLE_JPEG),
+        );
+        host.handle_resolved(
+            LinkEmbedResolvedEvent {
+                tab_id: 20,
+                key: yt_key.clone(),
+                is_private: true,
+                private_generation: stale_gen,
+                result: Ok(Box::new(make_data(
+                    "Private Video",
+                    Some(thumb_key.clone()),
+                ))),
+            },
+            &media,
+        );
+        assert!(host.state_for(20, &yt_key, true).is_loaded());
+        assert!(media.get_private_bytes(&thumb_key).is_some());
+
+        // Close all private tabs and clear ephemeral media.
+        host.on_all_private_closed();
+        media.clear_private();
+        assert_ne!(host.private_generation, stale_gen);
+        assert!(matches!(
+            host.state_for(20, &yt_key, true),
+            scry_core::LinkEmbedState::Unloaded
+        ));
+        assert!(media.get_private_bytes(&thumb_key).is_none());
+
+        // Re-seed private_thumbs as if an in-flight private fetch finished writing right after
+        // `on_all_private_closed()`, then deliver the stale completion event.
+        lock_unpoisoned(&host.service.inner.private_thumbs).insert(
+            thumb_key
+                .as_ephemeral_key()
+                .expect("ephemeral key")
+                .to_string(),
+            Arc::from(SAMPLE_JPEG),
+        );
+        host.handle_resolved(
+            LinkEmbedResolvedEvent {
+                tab_id: 20,
+                key: yt_key.clone(),
+                is_private: true,
+                private_generation: stale_gen,
+                result: Ok(Box::new(make_data(
+                    "Stale Private Video",
+                    Some(thumb_key.clone()),
+                ))),
+            },
+            &media,
+        );
+        assert!(
+            !host.tabs.contains_key(&20),
+            "stale private completion must never repopulate host.tabs"
+        );
+        assert!(
+            media.get_private_bytes(&thumb_key).is_none(),
+            "stale private completion must never repopulate MediaStore"
+        );
+
+        // Fresh private completion matching the new `private_generation` is accepted normally.
+        host.handle_resolved(
+            LinkEmbedResolvedEvent {
+                tab_id: 21,
+                key: yt_key.clone(),
+                is_private: true,
+                private_generation: host.private_generation,
+                result: Ok(Box::new(make_data(
+                    "Fresh Private Video",
+                    Some(thumb_key.clone()),
+                ))),
+            },
+            &media,
+        );
+        assert!(host.state_for(21, &yt_key, true).is_loaded());
+        assert!(media.get_private_bytes(&thumb_key).is_some());
     }
 }

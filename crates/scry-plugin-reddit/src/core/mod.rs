@@ -1563,6 +1563,11 @@ pub enum RedditMessage {
         submission_id: String,
     },
     ToggleArchiveThread(TabId),
+    LinkEmbedAction {
+        tab_id: TabId,
+        action: scry_plugin_sdk::LinkEmbedAction,
+    },
+    LinkEmbedResolved(scry_plugin_sdk::LinkEmbedResolvedEvent),
     ArchiveThreadFullMedia(TabId),
     ArchiveMediaPersisted {
         tab_id: TabId,
@@ -1754,6 +1759,7 @@ pub struct RedditCore {
     pub subreddit_info_cache: HashMap<String, crate::model::SubredditInfoCacheEntry>,
     pub private_subreddit_info_cache: HashMap<String, crate::model::SubredditInfoCacheEntry>,
     pub private_subreddit_info_gen: u64,
+    pub link_embeds: scry_plugin_sdk::PluginLinkEmbedHost,
 }
 
 impl Default for RedditCore {
@@ -1818,7 +1824,39 @@ impl RedditCore {
             subreddit_info_cache: HashMap::new(),
             private_subreddit_info_cache: HashMap::new(),
             private_subreddit_info_gen: 0,
+            link_embeds: scry_plugin_sdk::PluginLinkEmbedHost::new(),
         }
+    }
+
+    fn push_task(tasks: &mut PluginTask<RedditMessage>, task: PluginTask<RedditMessage>) {
+        let prev = std::mem::replace(tasks, PluginTask::none());
+        *tasks = PluginTask::batch([prev, task]);
+    }
+
+    pub(crate) fn schedule_autoload_link_embeds_for_tab(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+        sess: &RedditTabSession,
+    ) -> PluginTask<RedditMessage> {
+        if self.link_embeds.effective_mode(is_private) != scry_core::LinkEmbedMode::AutoLoad {
+            return PluginTask::none();
+        }
+        let cards = sess.project_cards(&self.settings, TimestampDisplayMode::Relative);
+        let keys: Vec<scry_core::LinkEmbedKey> = cards
+            .iter()
+            .flat_map(|(_, spec)| {
+                scry_core::extract_embed_keys_in_order(&spec.body_spans)
+                    .into_iter()
+                    .map(|(k, _)| k)
+            })
+            .collect();
+        self.link_embeds.schedule_autoload_for_keys(
+            tab_id,
+            is_private,
+            keys,
+            RedditMessage::LinkEmbedResolved,
+        )
     }
 
     /// Creates a `RedditCore` pointed at a custom base URL (for loopback integration tests).
@@ -2633,6 +2671,7 @@ impl PluginCore for RedditCore {
         );
         self.client.set_sandboxed(ctx.is_sandboxed);
         self.on_proxy_policy_changed(&ctx.proxy_policy);
+        self.link_embeds.sync_from_context(ctx);
         self.spawn_refresh_store_stats()
     }
 
@@ -2660,6 +2699,7 @@ impl PluginCore for RedditCore {
     }
 
     fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        self.link_embeds.sync_proxy_policy(policy);
         if let Err(err) = self.client.set_proxy_policy(policy) {
             tracing::warn!(
                 plugin = "reddit",
@@ -2692,6 +2732,27 @@ impl PluginCore for RedditCore {
         }
         self.cookies
             .set_use_account_cookies_in_private_tabs(self.allow_account_cookies_in_private);
+        self.link_embeds.sync_shell_settings(settings);
+    }
+
+    fn on_shell_settings_changed_with_tabs(
+        &mut self,
+        settings: &scry_core::ShellSettings,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<Self::Message> {
+        self.link_embeds.sync_shell_settings(settings);
+        if let Some(tid) = active_tab
+            && let Some(sess) = tabs.get(tid)
+        {
+            let is_private = tabs.is_tab_private(tid);
+            return self.schedule_autoload_link_embeds_for_tab(tid, is_private, sess);
+        }
+        PluginTask::none()
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId, _is_private: bool) {
+        self.link_embeds.on_tab_closed(tab_id);
     }
 
     fn cookie_store(&self) -> Option<SharedCookieStore> {
@@ -2923,6 +2984,28 @@ impl PluginCore for RedditCore {
                     ]);
                 } else {
                     out.tasks = cached_thumb_task;
+                }
+                if let Some(sess) = state.tab(tab_id) {
+                    let is_priv = state.is_tab_private(tab_id);
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
+            }
+            RedditMessage::LinkEmbedAction { tab_id, action } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let task = self.link_embeds.handle_action(
+                    tab_id,
+                    is_priv,
+                    action,
+                    state.media,
+                    &mut out,
+                    RedditMessage::LinkEmbedResolved,
+                );
+                Self::push_task(&mut out.tasks, task);
+            }
+            RedditMessage::LinkEmbedResolved(ev) => {
+                if state.tab(ev.tab_id).is_some() {
+                    self.link_embeds.handle_resolved(ev, state.media);
                 }
             }
             RedditMessage::RefreshTab(tab_id) => {
@@ -3757,6 +3840,7 @@ impl PluginCore for RedditCore {
                 sess.load_gen = sess.load_gen.wrapping_add(1);
                 sess.loading = false;
                 sess.loading_more = false;
+                let listing_ok = result.is_ok();
                 match result {
                     Ok(page) => {
                         let now = chrono::Utc::now().timestamp();
@@ -3819,6 +3903,10 @@ impl PluginCore for RedditCore {
                     Err(err) => {
                         sess.error_message = Some(err.to_string());
                     }
+                }
+                if listing_ok && let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
             }
             RedditMessage::ThreadFetched {
@@ -3902,6 +3990,10 @@ impl PluginCore for RedditCore {
                         sess.error_message = Some(err.to_string());
                     }
                 }
+                if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
             }
             RedditMessage::MoreCommentsFetched {
                 tab_id,
@@ -3910,6 +4002,7 @@ impl PluginCore for RedditCore {
             } => {
                 let is_priv = state.is_tab_private(tab_id);
                 let media_ref = state.media.shallow_static_clone();
+                let more_ok = result.is_ok();
                 if let Some(sess) = state.tab_mut(tab_id) {
                     match result {
                         Ok(nodes) => {
@@ -3964,6 +4057,10 @@ impl PluginCore for RedditCore {
                             sess.error_message = Some(err.to_string());
                         }
                     }
+                }
+                if more_ok && let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
             }
             // Settings mutations
@@ -4270,17 +4367,27 @@ impl PluginCore for RedditCore {
                     }
                 } else {
                     out.tasks = self.rehydrate_tab_if_ready(tab_id, &mut state, is_private);
+                    if let Some(sess) = state.tab(tab_id) {
+                        let task =
+                            self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                        Self::push_task(&mut out.tasks, task);
+                    }
                 }
             }
             PluginEvent::TabRestored {
                 tab_id, is_private, ..
             } => {
                 out.tasks = self.rehydrate_tab_if_ready(tab_id, &mut state, is_private);
+                if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookies.clear_private_overlay();
                 self.private_subreddit_info_cache.clear();
                 self.private_subreddit_info_gen = self.private_subreddit_info_gen.wrapping_add(1);
+                self.link_embeds.on_all_private_closed();
             }
             PluginEvent::ProfilePathsChanged(ctx) => {
                 self.default_data_dir = ctx.plugin_data_dir.clone();
@@ -4303,6 +4410,7 @@ impl PluginCore for RedditCore {
                 );
                 self.client.set_sandboxed(ctx.is_sandboxed);
                 self.on_proxy_policy_changed(&ctx.proxy_policy);
+                self.link_embeds.sync_profile_paths(ctx.embed_cache_dir);
                 out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::AuthRecoveryResolved(res) => {
@@ -4645,6 +4753,14 @@ impl PluginCore for RedditCore {
             effective_theme,
         };
 
+        let mut std_job = job.to_standard_screenshot_job();
+        self.link_embeds.apply_to_screenshot_cards(
+            "reddit",
+            tab_id,
+            is_private,
+            &mut std_job.cards,
+            state.media,
+        );
         Ok(PreparedStreamScreenshot {
             plugin_id: REDDIT_PLUGIN_ID.to_string(),
             tab_id,
@@ -4652,7 +4768,7 @@ impl PluginCore for RedditCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job.to_standard_screenshot_job()),
+            payload: Box::new(std_job),
         })
     }
 
@@ -5028,6 +5144,15 @@ impl PluginCore for RedditCore {
                     format!("jump:{cid}"),
                     None,
                 )),
+                RedditMessage::LinkEmbedAction { action, .. } => {
+                    Some(scry_core::HintCandidate::plugin_action(
+                        hint_id,
+                        plugin_id,
+                        tab_id,
+                        scry_plugin_sdk::encode_link_embed_hint_payload(action),
+                        None,
+                    ))
+                }
                 _ => None,
             },
         )
@@ -5052,6 +5177,13 @@ impl PluginCore for RedditCore {
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, RedditMessage::LoadMoreListing(tab_id));
+        }
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+            return self.update(
+                update_ctx,
+                state,
+                RedditMessage::LinkEmbedAction { tab_id, action },
+            );
         }
         if let Some(key_str) = target_id.strip_prefix("cat:")
             && let Ok(item_key) = key_str.parse::<u64>()

@@ -99,11 +99,18 @@ crates/scry-plugin-<id>/
 
 ---
 
-## 3. Media & Inline Expansion (When Applicable)
+## 3. Media, Inline Expansion, & Interleaved `LinkEmbed`s
 
 - Expand images and animated GIFs inline (`e` / click) via `scry_core::{CardMediaGridSpec, MediaExpansionMode}` (`Thumbnail` → `Fit` → `FullResolution` `1:1` zoom via `z`), rendered by `scry_iced::CardMediaGrid` and `scry_egui::CardMediaGrid`.
 - Open full-screen `MediaLightbox` (`Z`) via `PluginOutcome::open_lightbox` (`MediaLightboxRequest`) and direct `SavedMedia` export (`S` / `Alt+Shift+s`) via `PluginOutcome::saved_media_exports`.
 - In `PrivateTab`s, keep all fetched media in RAM (`scry_plugin_sdk::SharedPrivateBytes`) so inline expansion never flashes empty or touches disk.
+- **Interleaved `BodyBlock` & Inline `LinkEmbed` Adoption (`scry_plugin_sdk::PluginLinkEmbedHost`):** Any `StandardPluginView` plugin displaying user-authored post, comment, or article bodies should adopt shared YouTube/X `LinkEmbed` cards by wiring `PluginLinkEmbedHost` (keep `UnifiedFeed` compact without inline `LinkEmbed` cards):
+  1. **Core state & messages:** Store `pub link_embeds: scry_plugin_sdk::PluginLinkEmbedHost` on `<Id>Core` and add `LinkEmbedAction { tab_id: TabId, action: scry_plugin_sdk::LinkEmbedAction }` + `LinkEmbedResolved(scry_plugin_sdk::LinkEmbedResolvedEvent)` to `<Id>Message`.
+  2. **Lifecycle & privacy sync:** Call `link_embeds.sync_from_context(ctx)` in `init`, `sync_proxy_policy(policy)` in `on_proxy_policy_changed`, `sync_shell_settings(settings)` in `on_shell_settings_changed` / `on_shell_settings_changed_with_tabs` (scheduling `AutoLoad` on the active non-private tab when `AutoLoad` is enabled), `on_tab_closed(tab_id)` in `PluginCore::on_tab_closed`, `sync_profile_paths(ctx.embed_cache_dir)` on `ProfilePathsChanged`, and `on_all_private_closed()` on `AllPrivateClosed` (purging private RAM metadata and thumbnails).
+  3. **Projection & layout invalidation:** In `core/page_spec.rs`, call `core.link_embeds.apply_to_nested_nodes("<prefix>", tab_id, is_private, roots, &|action| <Id>Message::LinkEmbedAction { tab_id, action })` so `StreamCardSpec::body_blocks` interleaves `BodyBlock::Text` and `BodyBlock::LinkEmbed` directly beneath each URL line (with zero overhead when `LinkEmbedMode::Off` or no embeddable URLs exist). Mix `core.link_embeds.state_hash_salt(tab_id, is_private)` into `StreamPageSpec::state_hash`.
+  4. **Action dispatch & `AutoLoad`:** Route `LinkEmbedAction` to `link_embeds.handle_action(...)` and `LinkEmbedResolved` to `link_embeds.handle_resolved(ev, state.media)` (which hydrates private thumbnails into `MediaStore` via `store_ephemeral_bytes` with zero disk writes). Schedule `link_embeds.schedule_autoload_for_keys(...)` when thread/article content loads or activates (automatically clamped to `ClickToLoad` with zero fetches on `PrivateTab`s).
+  5. **`HintMode` parity:** In `collect_visible_hint_targets`, map `<Id>Message::LinkEmbedAction { action, .. }` via `scry_plugin_sdk::encode_link_embed_hint_payload(action)`; in `activate_hint_target`, dispatch `scry_plugin_sdk::decode_link_embed_hint_payload(target_id)` back to `update`.
+  6. **Cached-only offscreen screenshots:** In `prepare_screenshot`, call `self.link_embeds.apply_to_screenshot_cards("<prefix>", tab_id, is_private, &mut std_job.cards, state.media)` so `StandardScreenshotJob` renders only already-cached `Loaded` embed cards (including private ephemeral thumbnails via `StreamCardSpec::has_any_media()`) and suppresses `Unloaded`/`Loading`/`Failed` stubs without issuing network requests.
 
 ---
 

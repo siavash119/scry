@@ -216,12 +216,15 @@ fn map_nested_node(
 
 fn compute_state_hash(
     core: &ForumCore,
+    tab_id: TabId,
     route: &ForumRoute,
     sess: &ForumTabSession,
+    is_private: bool,
     ts_mode: TimestampDisplayMode,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     route.hash(&mut h);
+    core.link_embeds.state_hash_salt(tab_id, is_private).hash(&mut h);
     (sess.effective_listing_view_mode(&core.settings) == ListingViewMode::Catalog).hash(&mut h);
     core.settings.max_nested_indent_depth.hash(&mut h);
     sess.filter_query.hash(&mut h);
@@ -376,6 +379,7 @@ pub fn project_forum_page_spec(
     tab_id: TabId,
     route: &ForumRoute,
     sess: &ForumTabSession,
+    is_private: bool,
     ts_mode: TimestampDisplayMode,
 ) -> StreamPageSpec<ForumMessage> {
     let active_route = if matches!(route, ForumRoute::ProbeUrl { .. }) {
@@ -384,7 +388,7 @@ pub fn project_forum_page_spec(
         route
     };
     let toolbar = build_toolbar_spec(core, tab_id, active_route, sess);
-    let state_hash = compute_state_hash(core, active_route, sess, ts_mode);
+    let state_hash = compute_state_hash(core, tab_id, active_route, sess, is_private, ts_mode);
     let matched_set = sess.search_matched_set();
 
     let is_catalog = active_route.is_listing()
@@ -518,6 +522,15 @@ pub fn project_forum_page_spec(
     };
 
     let mut body = body;
+    if let StreamPageBody::Stream { ref mut roots, .. } = body {
+        core.link_embeds.apply_to_nested_nodes(
+            "forum",
+            tab_id,
+            is_private,
+            roots,
+            &|action| ForumMessage::LinkEmbedAction { tab_id, action },
+        );
+    }
     body.mark_nested_parent_quote_references(&[]);
     let hover_previews = build_forum_hover_previews(sess, &body, ts_mode);
 
@@ -689,6 +702,7 @@ mod tests {
             1,
             &route,
             &sess,
+            false,
             scry_core::TimestampDisplayMode::SystemTime,
         );
         let map = page.hover_previews;
@@ -718,6 +732,7 @@ mod tests {
             tab_id,
             &route,
             &sess,
+            false,
             scry_core::TimestampDisplayMode::SystemTime,
         );
         let act = page_unloaded.empty_action.expect("unloaded offers Refresh");
@@ -756,8 +771,112 @@ mod tests {
             tab_id,
             &route,
             &sess,
+            false,
             scry_core::TimestampDisplayMode::SystemTime,
         );
         assert!(page_filtered.empty_action.is_none());
+    }
+
+    #[test]
+    fn forum_projects_interleaved_link_embeds_and_honors_mode_and_privacy() {
+        let mut core = ForumCore::new();
+        let tab_id: TabId = 17;
+        let route = ForumRoute::Thread {
+            site_id: "demo".to_string(),
+            thread_id: 7,
+            slug: "embeds".to_string(),
+            page: 1,
+            focus_post_id: None,
+        };
+        let post = ForumPost {
+            post_id: 701,
+            post_number: Some(1),
+            page_number: 1,
+            author: "Alice".to_string(),
+            author_id: Some(1),
+            author_slug: "alice".to_string(),
+            author_title: None,
+            is_op: true,
+            created_utc: 0,
+            body_spans: vec![
+                RichTextSpan::plain("Check out "),
+                RichTextSpan::link(
+                    "https://youtu.be/dQw4w9WgXcQ?t=42s",
+                    ForumLinkTarget::ExternalUrl("https://youtu.be/dQw4w9WgXcQ?t=42s".into()),
+                ),
+                RichTextSpan::plain("\nAnd https://x.com/jack/status/20"),
+            ],
+            plain_text: String::new(),
+            quotes: Vec::new(),
+            media: Vec::new(),
+            embeds: Vec::new(),
+            spoilers: Vec::new(),
+            reaction_summary: None,
+        };
+        let sess = ForumTabSession {
+            thread: Some(ForumThreadState::from_page(ForumThreadPage {
+                site_id: "demo".to_string(),
+                thread_id: 7,
+                slug: "embeds".to_string(),
+                title: "Embeds".to_string(),
+                prefix: None,
+                subforum_id: None,
+                subforum_title: None,
+                current_page: 1,
+                total_pages: 1,
+                posts: vec![post],
+                fetched_at_unix: 0,
+            })),
+            ..Default::default()
+        };
+
+        // Default ClickToLoad projects 2 interleaved LinkEmbeds.
+        let page = project_forum_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots, .. } = &page.body else {
+            panic!("expected Stream body");
+        };
+        let embed_count = roots[0]
+            .spec
+            .body_blocks
+            .iter()
+            .filter(|b| matches!(b, scry_core::BodyBlock::LinkEmbed(_)))
+            .count();
+        assert_eq!(embed_count, 2);
+
+        // Off mode suppresses LinkEmbed projection.
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::Off);
+        let page_off = project_forum_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots: roots_off, .. } = &page_off.body else {
+            panic!("expected Stream body");
+        };
+        assert!(roots_off[0].spec.body_blocks.is_empty());
+
+        // AutoLoad schedules background tasks on public tab, but ZERO tasks on PrivateTab.
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::AutoLoad);
+        assert!(
+            core.schedule_autoload_link_embeds_for_tab(tab_id, true, &sess)
+                .is_empty(),
+            "PrivateTab must clamp AutoLoad -> ClickToLoad and schedule zero autoload tasks"
+        );
+        assert!(
+            !core
+                .schedule_autoload_link_embeds_for_tab(tab_id, false, &sess)
+                .is_empty(),
+            "Public tab in AutoLoad mode must schedule embed resolution"
+        );
     }
 }

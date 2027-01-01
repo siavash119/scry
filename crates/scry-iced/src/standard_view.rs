@@ -661,7 +661,13 @@ impl StandardIcedView {
                                     media_cache: Some(media_cache),
                                 },
                             );
-                            (wt.outer_width, 120.0)
+                            (
+                                wt.outer_width,
+                                120.0
+                                    + roots[idx]
+                                        .spec
+                                        .estimate_body_blocks_embed_height(font_scale, false),
+                            )
                         },
                         |idx, _| {
                             render_standard_nested_node(
@@ -1335,6 +1341,7 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         if card_hint_badge.is_some()
             || spec.title.is_some()
             || !spec.body_spans.is_empty()
+            || !spec.body_blocks.is_empty()
             || spec.callout.is_some()
             || spec.poll.is_some()
             || spec.quoted_card.is_some()
@@ -1381,7 +1388,49 @@ fn build_standard_universal_card<'a, M: Clone + 'static>(
         } else if let Some(badge) = card_hint_badge {
             body_col = body_col.push(crate::hint_mode::view_hint_badge(badge, &palette));
         }
-        if !spec.body_spans.is_empty() {
+        if !spec.body_blocks.is_empty() {
+            let embed_opts = crate::link_embed::LinkEmbedRenderOptions::new(&palette, font_scale)
+                .for_screenshot(for_screenshot)
+                .with_hint_mode(hint_mode)
+                .with_media_cache(media_ctx.map(|m| m.media_cache));
+            let mut link_idx_offset = 0usize;
+            for block in &spec.body_blocks {
+                match block {
+                    scry_core::BodyBlock::Text(spans) => {
+                        if !spans.is_empty() {
+                            let base_offset = link_idx_offset;
+                            let link_count = spans.iter().filter(|s| s.link.is_some()).count();
+                            let hinted_spans = inject_inline_span_hint_badges(
+                                spans,
+                                hint_mode,
+                                for_screenshot,
+                                |idx| stream_span_hint_id(prefix, spec.item_key, base_offset + idx),
+                            );
+                            link_idx_offset += link_count;
+                            let spans_ref = hinted_spans.as_deref().unwrap_or(spans);
+                            let rt = crate::rich_text::render_rich_text_spans_with_hover(
+                                spans_ref,
+                                scaled_font_pt(13.0, font_scale),
+                                text_color,
+                                &palette,
+                                !for_screenshot,
+                                for_screenshot,
+                                hover_channel.cloned(),
+                                |m: M| m,
+                            );
+                            body_col = body_col.push(rt);
+                        }
+                    }
+                    scry_core::BodyBlock::LinkEmbed(embed_spec) => {
+                        if let Some(el) =
+                            crate::link_embed::view_link_embed(embed_spec, &embed_opts)
+                        {
+                            body_col = body_col.push(el);
+                        }
+                    }
+                }
+            }
+        } else if !spec.body_spans.is_empty() {
             let hinted_spans = inject_inline_span_hint_badges(
                 &spec.body_spans,
                 hint_mode,
@@ -2530,4 +2579,121 @@ pub fn standard_screenshot_renderer() -> crate::OffscreenScreenshotRenderer {
             .ok_or_else(|| "Invalid StandardScreenshotJob payload".to_string())?;
         render_standard_screenshot_job(job, private_bytes)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iced_standard_screenshot_renders_loaded_link_embed_and_suppresses_unloaded_stubs() {
+        let yt_key = scry_core::LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt");
+        let x_key = scry_core::LinkEmbedKey::parse("https://x.com/jack/status/20").expect("x");
+
+        let loaded_card = StreamCardSpec::<()> {
+            key: "c1".into(),
+            item_key: 1,
+            header_chips: vec![scry_core::StreamChipSpec {
+                text: "alice".into(),
+                tone: StreamTone::Accent,
+                bold: true,
+                ..Default::default()
+            }],
+            body_blocks: vec![
+                scry_core::BodyBlock::Text(vec![scry_core::RichTextSpan::plain(
+                    "Watch https://youtu.be/dQw4w9WgXcQ",
+                )]),
+                scry_core::BodyBlock::LinkEmbed(scry_core::LinkEmbedSpec {
+                    key: yt_key.clone(),
+                    raw_url: "https://youtu.be/dQw4w9WgXcQ".into(),
+                    state: scry_core::LinkEmbedState::loaded(scry_core::LinkEmbedData {
+                        provider: scry_core::LinkEmbedProvider::YouTube,
+                        canonical_url: yt_key.canonical_url.clone(),
+                        display_url: yt_key.canonical_url.clone(),
+                        title: "Never Gonna Give You Up".into(),
+                        author_name: "Rick Astley".into(),
+                        author_handle: None,
+                        body_text: None,
+                        timestamp_label: None,
+                        thumbnail_url: None,
+                        thumbnail_media_key: None,
+                    }),
+                    on_load: None,
+                    on_primary: None,
+                    on_open_browser: None,
+                    hint_id: None,
+                }),
+                scry_core::BodyBlock::Text(vec![scry_core::RichTextSpan::plain(
+                    "And https://x.com/jack/status/20",
+                )]),
+                scry_core::BodyBlock::LinkEmbed(scry_core::LinkEmbedSpec {
+                    key: x_key,
+                    raw_url: "https://x.com/jack/status/20".into(),
+                    state: scry_core::LinkEmbedState::Unloaded,
+                    on_load: None,
+                    on_primary: None,
+                    on_open_browser: None,
+                    hint_id: None,
+                }),
+            ],
+            width_mode: CardWidthMode::Fixed,
+            max_width_px: 640,
+            ..Default::default()
+        };
+
+        let unloaded_only_card = StreamCardSpec::<()> {
+            key: "c2".into(),
+            item_key: 2,
+            header_chips: loaded_card.header_chips.clone(),
+            body_blocks: vec![
+                scry_core::BodyBlock::Text(vec![scry_core::RichTextSpan::plain(
+                    "Watch https://youtu.be/dQw4w9WgXcQ",
+                )]),
+                scry_core::BodyBlock::LinkEmbed(scry_core::LinkEmbedSpec {
+                    key: yt_key,
+                    raw_url: "https://youtu.be/dQw4w9WgXcQ".into(),
+                    state: scry_core::LinkEmbedState::Unloaded,
+                    on_load: None,
+                    on_primary: None,
+                    on_open_browser: None,
+                    hint_id: None,
+                }),
+            ],
+            width_mode: CardWidthMode::Fixed,
+            max_width_px: 640,
+            ..Default::default()
+        };
+
+        let loaded_shot = render_standard_cards_to_screenshot(
+            "demo",
+            &[loaded_card],
+            4,
+            CardWidthMode::Fixed,
+            640.0,
+            680.0,
+            false,
+            AppPalette::default(),
+            1.0,
+        )
+        .expect("iced screenshot with loaded LinkEmbed must succeed");
+        let unloaded_shot = render_standard_cards_to_screenshot(
+            "demo",
+            &[unloaded_only_card],
+            4,
+            CardWidthMode::Fixed,
+            640.0,
+            680.0,
+            false,
+            AppPalette::default(),
+            1.0,
+        )
+        .expect("iced screenshot with unloaded stub must succeed");
+
+        assert!(
+            loaded_shot.height > unloaded_shot.height + 50,
+            "loaded LinkEmbed card ({}) must add vertical height compared to suppressed unloaded stub ({})",
+            loaded_shot.height,
+            unloaded_shot.height
+        );
+    }
 }

@@ -618,6 +618,11 @@ pub enum ForumMessage {
         tab_id: TabId,
         path: Vec<u64>,
     },
+    LinkEmbedAction {
+        tab_id: TabId,
+        action: scry_plugin_sdk::LinkEmbedAction,
+    },
+    LinkEmbedResolved(scry_plugin_sdk::LinkEmbedResolvedEvent),
     ToggleSpoiler {
         tab_id: TabId,
         post_id: u64,
@@ -817,6 +822,7 @@ pub struct ForumCore {
     pub site_form_status: Option<String>,
     pub max_card_width_draft: String,
     pub archive_drafts: ArchiveSettingsDrafts,
+    pub link_embeds: scry_plugin_sdk::PluginLinkEmbedHost,
 }
 
 impl Default for ForumCore {
@@ -850,7 +856,37 @@ impl ForumCore {
             site_form_status: None,
             max_card_width_draft: CardLayoutSettings::default().max_card_width.to_string(),
             archive_drafts: ArchiveSettingsDrafts::from_settings(ArchiveSettings::default()),
+            link_embeds: scry_plugin_sdk::PluginLinkEmbedHost::new(),
         }
+    }
+
+    pub(crate) fn schedule_autoload_link_embeds_for_tab(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+        sess: &ForumTabSession,
+    ) -> PluginTask<ForumMessage> {
+        if self.link_embeds.effective_mode(is_private) != scry_core::LinkEmbedMode::AutoLoad {
+            return PluginTask::none();
+        }
+        let Some(ref thread) = sess.thread else {
+            return PluginTask::none();
+        };
+        let keys: Vec<scry_core::LinkEmbedKey> = thread
+            .all_posts()
+            .into_iter()
+            .flat_map(|post| {
+                scry_core::extract_embed_keys_in_order(&post.body_spans)
+                    .into_iter()
+                    .map(|(k, _)| k)
+            })
+            .collect();
+        self.link_embeds.schedule_autoload_for_keys(
+            tab_id,
+            is_private,
+            keys,
+            ForumMessage::LinkEmbedResolved,
+        )
     }
 
     fn push_task(tasks: &mut PluginTask<ForumMessage>, task: PluginTask<ForumMessage>) {
@@ -1374,6 +1410,7 @@ impl PluginCore for ForumCore {
             ctx.is_sandboxed,
         );
         self.on_proxy_policy_changed(&ctx.proxy_policy);
+        self.link_embeds.sync_from_context(ctx);
         self.rebuild_store();
         self.sync_settings_drafts();
         self.spawn_store_stats_refresh()
@@ -1399,6 +1436,7 @@ impl PluginCore for ForumCore {
     }
 
     fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        self.link_embeds.sync_proxy_policy(policy);
         if let Err(err) = self.client.set_proxy_policy(policy) {
             tracing::warn!(
                 plugin = "forum",
@@ -1414,7 +1452,28 @@ impl PluginCore for ForumCore {
         self.global_archive_settings = settings.archive;
         self.cookies
             .set_default_user_agent(&settings.default_user_agent);
+        self.link_embeds.sync_shell_settings(settings);
         self.sync_settings_drafts();
+    }
+
+    fn on_shell_settings_changed_with_tabs(
+        &mut self,
+        settings: &scry_core::ShellSettings,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<Self::Message> {
+        self.link_embeds.sync_shell_settings(settings);
+        if let Some(tid) = active_tab
+            && let Some(sess) = tabs.get(tid)
+        {
+            let is_private = tabs.is_tab_private(tid);
+            return self.schedule_autoload_link_embeds_for_tab(tid, is_private, sess);
+        }
+        PluginTask::none()
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId, _is_private: bool) {
+        self.link_embeds.on_tab_closed(tab_id);
     }
 
     fn cookie_store(&self) -> Option<SharedCookieStore> {
@@ -1515,6 +1574,28 @@ impl PluginCore for ForumCore {
                     if clear_loading {
                         sess.is_loading = false;
                     }
+                }
+                if let Some(sess) = state.tabs.get(tab_id) {
+                    let is_private = state.topology.is_tab_private(tab_id);
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut outcome.tasks, task);
+                }
+            }
+            ForumMessage::LinkEmbedAction { tab_id, action } => {
+                let is_private = state.topology.is_tab_private(tab_id);
+                let task = self.link_embeds.handle_action(
+                    tab_id,
+                    is_private,
+                    action,
+                    state.media,
+                    &mut outcome,
+                    ForumMessage::LinkEmbedResolved,
+                );
+                Self::push_task(&mut outcome.tasks, task);
+            }
+            ForumMessage::LinkEmbedResolved(ev) => {
+                if state.tabs.get(ev.tab_id).is_some() {
+                    self.link_embeds.handle_resolved(ev, state.media);
                 }
             }
             ForumMessage::RefreshTab(tab_id) => {
@@ -1706,6 +1787,10 @@ impl PluginCore for ForumCore {
                 if let Some((st, canonical, archived_flag, token)) = persist_thread {
                     let task =
                         self.spawn_save_thread(tab_id, st, canonical, archived_flag, token);
+                    Self::push_task(&mut outcome.tasks, task);
+                }
+                if let Some(sess) = state.tabs.get(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
                     Self::push_task(&mut outcome.tasks, task);
                 }
             }
@@ -2593,9 +2678,17 @@ impl PluginCore for ForumCore {
                 is_private,
             } => {
                 self.activate_tab_route(tab_id, route, is_private, &mut state, &mut outcome);
+                if let Some(sess) = state.tabs.get(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut outcome.tasks, task);
+                }
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookies.clear_private_overlay();
+                self.link_embeds.on_all_private_closed();
+            }
+            PluginEvent::ProfilePathsChanged(ctx) => {
+                self.link_embeds.sync_profile_paths(ctx.embed_cache_dir);
             }
             PluginEvent::KeybindAction(action_id) => {
                 return self.handle_keybind_action(ctx, state, &action_id, None);
@@ -2879,6 +2972,14 @@ impl PluginCore for ForumCore {
                 && render_width_override.is_none(),
             effective_theme,
         };
+        let mut std_job = job.to_standard_screenshot_job();
+        self.link_embeds.apply_to_screenshot_cards(
+            "forum",
+            tab_id,
+            is_private,
+            &mut std_job.cards,
+            state.media,
+        );
         Ok(PreparedStreamScreenshot {
             plugin_id: FORUM_PLUGIN_ID.to_string(),
             tab_id,
@@ -2886,7 +2987,7 @@ impl PluginCore for ForumCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job.to_standard_screenshot_job()),
+            payload: Box::new(std_job),
         })
     }
 
@@ -3088,7 +3189,7 @@ impl PluginCore for ForumCore {
         &self,
         tab_id: TabId,
         route: &Self::Route,
-        _is_private: bool,
+        is_private: bool,
         viewport_width: f32,
         viewport_height: f32,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
@@ -3101,6 +3202,7 @@ impl PluginCore for ForumCore {
             tab_id,
             route,
             sess,
+            is_private,
             TimestampDisplayMode::Relative,
         );
         let plugin_id = self.id();
@@ -3142,6 +3244,15 @@ impl PluginCore for ForumCore {
                     format!("jump:{pid}"),
                     None,
                 )),
+                ForumMessage::LinkEmbedAction { action, .. } => {
+                    Some(scry_core::HintCandidate::plugin_action(
+                        hint_id,
+                        plugin_id,
+                        tab_id,
+                        scry_plugin_sdk::encode_link_embed_hint_payload(action),
+                        None,
+                    ))
+                }
                 _ => None,
             },
         )
@@ -3166,6 +3277,13 @@ impl PluginCore for ForumCore {
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, ForumMessage::LoadNextPage(tab_id));
+        }
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+            return self.update(
+                update_ctx,
+                state,
+                ForumMessage::LinkEmbedAction { tab_id, action },
+            );
         }
         if let Some(pid_str) = target_id.strip_prefix("jump:")
             && let Ok(pid) = pid_str.parse::<u64>()

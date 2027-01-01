@@ -699,6 +699,15 @@ pub fn project_reddit_page_spec(
     };
 
     let mut body = body;
+    if let StreamPageBody::Stream { ref mut roots, .. } = body {
+        core.link_embeds.apply_to_nested_nodes(
+            "reddit",
+            tab_id,
+            is_private,
+            roots,
+            &|action| RedditMessage::LinkEmbedAction { tab_id, action },
+        );
+    }
     let op_id_key = reddit_op_hover_key(sess);
     let parent_aliases: Vec<(&str, &str)> = op_id_key
         .as_deref()
@@ -706,6 +715,8 @@ pub fn project_reddit_page_spec(
         .unwrap_or_default();
     body.mark_nested_parent_quote_references(&parent_aliases);
     let hover_previews = build_reddit_hover_previews(sess, &body, timestamp_mode);
+
+    let state_hash = state_hash ^ core.link_embeds.state_hash_salt(tab_id, is_private);
 
     StreamPageSpec {
         plugin_prefix: "reddit",
@@ -1135,5 +1146,96 @@ mod tests {
             scry_core::TimestampDisplayMode::SystemTime,
         );
         assert!(page_filtered.empty_action.is_none());
+    }
+
+    #[test]
+    fn reddit_projects_interleaved_link_embeds_and_honors_mode_and_privacy() {
+        let mut core = RedditCore::new();
+        let tab_id: TabId = 20;
+        let route = RedditRoute::Thread {
+            subreddit: "rust".to_string(),
+            submission_id: "abc123".to_string(),
+            slug: Some("embeds".to_string()),
+            comment_id: None,
+            sort: Some(crate::model::RedditCommentSort::Best),
+        };
+        let sub = crate::model::RedditSubmission {
+            id: "abc123".to_string(),
+            fullname: "t3_abc123".to_string(),
+            subreddit: "rust".to_string(),
+            title: "Rust Talk".to_string(),
+            author: "ferris".to_string(),
+            selftext: "Talk: https://youtu.be/dQw4w9WgXcQ?t=42s".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/abc123/embeds/".to_string(),
+            permalink: "/r/rust/comments/abc123/embeds/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 100,
+            num_comments: 1,
+            created_utc: 0,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: crate::model::RedditMediaKind::SelfText,
+            crosspost: None,
+        };
+        let sess = RedditTabSession {
+            route: route.clone(),
+            thread: Some(crate::model::RedditCommentTree {
+                submission: sub,
+                roots: Vec::new(),
+            }),
+            ..Default::default()
+        };
+
+        let page = project_reddit_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots, .. } = &page.body else {
+            panic!("expected Stream body");
+        };
+        let embed_count = roots[0]
+            .spec
+            .body_blocks
+            .iter()
+            .filter(|b| matches!(b, scry_core::BodyBlock::LinkEmbed(_)))
+            .count();
+        assert_eq!(embed_count, 1);
+
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::Off);
+        let page_off = project_reddit_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots: roots_off, .. } = &page_off.body else {
+            panic!("expected Stream body");
+        };
+        assert!(roots_off[0].spec.body_blocks.is_empty());
+
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::AutoLoad);
+        assert!(
+            core.schedule_autoload_link_embeds_for_tab(tab_id, true, &sess)
+                .is_empty()
+        );
+        assert!(
+            !core
+                .schedule_autoload_link_embeds_for_tab(tab_id, false, &sess)
+                .is_empty()
+        );
     }
 }

@@ -198,12 +198,15 @@ fn map_nested_node(
 
 fn compute_state_hash(
     core: &HnCore,
+    tab_id: TabId,
     route: &HnRoute,
     sess: &HnTabSession,
+    is_private: bool,
     ts_mode: TimestampDisplayMode,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     route.hash(&mut h);
+    core.link_embeds.state_hash_salt(tab_id, is_private).hash(&mut h);
     sess.thread_sort.hash(&mut h);
     (sess.effective_thread_view_mode(&core.settings) == HnThreadViewMode::Flat).hash(&mut h);
     (sess.effective_listing_view_mode(&core.settings) == ListingViewMode::Catalog).hash(&mut h);
@@ -326,10 +329,11 @@ pub fn project_hn_page_spec(
     tab_id: TabId,
     route: &HnRoute,
     sess: &HnTabSession,
+    is_private: bool,
     ts_mode: TimestampDisplayMode,
 ) -> StreamPageSpec<HnMessage> {
     let toolbar = build_toolbar_spec(core, tab_id, route, sess);
-    let state_hash = compute_state_hash(core, route, sess, ts_mode);
+    let state_hash = compute_state_hash(core, tab_id, route, sess, is_private, ts_mode);
     let matched_set: HashSet<u64> =
         if sess.search_highlight && !sess.search_query.trim().is_empty() {
             sess.search_matches.iter().copied().collect()
@@ -441,6 +445,12 @@ pub fn project_hn_page_spec(
     };
 
     let mut body = body;
+    if let StreamPageBody::Stream { ref mut roots, .. } = body {
+        core.link_embeds
+            .apply_to_nested_nodes("hn", tab_id, is_private, roots, &|action| {
+                HnMessage::LinkEmbedAction { tab_id, action }
+            });
+    }
     body.mark_nested_parent_quote_references(&[]);
     let hover_previews = build_hn_hover_previews(sess, &body, ts_mode);
 
@@ -651,6 +661,7 @@ mod tests {
             tab_id,
             &route,
             &sess,
+            false,
             scry_core::TimestampDisplayMode::SystemTime,
         );
         let act = page_unloaded.empty_action.expect("unloaded offers Refresh");
@@ -683,8 +694,84 @@ mod tests {
             tab_id,
             &route,
             &sess,
+            false,
             scry_core::TimestampDisplayMode::SystemTime,
         );
         assert!(page_filtered.empty_action.is_none());
+    }
+
+    #[test]
+    fn hn_projects_interleaved_link_embeds_and_honors_mode_and_privacy() {
+        let mut core = HnCore::new();
+        let tab_id: TabId = 18;
+        let route = HnRoute::Item { id: 9001 };
+        let mut sess = HnTabSession::new(route.clone(), &core.settings);
+        sess.thread = Some(crate::model::HnCommentTree {
+            story: crate::model::HnStory {
+                id: 9001,
+                title: "Ask HN: Embeds".to_string(),
+                url: None,
+                domain: None,
+                author: "alice".to_string(),
+                score: 42,
+                descendants: 0,
+                created_utc: 0,
+                text_html: Some(
+                    "See <a href=\"https://youtu.be/dQw4w9WgXcQ\">https://youtu.be/dQw4w9WgXcQ</a>"
+                        .to_string(),
+                ),
+                item_type: "story".to_string(),
+                dead: false,
+                deleted: false,
+                kids: Vec::new(),
+            },
+            roots: Vec::new(),
+            fetched_at_unix: 0,
+            source: String::new(),
+        });
+
+        let page = project_hn_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots, .. } = &page.body else {
+            panic!("expected Stream body");
+        };
+        let embed_count = roots[0]
+            .spec
+            .body_blocks
+            .iter()
+            .filter(|b| matches!(b, scry_core::BodyBlock::LinkEmbed(_)))
+            .count();
+        assert_eq!(embed_count, 1);
+
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::Off);
+        let page_off = project_hn_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots: roots_off, .. } = &page_off.body else {
+            panic!("expected Stream body");
+        };
+        assert!(roots_off[0].spec.body_blocks.is_empty());
+
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::AutoLoad);
+        assert!(
+            core.schedule_autoload_link_embeds_for_tab(tab_id, true, &sess)
+                .is_empty()
+        );
+        assert!(
+            !core
+                .schedule_autoload_link_embeds_for_tab(tab_id, false, &sess)
+                .is_empty()
+        );
     }
 }

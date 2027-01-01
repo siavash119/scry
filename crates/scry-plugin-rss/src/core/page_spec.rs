@@ -540,6 +540,17 @@ pub fn project_rss_page_spec(
         })
     };
 
+    core.link_embeds.apply_to_nested_nodes(
+        "rss",
+        tab_id,
+        is_private,
+        &mut roots,
+        &|action| RssMessage::LinkEmbedAction { tab_id, action },
+    );
+
+    let state_hash = compute_rss_state_hash(route, sess, timestamp_mode)
+        ^ core.link_embeds.state_hash_salt(tab_id, is_private);
+
     StreamPageSpec {
         plugin_prefix: "rss",
         toolbar: tb,
@@ -548,7 +559,7 @@ pub fn project_rss_page_spec(
         is_loading: sess.loading,
         loading_message: "Loading feed...".to_string(),
         empty_action,
-        state_hash: compute_rss_state_hash(route, sess, timestamp_mode),
+        state_hash,
         focus_item_key,
         hover_previews: std::collections::HashMap::new(),
         body: StreamPageBody::Stream {
@@ -706,5 +717,76 @@ mod tests {
             scry_core::TimestampDisplayMode::SystemTime,
         );
         assert!(page_feed_filtered.empty_action.is_none());
+    }
+
+    #[test]
+    fn rss_projects_interleaved_link_embeds_and_honors_mode_and_privacy() {
+        let mut core = RssCore::new();
+        let tab_id: TabId = 19;
+        let route = RssRoute::Article {
+            feed_url: "https://example.com/feed.xml".to_string(),
+            entry_id: "e1".to_string(),
+        };
+        let mut sess = RssTabSession::new(route.clone(), false);
+        sess.entries.push(RssEntry {
+            key: 1,
+            feed_url: "https://example.com/feed.xml".to_string(),
+            entry_id: "e1".to_string(),
+            title: "Video Post".to_string(),
+            author: Some("Alice".to_string()),
+            link: Some("https://example.com/post".to_string()),
+            published_ts: None,
+            summary: String::new(),
+            content_text: "Watch https://youtu.be/dQw4w9WgXcQ and https://x.com/jack/status/20"
+                .to_string(),
+            media_url: None,
+            is_read: false,
+        });
+
+        let page = project_rss_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots, .. } = &page.body else {
+            panic!("expected Stream body");
+        };
+        let embed_count = roots[0]
+            .spec
+            .body_blocks
+            .iter()
+            .filter(|b| matches!(b, scry_core::BodyBlock::LinkEmbed(_)))
+            .count();
+        assert_eq!(embed_count, 2);
+
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::Off);
+        let page_off = project_rss_page_spec(
+            &core,
+            tab_id,
+            &route,
+            &sess,
+            false,
+            false,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        let StreamPageBody::Stream { roots: roots_off, .. } = &page_off.body else {
+            panic!("expected Stream body");
+        };
+        assert!(roots_off[0].spec.body_blocks.is_empty());
+
+        core.link_embeds.set_mode(scry_core::LinkEmbedMode::AutoLoad);
+        assert!(
+            core.schedule_autoload_link_embeds_for_tab(tab_id, true, &sess)
+                .is_empty()
+        );
+        assert!(
+            !core
+                .schedule_autoload_link_embeds_for_tab(tab_id, false, &sess)
+                .is_empty()
+        );
     }
 }

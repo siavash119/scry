@@ -14,10 +14,11 @@
 use std::borrow::Cow;
 
 use crate::{
-    AuthRecoveryState, CardMediaTileKind, CardPadding, CardWidthMode, CatalogTileSpec,
-    CustomColors, HeaderItemSpec, HintCandidate, MediaExpansionMode, MediaKey, NestedCardNode,
+    AuthRecoveryState, BodyBlock, CardMediaTileKind, CardPadding, CardWidthMode, CatalogTileSpec,
+    CustomColors, HeaderItemSpec, HintCandidate, LINK_EMBED_MIN_CARD_WIDTH_PX,
+    LINK_EMBED_VERTICAL_GAP_PX, LinkEmbedState, MediaExpansionMode, MediaKey, NestedCardNode,
     RichTextSpan, RichTextStyle, TabId, ToolbarSpec, UniversalCardSpec, VirtualStream,
-    visible_catalog_grid_range, visible_stream_hint_range,
+    estimate_link_embed_height, visible_catalog_grid_range, visible_stream_hint_range,
 };
 
 /// Default padding for top-level cards in standard plugin streams.
@@ -48,6 +49,12 @@ pub fn stream_card_hint_id(prefix: &str, item_key: u64) -> String {
 /// (`"{prefix}:embed:{item_key}:{embed_idx}"`).
 pub fn stream_embed_hint_id(prefix: &str, item_key: u64, embed_idx: usize) -> String {
     format!("{prefix}:embed:{item_key}:{embed_idx}")
+}
+
+/// Canonical `HintMode` target ID for an interleaved [`BodyBlock::LinkEmbed`] card inside a
+/// [`StreamCardSpec`] (`"{prefix}:link_embed:{item_key}:{embed_idx}"`).
+pub fn stream_link_embed_hint_id(prefix: &str, item_key: u64, embed_idx: usize) -> String {
+    format!("{prefix}:link_embed:{item_key}:{embed_idx}")
 }
 
 /// Canonical `HintMode` target ID for a rich-text span link inside a [`StreamCardSpec`], shared by
@@ -363,6 +370,9 @@ pub struct StreamCardSpec<M> {
     /// Optional interactive pill strip rendered above the body (e.g. reply backlinks and reply-tree expansion).
     pub pills_row: Vec<StreamFooterPillSpec<M>>,
     pub body_spans: Vec<RichTextSpan<M>>,
+    /// Optional interleaved body blocks (`BodyBlock::Text` + `BodyBlock::LinkEmbed`). When
+    /// non-empty, `StandardPluginView` renders `body_blocks` in order instead of `body_spans`.
+    pub body_blocks: Vec<BodyBlock<M>>,
     /// Optional bordered context callout (e.g., X `CommunityNote`).
     pub callout: Option<StreamCalloutSpec>,
     /// Optional poll results block rendered below body text.
@@ -419,6 +429,7 @@ impl<M> Default for StreamCardSpec<M> {
             pills_row_label: None,
             pills_row: Vec::new(),
             body_spans: Vec::new(),
+            body_blocks: Vec::new(),
             callout: None,
             poll: None,
             media_grid: None,
@@ -449,6 +460,43 @@ impl<M> Default for StreamCardSpec<M> {
             width_mode: CardWidthMode::Tight,
             max_width_px: 0,
             hover_target_key: None,
+        }
+    }
+}
+
+fn accumulate_spans_plain_and_mono_width<M>(
+    spans: &[RichTextSpan<M>],
+    body_pt: f32,
+    plain: &mut String,
+    cur_line_w: &mut f32,
+    line_has_mono: &mut bool,
+    mono_max_line_w: &mut f32,
+) {
+    for span in spans {
+        plain.push_str(&span.text);
+        let is_mono = matches!(
+            span.style,
+            RichTextStyle::InlineCode | RichTextStyle::BlockCode
+        );
+        let cw = if is_mono {
+            body_pt * 0.64
+        } else if span.bold {
+            body_pt * 0.58
+        } else {
+            body_pt * 0.54
+        };
+        for (i, seg) in span.text.split('\n').enumerate() {
+            if i > 0 {
+                if *line_has_mono {
+                    *mono_max_line_w = mono_max_line_w.max(*cur_line_w);
+                }
+                *cur_line_w = 0.0;
+                *line_has_mono = false;
+            }
+            if is_mono {
+                *line_has_mono = true;
+            }
+            *cur_line_w += (seg.chars().count() as f32) * cw;
         }
     }
 }
@@ -499,11 +547,23 @@ impl<M> StreamCardSpec<M> {
                 None => {}
             }
         }
-        let body_spans = self
-            .body_spans
-            .iter()
-            .map(RichTextSpan::without_link_keeping_hover_key)
-            .collect();
+        let body_spans = if !self.body_blocks.is_empty() {
+            let mut out = Vec::new();
+            for block in &self.body_blocks {
+                if let BodyBlock::Text(spans) = block {
+                    if !out.is_empty() && !spans.is_empty() {
+                        out.push(RichTextSpan::plain("\n"));
+                    }
+                    out.extend(spans.iter().map(RichTextSpan::without_link_keeping_hover_key));
+                }
+            }
+            out
+        } else {
+            self.body_spans
+                .iter()
+                .map(RichTextSpan::without_link_keeping_hover_key)
+                .collect()
+        };
         crate::QuoteHoverPreviewCard {
             author,
             header_meta,
@@ -650,43 +710,67 @@ impl<M> StreamCardSpec<M> {
             .collect();
 
         let mut mono_max_line_w = 0.0_f32;
+        let mut has_visible_link_embed = false;
         let body_text = if self.is_filtered_stub {
             Some(Cow::Owned(
                 self.filtered_stub_label
                     .clone()
                     .unwrap_or_else(|| "Click to reveal filtered item".to_string()),
             ))
+        } else if !self.body_blocks.is_empty() {
+            let mut plain = String::new();
+            let mut cur_line_w = 0.0_f32;
+            let mut line_has_mono = false;
+            for block in &self.body_blocks {
+                match block {
+                    BodyBlock::Text(spans) => {
+                        if !plain.is_empty() && !spans.is_empty() {
+                            if line_has_mono {
+                                mono_max_line_w = mono_max_line_w.max(cur_line_w);
+                            }
+                            plain.push('\n');
+                            cur_line_w = 0.0;
+                            line_has_mono = false;
+                        }
+                        accumulate_spans_plain_and_mono_width(
+                            spans,
+                            body_pt,
+                            &mut plain,
+                            &mut cur_line_w,
+                            &mut line_has_mono,
+                            &mut mono_max_line_w,
+                        );
+                    }
+                    BodyBlock::LinkEmbed(spec) => {
+                        if !for_screenshot || spec.state.is_loaded() {
+                            has_visible_link_embed = true;
+                        }
+                    }
+                }
+            }
+            if line_has_mono {
+                mono_max_line_w = mono_max_line_w.max(cur_line_w);
+            }
+            if mono_max_line_w > 0.0 {
+                mono_max_line_w = (mono_max_line_w + 14.0).ceil();
+            }
+            if plain.is_empty() {
+                None
+            } else {
+                Some(Cow::Owned(plain))
+            }
         } else if !self.body_spans.is_empty() {
             let mut plain = String::new();
             let mut cur_line_w = 0.0_f32;
             let mut line_has_mono = false;
-            for span in &self.body_spans {
-                plain.push_str(&span.text);
-                let is_mono = matches!(
-                    span.style,
-                    RichTextStyle::InlineCode | RichTextStyle::BlockCode
-                );
-                let cw = if is_mono {
-                    body_pt * 0.64
-                } else if span.bold {
-                    body_pt * 0.58
-                } else {
-                    body_pt * 0.54
-                };
-                for (i, seg) in span.text.split('\n').enumerate() {
-                    if i > 0 {
-                        if line_has_mono {
-                            mono_max_line_w = mono_max_line_w.max(cur_line_w);
-                        }
-                        cur_line_w = 0.0;
-                        line_has_mono = false;
-                    }
-                    if is_mono {
-                        line_has_mono = true;
-                    }
-                    cur_line_w += (seg.chars().count() as f32) * cw;
-                }
-            }
+            accumulate_spans_plain_and_mono_width(
+                &self.body_spans,
+                body_pt,
+                &mut plain,
+                &mut cur_line_w,
+                &mut line_has_mono,
+                &mut mono_max_line_w,
+            );
             if line_has_mono {
                 mono_max_line_w = mono_max_line_w.max(cur_line_w);
             }
@@ -741,6 +825,9 @@ impl<M> StreamCardSpec<M> {
         }
         if !self.media_pills.is_empty() || !self.embeds.is_empty() {
             footer_min_width = footer_min_width.max(240.0);
+        }
+        if has_visible_link_embed {
+            footer_min_width = footer_min_width.max(LINK_EMBED_MIN_CARD_WIDTH_PX);
         }
         if let Some(ref grid) = self.media_grid
             && !grid.tiles.is_empty()
@@ -864,14 +951,40 @@ impl<M> StreamCardSpec<M> {
         }
     }
 
-    /// Returns `true` when this card carries any image/media tiles (in `media_grid` or
-    /// `quoted_card.media_tiles`) that require a `MediaCache`/`MediaStore` during rendering.
+    /// Returns `true` when this card carries any image/media tiles (in `media_grid`,
+    /// `quoted_card.media_tiles`, or loaded `BodyBlock::LinkEmbed` thumbnails) that require a
+    /// `MediaCache`/`MediaStore` during rendering or offscreen screenshot capture.
     pub fn has_any_media(&self) -> bool {
         self.media_grid.is_some()
             || self
                 .quoted_card
                 .as_ref()
                 .is_some_and(|q| !q.media_tiles.is_empty())
+            || self.body_blocks.iter().any(|block| {
+                matches!(
+                    block,
+                    BodyBlock::LinkEmbed(spec)
+                        if spec
+                            .state
+                            .as_loaded()
+                            .is_some_and(|d| d.thumbnail_media_key.is_some())
+                )
+            })
+    }
+
+    /// Estimates the additional vertical height (in logical pixels) contributed by interleaved
+    /// [`BodyBlock::LinkEmbed`] cards at `font_scale`.
+    pub fn estimate_body_blocks_embed_height(&self, font_scale: f32, for_screenshot: bool) -> f32 {
+        self.body_blocks
+            .iter()
+            .filter_map(|block| match block {
+                BodyBlock::LinkEmbed(spec) => {
+                    let h = estimate_link_embed_height(&spec.state, font_scale, for_screenshot);
+                    (h > 0.0).then_some(h + LINK_EMBED_VERTICAL_GAP_PX)
+                }
+                BodyBlock::Text(_) => None,
+            })
+            .sum()
     }
 
     /// Strips interactive message payloads (`M` → `()`) for chrome-free offscreen screenshots.
@@ -938,6 +1051,11 @@ impl<M> StreamCardSpec<M> {
                     link: None,
                     hover_preview_key: None,
                 })
+                .collect(),
+            body_blocks: self
+                .body_blocks
+                .into_iter()
+                .map(|b| b.into_unit())
                 .collect(),
             callout: self.callout,
             poll: self.poll,
@@ -1116,6 +1234,17 @@ fn mark_card_parent_quote_references<M>(card: &mut StreamCardSpec<M>, parent_key
             span.is_parent_ref = true;
         }
     }
+    for block in &mut card.body_blocks {
+        if let BodyBlock::Text(spans) = block {
+            for span in spans {
+                if let Some(ref hk) = span.hover_preview_key
+                    && parent_keys.iter().any(|pk| pk == hk)
+                {
+                    span.is_parent_ref = true;
+                }
+            }
+        }
+    }
     for pill in card
         .footer_pills
         .iter_mut()
@@ -1180,6 +1309,15 @@ impl<M> StreamPageBody<M> {
             for sp in &node.spec.body_spans {
                 if let Some(ref k) = sp.hover_preview_key {
                     out.insert(k.clone());
+                }
+            }
+            for block in &node.spec.body_blocks {
+                if let BodyBlock::Text(spans) = block {
+                    for sp in spans {
+                        if let Some(ref k) = sp.hover_preview_key {
+                            out.insert(k.clone());
+                        }
+                    }
                 }
             }
             for pill in node.spec.pills_row.iter().chain(&node.spec.footer_pills) {
@@ -1255,6 +1393,7 @@ impl<M> StreamPageBody<M> {
         ) {
             let has_preview_content = !node.spec.is_filtered_stub
                 && (!node.spec.body_spans.is_empty()
+                    || !node.spec.body_blocks.is_empty()
                     || node.spec.title.is_some()
                     || node.spec.media_grid.is_some());
             if has_preview_content && let Some(ref k) = node.spec.hover_target_key {
@@ -1411,13 +1550,50 @@ fn collect_node_hints<M>(
         }
     }
     let mut link_idx = 0usize;
-    for span in &node.spec.body_spans {
-        if let Some(ref msg) = span.link {
-            let hid = stream_span_hint_id(prefix, item_key, link_idx);
-            if let Some(cand) = map_message(msg, hid, item_key) {
-                out.push(cand);
+    if !node.spec.body_blocks.is_empty() {
+        let mut link_embed_idx = 0usize;
+        for block in &node.spec.body_blocks {
+            match block {
+                BodyBlock::Text(spans) => {
+                    for span in spans {
+                        if let Some(ref msg) = span.link {
+                            let hid = stream_span_hint_id(prefix, item_key, link_idx);
+                            if let Some(cand) = map_message(msg, hid, item_key) {
+                                out.push(cand);
+                            }
+                            link_idx += 1;
+                        }
+                    }
+                }
+                BodyBlock::LinkEmbed(spec) => {
+                    let action_msg = match &spec.state {
+                        LinkEmbedState::Unloaded | LinkEmbedState::Failed(_) => {
+                            spec.on_load.as_ref()
+                        }
+                        LinkEmbedState::Loaded(_) => spec.on_primary.as_ref(),
+                        LinkEmbedState::Loading => None,
+                    };
+                    if let Some(msg) = action_msg {
+                        let hid = spec.hint_id.clone().unwrap_or_else(|| {
+                            stream_link_embed_hint_id(prefix, item_key, link_embed_idx)
+                        });
+                        if let Some(cand) = map_message(msg, hid, item_key) {
+                            out.push(cand);
+                        }
+                    }
+                    link_embed_idx += 1;
+                }
             }
-            link_idx += 1;
+        }
+    } else {
+        for span in &node.spec.body_spans {
+            if let Some(ref msg) = span.link {
+                let hid = stream_span_hint_id(prefix, item_key, link_idx);
+                if let Some(cand) = map_message(msg, hid, item_key) {
+                    out.push(cand);
+                }
+                link_idx += 1;
+            }
         }
     }
     if let Some(ref q) = node.spec.quoted_card {
@@ -1999,5 +2175,137 @@ mod tests {
         assert!(unit.pills_row[0].is_parent_ref);
         assert!(unit.callout.is_some());
         assert!(unit.has_any_media());
+    }
+
+    #[test]
+    fn stream_card_body_blocks_has_any_media_heights_and_hints() {
+        let yt_key = crate::LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ?t=42s").expect("yt");
+        let x_key = crate::LinkEmbedKey::parse("https://x.com/jack/status/20").expect("x");
+
+        let loaded_yt = crate::LinkEmbedData {
+            provider: crate::LinkEmbedProvider::YouTube,
+            canonical_url: yt_key.canonical_url.clone(),
+            display_url: yt_key.canonical_url.clone(),
+            title: "Demo Video".into(),
+            author_name: "Demo Channel".into(),
+            author_handle: None,
+            body_text: None,
+            timestamp_label: None,
+            thumbnail_url: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg".into()),
+            thumbnail_media_key: Some(MediaKey::ephemeral("embed:thumb:yt:dQw4w9WgXcQ")),
+        };
+
+        let card_unloaded = StreamCardSpec::<String> {
+            key: "p1".into(),
+            item_key: 10,
+            body_blocks: vec![
+                BodyBlock::Text(vec![RichTextSpan::link(
+                    "https://youtu.be/dQw4w9WgXcQ?t=42s",
+                    "open:yt".to_string(),
+                )]),
+                BodyBlock::LinkEmbed(crate::LinkEmbedSpec {
+                    key: yt_key.clone(),
+                    raw_url: "https://youtu.be/dQw4w9WgXcQ?t=42s".into(),
+                    state: LinkEmbedState::Unloaded,
+                    on_load: Some("load:yt".to_string()),
+                    on_primary: Some("primary:yt".to_string()),
+                    on_open_browser: Some("browser:yt".to_string()),
+                    hint_id: Some(stream_link_embed_hint_id("demo", 10, 0)),
+                }),
+                BodyBlock::Text(vec![RichTextSpan::link(
+                    "https://x.com/jack/status/20",
+                    "open:x".to_string(),
+                )]),
+                BodyBlock::LinkEmbed(crate::LinkEmbedSpec {
+                    key: x_key.clone(),
+                    raw_url: "https://x.com/jack/status/20".into(),
+                    state: LinkEmbedState::Loading,
+                    on_load: Some("load:x".to_string()),
+                    on_primary: Some("primary:x".to_string()),
+                    on_open_browser: Some("browser:x".to_string()),
+                    hint_id: Some(stream_link_embed_hint_id("demo", 10, 1)),
+                }),
+            ],
+            ..Default::default()
+        };
+
+        assert!(!card_unloaded.has_any_media());
+        assert!(card_unloaded.estimate_body_blocks_embed_height(1.0, false) > 0.0);
+        assert_eq!(card_unloaded.estimate_body_blocks_embed_height(1.0, true), 0.0);
+
+        let card_loaded = StreamCardSpec::<String> {
+            key: "p2".into(),
+            item_key: 20,
+            body_blocks: vec![
+                BodyBlock::Text(vec![RichTextSpan::plain("Check this out:")]),
+                BodyBlock::LinkEmbed(crate::LinkEmbedSpec {
+                    key: yt_key,
+                    raw_url: "https://youtu.be/dQw4w9WgXcQ?t=42s".into(),
+                    state: LinkEmbedState::loaded(loaded_yt),
+                    on_load: Some("load:yt".to_string()),
+                    on_primary: Some("primary:yt".to_string()),
+                    on_open_browser: Some("browser:yt".to_string()),
+                    hint_id: Some(stream_link_embed_hint_id("demo", 20, 0)),
+                }),
+            ],
+            ..Default::default()
+        };
+        assert!(card_loaded.has_any_media());
+        assert!(card_loaded.estimate_body_blocks_embed_height(1.0, true) > 0.0);
+        let unit = card_loaded.clone().into_unit();
+        assert!(unit.has_any_media());
+        assert_eq!(unit.body_blocks.len(), 2);
+
+        let page = StreamPageSpec {
+            plugin_prefix: "demo",
+            toolbar: ToolbarSpec::new(),
+            auth_recovery: None,
+            error: None,
+            is_loading: false,
+            loading_message: String::new(),
+            empty_action: None,
+            state_hash: 0,
+            focus_item_key: None,
+            hover_previews: std::collections::HashMap::new(),
+            body: StreamPageBody::Stream {
+                roots: vec![
+                    NestedCardNode {
+                        card_idx: 0,
+                        item_key: 10,
+                        raw_depth: 0,
+                        spec: card_unloaded,
+                        children: Vec::new(),
+                    },
+                    NestedCardNode {
+                        card_idx: 1,
+                        item_key: 20,
+                        raw_depth: 0,
+                        spec: card_loaded,
+                        children: Vec::new(),
+                    },
+                ],
+                max_visual_depth: 4,
+                load_more: None,
+                empty_message: String::new(),
+            },
+        };
+        let stream: VirtualStream<u64> = VirtualStream::new();
+        let hints = page.collect_visible_hints(&stream, "demo", 1, 1000.0, 800.0, |m, hid, _| {
+            Some(HintCandidate::open_url(hid, m.clone()))
+        });
+        let pairs: Vec<(&str, &str)> = hints
+            .iter()
+            .map(|h| (h.id.as_str(), h.action.copyable_url().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("demo:span:10:0", "open:yt"),
+                ("demo:link_embed:10:0", "load:yt"),
+                ("demo:span:10:1", "open:x"),
+                // Loading embed has no hint target
+                ("demo:link_embed:20:0", "primary:yt"),
+            ]
+        );
     }
 }

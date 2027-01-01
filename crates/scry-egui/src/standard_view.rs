@@ -585,6 +585,7 @@ impl StandardEguiView {
                             if n.spec.quoted_card.is_some() {
                                 h += 64.0;
                             }
+                            h += n.spec.estimate_body_blocks_embed_height(font_scale, false);
                             h + (n.children.len().min(6) as f32) * 80.0
                         })
                     },
@@ -1070,7 +1071,63 @@ fn show_egui_standard_body<M: Clone>(
         crate::hint_mode::ui_inline_hint_badge(ui, badge, p);
     }
 
-    if !spec.body_spans.is_empty() {
+    if !spec.body_blocks.is_empty() {
+        let mut link_idx_offset = 0usize;
+        let mut rendered_any = false;
+        for (block_idx, block) in spec.body_blocks.iter().enumerate() {
+            match block {
+                scry_core::BodyBlock::Text(spans) => {
+                    if !spans.is_empty() {
+                        if rendered_any {
+                            ui.add_space(scry_core::LINK_EMBED_VERTICAL_GAP_PX);
+                        }
+                        let base_offset = link_idx_offset;
+                        let link_count = spans.iter().filter(|s| s.link.is_some()).count();
+                        show_egui_rich_text_spans(
+                            ui,
+                            spans,
+                            scaled_font_pt(13.0, font_scale),
+                            spec.dimmed,
+                            p,
+                            prefix,
+                            tab_id,
+                            card_hover_origin_key(spec),
+                            for_screenshot,
+                            hint_mode,
+                            |idx| stream_span_hint_id(prefix, spec.item_key, base_offset + idx),
+                            emit,
+                        );
+                        link_idx_offset += link_count;
+                        rendered_any = true;
+                    }
+                }
+                scry_core::BodyBlock::LinkEmbed(embed_spec) => {
+                    if for_screenshot && !embed_spec.state.is_loaded() {
+                        continue;
+                    }
+                    if rendered_any {
+                        ui.add_space(scry_core::LINK_EMBED_VERTICAL_GAP_PX);
+                    }
+                    let embed_opts = crate::link_embed::EguiLinkEmbedOptions::new(
+                        p,
+                        font_scale,
+                        ui.available_width(),
+                    )
+                    .for_screenshot(for_screenshot)
+                    .with_hint_mode(hint_mode);
+                    if let Some(msg) = crate::link_embed::show_link_embed(
+                        ui,
+                        (prefix, "link_embed", tab_id, spec.item_key, block_idx),
+                        embed_spec,
+                        &embed_opts,
+                    ) {
+                        emit(msg);
+                    }
+                    rendered_any = true;
+                }
+            }
+        }
+    } else if !spec.body_spans.is_empty() {
         show_egui_rich_text_spans(
             ui,
             &spec.body_spans,
@@ -1944,6 +2001,7 @@ fn render_egui_standard_card_inner<M: Clone>(
         || has_card_hint
         || spec.title.is_some()
         || !spec.body_spans.is_empty()
+        || !spec.body_blocks.is_empty()
         || spec.poll.is_some()
         || spec.quoted_card.is_some()
         || !spec.media_pills.is_empty()
@@ -2570,5 +2628,98 @@ mod tests {
             show_egui_empty_state(ui, "No items loaded.", None, 1.0, &palette, &mut suppressed_msgs);
         });
         assert!(suppressed_msgs.is_empty());
+    }
+
+    #[test]
+    fn egui_standard_body_interleaves_link_embeds_and_suppresses_stubs_in_screenshot() {
+        let ctx = egui::Context::default();
+        let palette = AppPalette::default();
+        let yt_key = scry_core::LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt");
+
+        let make_card = |state: scry_core::LinkEmbedState| StreamCardSpec::<&'static str> {
+            key: "c1".into(),
+            item_key: 1,
+            body_blocks: vec![
+                scry_core::BodyBlock::Text(vec![scry_core::RichTextSpan::plain(
+                    "Check https://youtu.be/dQw4w9WgXcQ",
+                )]),
+                scry_core::BodyBlock::LinkEmbed(scry_core::LinkEmbedSpec {
+                    key: yt_key.clone(),
+                    raw_url: "https://youtu.be/dQw4w9WgXcQ".into(),
+                    state,
+                    on_load: Some("load"),
+                    on_primary: Some("primary"),
+                    on_open_browser: Some("browser"),
+                    hint_id: Some("demo:link_embed:1:0".into()),
+                }),
+            ],
+            width_mode: CardWidthMode::Fixed,
+            max_width_px: 520,
+            ..Default::default()
+        };
+
+        let measure = |spec: &StreamCardSpec<&'static str>, for_screenshot: bool| -> f32 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            let mut h = 0.0f32;
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut sink = |_| {};
+                    let card_out = render_egui_standard_standalone_card(
+                        ui,
+                        spec,
+                        0,
+                        "demo",
+                        1,
+                        520.0,
+                        600.0,
+                        1.0,
+                        for_screenshot,
+                        &palette,
+                        None,
+                        None,
+                        scry_core::ImageScalingMode::TiledCpu,
+                        &StandardEguiCardOverrides::default(),
+                        &mut sink,
+                    );
+                    h = card_out.slot_rects.card_rect.height();
+                });
+            });
+            out.textures_delta.clear();
+            h
+        };
+
+        let unloaded = make_card(scry_core::LinkEmbedState::Unloaded);
+        let loaded = make_card(scry_core::LinkEmbedState::loaded(scry_core::LinkEmbedData {
+            provider: scry_core::LinkEmbedProvider::YouTube,
+            canonical_url: yt_key.canonical_url.clone(),
+            display_url: yt_key.canonical_url.clone(),
+            title: "Never Gonna Give You Up".into(),
+            author_name: "Rick Astley".into(),
+            author_handle: None,
+            body_text: None,
+            timestamp_label: None,
+            thumbnail_url: None,
+            thumbnail_media_key: None,
+        }));
+
+        let h_unloaded_live = measure(&unloaded, false);
+        let h_unloaded_shot = measure(&unloaded, true);
+        let h_loaded_shot = measure(&loaded, true);
+
+        assert!(
+            h_unloaded_live > h_unloaded_shot + 20.0,
+            "unloaded LinkEmbed stub must render in live mode ({h_unloaded_live}) and be suppressed in screenshot mode ({h_unloaded_shot})"
+        );
+        assert!(
+            h_loaded_shot > h_unloaded_shot + 50.0,
+            "loaded LinkEmbed card ({h_loaded_shot}) must render in screenshot mode compared to suppressed stub ({h_unloaded_shot})"
+        );
     }
 }

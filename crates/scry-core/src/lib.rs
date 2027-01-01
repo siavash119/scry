@@ -136,7 +136,8 @@ pub use stream_page::{
     StreamPageBody, StreamPageSpec, StreamPollSpec, StreamQuotedCardSpec,
     StreamQuotedMediaTileSpec, StreamSubHeaderSpec, StreamTone,
     collect_selected_or_focused_with_inline_children, stream_card_hint_id,
-    stream_catalog_tile_hint_id, stream_embed_hint_id, stream_quoted_card_hint_id,
+    stream_catalog_tile_hint_id, stream_embed_hint_id, stream_link_embed_hint_id,
+    stream_quoted_card_hint_id,
     stream_quoted_span_hint_id, stream_span_hint_id,
 };
 pub use virtual_stream::{

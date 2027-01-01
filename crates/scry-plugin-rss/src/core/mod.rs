@@ -469,6 +469,11 @@ pub enum RssMessage {
     ExportOpmlToPath(Option<PathBuf>),
     OpmlImportCompleted(Result<(usize, usize), String>),
     OpmlExportCompleted(Result<(usize, PathBuf), String>),
+    LinkEmbedAction {
+        tab_id: TabId,
+        action: scry_plugin_sdk::LinkEmbedAction,
+    },
+    LinkEmbedResolved(scry_plugin_sdk::LinkEmbedResolvedEvent),
 }
 
 /// Toolkit-independent headless core for `scry-plugin-rss`.
@@ -489,6 +494,7 @@ pub struct RssCore {
     shell_user_agent: Option<String>,
     pub is_sandboxed: bool,
     pub pending_open_tab_focus: std::collections::HashMap<TabId, u64>,
+    pub link_embeds: scry_plugin_sdk::PluginLinkEmbedHost,
 }
 
 impl Default for RssCore {
@@ -522,7 +528,47 @@ impl RssCore {
             shell_user_agent: None,
             is_sandboxed: false,
             pending_open_tab_focus: std::collections::HashMap::new(),
+            link_embeds: scry_plugin_sdk::PluginLinkEmbedHost::new(),
         }
+    }
+
+    fn push_task(tasks: &mut PluginTask<RssMessage>, task: PluginTask<RssMessage>) {
+        let prev = std::mem::replace(tasks, PluginTask::none());
+        *tasks = PluginTask::batch([prev, task]);
+    }
+
+    pub(crate) fn schedule_autoload_link_embeds_for_tab(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+        sess: &RssTabSession,
+    ) -> PluginTask<RssMessage> {
+        if self.link_embeds.effective_mode(is_private) != scry_core::LinkEmbedMode::AutoLoad {
+            return PluginTask::none();
+        }
+        let mut keys = Vec::new();
+        if matches!(sess.route, RssRoute::Article { .. }) {
+            if let Some(entry) = sess.entries.first() {
+                for (k, _) in scry_core::extract_embed_keys_from_text(entry.body_text()) {
+                    keys.push(k);
+                }
+            }
+        } else {
+            for entry_idx in sess.visible_entry_indices() {
+                if let Some(entry) = sess.entries.get(entry_idx) {
+                    let snippet = crate::core::card_spec::entry_snippet(entry, 320);
+                    for (k, _) in scry_core::extract_embed_keys_from_text(&snippet) {
+                        keys.push(k);
+                    }
+                }
+            }
+        }
+        self.link_embeds.schedule_autoload_for_keys(
+            tab_id,
+            is_private,
+            keys,
+            RssMessage::LinkEmbedResolved,
+        )
     }
 
     pub fn effective_archive(&self) -> ArchiveSettings {
@@ -940,6 +986,7 @@ impl PluginCore for RssCore {
         self.refresh_store_path();
         self.client = RssClient::new(self.settings.request_min_interval_ms, self.is_sandboxed);
         self.on_proxy_policy_changed(&ctx.proxy_policy);
+        self.link_embeds.sync_from_context(ctx);
         self.spawn_refresh_store_stats()
     }
 
@@ -965,6 +1012,7 @@ impl PluginCore for RssCore {
     }
 
     fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        self.link_embeds.sync_proxy_policy(policy);
         if let Err(err) = self.client.set_proxy_policy(policy) {
             tracing::warn!(
                 plugin = "rss",
@@ -989,6 +1037,27 @@ impl PluginCore for RssCore {
             .unwrap_or_else(|| self.default_saved_media_dir.clone());
         let trimmed_ua = settings.default_user_agent.trim();
         self.shell_user_agent = (!trimmed_ua.is_empty()).then(|| trimmed_ua.to_string());
+        self.link_embeds.sync_shell_settings(settings);
+    }
+
+    fn on_shell_settings_changed_with_tabs(
+        &mut self,
+        settings: &scry_core::ShellSettings,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<Self::Message> {
+        self.link_embeds.sync_shell_settings(settings);
+        if let Some(tid) = active_tab
+            && let Some(sess) = tabs.get(tid)
+        {
+            let is_private = tabs.is_tab_private(tid);
+            return self.schedule_autoload_link_embeds_for_tab(tid, is_private, sess);
+        }
+        PluginTask::none()
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId, _is_private: bool) {
+        self.link_embeds.on_tab_closed(tab_id);
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -1143,6 +1212,28 @@ impl PluginCore for RssCore {
                         RssRoute::Subscriptions => {}
                     }
                 }
+                if let Some(sess) = state.tab(tab_id) {
+                    let is_priv = state.is_tab_private(tab_id);
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
+            }
+            RssMessage::LinkEmbedAction { tab_id, action } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let task = self.link_embeds.handle_action(
+                    tab_id,
+                    is_priv,
+                    action,
+                    state.media,
+                    &mut out,
+                    RssMessage::LinkEmbedResolved,
+                );
+                Self::push_task(&mut out.tasks, task);
+            }
+            RssMessage::LinkEmbedResolved(ev) => {
+                if state.tab(ev.tab_id).is_some() {
+                    self.link_embeds.handle_resolved(ev, state.media);
+                }
             }
             RssMessage::RefreshTab(tab_id) => {
                 if state.tab(tab_id).is_some_and(|s| s.loading) {
@@ -1227,6 +1318,10 @@ impl PluginCore for RssCore {
                     Err(err) => {
                         sess.error_message = Some(err.to_string());
                     }
+                }
+                if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
             }
             RssMessage::SubscriptionsLoaded(payload) => {
@@ -1978,6 +2073,11 @@ impl PluginCore for RssCore {
                 tab_id,
                 route,
                 is_private,
+            }
+            | PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
             } => {
                 let already_loaded = state.tab(tab_id).is_some_and(|s| {
                     s.route == route && (s.feed.is_some() || !s.entries.is_empty() || s.loading)
@@ -1985,7 +2085,13 @@ impl PluginCore for RssCore {
                 if !already_loaded {
                     out.tasks =
                         self.load_route_for_tab(tab_id, &route, &mut state, is_private, false);
+                } else if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
+            }
+            PluginEvent::AllPrivateClosed => {
+                self.link_embeds.on_all_private_closed();
             }
             PluginEvent::ProfilePathsChanged(ctx) => {
                 self.default_data_dir = ctx.plugin_data_dir.clone();
@@ -1998,6 +2104,7 @@ impl PluginCore for RssCore {
                 self.client =
                     RssClient::new(self.settings.request_min_interval_ms, self.is_sandboxed);
                 self.on_proxy_policy_changed(&ctx.proxy_policy);
+                self.link_embeds.sync_profile_paths(ctx.embed_cache_dir);
                 out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::HeaderAction(action_id) => {
@@ -2247,6 +2354,14 @@ impl PluginCore for RssCore {
             effective_theme,
         };
 
+        let mut std_job = job.to_standard_screenshot_job();
+        self.link_embeds.apply_to_screenshot_cards(
+            "rss",
+            tab_id,
+            is_private,
+            &mut std_job.cards,
+            state.media,
+        );
         Ok(PreparedStreamScreenshot {
             plugin_id: RSS_PLUGIN_ID.to_string(),
             tab_id,
@@ -2254,7 +2369,7 @@ impl PluginCore for RssCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job.to_standard_screenshot_job()),
+            payload: Box::new(std_job),
         })
     }
 
@@ -2605,6 +2720,15 @@ impl PluginCore for RssCore {
                 RssMessage::OpenExternalUrl { url, .. } => {
                     Some(scry_core::HintCandidate::open_url(hint_id, url.trim()))
                 }
+                RssMessage::LinkEmbedAction { action, .. } => {
+                    Some(scry_core::HintCandidate::plugin_action(
+                        hint_id,
+                        plugin_id,
+                        tab_id,
+                        scry_plugin_sdk::encode_link_embed_hint_payload(action),
+                        None,
+                    ))
+                }
                 _ => None,
             },
         )
@@ -2614,11 +2738,26 @@ impl PluginCore for RssCore {
         &mut self,
         tab_id: TabId,
         _route: &Self::Route,
-        _is_private: bool,
+        is_private: bool,
         target_id: &str,
         kind: scry_core::HintActivationKind,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+            let update_ctx = PluginUpdateContext {
+                active_tab: Some(tab_id),
+                is_private,
+                current_window: None,
+                window_size: scry_core::Size2D::new(1200.0, 800.0),
+                modifiers: scry_core::KeyModifiers::EMPTY,
+                ..Default::default()
+            };
+            return self.update(
+                update_ctx,
+                state,
+                RssMessage::LinkEmbedAction { tab_id, action },
+            );
+        }
         let Some(key_str) = target_id.strip_prefix("read:") else {
             return PluginOutcome::none();
         };

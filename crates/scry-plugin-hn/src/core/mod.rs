@@ -601,6 +601,11 @@ pub enum HnMessage {
         thread: Option<Box<crate::store::CachedThreadRecord>>,
         listing: Option<Box<crate::store::CachedListingRecord>>,
     },
+    LinkEmbedAction {
+        tab_id: TabId,
+        action: scry_plugin_sdk::LinkEmbedAction,
+    },
+    LinkEmbedResolved(scry_plugin_sdk::LinkEmbedResolvedEvent),
     ListingFetched {
         tab_id: TabId,
         route: HnRoute,
@@ -724,6 +729,7 @@ pub struct HnCore {
     pub default_data_dir: PathBuf,
     pub last_content_size: Option<(f32, f32)>,
     pending_open_tab_focus: HashMap<TabId, u64>,
+    pub link_embeds: scry_plugin_sdk::PluginLinkEmbedHost,
 }
 
 impl Default for HnCore {
@@ -768,7 +774,38 @@ impl HnCore {
             default_data_dir,
             last_content_size: None,
             pending_open_tab_focus: HashMap::new(),
+            link_embeds: scry_plugin_sdk::PluginLinkEmbedHost::new(),
         }
+    }
+
+    pub(crate) fn schedule_autoload_link_embeds_for_tab(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+        sess: &HnTabSession,
+    ) -> PluginTask<HnMessage> {
+        if self.link_embeds.effective_mode(is_private) != scry_core::LinkEmbedMode::AutoLoad {
+            return PluginTask::none();
+        }
+        let cards = sess.project_cards(
+            &self.settings,
+            self.global_card_layout,
+            TimestampDisplayMode::Relative,
+        );
+        let keys: Vec<scry_core::LinkEmbedKey> = cards
+            .iter()
+            .flat_map(|(_, spec)| {
+                scry_core::extract_embed_keys_in_order(&spec.body_spans)
+                    .into_iter()
+                    .map(|(k, _)| k)
+            })
+            .collect();
+        self.link_embeds.schedule_autoload_for_keys(
+            tab_id,
+            is_private,
+            keys,
+            HnMessage::LinkEmbedResolved,
+        )
     }
 
     pub fn store(&self) -> &HnStore {
@@ -1147,6 +1184,7 @@ impl PluginCore for HnCore {
             self.settings.enforce_rate_limits,
         );
         self.on_proxy_policy_changed(&ctx.proxy_policy);
+        self.link_embeds.sync_from_context(ctx);
         self.max_card_width_draft = self
             .settings
             .effective_max_card_width_px(self.global_card_layout)
@@ -1185,6 +1223,7 @@ impl PluginCore for HnCore {
     }
 
     fn on_proxy_policy_changed(&mut self, policy: &scry_core::ProxyPolicy) {
+        self.link_embeds.sync_proxy_policy(policy);
         if let Err(err) = self.client.set_proxy_policy(policy) {
             tracing::warn!(
                 plugin = "hn",
@@ -1204,6 +1243,27 @@ impl PluginCore for HnCore {
         if self.settings.card_layout.inherit_global {
             self.max_card_width_draft = settings.card_layout.max_card_width.to_string();
         }
+        self.link_embeds.sync_shell_settings(settings);
+    }
+
+    fn on_shell_settings_changed_with_tabs(
+        &mut self,
+        settings: &scry_core::ShellSettings,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        active_tab: Option<TabId>,
+    ) -> PluginTask<Self::Message> {
+        self.link_embeds.sync_shell_settings(settings);
+        if let Some(tid) = active_tab
+            && let Some(sess) = tabs.get(tid)
+        {
+            let is_private = tabs.is_tab_private(tid);
+            return self.schedule_autoload_link_embeds_for_tab(tid, is_private, sess);
+        }
+        PluginTask::none()
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId, _is_private: bool) {
+        self.link_embeds.on_tab_closed(tab_id);
     }
 
     fn tab_refresh_wave(
@@ -1325,6 +1385,28 @@ impl PluginCore for HnCore {
                         sess.last_refreshed_unix = Some(rec.cached_at_unix.max(0) as u64);
                         sess.listing = Some(rec.page);
                     }
+                }
+                if let Some(sess) = state.tab(tab_id) {
+                    let is_private = state.topology.is_tab_private(tab_id);
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
+            }
+            HnMessage::LinkEmbedAction { tab_id, action } => {
+                let is_private = state.topology.is_tab_private(tab_id);
+                let task = self.link_embeds.handle_action(
+                    tab_id,
+                    is_private,
+                    action,
+                    state.media,
+                    &mut out,
+                    HnMessage::LinkEmbedResolved,
+                );
+                Self::push_task(&mut out.tasks, task);
+            }
+            HnMessage::LinkEmbedResolved(ev) => {
+                if state.tab(ev.tab_id).is_some() {
+                    self.link_embeds.handle_resolved(ev, state.media);
                 }
             }
             HnMessage::RefreshTab(tab_id) => {
@@ -1503,6 +1585,10 @@ impl PluginCore for HnCore {
                             sess.error = Some(e);
                         }
                     }
+                }
+                if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
             }
             HnMessage::SwitchFeed { tab_id, kind } => {
@@ -1993,6 +2079,16 @@ impl PluginCore for HnCore {
                 is_private,
             } => {
                 self.activate_tab_route(tab_id, route, is_private, &mut state, &mut out);
+                if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
+            }
+            PluginEvent::AllPrivateClosed => {
+                self.link_embeds.on_all_private_closed();
+            }
+            PluginEvent::ProfilePathsChanged(ctx) => {
+                self.link_embeds.sync_profile_paths(ctx.embed_cache_dir);
             }
             PluginEvent::KeybindAction(action_id) => {
                 return self.handle_keybind_action(ctx, state, &action_id, None);
@@ -2270,6 +2366,14 @@ impl PluginCore for HnCore {
             effective_theme,
         };
 
+        let mut std_job = job.to_standard_screenshot_job();
+        self.link_embeds.apply_to_screenshot_cards(
+            "hn",
+            tab_id,
+            is_private,
+            &mut std_job.cards,
+            state.media,
+        );
         Ok(PreparedStreamScreenshot {
             plugin_id: HN_PLUGIN_ID.to_string(),
             tab_id,
@@ -2277,7 +2381,7 @@ impl PluginCore for HnCore {
             metadata,
             preformatted_filename: None,
             archive_screenshots_dir,
-            payload: Box::new(job.to_standard_screenshot_job()),
+            payload: Box::new(std_job),
         })
     }
 
@@ -2502,7 +2606,7 @@ impl PluginCore for HnCore {
         &self,
         tab_id: TabId,
         route: &Self::Route,
-        _is_private: bool,
+        is_private: bool,
         viewport_width: f32,
         viewport_height: f32,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
@@ -2515,6 +2619,7 @@ impl PluginCore for HnCore {
             tab_id,
             route,
             sess,
+            is_private,
             TimestampDisplayMode::Relative,
         );
         let plugin_id = self.id();
@@ -2566,6 +2671,15 @@ impl PluginCore for HnCore {
                     format!("jump:{cid}"),
                     None,
                 )),
+                HnMessage::LinkEmbedAction { action, .. } => {
+                    Some(scry_core::HintCandidate::plugin_action(
+                        hint_id,
+                        plugin_id,
+                        tab_id,
+                        scry_plugin_sdk::encode_link_embed_hint_payload(action),
+                        None,
+                    ))
+                }
                 _ => None,
             },
         )
@@ -2590,6 +2704,13 @@ impl PluginCore for HnCore {
         };
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, HnMessage::LoadMoreListing(tab_id));
+        }
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+            return self.update(
+                update_ctx,
+                state,
+                HnMessage::LinkEmbedAction { tab_id, action },
+            );
         }
         if let Some(cid_str) = target_id.strip_prefix("jump:")
             && let Ok(cid) = cid_str.parse::<u64>()
