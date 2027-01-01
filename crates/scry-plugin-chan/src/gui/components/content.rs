@@ -33,6 +33,7 @@ impl ContentArea {
         let gallery_layout_mode = plugin.settings.gallery_layout_mode;
         let show_flag_names = plugin.settings.show_flag_names;
         let is_private = plugin_ctx.is_private || snap.is_tab_private(tab_id);
+        let supports_posting = plugin.route_supports_posting(route);
         let repo = &plugin.repo;
         let media = snap.media;
         let p = plugin_ctx.palette;
@@ -90,6 +91,7 @@ impl ContentArea {
                 view_cache,
                 repo,
                 is_private,
+                supports_posting,
                 media,
                 viewport_width: vp_w,
                 viewport_height: vp_h,
@@ -182,6 +184,7 @@ impl ContentArea {
         let gallery_layout_mode = plugin.settings.gallery_layout_mode;
         let show_flag_names = plugin.settings.show_flag_names;
         let is_private = plugin_ctx.is_private || snap.is_tab_private(container_id);
+        let supports_posting = plugin.tab_supports_posting(snap.topology(), container_id);
         let repo = &plugin.repo;
         let media = snap.media;
         let p = plugin_ctx.palette;
@@ -219,6 +222,7 @@ impl ContentArea {
                 view_cache,
                 repo,
                 is_private,
+                supports_posting,
                 media,
                 viewport_width: vp_w,
                 viewport_height: vp_h,

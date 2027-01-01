@@ -177,6 +177,7 @@ pub fn ui_post_stream(
             child_thread_count,
         },
     };
+    let tab_supports_posting = core.tab_supports_posting(snap.topology(), tab_id);
     let tb_spec = project_post_stream_toolbar(
         ChanPostStreamToolbarInput {
             tab_id,
@@ -185,6 +186,7 @@ pub fn ui_post_stream(
             total_images,
             you_reply_count,
             is_private,
+            supports_posting: tab_supports_posting,
         },
         session,
     );
@@ -414,6 +416,7 @@ pub fn ui_post_stream(
         is_container: variant.is_container(),
         repo: &core.repo,
         is_private,
+        supports_posting: tab_supports_posting,
         media_store: snap.media,
         session,
         stream,
@@ -1353,6 +1356,7 @@ pub(crate) fn render_posts_unvirtualized(
         is_container,
         repo: &job.repo,
         is_private: job.is_private,
+        supports_posting: false,
         media_store,
         session: &job.session,
         stream: &stream,

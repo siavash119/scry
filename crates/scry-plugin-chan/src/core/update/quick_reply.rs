@@ -291,6 +291,9 @@ impl ChanCore {
                 },
             ) => {
                 let site_id = self.route_site_id(route);
+                if !self.site_supports_posting(&site_id) {
+                    return Vec::new();
+                }
                 let b = board_code.trim_matches('/').to_string();
                 let mut opts = Vec::with_capacity(2);
                 if !self.is_thread_tab_dead_or_closed(tabs, topo, tab_id) {
@@ -333,6 +336,9 @@ impl ChanCore {
 
                 for (cid, route) in topo.container_children(tab_id) {
                     let child_site = self.route_site_id(route);
+                    if !self.site_supports_posting(&child_site) {
+                        continue;
+                    }
                     match route {
                         ChanRoute::Thread {
                             board_code,
@@ -431,6 +437,9 @@ impl ChanCore {
             }
             TabKind::View(ref route @ ChanRoute::Board { ref board_code, .. }) => {
                 let site_id = self.route_site_id(route);
+                if !self.site_supports_posting(&site_id) {
+                    return Vec::new();
+                }
                 let dialect = self.repo.resolve_site(&site_id).dialect;
                 let b = board_code.trim_matches('/').to_string();
                 let mut opts = Vec::new();
@@ -530,6 +539,9 @@ impl ChanCore {
             }
             TabKind::View(ref route @ ChanRoute::Catalog { ref board_code, .. }) => {
                 let site_id = self.route_site_id(route);
+                if !self.site_supports_posting(&site_id) {
+                    return Vec::new();
+                }
                 let dialect = self.repo.resolve_site(&site_id).dialect;
                 let b = board_code.trim_matches('/').to_string();
                 let mut opts = Vec::new();
@@ -1366,6 +1378,9 @@ impl ChanCore {
 
         match msg {
             QuickReplyMessage::Open => {
+                if !self.guard_posting_for_tab(topo, out, target_id) {
+                    return PluginTask::none();
+                }
                 let was_open = tabs.get(target_id).is_some_and(|s| s.draft().is_open);
                 if !self.sync_draft_destination_on_open(tabs, topo, target_id, was_open) {
                     return PluginTask::none();
@@ -1384,10 +1399,13 @@ impl ChanCore {
                 let was_open = tabs
                     .get(target_id)
                     .is_some_and(|s| s.draft().is_open && !s.draft().is_collapsed);
-                if !was_open
-                    && !self.sync_draft_destination_on_open(tabs, topo, target_id, false)
-                {
-                    return PluginTask::none();
+                if !was_open {
+                    if !self.guard_posting_for_tab(topo, out, target_id) {
+                        return PluginTask::none();
+                    }
+                    if !self.sync_draft_destination_on_open(tabs, topo, target_id, false) {
+                        return PluginTask::none();
+                    }
                 }
                 let default_name = self.settings.default_post_name.clone();
                 let is_now_open = tabs
@@ -1603,8 +1621,7 @@ impl ChanCore {
                 thread_no,
                 post_no,
             } => {
-                let opts = self.available_post_destinations(tabs, topo, target_id);
-                if opts.is_empty() {
+                if !self.guard_posting_for_tab(topo, out, target_id) {
                     return PluginTask::none();
                 }
                 let post_site_opt = Self::tab_kind(topo, target_id).and_then(|kind| {
@@ -1646,6 +1663,15 @@ impl ChanCore {
                             .and_then(|(p, _, _)| p.site_id.clone())
                     }
                 });
+                if let Some(ref ps) = post_site_opt
+                    && !self.guard_posting_for_site(out, target_id, ps)
+                {
+                    return PluginTask::none();
+                }
+                let opts = self.available_post_destinations(tabs, topo, target_id);
+                if opts.is_empty() {
+                    return PluginTask::none();
+                }
 
                 let resolved_board = if board_code.trim().is_empty()
                     || crate::model::api::BoardSpec::is_multiboard_code(&board_code)
@@ -2221,6 +2247,9 @@ impl ChanCore {
                             return PluginTask::none();
                         }
                     };
+                if !self.guard_posting_for_site(out, target_id, &target_site_id) {
+                    return PluginTask::none();
+                }
                 let now = Instant::now();
                 if tabs
                     .entry_or_default(target_id, is_priv)
@@ -2666,6 +2695,9 @@ impl ChanCore {
                             return PluginTask::none();
                         }
                     };
+                if !self.guard_posting_for_site(out, target_id, &target_site_id) {
+                    return PluginTask::none();
+                }
                 let is_new_thread = thread_no_opt.is_none();
                 let caps = self.repo.capabilities(&target_site_id, Some(&board_code));
                 let pwd = caps.cap_deletion_password(&self.settings.deletion_password);
@@ -2969,6 +3001,9 @@ impl ChanCore {
                 let site_id = post_site_opt
                     .clone()
                     .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
+                if !self.guard_posting_for_site(out, target_id, &site_id) {
+                    return PluginTask::none();
+                }
                 let caps = self.repo.capabilities(&site_id, Some(&actual_board));
                 let default_pwd = caps.cap_deletion_password(&self.settings.deletion_password);
                 let state = tabs.entry_or_default(target_id, is_priv);

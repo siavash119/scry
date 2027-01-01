@@ -28,6 +28,7 @@ pub struct ViewContext<'a, 'h> {
     pub view_cache: &'a crate::gui::app::state::ChanTabViewCache,
     pub repo: &'a ChanRepository,
     pub is_private: bool,
+    pub supports_posting: bool,
     pub media: &'a scry_iced::MediaCache,
     pub viewport_width: f32,
     pub viewport_height: f32,
@@ -73,6 +74,14 @@ impl<'a, 'h> ViewContext<'a, 'h> {
     /// Returns `true` when `board_code` has `[math]`/`[eqn]` TeX tags enabled.
     pub fn board_has_math_tags(&self, board_code: &str) -> bool {
         self.repo.board_has_math_tags(self.is_private, board_code)
+    }
+
+    /// Returns `true` when `post`'s originating `ChanSite` supports posting/replying/deleting.
+    pub fn post_supports_posting(&self, post: &crate::model::api::post::Post) -> bool {
+        post.site_id
+            .as_ref()
+            .map(|sid| self.repo.resolve_site(sid).supports_posting())
+            .unwrap_or(self.supports_posting)
     }
 
     /// Resolves a pre-fetched country flag image handle without side-effecting downloads.

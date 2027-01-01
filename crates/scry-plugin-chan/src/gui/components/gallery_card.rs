@@ -566,6 +566,7 @@ mod tests {
                 view_cache: &view_cache,
                 repo: &repo,
                 is_private: false,
+                supports_posting: true,
                 media: &media,
                 viewport_width: 960.0,
                 viewport_height: 800.0,

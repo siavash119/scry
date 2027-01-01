@@ -785,6 +785,113 @@ impl ChanCore {
         self.settings.site_registry.default_site.clone()
     }
 
+    /// Returns `true` when `site_id` supports posting/replying/deleting (e.g. `4chan`, `8chan.moe`).
+    /// Returns `false` for read-only sites such as `umigalaxy.com`.
+    pub fn site_supports_posting(&self, site_id: &crate::model::api::SiteId) -> bool {
+        self.settings
+            .site_registry
+            .get_by_id(site_id)
+            .map(crate::model::api::ChanSite::supports_posting)
+            .unwrap_or_else(|| self.repo.resolve_site(site_id).supports_posting())
+    }
+
+    /// Returns `true` when the `ChanSite` for `route` supports posting.
+    pub fn route_supports_posting(&self, route: &ChanRoute) -> bool {
+        self.site_supports_posting(&self.route_site_id(route))
+    }
+
+    /// Returns `true` when `tab_id` supports posting.
+    ///
+    /// For a `Container` tab, returns `true` when at least one child route belongs to a
+    /// posting-capable `ChanSite` (or when the container has no children and the default site
+    /// supports posting). Returns `false` when all child routes are on read-only `ChanSite`s.
+    pub fn tab_supports_posting(&self, topo: ChanTopology<'_>, tab_id: TabId) -> bool {
+        if let Some(route) = topo.route(tab_id) {
+            return self.route_supports_posting(route);
+        }
+        if matches!(Self::tab_kind(topo, tab_id), Some(TabKind::Container)) {
+            let mut has_children = false;
+            for (_, route) in topo.container_children(tab_id) {
+                has_children = true;
+                if self.route_supports_posting(route) {
+                    return true;
+                }
+            }
+            if has_children {
+                return false;
+            }
+        }
+        self.site_supports_posting(&self.settings.site_registry.default_site)
+    }
+
+    /// Builds a non-intrusive `TabToast` explaining that `site_id` is read-only.
+    pub(crate) fn read_only_posting_toast_for_site(
+        &self,
+        site_id: &crate::model::api::SiteId,
+    ) -> scry_core::TabToast {
+        let site = self
+            .settings
+            .site_registry
+            .get_by_id(site_id)
+            .cloned()
+            .unwrap_or_else(|| self.repo.resolve_site(site_id));
+        let label = if site.name.trim().is_empty() {
+            site.id.as_str()
+        } else {
+            site.name.as_str()
+        };
+        scry_core::TabToast::info(format!("{label} is read-only — posting is not supported"))
+    }
+
+    /// Returns `true` if `site_id` supports posting; otherwise emits a read-only `TabToast` on
+    /// `tab_id` and returns `false`.
+    pub(crate) fn guard_posting_for_site(
+        &self,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        site_id: &crate::model::api::SiteId,
+    ) -> bool {
+        if self.site_supports_posting(site_id) {
+            return true;
+        }
+        out.push_tab_toast(
+            tab_id,
+            self.read_only_posting_toast_for_site(site_id),
+            Some(std::time::Duration::from_secs(3)),
+        );
+        false
+    }
+
+    /// Returns `true` if `tab_id` supports posting; otherwise emits a read-only `TabToast` on
+    /// `tab_id` and returns `false`.
+    pub(crate) fn guard_posting_for_tab(
+        &self,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+    ) -> bool {
+        if self.tab_supports_posting(topo, tab_id) {
+            return true;
+        }
+        let site_id = if let Some(route) = topo.route(tab_id) {
+            self.route_site_id(route)
+        } else if matches!(Self::tab_kind(topo, tab_id), Some(TabKind::Container)) {
+            topo.container_children(tab_id)
+                .into_iter()
+                .map(|(_, r)| self.route_site_id(r))
+                .find(|sid| !self.site_supports_posting(sid))
+                .unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)))
+        } else {
+            self.tab_site_id(topo, Some(tab_id))
+        };
+        out.push_tab_toast(
+            tab_id,
+            self.read_only_posting_toast_for_site(&site_id),
+            Some(std::time::Duration::from_secs(3)),
+        );
+        false
+    }
+
     /// Resolves the originating [`SiteId`](crate::model::api::SiteId) of a specific post or
     /// `(board_code, thread_no)` item inside `tab_id` (especially mixed-site `Container` streams).
     pub fn resolve_container_post_site_id(

@@ -136,6 +136,7 @@ impl ScreenshotRenderJob {
             view_cache: &view_cache,
             repo: &self.repo,
             is_private: self.is_private,
+            supports_posting: false,
             media: &media,
             viewport_width: self.render_width,
             viewport_height: self.render_height,
@@ -557,6 +558,7 @@ mod tests {
             view_cache: &view_cache,
             repo: &repo,
             is_private: false,
+            supports_posting: true,
             media: &media,
             viewport_width: 960.0,
             viewport_height: 800.0,
@@ -754,5 +756,194 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn umigalaxy_read_only_post_card_hides_delete_button_and_renders_post_screenshot() {
+        use crate::gui::components::post_card::post_delete_button_id;
+        use crate::model::api::{ChanSite, Post, SiteId, Thread};
+        use crate::model::archive_store::ArchiveStore;
+        use crate::model::repository::ChanRepository;
+        use crate::model::session::ScreenshotPlan;
+        use crate::model::tab::ChanTabKindExt;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::widget::{Operation, Tree};
+        use iced::advanced::{Layout, Widget, layout};
+        use iced::{Rectangle, Size};
+        use scry_iced::DARK_PALETTE;
+
+        let sandbox = TestSandbox::new("umigalaxy_ro_post_screenshot");
+        let umi_site = ChanSite::umi_galaxy();
+        let store = ArchiveStore::with_site(sandbox.path(), umi_site.id.clone());
+
+        let op_time = 1_798_773_153u64;
+        let thread = Thread {
+            posts: vec![
+                Post {
+                    no: 133,
+                    resto: 0,
+                    time: op_time,
+                    now: Some("01/01/27(Fri)03:12:35".to_string()),
+                    name: "void".to_string(),
+                    sub: Some("Classic Anime".to_string()),
+                    trip: Some("[CFND] [AFND]".to_string()),
+                    capcode: Some("admin".to_string()),
+                    com: Some(
+                        "~~struck text~~ [spoiler]hidden spoiler[/spoiler]\n&gt;greentext line"
+                            .to_string(),
+                    ),
+                    site_id: Some(SiteId::umi_galaxy()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 134,
+                    resto: 133,
+                    time: op_time + 60,
+                    now: Some("01/01/27(Fri)03:13:35".to_string()),
+                    name: "Anonymous".to_string(),
+                    com: Some("&gt;&gt;133\nGreat thread on /anime-manga/!".to_string()),
+                    site_id: Some(SiteId::umi_galaxy()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        store.save_thread("anime-manga", 133, &thread).unwrap();
+
+        let repo = ChanRepository::with_fixtures(umi_site.clone(), sandbox.path());
+        let mut session = crate::model::session::TabSession::with_thread(thread);
+        // Even if marked (You), a read-only Umi Galaxy post card must NEVER render the Delete button.
+        session.record_live_you_post(Some("anime-manga"), 133, "pw");
+        let mut view_cache = crate::gui::app::state::ChanTabViewCache::new();
+        view_cache.ensure_comment_contents(&session);
+
+        let media = scry_iced::MediaCache::with_shared_private_bytes(repo.private_bytes().clone());
+        let ctx = ViewContext {
+            tab_id: 1,
+            tab_state: &session,
+            view_cache: &view_cache,
+            repo: &repo,
+            is_private: false,
+            supports_posting: false,
+            media: &media,
+            viewport_width: 960.0,
+            viewport_height: 800.0,
+            max_thumbnail_size: 200.0,
+            highlight_matches: None,
+            ui_font_size: scry_core::DEFAULT_UI_FONT_SIZE_PT,
+            font_scale: 1.0,
+            op_comment_max_height: 0.0,
+            post_card_width_mode: scry_core::CardWidthMode::Expand,
+            post_card_max_width: 0.0,
+            gallery_layout_mode: crate::model::settings::GalleryLayoutMode::Tight,
+            show_flag_names: false,
+            palette: &DARK_PALETTE,
+            filters: &[],
+            is_refreshing: false,
+            image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+            smooth_wheel_scrolling: false,
+            scale_factor: 1.0,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            hint_mode: None,
+            hover_channel: None,
+            quote_hover_preview: false,
+        };
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("vello-cpu"),
+        )
+        .await
+        .expect("vello-cpu");
+        let limits = layout::Limits::new(Size::ZERO, Size::new(960.0, 2400.0));
+        let vp = Rectangle::with_size(Size::new(960.0, 2400.0));
+
+        let mut live_el = ThreadView::view("anime-manga", 133, false, 60, 0, false, ctx);
+        struct FindId {
+            target: iced::widget::Id,
+            found: bool,
+        }
+        impl Operation<bool> for FindId {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+                operate(self);
+            }
+            fn container(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+                _viewport: &Rectangle,
+            ) {
+                if id == Some(&self.target) {
+                    self.found = true;
+                }
+            }
+            fn finish(&self) -> Outcome<bool> {
+                Outcome::Some(self.found)
+            }
+        }
+        let mut tree = Tree::empty();
+        tree.diff(&mut live_el);
+        live_el.layout(&mut tree, &renderer, &limits);
+        let sz = tree.size;
+        let mut op = FindId {
+            target: post_delete_button_id(133),
+            found: false,
+        };
+        live_el.operate(
+            &mut tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        assert!(
+            !matches!(op.finish(), Outcome::Some(true)),
+            "Read-only Umi Galaxy PostCard must omit the Delete button even when marked (You)"
+        );
+        drop(live_el);
+
+        // Now capture an offscreen PostScreenshot on the hyphenated /anime-manga/ Umi Galaxy thread.
+        let plan = ScreenshotPlan {
+            post_nos: vec![133, 134],
+            single_thread: Some(("anime-manga".to_string(), 133)),
+            filename: "umigalaxy_anime_manga_133.png".to_string(),
+            view_mode: ThreadViewMode::All,
+        };
+        let shot = ScreenshotRenderJob {
+            tab_id: 1,
+            tab_kind: TabKind::thread("anime-manga", 133, "Classic Anime", umi_site.id.as_str()),
+            plan,
+            session,
+            compiled_filters: Vec::new(),
+            repo,
+            is_private: false,
+            render_width: 800.0,
+            render_height: 600.0,
+            font_scale: 1.0,
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+            op_comment_max_height: 0.0,
+            post_card_width_mode: scry_core::CardWidthMode::Expand,
+            post_card_max_width: 0.0,
+            gallery_layout_mode: crate::model::settings::GalleryLayoutMode::Tight,
+            show_flag_names: false,
+            crop_to_content_width: false,
+            palette: DARK_PALETTE,
+            save_dest: None,
+            copy_to_clipboard: false,
+        }
+        .execute()
+        .expect("Umi Galaxy PostScreenshot must render cleanly");
+
+        assert!(shot.width > 0 && shot.height > 0);
+        assert!(
+            !shot.png_bytes.is_empty(),
+            "Umi Galaxy PostScreenshot must produce non-empty PNG bytes"
+        );
+        let decoded = image::load_from_memory(&shot.png_bytes)
+            .expect("Umi Galaxy PostScreenshot PNG must decode cleanly");
+        assert_eq!(decoded.width(), shot.width);
+        assert_eq!(decoded.height(), shot.height);
     }
 }

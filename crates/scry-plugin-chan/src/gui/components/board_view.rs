@@ -52,6 +52,7 @@ impl BoardView {
                 page as u32,
                 ctx.tab_state,
                 ctx.timestamp_display_mode,
+                ctx.supports_posting,
             ),
             palette,
             ctx.ui_font_size,
@@ -447,9 +448,9 @@ impl BoardView {
                             left: 12.0,
                         },
                         number_prefix: "#",
-                        has_number_button: true,
+                        has_number_button: ctx.post_supports_posting(op),
                         has_select_button: false,
-                        has_delete_button: true,
+                        has_delete_button: ctx.post_supports_posting(op),
                         is_you,
                         quotes_you,
                         is_matched,
@@ -502,15 +503,19 @@ impl BoardView {
                             )
                         });
 
-                    let delete_bar = ctx
-                        .tab_state
-                        .delete_confirm()
-                        .filter(|d| d.post_no == op.no)
-                        .map(|d| {
-                            crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
-                                d, palette,
-                            )
-                        });
+                    let op_can_post = ctx.post_supports_posting(op);
+                    let delete_bar = if op_can_post {
+                        ctx.tab_state
+                            .delete_confirm()
+                            .filter(|d| d.post_no == op.no)
+                            .map(|d| {
+                                crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
+                                    d, palette,
+                                )
+                            })
+                    } else {
+                        None
+                    };
 
                     let mut op_card = PostCard::new(op, idx, palette)
                         .flag_from_ctx(ctx)
@@ -536,21 +541,25 @@ impl BoardView {
                         .media_items(op_media_items)
                         .comment(comment_element)
                         .delete_bar(delete_bar)
-                        .on_number_click(board_event(BoardMessage::QuotePost {
-                            thread_no: op.no,
-                            post_no: op.no,
-                        }))
                         .on_toggle_you(board_event(BoardMessage::TogglePostYou(op.no)))
-                        .on_delete_request(board_event(BoardMessage::OpenDeletePost {
-                            thread_no: op.no,
-                            post_no: op.no,
-                        }))
                         .on_press(board_event(BoardMessage::ThreadFocused(idx)))
                         .on_middle_press(board_event(BoardMessage::OpenThreadBackground {
                             board_code: b_code,
                             thread_no,
                             title: tab_title,
                         }));
+
+                    if op_can_post {
+                        op_card = op_card
+                            .on_number_click(board_event(BoardMessage::QuotePost {
+                                thread_no: op.no,
+                                post_no: op.no,
+                            }))
+                            .on_delete_request(board_event(BoardMessage::OpenDeletePost {
+                                thread_no: op.no,
+                                post_no: op.no,
+                            }));
+                    }
 
                     if let Some(ob) = origin_badge_opt {
                         let ob_pill = container(
@@ -670,7 +679,7 @@ impl BoardView {
                 left: 8.0,
             },
             number_prefix: "↳ #",
-            has_number_button: true,
+            has_number_button: ctx.post_supports_posting(reply),
             has_select_button: false,
             has_delete_button: false,
             is_you: false,
@@ -771,7 +780,7 @@ impl BoardView {
             )
         });
 
-        let reply_card = PostCard::new(reply, 0, palette)
+        let mut reply_card_builder = PostCard::new(reply, 0, palette)
             .flag_from_ctx(ctx)
             .id(crate::gui::components::thread_view::post_path_card_id(&reply_card_path))
             .card_width(reply_card_len)
@@ -783,15 +792,19 @@ impl BoardView {
             .file_infos(reply_file_infos)
             .media_items(reply_media_items)
             .comment(reply_comment)
-            .on_number_click(board_event(BoardMessage::QuotePost {
-                thread_no,
-                post_no: reply.no,
-            }))
             .on_press(board_event(BoardMessage::ReplyFocused {
                 thread_idx,
                 path: reply_card_path,
-            }))
-            .view();
+            }));
+        if ctx.post_supports_posting(reply) {
+            reply_card_builder = reply_card_builder.on_number_click(board_event(
+                BoardMessage::QuotePost {
+                    thread_no,
+                    post_no: reply.no,
+                },
+            ));
+        }
+        let reply_card = reply_card_builder.view();
 
         let row_width = if matches!(reply_card_len, Length::Fixed(_)) {
             Length::Fixed(reply_outer_w + 28.0)

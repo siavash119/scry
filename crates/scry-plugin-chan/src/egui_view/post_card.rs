@@ -222,6 +222,7 @@ pub struct StreamCardEnv<'a> {
     pub is_container: bool,
     pub repo: &'a ChanRepository,
     pub is_private: bool,
+    pub supports_posting: bool,
     pub media_store: &'a MediaStore,
     pub session: &'a TabSession,
     pub stream: &'a PostStream<'a>,
@@ -240,6 +241,14 @@ pub struct StreamCardEnv<'a> {
 }
 
 impl<'a> StreamCardEnv<'a> {
+    /// Returns `true` when `post`'s originating `ChanSite` supports posting/replying/deleting.
+    pub fn post_supports_posting(&self, post: &Post) -> bool {
+        post.site_id
+            .as_ref()
+            .map(|sid| self.repo.resolve_site(sid).supports_posting())
+            .unwrap_or(self.supports_posting)
+    }
+
     pub fn effective_max_outer_width(&self, avail_stream_w: f32) -> f32 {
         match self.width_mode {
             CardWidthMode::Expand => avail_stream_w,
@@ -402,7 +411,8 @@ pub fn render_stream_post_card(
     );
     let has_nested = !projected_nested.is_empty();
 
-    let delete_confirm_opt: Option<&DeleteConfirmationState> = if for_screenshot {
+    let post_can_post = env.post_supports_posting(post);
+    let delete_confirm_opt: Option<&DeleteConfirmationState> = if for_screenshot || !post_can_post {
         None
     } else {
         env.session
@@ -456,9 +466,9 @@ pub fn render_stream_post_card(
                 is_compact: false,
                 padding,
                 number_prefix: "#",
-                has_number_button: !for_screenshot,
+                has_number_button: !for_screenshot && post_can_post,
                 has_select_button: !for_screenshot,
-                has_delete_button: !for_screenshot,
+                has_delete_button: !for_screenshot && post_can_post,
                 is_you,
                 quotes_you,
                 is_matched: show_matched,
@@ -552,7 +562,7 @@ pub fn render_stream_post_card(
             }
         });
 
-        if !for_screenshot && is_you && !post.is_deleted() {
+        if !for_screenshot && post_can_post && is_you && !post.is_deleted() {
             card = card.header_right(move |ui| {
                 let delete_style = scry_egui::icons::IconButtonStyle {
                     fill: egui::Color32::TRANSPARENT,
@@ -1678,6 +1688,7 @@ fn render_post_header_left(
         p.text_muted
     };
     let num_text = format!("{number_prefix}{}", post.display_no());
+    let post_can_post = env.post_supports_posting(post);
     if for_screenshot {
         ui.label(RichText::new(num_text).size(s_body).color(num_color));
     } else {
@@ -1688,42 +1699,45 @@ fn render_post_header_left(
             .selectable(true);
         let resp = ui.push_id(num_id, |ui| ui.add(lbl)).inner;
         ui.ctx().data_mut(|d| d.insert_temp(num_id, resp.rect));
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            if ui.ctx().input(|i| {
-                i.pointer.button_pressed(PointerButton::Primary)
-                    || i.pointer.button_pressed(PointerButton::Secondary)
-            }) {
-                mark_card_pointer_consumed(ui.ctx());
+        if post_can_post || right_click_jumps_to_post {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if ui.ctx().input(|i| {
+                    (post_can_post && i.pointer.button_pressed(PointerButton::Primary))
+                        || (right_click_jumps_to_post
+                            && i.pointer.button_pressed(PointerButton::Secondary))
+                }) {
+                    mark_card_pointer_consumed(ui.ctx());
+                }
             }
-        }
-        let was_dragged = ui.ctx().input(|i| {
-            i.pointer
-                .press_origin()
-                .zip(i.pointer.interact_pos())
-                .is_some_and(|(orig, cur)| {
-                    orig.distance(cur) > scry_egui::rich_text::EGUI_RICH_CLICK_SLOP_PX
-                })
-        });
-        if resp.clicked() && !was_dragged {
-            mark_card_pointer_consumed(ui.ctx());
-            out_messages.push(Message::PostStream(PostStreamMessage::QuotePostInThread {
-                board_code: board_code.to_string(),
-                thread_no,
-                post_no: post_key,
-            }));
-        } else if right_click_jumps_to_post && resp.secondary_clicked() {
-            mark_card_pointer_consumed(ui.ctx());
-            if is_cross_thread_inline {
-                out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
+            let was_dragged = ui.ctx().input(|i| {
+                i.pointer
+                    .press_origin()
+                    .zip(i.pointer.interact_pos())
+                    .is_some_and(|(orig, cur)| {
+                        orig.distance(cur) > scry_egui::rich_text::EGUI_RICH_CLICK_SLOP_PX
+                    })
+            });
+            if post_can_post && resp.clicked() && !was_dragged {
+                mark_card_pointer_consumed(ui.ctx());
+                out_messages.push(Message::PostStream(PostStreamMessage::QuotePostInThread {
                     board_code: board_code.to_string(),
                     thread_no,
                     post_no: post_key,
                 }));
-            } else {
-                out_messages.push(Message::PostStream(PostStreamMessage::QuoteRightClicked {
-                    target: QuoteTarget::Local(post_key),
-                }));
+            } else if right_click_jumps_to_post && resp.secondary_clicked() {
+                mark_card_pointer_consumed(ui.ctx());
+                if is_cross_thread_inline {
+                    out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
+                        board_code: board_code.to_string(),
+                        thread_no,
+                        post_no: post_key,
+                    }));
+                } else {
+                    out_messages.push(Message::PostStream(PostStreamMessage::QuoteRightClicked {
+                        target: QuoteTarget::Local(post_key),
+                    }));
+                }
             }
         }
     }
@@ -1911,4 +1925,159 @@ fn egui_nested_unnest_btn(
     p: &AppPalette,
 ) -> egui::Response {
     scry_egui::egui_nested_card_close_button(ui, font_size, p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::api::{ChanSite, Post, SiteId, Thread};
+    use crate::model::repository::ChanRepository;
+
+    #[test]
+    fn egui_read_only_umigalaxy_post_card_hides_delete_and_ignores_number_click() {
+        let sandbox = scry_core::TestSandbox::new("egui_umigalaxy_ro_post_card");
+        let umi_site = ChanSite::umi_galaxy();
+        let repo = ChanRepository::with_fixtures(umi_site.clone(), sandbox.path());
+        let media = MediaStore::new();
+        let palette = scry_egui::DARK_PALETTE;
+
+        let thread = Thread {
+            posts: vec![Post {
+                no: 133,
+                resto: 0,
+                name: "void".to_string(),
+                trip: Some("[CFND]".to_string()),
+                capcode: Some("admin".to_string()),
+                com: Some("Umi Galaxy read-only OP".to_string()),
+                site_id: Some(SiteId::umi_galaxy()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut session = TabSession::with_thread(thread);
+        // Mark as (You) to prove Delete button stays hidden on read-only sites.
+        session.record_live_you_post(Some("anime-manga"), 133, "pw");
+        let stream = session
+            .post_stream_with_board("anime-manga")
+            .expect("thread stream");
+        let stream_index = session.stream_index();
+        let post_ref = stream.get(0).expect("OP post");
+
+        let env_ro = StreamCardEnv {
+            tab_id: Some(1),
+            is_container: false,
+            repo: &repo,
+            is_private: false,
+            supports_posting: false,
+            media_store: &media,
+            session: &session,
+            stream: &stream,
+            stream_index: &stream_index,
+            palette: &palette,
+            font_scale: 1.0,
+            width_mode: CardWidthMode::Expand,
+            max_card_width: 0.0,
+            viewport_width: 800.0,
+            viewport_height: 600.0,
+            image_scaling_mode: ImageScalingMode::default(),
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
+            show_flag_names: false,
+            hint_mode: None,
+            for_screenshot: false,
+        };
+        assert!(!env_ro.post_supports_posting(post_ref.post));
+
+        let ctx = egui::Context::default();
+        let mut num_rect = egui::Rect::NOTHING;
+        let raw_pass1 = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(raw_pass1, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut msgs = Vec::new();
+                let mut nested = Vec::new();
+                let _ = render_stream_post_card(
+                    ui,
+                    env_ro,
+                    post_ref.post,
+                    0,
+                    "anime-manga",
+                    133,
+                    false,
+                    None,
+                    &mut nested,
+                    &mut msgs,
+                );
+                let num_id = egui_post_number_id(Some(1), 133, false);
+                num_rect = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<egui::Rect>(num_id))
+                    .unwrap_or(egui::Rect::NOTHING);
+            });
+        });
+        out1.textures_delta.clear();
+        assert_ne!(
+            num_rect,
+            egui::Rect::NOTHING,
+            "Read-only egui PostCard must still render #133 post number"
+        );
+
+        // Simulate clicking directly on #133 in pass 2 + pass 3 (press + release): must emit NO QuotePostInThread.
+        let click_pos = num_rect.center();
+        let mut emitted = Vec::new();
+        for pressed in [true, false] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut nested = Vec::new();
+                    let _ = render_stream_post_card(
+                        ui,
+                        env_ro,
+                        post_ref.post,
+                        0,
+                        "anime-manga",
+                        133,
+                        false,
+                        None,
+                        &mut nested,
+                        &mut emitted,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            !emitted.iter().any(|m| matches!(
+                m,
+                Message::PostStream(
+                    PostStreamMessage::QuotePostInThread { .. }
+                        | PostStreamMessage::QuotePost(_)
+                        | PostStreamMessage::OpenDeletePost(_)
+                )
+            )),
+            "Clicking #133 on read-only Umi Galaxy egui PostCard must not emit quote/delete messages, got: {:?}",
+            emitted
+        );
+    }
 }

@@ -49,6 +49,7 @@ pub fn ui_board_view(
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
+    let tab_supports_posting = core.route_supports_posting(route);
     let tab_kind = TabKind::View(route.clone());
     let scale = scry_core::post_font_scale(ctx.post_font_size);
     let width_mode = core.settings.post_card_width_mode;
@@ -59,7 +60,14 @@ pub fn ui_board_view(
     tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
 
     // 1. Top Toolbar
-    let tb_spec = project_board_toolbar(tab_id, board_code, page, session, timestamp_display_mode);
+    let tb_spec = project_board_toolbar(
+        tab_id,
+        board_code,
+        page,
+        session,
+        timestamp_display_mode,
+        tab_supports_posting,
+    );
     out_messages.extend(scry_egui::ui_toolbar_spec(
         ui,
         ("chan_board_tb", tab_id),
@@ -374,9 +382,18 @@ pub fn ui_board_view(
                 let images_count = op.images.unwrap_or(0);
                 let stats_label = format!("💬 {replies_count}  🖼 {images_count}");
 
-                let delete_confirm_opt = session
-                    .delete_confirm()
-                    .filter(|dc| dc.post_no == op.no);
+                let op_can_post = op
+                    .site_id
+                    .as_ref()
+                    .map(|sid| core.site_supports_posting(sid))
+                    .unwrap_or(tab_supports_posting);
+                let delete_confirm_opt = if op_can_post {
+                    session
+                        .delete_confirm()
+                        .filter(|dc| dc.post_no == op.no)
+                } else {
+                    None
+                };
 
                 let padding = CardPadding {
                     top: 12.0,
@@ -453,13 +470,18 @@ pub fn ui_board_view(
                             .collect();
                             let r_media = r_media_specs.first().copied().unwrap_or(CardMediaSpec::None);
                             let r_com = reply.clean_com();
+                            let reply_can_post = reply
+                                .site_id
+                                .as_ref()
+                                .map(|sid| core.site_supports_posting(sid))
+                                .unwrap_or(tab_supports_posting);
                             let r_spec = build_post_universal_card_spec(PostCardSpecParams {
                                 post: reply,
                                 font_scale: scale,
                                 is_compact: false,
                                 padding: reply_padding,
                                 number_prefix: "↳ #",
-                                has_number_button: true,
+                                has_number_button: reply_can_post,
                                 has_select_button: false,
                                 has_delete_button: false,
                                 is_you: r_you,
@@ -509,9 +531,9 @@ pub fn ui_board_view(
                             is_compact: false,
                             padding,
                             number_prefix: "#",
-                            has_number_button: true,
+                            has_number_button: op_can_post,
                             has_select_button: false,
-                            has_delete_button: true,
+                            has_delete_button: op_can_post,
                             is_you,
                             quotes_you,
                             is_matched,
@@ -610,25 +632,36 @@ pub fn ui_board_view(
                         } else {
                             p.text_muted
                         };
-                        let num_lbl = egui::Label::new(
-                            RichText::new(format!("#{}", op.no))
-                                .size(s_body)
-                                .color(num_col),
-                        )
-                        .selectable(true)
-                        .sense(egui::Sense::click());
-                        let nresp = ui.add(num_lbl);
-                        if nresp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if nresp.clicked() {
-                            mark_card_pointer_consumed(ui.ctx());
-                            if let Ok(mut g) = msg_ref.try_borrow_mut() {
-                                g.push(Message::Board(BoardMessage::QuotePost {
-                                    thread_no: op.no,
-                                    post_no: op.no,
-                                }));
+                        if op_can_post {
+                            let num_lbl = egui::Label::new(
+                                RichText::new(format!("#{}", op.no))
+                                    .size(s_body)
+                                    .color(num_col),
+                            )
+                            .selectable(true)
+                            .sense(egui::Sense::click());
+                            let nresp = ui.add(num_lbl);
+                            if nresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
+                            if nresp.clicked() {
+                                mark_card_pointer_consumed(ui.ctx());
+                                if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                    g.push(Message::Board(BoardMessage::QuotePost {
+                                        thread_no: op.no,
+                                        post_no: op.no,
+                                    }));
+                                }
+                            }
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("#{}", op.no))
+                                        .size(s_body)
+                                        .color(num_col),
+                                )
+                                .selectable(true),
+                            );
                         }
 
                         if is_you {
@@ -764,7 +797,7 @@ pub fn ui_board_view(
                             }
                         }
 
-                        if is_you && !op.is_deleted() {
+                        if op_can_post && is_you && !op.is_deleted() {
                             let del_resp = scry_egui::icons::egui_ghost_icon_button(
                                 ui,
                                 scry_core::IconId::Trash,
@@ -908,6 +941,7 @@ pub fn ui_board_view(
                                     core,
                                     session,
                                     is_private,
+                                    tab_supports_posting,
                                     snap.media,
                                     comment_cache,
                                     &board_owned,
@@ -1054,6 +1088,7 @@ fn render_board_preview_reply(
     core: &ChanCore,
     session: &TabSession,
     is_private: bool,
+    tab_supports_posting: bool,
     media_store: &MediaStore,
     comment_cache: &crate::egui_view::state::RichCommentCache,
     board_code: &str,
@@ -1142,6 +1177,11 @@ fn render_board_preview_reply(
             bottom: 8.0,
             left: 10.0,
         };
+        let reply_can_post = reply
+            .site_id
+            .as_ref()
+            .map(|sid| core.site_supports_posting(sid))
+            .unwrap_or(tab_supports_posting);
         let explicit_outer_w = match width_mode {
             CardWidthMode::Expand => Some(avail_w),
             CardWidthMode::Fixed => Some(max_outer_w),
@@ -1153,7 +1193,7 @@ fn render_board_preview_reply(
                     is_compact: false,
                     padding,
                     number_prefix: "↳ #",
-                    has_number_button: true,
+                    has_number_button: reply_can_post,
                     has_select_button: false,
                     has_delete_button: false,
                     is_you,
@@ -1206,28 +1246,33 @@ fn render_board_preview_reply(
 
             card = card.header_left(move |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-                let num_lbl = egui::Label::new(
+                let reply_num_color = if is_reply_focused {
+                    p.accent
+                } else {
+                    p.text_muted
+                };
+                let mut num_lbl = egui::Label::new(
                     RichText::new(format!("↳ #{}", reply.no))
                         .size(s_body)
-                        .color(if is_reply_focused {
-                            p.accent
-                        } else {
-                            p.text_muted
-                        }),
+                        .color(reply_num_color),
                 )
-                .selectable(true)
-                .sense(egui::Sense::click());
-                let num_resp = ui.add(num_lbl);
-                if num_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                .selectable(true);
+                if reply_can_post {
+                    num_lbl = num_lbl.sense(egui::Sense::click());
                 }
-                if num_resp.clicked() {
-                    mark_card_pointer_consumed(ui.ctx());
-                    if let Ok(mut g) = msg_ref.try_borrow_mut() {
-                        g.push(Message::Board(BoardMessage::QuotePost {
-                            thread_no,
-                            post_no: reply.no,
-                        }));
+                let num_resp = ui.add(num_lbl);
+                if reply_can_post {
+                    if num_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if num_resp.clicked() {
+                        mark_card_pointer_consumed(ui.ctx());
+                        if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                            g.push(Message::Board(BoardMessage::QuotePost {
+                                thread_no,
+                                post_no: reply.no,
+                            }));
+                        }
                     }
                 }
                 if is_you {

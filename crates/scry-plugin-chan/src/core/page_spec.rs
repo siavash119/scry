@@ -46,6 +46,7 @@ pub struct ChanPostStreamToolbarInput<'a> {
     pub total_images: usize,
     pub you_reply_count: usize,
     pub is_private: bool,
+    pub supports_posting: bool,
 }
 
 /// Input context for [`project_catalog_page`] and [`prepare_chan_catalog_view`].
@@ -53,6 +54,7 @@ pub struct ChanCatalogPageInput<'a> {
     pub tab_id: TabId,
     pub board_code: &'a str,
     pub is_private: bool,
+    pub supports_posting: bool,
     pub timestamp_display_mode: TimestampDisplayMode,
     pub search_highlight_enabled: bool,
 }
@@ -74,6 +76,7 @@ pub fn project_catalog_toolbar(
     total_count: usize,
     session: &TabSession,
     timestamp_display_mode: TimestampDisplayMode,
+    supports_posting: bool,
 ) -> ToolbarSpec<Message> {
     let active_sort = session.catalog_sort();
     let mut tb = ToolbarSpec::new()
@@ -93,14 +96,16 @@ pub fn project_catalog_toolbar(
             None,
             "Index",
             Message::Catalog(CatalogMessage::BackToBoard),
-        )
-        .push_left_toggle(
+        );
+    if supports_posting {
+        tb = tb.push_left_toggle(
             Some(IconId::Pen),
             "New Thread",
             session.draft().is_open,
             None,
             Message::Catalog(CatalogMessage::ToggleQuickReply),
         );
+    }
 
     for (sort_type, label) in [
         (CatalogSort::BumpOrder, "Bump Order"),
@@ -132,6 +137,7 @@ pub fn project_board_toolbar(
     page: u32,
     session: &TabSession,
     timestamp_display_mode: TimestampDisplayMode,
+    supports_posting: bool,
 ) -> ToolbarSpec<Message> {
     let mut tb = ToolbarSpec::new()
         .title(format!("/{board_code}/ - Board Index"))
@@ -155,20 +161,22 @@ pub fn project_board_toolbar(
             Some(IconId::BoxArchive),
             "Archive",
             Message::Board(BoardMessage::OpenArchive(board_code.to_string())),
-        )
-        .push_left_toggle(
+        );
+    if supports_posting {
+        tb = tb.push_left_toggle(
             Some(IconId::Pen),
             "New Thread",
             session.draft().is_open,
             None,
             Message::Board(BoardMessage::ToggleQuickReply),
-        )
-        .push_right_filter(
-            Some(tab_id),
-            "Filter",
-            session.search_filter(),
-            |q| Message::Board(BoardMessage::FilterChanged(q)),
         );
+    }
+    tb = tb.push_right_filter(
+        Some(tab_id),
+        "Filter",
+        session.search_filter(),
+        |q| Message::Board(BoardMessage::FilterChanged(q)),
+    );
 
     if page > 1 {
         tb = tb.push_right_button(None, "◀ Prev", Message::Board(BoardMessage::PrevPage));
@@ -199,6 +207,7 @@ pub fn project_post_stream_toolbar(
         total_images,
         you_reply_count,
         is_private,
+        supports_posting,
     } = input;
     let view_mode = session.view_mode();
     let mut tb = ToolbarSpec::new();
@@ -352,14 +361,16 @@ pub fn project_post_stream_toolbar(
         "Post".to_string()
     };
 
-    tb = tb
-        .push_left_toggle(
+    if supports_posting {
+        tb = tb.push_left_toggle(
             Some(IconId::Pen),
             "Reply",
             session.draft().is_open,
             None,
             Message::PostStream(PostStreamMessage::ToggleQuickReply),
-        )
+        );
+    }
+    tb = tb
         .push_left_button(
             Some(IconId::Camera),
             shot_post_label,
@@ -526,6 +537,7 @@ pub fn project_catalog_page(
         total_count,
         session,
         input.timestamp_display_mode,
+        input.supports_posting,
     );
 
     let tiles: Vec<StreamCatalogTileItem<Message>> = threads
@@ -812,12 +824,12 @@ mod tests {
     fn route_toolbars_project_expected_controls() {
         let session = TabSession::default();
         let cat_tb =
-            project_catalog_toolbar(1, "g", 12, &session, TimestampDisplayMode::Relative);
+            project_catalog_toolbar(1, "g", 12, &session, TimestampDisplayMode::Relative, true);
         assert_eq!(cat_tb.title, Some((None, "/g/ - Catalog".to_string())));
         assert_eq!(cat_tb.right.len(), 5); // 4 sort toggles + FilterInput
 
         let board_tb =
-            project_board_toolbar(1, "g", 1, &session, TimestampDisplayMode::Relative);
+            project_board_toolbar(1, "g", 1, &session, TimestampDisplayMode::Relative, true);
         assert_eq!(board_tb.title, Some((None, "/g/ - Board Index".to_string())));
         assert_eq!(board_tb.right.len(), 3); // FilterInput + disabled Prev + Next
 
@@ -836,6 +848,7 @@ mod tests {
                 total_images: 10,
                 you_reply_count: 2,
                 is_private: false,
+                supports_posting: true,
             },
             &session,
         );
@@ -844,5 +857,83 @@ mod tests {
             thread_tb.left.get(1),
             Some(ToolbarItem::Title { label, .. }) if label == "Thread #12345"
         ));
+    }
+
+    #[test]
+    fn read_only_site_toolbars_hide_new_thread_and_reply_while_writable_sites_keep_them() {
+        let session = TabSession::default();
+        let has_toggle_label = |tb: &ToolbarSpec<Message>, needle: &str| {
+            tb.left
+                .iter()
+                .any(|item| matches!(item, ToolbarItem::Button { label, .. } if label == needle))
+        };
+
+        // Writable site (4chan / 8chan.moe): New Thread & Reply controls are projected.
+        let cat_writable =
+            project_catalog_toolbar(1, "g", 10, &session, TimestampDisplayMode::Relative, true);
+        let board_writable =
+            project_board_toolbar(1, "g", 1, &session, TimestampDisplayMode::Relative, true);
+        let thread_writable = project_post_stream_toolbar(
+            ChanPostStreamToolbarInput {
+                tab_id: 1,
+                variant: ChanPostStreamToolbarVariant::Thread {
+                    board_code: "g",
+                    thread_no: 1000,
+                    auto_update: false,
+                    auto_update_secs: 60,
+                    unread_count: 0,
+                    is_dead: false,
+                },
+                total_posts: 5,
+                total_images: 1,
+                you_reply_count: 0,
+                is_private: false,
+                supports_posting: true,
+            },
+            &session,
+        );
+        assert!(has_toggle_label(&cat_writable, "New Thread"));
+        assert!(has_toggle_label(&board_writable, "New Thread"));
+        assert!(has_toggle_label(&thread_writable, "Reply"));
+
+        // Read-only site (umigalaxy.com): New Thread & Reply controls are hidden.
+        let cat_ro = project_catalog_toolbar(
+            2,
+            "anime-manga",
+            10,
+            &session,
+            TimestampDisplayMode::Relative,
+            false,
+        );
+        let board_ro = project_board_toolbar(
+            2,
+            "anime-manga",
+            1,
+            &session,
+            TimestampDisplayMode::Relative,
+            false,
+        );
+        let thread_ro = project_post_stream_toolbar(
+            ChanPostStreamToolbarInput {
+                tab_id: 2,
+                variant: ChanPostStreamToolbarVariant::Thread {
+                    board_code: "anime-manga",
+                    thread_no: 133,
+                    auto_update: false,
+                    auto_update_secs: 60,
+                    unread_count: 0,
+                    is_dead: false,
+                },
+                total_posts: 5,
+                total_images: 1,
+                you_reply_count: 0,
+                is_private: false,
+                supports_posting: false,
+            },
+            &session,
+        );
+        assert!(!has_toggle_label(&cat_ro, "New Thread"));
+        assert!(!has_toggle_label(&board_ro, "New Thread"));
+        assert!(!has_toggle_label(&thread_ro, "Reply"));
     }
 }

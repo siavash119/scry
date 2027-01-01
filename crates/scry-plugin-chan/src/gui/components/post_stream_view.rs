@@ -209,6 +209,7 @@ impl PostStreamView {
                     total_images,
                     you_reply_count,
                     is_private: ctx.is_private,
+                    supports_posting: ctx.supports_posting,
                 },
                 ctx.tab_state,
             ),
@@ -224,6 +225,7 @@ impl PostStreamView {
         let view_cache = ctx.view_cache;
         let repo = ctx.repo;
         let is_private = ctx.is_private;
+        let supports_posting = ctx.supports_posting;
         let media = ctx.media;
         let max_thumbnail_size = ctx.max_thumbnail_size;
         let ui_font_size = ctx.ui_font_size;
@@ -252,6 +254,7 @@ impl PostStreamView {
                     view_cache,
                     repo,
                     is_private,
+                    supports_posting,
                     media,
                     viewport_width: body_size.width,
                     viewport_height: body_size.height,
@@ -971,9 +974,9 @@ impl PostStreamView {
                             left: 8.0,
                         },
                         number_prefix: "#",
-                        has_number_button: true,
+                        has_number_button: !for_screenshot && ctx.post_supports_posting(post),
                         has_select_button: !for_screenshot,
-                        has_delete_button: !for_screenshot,
+                        has_delete_button: !for_screenshot && ctx.post_supports_posting(post),
                         is_you,
                         quotes_you,
                         is_matched,
@@ -1027,7 +1030,8 @@ impl PostStreamView {
                 (Length::Fixed(tight_w), tight_w)
             }
         };
-        let delete_bar = if for_screenshot {
+        let post_can_post = ctx.post_supports_posting(post);
+        let delete_bar = if for_screenshot || !post_can_post {
             None
         } else {
             ctx.tab_state
@@ -1081,19 +1085,22 @@ impl PostStreamView {
 
         if !for_screenshot {
             post_card = post_card
-                .on_number_click(post_stream_event(PostStreamMessage::QuotePostInThread {
-                    board_code: board_code.to_string(),
-                    thread_no,
-                    post_no: post_key,
-                }))
                 .on_toggle_you(post_stream_event(PostStreamMessage::TogglePostYou(post.no)))
-                .on_delete_request(post_stream_event(PostStreamMessage::OpenDeletePost(
-                    post.no,
-                )))
                 .on_toggle_select(post_stream_event(PostStreamMessage::ToggleSelectPost(
                     post_key,
                 )))
                 .on_press(post_stream_event(PostStreamMessage::PostFocused(idx)));
+            if post_can_post {
+                post_card = post_card
+                    .on_number_click(post_stream_event(PostStreamMessage::QuotePostInThread {
+                        board_code: board_code.to_string(),
+                        thread_no,
+                        post_no: post_key,
+                    }))
+                    .on_delete_request(post_stream_event(PostStreamMessage::OpenDeletePost(
+                        post.no,
+                    )));
+            }
         }
 
         if variant.is_container() {

@@ -473,15 +473,19 @@ fn render_projected_nested_nodes<'a>(
                     };
                     card = card
                         .push_right_header(unnest_btn)
-                        .on_number_click(post_stream_event(PostStreamMessage::QuotePostInThread {
-                            board_code: info.board_code.to_string(),
-                            thread_no: info.thread_no,
-                            post_no: info.post_key,
-                        }))
                         .on_number_right_click(num_right_msg)
                         .on_press(post_stream_event(PostStreamMessage::NestedPostFocused(
                             child_path,
                         )));
+                    if ctx.post_supports_posting(info.post) {
+                        card = card.on_number_click(post_stream_event(
+                            PostStreamMessage::QuotePostInThread {
+                                board_code: info.board_code.to_string(),
+                                thread_no: info.thread_no,
+                                post_no: info.post_key,
+                            },
+                        ));
+                    }
                 }
 
                 for child in deeper_children {
@@ -636,6 +640,7 @@ mod tests {
                 view_cache: &view_cache,
                 repo: &repo,
                 is_private: false,
+                supports_posting: true,
                 media: &media,
                 viewport_width,
                 viewport_height: 700.0,

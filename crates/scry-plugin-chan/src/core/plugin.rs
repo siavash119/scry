@@ -2964,4 +2964,173 @@ mod display_name_tests {
             spec3.viewport_end_ratio
         );
     }
+
+    #[test]
+    fn read_only_umigalaxy_tab_suppresses_quick_reply_and_emits_toast_on_posting_keybinds() {
+        use super::ChanRoute;
+        use crate::core::message::{Message, PostStreamMessage};
+        use crate::model::api::{Post, SiteId, Thread};
+        use crate::model::command::ChanCommand;
+        use crate::model::session::TabSession;
+        use scry_core::{ShellTabKind, TabTree, WindowGeometry};
+        use scry_plugin_sdk::{PluginRoute, PluginRouteMeta, RuntimeWindowId};
+
+        let mut core = crate::core::ChanCore::new();
+        let mut ws = scry_plugin_sdk::ShellWorkspace::new();
+        let open_panels: Vec<scry_plugin_sdk::OpenPanelInfo> = Vec::new();
+        let mut media = scry_plugin_sdk::MediaStore::new();
+        let mut tabs = scry_core::PluginTabStore::new();
+
+        let umi_route = ChanRoute::Thread {
+            site: SiteId::umi_galaxy().to_string(),
+            board_code: "anime-manga".to_string(),
+            thread_no: 133,
+            title: "Classic Anime".to_string(),
+        };
+        let fc_route = ChanRoute::Thread {
+            site: SiteId::four_chan().to_string(),
+            board_code: "g".to_string(),
+            thread_no: 1000,
+            title: "Technology".to_string(),
+        };
+        let ec_route = ChanRoute::Thread {
+            site: SiteId::eight_chan_moe().to_string(),
+            board_code: "tech".to_string(),
+            thread_no: 2000,
+            title: "8chan Tech".to_string(),
+        };
+
+        let make_pr = |title: &str, route: &ChanRoute| {
+            let meta = PluginRouteMeta {
+                canonical_uri: None,
+                default_title: title.to_string(),
+                icon: String::new(),
+                display_type: "Thread".to_string(),
+            };
+            PluginRoute::from_typed("chan", meta, route).expect("typed chan route")
+        };
+
+        let mut tree = TabTree::new();
+        let umi_tab = tree.add_tab(
+            None,
+            "Classic Anime".to_string(),
+            ShellTabKind::View(make_pr("Classic Anime", &umi_route)),
+        );
+        let fc_tab = tree.add_tab(
+            None,
+            "Technology".to_string(),
+            ShellTabKind::View(make_pr("Technology", &fc_route)),
+        );
+        let ec_tab = tree.add_tab(
+            None,
+            "8chan Tech".to_string(),
+            ShellTabKind::View(make_pr("8chan Tech", &ec_route)),
+        );
+        let _ = ws.open_window(
+            RuntimeWindowId::unique(),
+            tree,
+            WindowGeometry::default(),
+            false,
+        );
+
+        let umi_thread = Thread {
+            posts: vec![Post {
+                no: 133,
+                resto: 0,
+                name: "void".to_string(),
+                capcode: Some("admin".to_string()),
+                trip: Some("[CFND] [AFND]".to_string()),
+                com: Some("Classic anime discussion".to_string()),
+                site_id: Some(SiteId::umi_galaxy()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let fc_thread = Thread {
+            posts: vec![Post {
+                no: 1000,
+                resto: 0,
+                com: Some("4chan OP".to_string()),
+                site_id: Some(SiteId::four_chan()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ec_thread = Thread {
+            posts: vec![Post {
+                no: 2000,
+                resto: 0,
+                com: Some("8chan OP".to_string()),
+                site_id: Some(SiteId::eight_chan_moe()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        tabs.insert(umi_tab, TabSession::with_thread(umi_thread), false);
+        tabs.insert(fc_tab, TabSession::with_thread(fc_thread), false);
+        tabs.insert(ec_tab, TabSession::with_thread(ec_thread), false);
+
+        // 1. Read-only Umi Galaxy tab: supports_posting == false, destinations empty, every
+        //    posting command/action keeps draft closed and emits a clear read-only TabToast.
+        let topo_umi = scry_plugin_sdk::PluginTopology::new(&ws, "chan", Some(umi_tab), &open_panels);
+        assert!(!core.tab_supports_posting(topo_umi, umi_tab));
+        assert!(core.available_post_destinations(&tabs, topo_umi, umi_tab).is_empty());
+
+        for msg in [
+            Message::CommandTriggered(ChanCommand::OpenQuickReply),
+            Message::CommandTriggered(ChanCommand::ToggleQuickReply),
+            Message::CommandTriggered(ChanCommand::QuoteSelectedPost),
+            Message::CommandTriggered(ChanCommand::DeleteSelectedPost),
+            Message::PostStream(PostStreamMessage::QuotePost(133)),
+            Message::PostStream(PostStreamMessage::OpenDeletePost(133)),
+        ] {
+            let mut out = crate::core::ChanOutcome::default();
+            let topo = scry_plugin_sdk::PluginTopology::new(&ws, "chan", Some(umi_tab), &open_panels);
+            let _ = core.update_inner(&mut tabs, &mut media, topo, &mut out, msg);
+            let sess = tabs.get(umi_tab).unwrap();
+            assert!(
+                !sess.draft().is_open,
+                "Umi Galaxy tab must never open Quick Reply draft"
+            );
+            assert!(
+                sess.delete_confirm().is_none(),
+                "Umi Galaxy tab must never open delete confirmation"
+            );
+            assert!(
+                out.tab_toasts.iter().any(|intent| {
+                    intent.tab_id == umi_tab
+                        && intent.toast.message.contains("Umi Galaxy is read-only")
+                }),
+                "Expected read-only TabToast on Umi Galaxy tab, got: {:?}",
+                out.tab_toasts
+            );
+        }
+
+        // 2. Writable 4chan and 8chan.moe tabs still open Quick Reply normally.
+        for writable_tab in [fc_tab, ec_tab] {
+            let mut out = crate::core::ChanOutcome::default();
+            let topo =
+                scry_plugin_sdk::PluginTopology::new(&ws, "chan", Some(writable_tab), &open_panels);
+            assert!(core.tab_supports_posting(topo, writable_tab));
+            assert!(!core.available_post_destinations(&tabs, topo, writable_tab).is_empty());
+            let _ = core.update_inner(
+                &mut tabs,
+                &mut media,
+                topo,
+                &mut out,
+                Message::CommandTriggered(ChanCommand::OpenQuickReply),
+            );
+            assert!(
+                tabs.get(writable_tab).unwrap().draft().is_open,
+                "Writable tab {writable_tab} must open Quick Reply on OpenQuickReply command"
+            );
+            assert!(
+                !out.tab_toasts
+                    .iter()
+                    .any(|intent| intent.toast.message.contains("read-only")),
+                "Writable tab {writable_tab} must not emit read-only toast"
+            );
+        }
+    }
 }

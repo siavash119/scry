@@ -1,25 +1,30 @@
-# 09 — Plugin Specification: `chan` (4chan & 8chan.moe / LynxChan)
+# 09 — Plugin Specification: `chan` (4chan, 8chan.moe / LynxChan, & Umi Galaxy)
 
 - **Plugin ID:** `"chan"`
 - **Icon:** `"🍀"`
 - **Standalone Profile:** `scry-chan`
-- **Cookie Domain:** `4chan.org` (aliases: `4channel.org`, `4cdn.org`; bare fallback `"4chan_pass"`), plus per-site `8chan.moe`.
+- **Cookie Domain:** `4chan.org` (aliases: `4channel.org`, `4cdn.org`; bare fallback `"4chan_pass"`), plus per-site `8chan.moe` and `umigalaxy.com` (aliases: `media.umigalaxy.com`, `slop.umigalaxy.com`).
 
 ---
 
 ## 1. Supported Sites & URL Routing
 
-`chan` supports two site dialects via a unified `ChanSite` abstraction:
+`chan` supports three built-in site dialects via a unified `ChanSite` abstraction (each exposing `SiteCapabilities::supports_posting`):
 
-| Site ID | Dialect | Canonical Web Origin | API Base | Media Base | Static / Sys Base |
-|---|---|---|---|---|---|
-| `"4chan"` | `FourChan` | `https://boards.4chan.org` | `https://a.4cdn.org` | `https://i.4cdn.org` | `https://s.4cdn.org` / `https://sys.4chan.org` |
-| `"8chan"` | `LynxChan` | `https://8chan.moe` | `https://8chan.moe` | `https://8chan.moe` | `https://8chan.moe` |
+| Site ID | Dialect | Posting | Canonical Web Origin | API Base | Media Base | Static / Sys Base |
+|---|---|---|---|---|---|---|
+| `"4chan"` | `FourChan` | Read + Write | `https://boards.4chan.org` | `https://a.4cdn.org` | `https://i.4cdn.org` | `https://s.4cdn.org` / `https://sys.4chan.org` |
+| `"8chan.moe"` | `LynxChan` | Read + Write | `https://8chan.moe` | `https://8chan.moe` | `https://8chan.moe` | `https://8chan.moe` |
+| `"umigalaxy.com"` | `UmiGalaxy` | Read-Only (`supports_posting = false`) | `https://umigalaxy.com` | `https://umigalaxy.com` | `https://media.umigalaxy.com` | `https://umigalaxy.com` |
+
+### `BoardCode` Validation
+- Valid board slugs MUST be `1..=32` lowercase ASCII characters from `[a-z0-9_-]`, MUST start and end with `[a-z0-9]`, and MUST NOT contain `".."`.
+- Internal hyphens are permitted to support hyphenated boards such as `anime-manga`, while `+` remains reserved exclusively for composite `MultiBoard` syntax (`g+v+sci`).
 
 ### Route Types
-- **Board Catalog:** `https://boards.4chan.org/{board}/[catalog]`, `4:{board}/`, `https://8chan.moe/{board}/[catalog.html]`, `8:{board}/`
-- **Board Index Page:** `https://boards.4chan.org/{board}/{page}`
-- **Thread:** `https://boards.4chan.org/{board}/thread/{thread_no}[#p{post_no}]`, `https://8chan.moe/{board}/res/{thread_no}.html[#q{post_no}]`
+- **Board Catalog:** `https://boards.4chan.org/{board}/[catalog]`, `4:{board}/`, `https://8chan.moe/{board}/[catalog.html]`, `8:{board}/`, `https://umigalaxy.com/explore/{board}/catalog`, `https://umigalaxy.com/explore/overboard/catalog`
+- **Board Index Page:** `https://boards.4chan.org/{board}/{page}`, `https://umigalaxy.com/explore/{board}[?page={page}]`, `https://umigalaxy.com/explore/overboard[?page={page}]` (bare `https://umigalaxy.com/` and `https://umigalaxy.com/explore` route to Umi Galaxy's `overboard`; non-`/explore` paths such as `/clans`, `/profile`, `/media`, or `/lists` MUST remain unclaimed)
+- **Thread:** `https://boards.4chan.org/{board}/thread/{thread_no}[#p{post_no}]`, `https://8chan.moe/{board}/res/{thread_no}.html[#q{post_no}]`, `https://umigalaxy.com/explore/{board}/{thread_no}[/{slug}][#p{post_no}]`
 - **Merged Multi-Board Container:** When a `"Container"` tab contains multiple `chan` board/catalog tabs, `"PluginMerged"` displays a combined deduplicated catalog sorted by bump/reply/creation order.
 - **Composite Multi-Board Routes (`/{b1}+{b2}+.../` & `/catalog`):** Disk-cache loads return any cached constituent boards immediately, and automatically trigger a background remote catchup across all constituent boards whenever any constituent board is uncached (`per_board.len() < boards.len()`) or stale (evaluated against the oldest constituent `min_mtime`, or missing mtime).
 
@@ -56,7 +61,25 @@
 - Multi-file attachments: Each post may contain `files[]` with `path` (full media) and `thumb` (thumbnail), resolved against `https://8chan.moe`. Supports SHA-256 verification (`op_media_sha256`).
 - Posting & CAPTCHA: LynxChan `captcha.js`, `newThread.js`, `replyThread.js`, `contentActions.js` (deletion) using session cookies and `bypassId`.
 
-### 2.4 External Archives (FoolFuuka 404 Catchup)
+### 2.4 Umi Galaxy (`/lite` SSR HTML) Protocol (Read-Only)
+- **Endpoints:**
+  - Boards directory: `GET https://umigalaxy.com/explore`
+  - Board index & overboard: `GET https://umigalaxy.com/explore/{board}[?page={page}]` (`page >= 1`; `overboard` carries per-thread `origin_board`)
+  - Board catalog & overboard catalog: `GET https://umigalaxy.com/explore/{board}/catalog`
+  - Thread: `GET https://umigalaxy.com/explore/{board}/{thread_no}` (supports `If-Modified-Since` → `304 Not Modified` via `http_validators`)
+- **Streamed SSR & Soft-404 Semantics:**
+  - Parsers MUST read document-level `.lp-post` nodes (including posts streamed inside hidden Suspense containers) and group board-index preview replies into `.lp-thread` shells using `.lp-pmbtn` metadata (`data-pm`, `data-t`, `data-b`).
+  - `HTTP 200` soft-404 responses (`NEXT_HTTP_ERROR_FALLBACK;404` or `noindex` pages lacking thread/board content) MUST be treated as `404` / dead-thread responses.
+  - Remote board archives do not exist on Umi Galaxy; archive lookups return empty and 4chan-only FoolFuuka external archive fallbacks MUST be skipped.
+- **Media, Metadata & Markup Normalization:**
+  - Attachments MUST preserve verbatim remote full and thumbnail URLs (`https://media.umigalaxy.com/{board}[/{16hex}]/{tim}.{ext}` and `...s.webp`) rather than reconstructing paths from `(board, tim, ext)`, ensuring moved threads retain working media URLs.
+  - Catalog tile timestamps SHOULD be derived from the millisecond `{tim}` prefix in thumbnail URLs when present, falling back to bump-order fallback (`time = 0`) on text-only threads.
+  - Comment HTML normalization MUST preserve `<s>...</s>` as strikethrough (`~~...~~`) and unwrap dead quotes (`<span class="lp-ql-dead">`) rather than converting `<s>` to 4chan spoilers, map `<span class="spoiler">` to `[spoiler]...[/spoiler]`, map `.lp-cap-admin`/`.lp-cap-mod` to `Post.capcode`, map `.lp-tag` clan/alliance tags to `Post.trip`, and parse cross-thread quote anchors `/explore/{board}/{thread_no}[/{slug}]#p{post_no}`.
+- **Read-Only UI & Local Archiving Contract (`supports_posting = false`):**
+  - Full local `ArchiveStore` (`RollingCache`, `ThreadArchive`, `FullMediaArchive` under `{storage_dir}/umigalaxy.com/{board}/{YYYY-MM}/{thread_no}/`), `CatalogGrid`, `MultiBoard` overboard, and `PostScreenshot` parity MUST be supported.
+  - On any read-only `ChanSite` (`supports_posting = false`), toolbars and post cards MUST hide Quick Reply, New Thread, and Delete controls and disable click-to-quote on post numbers. Invoking any posting keybind (`OpenQuickReply`, `ToggleQuickReply`, `QuoteSelectedPost`, `DeleteSelectedPost`) on a read-only tab MUST NOT open a composer or deletion prompt and MUST emit a non-intrusive `TabToast` (`"{site_name} is read-only — posting is not supported"`).
+
+### 2.5 External Archives (FoolFuuka 404 Catchup)
 - Supports FoolFuuka REST JSON providers only (`import_4chan_x_archives_json` imports `"software": "foolfuuka"` and skips HTML-only `"fuuka"`).
 - Default prioritized providers: `desuarchive` (`https://desuarchive.org`), `4plebs` (`https://archive.4plebs.org`), `b4k` (`https://arch.b4k.dev`), `thebarchive` (`https://thebarchive.com`), `palanq` (`https://archive.palanq.win`).
 - Endpoints:

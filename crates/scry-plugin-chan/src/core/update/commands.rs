@@ -1334,6 +1334,9 @@ impl ChanCore {
             }
             ChanCommand::QuoteSelectedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    if !self.guard_posting_for_tab(topo, out, id) {
+                        return PluginTask::none();
+                    }
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target_ctx = {
                         let state = tabs.entry_or_default(id, is_priv);
@@ -1436,6 +1439,9 @@ impl ChanCore {
             }
             ChanCommand::DeleteSelectedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    if !self.guard_posting_for_tab(topo, out, id) {
+                        return PluginTask::none();
+                    }
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target = {
                         let state = tabs.entry_or_default(id, is_priv);

@@ -260,6 +260,7 @@ impl PluginView<ChanCore> for ChanEguiView {
                         tab_id,
                         board_code,
                         is_private,
+                        supports_posting: core.route_supports_posting(route),
                         timestamp_display_mode: ctx.timestamp_display_mode,
                         search_highlight_enabled: ctx.search.is_some_and(|s| s.highlight_enabled),
                     },
