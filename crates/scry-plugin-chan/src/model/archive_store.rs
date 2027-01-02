@@ -550,12 +550,16 @@ impl ArchiveStore {
     pub fn clean_board(board: &str) -> String {
         let trimmed = board.trim().trim_matches('/');
         let lower = trimmed.to_ascii_lowercase();
+        let is_valid_segment = |seg: &str| {
+            !seg.is_empty()
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+                && seg.chars().any(|c| c.is_ascii_alphanumeric())
+        };
         if !lower.is_empty()
-            && lower.len() <= 64
-            && lower
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-            && lower.chars().any(|c| c.is_ascii_alphanumeric())
+            && lower.len() <= 128
+            && lower.split('+').all(is_valid_segment)
         {
             return lower;
         }
@@ -567,15 +571,26 @@ impl ArchiveStore {
         {
             return "unknown".to_string();
         }
-        let filtered: String = lower
-            .chars()
-            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-')
-            .take(64)
+        let segments: Vec<String> = lower
+            .split('+')
+            .map(|seg| {
+                seg.chars()
+                    .filter(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-'
+                    })
+                    .collect::<String>()
+            })
+            .filter(|seg| !seg.is_empty() && seg.chars().any(|c| c.is_ascii_alphanumeric()))
             .collect();
-        if filtered.is_empty() || !filtered.chars().any(|c| c.is_ascii_alphanumeric()) {
+        if segments.is_empty() {
             "unknown".to_string()
         } else {
-            filtered
+            let joined = segments.join("+");
+            if joined.len() <= 128 {
+                joined
+            } else {
+                joined[..128].trim_end_matches('+').to_string()
+            }
         }
     }
 
@@ -3203,8 +3218,12 @@ mod tests {
         assert_eq!(ArchiveStore::clean_board("../../etc"), "unknown");
         assert_eq!(ArchiveStore::clean_board(".."), "unknown");
         assert_eq!(ArchiveStore::clean_board("g/../../etc"), "unknown");
+        assert_eq!(ArchiveStore::clean_board("g+../etc"), "unknown");
         assert_eq!(ArchiveStore::clean_board("/g/"), "g");
         assert_eq!(ArchiveStore::clean_board("_meta"), "_meta");
+        assert_eq!(ArchiveStore::clean_board("g+sci"), "g+sci");
+        assert_eq!(ArchiveStore::clean_board("/g+v+sci/"), "g+v+sci");
+        assert_eq!(ArchiveStore::clean_board("tech-news+g"), "tech-news+g");
 
         let board_media = store.board_index_media_dir("../../etc", "../../2026-01");
         assert!(
