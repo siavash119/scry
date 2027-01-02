@@ -9,6 +9,9 @@ use std::time::SystemTime;
 use crate::cookies::SharedCookieStore;
 use crate::verified_io::{verify_media_payload, write_atomic_0600};
 
+const MAX_YTDLP_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_YTDLP_FILESIZE_ARG: &str = "256M";
+
 static EPHEMERAL_PLAYER_SEQ: AtomicU64 = AtomicU64::new(1);
 static YTDLP_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 static PRIVATE_MEDIA_STAGE_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -112,7 +115,7 @@ impl ExternalMediaPlayer {
                 }
                 let extra_args: Vec<&str> = parts.collect();
                 let mut cmd = Command::new(program);
-                cmd.args(&extra_args).arg(target);
+                cmd.args(&extra_args).arg("--").arg(target);
                 if is_remote_http_url(target) {
                     apply_proxy_env_to_command(&mut cmd, &self.proxy_policy);
                 }
@@ -142,20 +145,15 @@ impl ExternalMediaPlayer {
     /// the OS's default native video player (`video/mp4` handler on Linux rather than routing
     /// `https:` to a web browser via `xdg-open`).
     pub fn play_url(&self, url: &str, is_sandboxed: bool) -> Result<(), String> {
-        let target = url.trim();
-        if target.is_empty() {
-            return Err("Media URL must not be empty".to_string());
-        }
-        if is_remote_http_url(target) {
-            self.proxy_policy.validate()?;
-        }
+        let validated = crate::profile::validate_external_http_url(url)?;
+        self.proxy_policy.validate()?;
         if self.custom_command.is_some() {
-            return self.play(target, is_sandboxed);
+            return self.play(&validated, is_sandboxed);
         }
         if is_sandboxed {
             return Ok(());
         }
-        open_url_in_native_media_player_with_proxy(target, &self.proxy_policy, false)
+        open_url_in_native_media_player_with_proxy(&validated, &self.proxy_policy, false)
     }
 
     /// Launches a local media file (`media_path`) paired with a verified local companion audio file
@@ -202,6 +200,7 @@ impl ExternalMediaPlayer {
                     let status = Command::new(program)
                         .args(&extra_args)
                         .args(&sound_args)
+                        .arg("--")
                         .arg(media_target)
                         .status()
                         .map_err(|e| format!("Failed to launch media player '{program}': {e}"))?;
@@ -216,6 +215,7 @@ impl ExternalMediaPlayer {
                 return Command::new(program)
                     .args(&extra_args)
                     .args(&sound_args)
+                    .arg("--")
                     .arg(media_target)
                     .spawn()
                     .map(|_| ())
@@ -229,6 +229,7 @@ impl ExternalMediaPlayer {
 
         Command::new("mpv")
             .args(&sound_args)
+            .arg("--")
             .arg(media_target)
             .spawn()
             .map(|_| ())
@@ -320,18 +321,11 @@ pub fn open_url_in_native_media_player_with_proxy(
     proxy_policy: &scry_core::ProxyPolicy,
     is_sandboxed: bool,
 ) -> Result<(), String> {
-    let target = url.trim();
-    if target.is_empty() {
-        return Err("Media URL must not be empty".to_string());
-    }
-    if is_remote_http_url(target) {
-        proxy_policy.validate()?;
-    }
+    let validated = crate::profile::validate_external_http_url(url)?;
+    let target = validated.as_str();
+    proxy_policy.validate()?;
     if is_sandboxed {
         return Ok(());
-    }
-    if !is_remote_http_url(target) {
-        return open_native_media_player_with_proxy(target, proxy_policy, false);
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -341,7 +335,7 @@ pub fn open_url_in_native_media_player_with_proxy(
             if let Some(prog) = parts.next() {
                 let args: Vec<&str> = parts.collect();
                 let mut cmd = Command::new(prog);
-                cmd.args(&args).arg(target);
+                cmd.args(&args).arg("--").arg(target);
                 apply_proxy_env_to_command(&mut cmd, proxy_policy);
                 if cmd.spawn().is_ok() {
                     return Ok(());
@@ -350,7 +344,7 @@ pub fn open_url_in_native_media_player_with_proxy(
         }
         for fallback_prog in ["mpv", "celluloid", "vlc", "haruna", "totem"] {
             let mut cmd = Command::new(fallback_prog);
-            cmd.arg(target);
+            cmd.arg("--").arg(target);
             apply_proxy_env_to_command(&mut cmd, proxy_policy);
             if cmd.spawn().is_ok() {
                 return Ok(());
@@ -363,7 +357,7 @@ pub fn open_url_in_native_media_player_with_proxy(
     {
         for fallback_prog in ["iina", "mpv", "vlc"] {
             let mut cmd = Command::new(fallback_prog);
-            cmd.arg(target);
+            cmd.arg("--").arg(target);
             apply_proxy_env_to_command(&mut cmd, proxy_policy);
             if cmd.spawn().is_ok() {
                 return Ok(());
@@ -376,7 +370,7 @@ pub fn open_url_in_native_media_player_with_proxy(
     {
         for fallback_prog in ["mpv", "vlc"] {
             let mut cmd = Command::new(fallback_prog);
-            cmd.arg(target);
+            cmd.arg("--").arg(target);
             apply_proxy_env_to_command(&mut cmd, proxy_policy);
             if cmd.spawn().is_ok() {
                 return Ok(());
@@ -413,19 +407,14 @@ pub fn open_native_media_player_with_proxy(
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "", target]);
-        if apply_proxy {
-            apply_proxy_env_to_command(&mut cmd, proxy_policy);
-        }
-        cmd.spawn()
+        crate::profile::win32_shell_execute_open(target)
             .map_err(|e| format!("Failed to open media in native player: {e}"))?;
     }
 
     #[cfg(target_os = "macos")]
     {
         let mut cmd = Command::new("open");
-        cmd.arg(target);
+        cmd.arg("--").arg(target);
         if apply_proxy {
             apply_proxy_env_to_command(&mut cmd, proxy_policy);
         }
@@ -441,13 +430,13 @@ pub fn open_native_media_player_with_proxy(
             apply_proxy_env_to_command(&mut xdg, proxy_policy);
         }
         let mut gio = Command::new("gio");
-        gio.args(["open", target]);
+        gio.args(["open", "--", target]);
         if apply_proxy {
             apply_proxy_env_to_command(&mut gio, proxy_policy);
         }
         if xdg.spawn().is_err() && gio.spawn().is_err() {
             let mut mpv = Command::new("mpv");
-            mpv.arg(target);
+            mpv.arg("--").arg(target);
             if apply_proxy {
                 apply_proxy_env_to_command(&mut mpv, proxy_policy);
             }
@@ -732,10 +721,20 @@ pub fn download_with_yt_dlp_blocking_with_proxy(
     proxy_policy: &scry_core::ProxyPolicy,
 ) -> Option<YtDlpDownloadedMedia> {
     let trimmed_cmd = yt_dlp_command.trim();
-    let trimmed_url = target_url.trim();
-    if trimmed_cmd.is_empty() || trimmed_url.is_empty() {
+    if trimmed_cmd.is_empty() {
         return None;
     }
+    let validated_url = match crate::profile::validate_external_http_url(target_url) {
+        Ok(u) => u,
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Refusing to invoke yt-dlp with disallowed URL"
+            );
+            return None;
+        }
+    };
+    let trimmed_url = validated_url.as_str();
     if let Err(err) = proxy_policy.validate() {
         tracing::warn!(
             error = %err,
@@ -774,6 +773,7 @@ pub fn download_with_yt_dlp_blocking_with_proxy(
         .arg("--no-mtime")
         .arg("--no-progress")
         .arg("--no-warnings")
+        .args(["--max-filesize", MAX_YTDLP_FILESIZE_ARG])
         .args(["-S", "res,ext:mp4:m4a,vcodec:h264"])
         .args(["--merge-output-format", "mp4"]);
 
@@ -787,9 +787,9 @@ pub fn download_with_yt_dlp_blocking_with_proxy(
         cmd.args(["--user-agent", ua.trim()]);
     }
 
-    if let Some(proxy_arg) = proxy_policy.yt_dlp_proxy_arg() {
-        cmd.args(["--proxy", &proxy_arg]);
-    }
+    // Pass proxy settings via environment variables (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/
+    // `NO_PROXY`) rather than `--proxy` on the CLI so credentials never appear in `/proc/<pid>/cmdline`.
+    apply_proxy_env_to_command(&mut cmd, proxy_policy);
 
     let staged_cookies_path = if let Some(cookies_txt) = netscape_cookies.filter(|s| !s.trim().is_empty()) {
         let cookies_path = stage.path.join("cookies.txt");
@@ -860,6 +860,16 @@ pub fn download_with_yt_dlp_blocking_with_proxy(
     }
 
     let (chosen_path, _) = best_file?;
+    let chosen_len = std::fs::metadata(&chosen_path).ok()?.len();
+    if chosen_len > MAX_YTDLP_MEDIA_BYTES {
+        tracing::warn!(
+            url = trimmed_url,
+            bytes = chosen_len,
+            max_bytes = MAX_YTDLP_MEDIA_BYTES,
+            "Refusing to read oversized yt-dlp media payload into memory"
+        );
+        return None;
+    }
     let bytes = std::fs::read(&chosen_path).ok()?;
     let sniffed_fmt = verify_media_payload(&bytes, None).ok()?;
 
@@ -1027,5 +1037,81 @@ mod tests {
         let redacted = redact_yt_dlp_stderr(raw_stderr, &policy_with_creds);
         assert!(!redacted.contains("s3cr3tYtPass"), "stderr must be redacted: {redacted}");
         assert!(redacted.contains("http://***@proxy.local:8080"), "redacted stderr: {redacted}");
+    }
+
+    #[test]
+    fn test_player_and_yt_dlp_reject_non_http_urls_and_pass_double_dash() {
+        let player = ExternalMediaPlayer::new();
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/plain,hi",
+            "-evil-flag",
+            "https://example.com/a\nb",
+        ] {
+            assert!(
+                player.play_url(bad, true).is_err(),
+                "play_url must reject {bad:?}"
+            );
+            assert!(
+                open_url_in_native_media_player_with_proxy(
+                    bad,
+                    &scry_core::ProxyPolicy::system(),
+                    true
+                )
+                .is_err(),
+                "open_url_in_native_media_player_with_proxy must reject {bad:?}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let sandbox = scry_core::TestSandbox::new("player_double_dash_and_ytdlp_url");
+            let args_log = sandbox.join("args.log");
+            let mock_player = sandbox.join("mock_player.sh");
+            std::fs::write(
+                &mock_player,
+                format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", args_log.display()),
+            )
+            .expect("write mock player");
+            std::fs::set_permissions(&mock_player, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod mock player");
+
+            let custom = ExternalMediaPlayer::with_command(mock_player.to_string_lossy());
+            custom
+                .play("-dash-prefixed.mp4", true)
+                .expect("play with dash-prefixed filename");
+            let lines: Vec<String> = std::fs::read_to_string(&args_log)
+                .expect("read args")
+                .lines()
+                .map(String::from)
+                .collect();
+            assert_eq!(lines, vec!["--", "-dash-prefixed.mp4"]);
+
+            // yt-dlp must reject non-http URLs without spawning the script
+            let sentinel = sandbox.join("ytdlp_ran.txt");
+            let mock_ytdlp = sandbox.join("mock_ytdlp.sh");
+            std::fs::write(
+                &mock_ytdlp,
+                format!("#!/bin/sh\necho ran > '{}'\n", sentinel.display()),
+            )
+            .expect("write mock ytdlp");
+            std::fs::set_permissions(&mock_ytdlp, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod mock ytdlp");
+            let res = download_with_yt_dlp_blocking_with_proxy(
+                &mock_ytdlp.to_string_lossy(),
+                "file:///etc/passwd",
+                None,
+                None,
+                None,
+                Some(sandbox.path()),
+                false,
+                true,
+                &scry_core::ProxyPolicy::system(),
+            );
+            assert!(res.is_none(), "yt-dlp must reject file:// URL");
+            assert!(!sentinel.exists(), "yt-dlp must not spawn for rejected URL");
+        }
     }
 }

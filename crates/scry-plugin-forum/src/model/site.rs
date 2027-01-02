@@ -240,14 +240,20 @@ impl ForumSite {
         format!("{}/{seg}/{slug_part}/", self.canonical_base())
     }
 
-    /// Resolves a potentially relative `href` or `src` from this site's HTML to an absolute URL.
+    /// Resolves a potentially relative `href` or `src` from this site's HTML to an absolute
+    /// `http://` or `https://` URL, rejecting non-HTTP schemes (`javascript:`, `file:`, `data:`,
+    /// `smb:`, `scry:`, etc.).
     pub fn resolve_href(&self, href: &str) -> Option<String> {
         let trimmed = href.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("javascript:") {
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             return None;
         }
         let base = Url::parse(&format!("{}/", self.canonical_base())).ok()?;
-        base.join(trimmed).ok().map(|u| u.to_string())
+        let joined = base.join(trimmed).ok()?;
+        if !matches!(joined.scheme(), "http" | "https") {
+            return None;
+        }
+        Some(joined.to_string())
     }
 }
 
@@ -374,5 +380,33 @@ impl ForumSiteRegistry {
         let before = self.sites.len();
         self.sites.retain(|s| s.site_id != site_id || s.is_builtin);
         self.sites.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_href_requires_http_or_https_scheme() {
+        let site = ForumSiteRegistry::builtin_presets()
+            .into_iter()
+            .next()
+            .expect("builtin forum preset");
+
+        assert_eq!(
+            site.resolve_href("/community/threads/test.1/").as_deref(),
+            Some("https://vi-control.net/community/threads/test.1/")
+        );
+        assert_eq!(
+            site.resolve_href("https://example.com/a").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(site.resolve_href("JavaScript:alert(1)"), None);
+        assert_eq!(site.resolve_href("javascript:void(0)"), None);
+        assert_eq!(site.resolve_href("file:///etc/passwd"), None);
+        assert_eq!(site.resolve_href("data:text/html,<script>alert(1)</script>"), None);
+        assert_eq!(site.resolve_href("smb://internal/share"), None);
+        assert_eq!(site.resolve_href("scry://settings"), None);
     }
 }

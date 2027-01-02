@@ -1669,15 +1669,8 @@ impl SettingsBundle {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-        }
         let json = self.to_json_pretty()?;
-        std::fs::write(path, json)
-            .map_err(|e| format!("Failed to write settings bundle to {}: {e}", path.display()))
+        write_atomic_0600_core(path, json.as_bytes())
     }
 
     pub fn load_from(path: &Path) -> Result<Self, String> {
@@ -1685,6 +1678,68 @@ impl SettingsBundle {
             .map_err(|e| format!("Failed to read settings bundle from {}: {e}", path.display()))?;
         Self::from_json_str(&raw)
     }
+}
+
+fn write_atomic_0600_core(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static CORE_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let pid = std::process::id();
+    let seq = CORE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("settings");
+    let tmp_path = parent.join(format!(".{file_name}.scrytmp.{pid}.{seq}"));
+
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+
+    let mut file = open_opts
+        .open(&tmp_path)
+        .map_err(|e| format!("Failed to create temp file {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to write settings bundle to {}: {e}",
+            path.display()
+        ));
+    }
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Failed to set 0600 permissions on {}: {e}",
+                tmp_path.display()
+            ));
+        }
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to persist settings bundle to {}: {e}",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Serializable IPC payload sent from `scry <url>` / `scry-chan <url>` to an already-running
@@ -2710,5 +2765,25 @@ mod tests {
         settings.save_to(&path).expect("save shell.json");
         let reloaded = ShellSettings::load_from(&path).expect("reload shell.json");
         assert_eq!(reloaded.link_embed_mode, LinkEmbedMode::AutoLoad);
+    }
+
+    #[test]
+    fn settings_bundle_save_to_writes_atomically_with_0600() {
+        let sandbox = TestSandbox::new("settings_bundle_atomic_0600");
+        let path = sandbox.join("bundle.json");
+        let bundle = SettingsBundle::new(ShellSettings::default(), HashMap::new());
+        bundle.save_to(&path).expect("save bundle");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("stat bundle")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "SettingsBundle::save_to must set 0600 permissions");
+        }
+        let reloaded = SettingsBundle::load_from(&path).expect("reload bundle");
+        assert_eq!(reloaded.version, bundle.version);
     }
 }

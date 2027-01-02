@@ -774,21 +774,88 @@ impl ChanSite {
         }
     }
 
-    /// Resolves a relative or absolute media/static path against this site's origin.
-    pub fn resolve_media_or_static_url(&self, raw_path_or_url: &str) -> String {
+    /// Returns `true` when `candidate_host` belongs to one of this site's configured origin hosts
+    /// (`api_base`, `image_base`, `static_base`, `sys_base`, `site_id`, or `media.<site_id>`).
+    fn is_allowed_media_or_static_host(&self, candidate_host: &str) -> bool {
+        let norm = |h: &str| {
+            h.trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_ascii_lowercase()
+        };
+        let target = norm(candidate_host);
+        if target.is_empty() {
+            return false;
+        }
+        for base in [
+            self.api_base.as_str(),
+            self.image_base.as_str(),
+            self.static_base.as_str(),
+            self.sys_base.as_str(),
+        ] {
+            if let Ok(parsed) = reqwest::Url::parse(base)
+                && let Some(h) = parsed.host_str()
+                && norm(h) == target
+            {
+                return true;
+            }
+        }
+        let site_id = norm(self.id.as_str());
+        !site_id.is_empty()
+            && site_id.contains('.')
+            && (target == site_id || target == format!("media.{site_id}"))
+    }
+
+    /// Resolves a relative or same-site absolute media/static path against this site's origin.
+    /// Rejects non-`http`/`https` schemes, URLs with userinfo, and third-party or unrelated
+    /// loopback hosts.
+    pub fn resolve_media_or_static_url(&self, raw_path_or_url: &str) -> Option<String> {
         let trimmed = raw_path_or_url.trim();
-        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            return trimmed.to_string();
+        if trimmed.is_empty() {
+            return None;
         }
-        if let Some(proto_rel) = trimmed.strip_prefix("//") {
-            return format!("https://{proto_rel}");
+
+        let is_proto_rel = trimmed.starts_with("//");
+        let has_scheme = !is_proto_rel
+            && trimmed
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|prefix| prefix.contains(':'));
+
+        if is_proto_rel || has_scheme {
+            let candidate = if is_proto_rel {
+                format!("https:{trimmed}")
+            } else {
+                trimmed.to_string()
+            };
+            let parsed = reqwest::Url::parse(&candidate).ok()?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return None;
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return None;
+            }
+            let host = parsed.host_str()?;
+            if !self.is_allowed_media_or_static_host(host) {
+                return None;
+            }
+            return Some(parsed.to_string());
         }
+
         let base = if trimmed.starts_with("/.static/") || trimmed.starts_with(".static/") {
             self.static_base.trim().trim_end_matches('/')
         } else {
             self.image_base.trim().trim_end_matches('/')
         };
-        format!("{base}/{}", trimmed.trim_start_matches('/'))
+        let joined = format!("{base}/{}", trimmed.trim_start_matches('/'));
+        let parsed = reqwest::Url::parse(&joined).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return None;
+        }
+        Some(parsed.to_string())
     }
 
     /// URL for boards list endpoint (`/boards.json` on `FourChan`, `/webring.json` on `LynxChan`,
@@ -2650,6 +2717,84 @@ mod tests {
         assert_eq!(
             route_thread.canonical_uri().as_deref(),
             Some("https://umigalaxy.com/explore/technology/3721")
+        );
+    }
+
+    #[test]
+    fn resolve_media_or_static_url_accepts_same_site_and_rejects_third_party_or_unsafe() {
+        let fourchan = ChanSite::four_chan();
+        assert_eq!(
+            fourchan
+                .resolve_media_or_static_url("https://i.4cdn.org/g/123456.jpg")
+                .as_deref(),
+            Some("https://i.4cdn.org/g/123456.jpg")
+        );
+        assert_eq!(
+            fourchan
+                .resolve_media_or_static_url("//s.4cdn.org/image/flags/us.gif")
+                .as_deref(),
+            Some("https://s.4cdn.org/image/flags/us.gif")
+        );
+        assert_eq!(
+            fourchan
+                .resolve_media_or_static_url("/g/123456.jpg")
+                .as_deref(),
+            Some("https://i.4cdn.org/g/123456.jpg")
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("https://evil.example/a.jpg"),
+            None
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("//evil.example/a.jpg"),
+            None
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("http://127.0.0.1:9999/ssrf"),
+            None
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("javascript:alert(1)"),
+            None
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("data:image/png;base64,AAAA"),
+            None
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("file:///etc/passwd"),
+            None
+        );
+        assert_eq!(
+            fourchan.resolve_media_or_static_url("https://user:pass@i.4cdn.org/g/1.jpg"),
+            None
+        );
+
+        let umi = ChanSite::umi_galaxy();
+        assert_eq!(
+            umi.resolve_media_or_static_url("https://media.umigalaxy.com/img/abc.webp")
+                .as_deref(),
+            Some("https://media.umigalaxy.com/img/abc.webp")
+        );
+        assert_eq!(
+            umi.resolve_media_or_static_url("https://evil.example/a.jpg"),
+            None
+        );
+
+        // Loopback test site preserves its own loopback origin while rejecting other hosts.
+        let mut loopback = ChanSite::four_chan();
+        loopback.api_base = "http://127.0.0.1:18080".to_string();
+        loopback.image_base = "http://127.0.0.1:18080".to_string();
+        loopback.static_base = "http://127.0.0.1:18080".to_string();
+        assert_eq!(
+            loopback
+                .resolve_media_or_static_url("http://127.0.0.1:18080/media/a.jpg")
+                .as_deref(),
+            Some("http://127.0.0.1:18080/media/a.jpg")
+        );
+        assert_eq!(
+            loopback.resolve_media_or_static_url("https://evil.example/a.jpg"),
+            None
         );
     }
 }

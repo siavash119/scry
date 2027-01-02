@@ -748,22 +748,79 @@ struct TempSnapshotDir {
 
 impl TempSnapshotDir {
     fn new(tag: &str) -> Result<Self, String> {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+
         let base = if scry_core::is_test_env() {
             scry_core::test_temp_root()
         } else {
-            std::env::temp_dir()
+            dirs::runtime_dir()
+                .or_else(dirs::cache_dir)
+                .unwrap_or_else(std::env::temp_dir)
         };
-        let seq = TEMP_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let dir = base.join(format!("scry-cookie-snap-{tag}-{pid}-{seq}"));
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Failed to create temp snapshot dir {}: {e}", dir.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        if !base.exists() {
+            std::fs::create_dir_all(&base).map_err(|e| {
+                format!(
+                    "Failed to create snapshot base dir {}: {e}",
+                    base.display()
+                )
+            })?;
         }
-        Ok(Self { path: dir })
+        let pid = std::process::id();
+        const MAX_ATTEMPTS: usize = 8;
+        for attempt in 0..MAX_ATTEMPTS {
+            let seq = TEMP_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let mut h1 = RandomState::new().build_hasher();
+            h1.write_u64(seq);
+            h1.write_u32(pid);
+            let mut h2 = RandomState::new().build_hasher();
+            h2.write_usize(attempt);
+            h2.write_u64(h1.finish());
+            let suffix = format!("{:016x}{:016x}", h1.finish(), h2.finish());
+            let dir = base.join(format!("scry-cookie-snap-{tag}-{pid}-{suffix}"));
+
+            let create_res = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    std::fs::DirBuilder::new().mode(0o700).create(&dir)
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::DirBuilder::new().create(&dir)
+                }
+            };
+            match create_res {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if let Err(e) = std::fs::set_permissions(
+                            &dir,
+                            std::fs::Permissions::from_mode(0o700),
+                        ) {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            return Err(format!(
+                                "Failed to set 0700 permissions on temp snapshot dir {}: {e}",
+                                dir.display()
+                            ));
+                        }
+                    }
+                    return Ok(Self { path: dir });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "Failed to create temp snapshot dir {}: {e}",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "Failed to create unique temp snapshot dir under {} after {MAX_ATTEMPTS} attempts",
+            base.display()
+        ))
     }
 
     fn copy_sqlite_with_wal(&self, src_db: &Path, dst_name: &str) -> Result<PathBuf, String> {
@@ -778,7 +835,15 @@ impl TempSnapshotDir {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dst_db, std::fs::Permissions::from_mode(0o600));
+            std::fs::set_permissions(&dst_db, std::fs::Permissions::from_mode(0o600)).map_err(
+                |e| {
+                    let _ = std::fs::remove_file(&dst_db);
+                    format!(
+                        "Failed to set 0600 permissions on snapshot SQLite file {}: {e}",
+                        dst_db.display()
+                    )
+                },
+            )?;
         }
 
         if let Some(src_name) = src_db.file_name().and_then(|s| s.to_str()) {
@@ -790,10 +855,14 @@ impl TempSnapshotDir {
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(
+                            if std::fs::set_permissions(
                                 &dst_sidecar,
                                 std::fs::Permissions::from_mode(0o600),
-                            );
+                            )
+                            .is_err()
+                            {
+                                let _ = std::fs::remove_file(&dst_sidecar);
+                            }
                         }
                     }
                 }

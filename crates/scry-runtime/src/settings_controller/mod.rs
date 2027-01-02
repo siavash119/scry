@@ -1234,12 +1234,11 @@ impl SettingsController {
     }
 
     pub fn launch_external_url(&mut self, url: &str) {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
+        let Ok(validated) = scry_plugin_sdk::validate_external_http_url(url) else {
             return;
-        }
+        };
         self.io.launch_external_url(
-            trimmed,
+            &validated,
             self.settings.fallback_browser_command.as_deref(),
         );
     }
@@ -1249,10 +1248,9 @@ impl SettingsController {
     /// [`CookieImportSource`] resolves that browser's executable on `$PATH` (falling back cleanly
     /// to the OS default opener if missing).
     pub fn launch_auth_recovery_url(&mut self, url: &str) {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
+        let Ok(validated) = scry_plugin_sdk::validate_external_http_url(url) else {
             return;
-        }
+        };
         if let Some(cmd) = self
             .settings
             .fallback_browser_command
@@ -1260,7 +1258,7 @@ impl SettingsController {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            self.io.launch_external_url(trimmed, Some(cmd));
+            self.io.launch_external_url(&validated, Some(cmd));
             return;
         }
         let resolved_browser = self
@@ -1276,7 +1274,7 @@ impl SettingsController {
                     resolve_browser_binary_on_path(kind)
                 }
             });
-        self.io.launch_external_url(trimmed, resolved_browser);
+        self.io.launch_external_url(&validated, resolved_browser);
     }
 
     pub(super) fn open_folder(&mut self, folder: PathBuf) {

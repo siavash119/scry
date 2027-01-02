@@ -5,12 +5,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, REFERER, USER_AGENT};
+use reqwest::header::{ACCEPT, HeaderValue, REFERER};
 use scry_core::{AuthRecoveryState, CookieDomainSpec};
 use scry_plugin_sdk::cookies::SharedCookieStore;
 use scry_plugin_sdk::http::{
-    OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession,
-    classify_auth_recovery,
+    OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession, PublicFetchOptions,
+    classify_auth_recovery, fetch_public_url_bytes_with_redirects,
 };
 use scry_plugin_sdk::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
@@ -526,70 +526,68 @@ impl RedditClient {
                 )
             }
         });
-        let mut headers = HeaderMap::new();
-        if let Ok(ua_val) = HeaderValue::from_str(&resolved_ua) {
-            headers.insert(USER_AGENT, ua_val);
-        }
         // Request formats decoded by `image` (`webp`, `png`, `jpeg`, `gif`) without advertising
         // `image/avif` so Reddit/external CDNs do not serve unsupported AVIF payloads.
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_static(scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER),
-        );
-        headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
+        let extra_headers = vec![
+            (
+                ACCEPT,
+                HeaderValue::from_static(scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER),
+            ),
+            (REFERER, HeaderValue::from_static("https://www.reddit.com/")),
+        ];
+        const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+        let proxy = self.session.proxy_policy();
+        let opts = PublicFetchOptions {
+            max_hops: 5,
+            max_bytes: MAX_MEDIA_BYTES,
+            timeout: Duration::from_secs(20),
+            label: "reddit_media",
+            proxy: &proxy,
+            user_agent: (!resolved_ua.trim().is_empty()).then_some(resolved_ua.as_str()),
+            extra_headers,
+            is_sandboxed: self.is_sandboxed(),
+        };
         let started = std::time::Instant::now();
         scry_plugin_sdk::http::log_http_request("reddit", "GET", url, "media");
-        let http = self.session.checked_client().inspect_err(|msg| {
-            scry_plugin_sdk::http::log_http_error("reddit", "GET", url, msg);
-        })?;
-        let active_proxy_url = self.session.proxy_policy().url;
-        let resp = http
-            .get(url)
-            .headers(headers)
-            .send()
+        let resp = fetch_public_url_bytes_with_redirects(url, &opts)
             .await
             .map_err(|e| {
-                let redacted = scry_core::redact_proxy_error(&e.to_string(), &active_proxy_url);
-                let msg = format!("Media fetch failed for {url}: {redacted}");
+                let msg = format!("Media fetch failed for {url}: {e}");
                 scry_plugin_sdk::http::log_http_error("reddit", "GET", url, &msg);
                 msg
             })?;
-        let status_u16 = resp.status().as_u16();
-        if !resp.status().is_success() {
+        let status_u16 = resp.status;
+        if !(200..300).contains(&status_u16) {
             scry_plugin_sdk::http::log_http_response(
                 "reddit",
                 "GET",
-                url,
+                &resp.final_url,
                 status_u16,
                 started.elapsed().as_millis(),
                 0,
             );
-            return Err(format!("Media HTTP {} for {url}", resp.status()));
+            return Err(format!("Media HTTP {status_u16} for {url}"));
         }
         let is_html = resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
+            .content_type
+            .as_deref()
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
         if is_html {
             scry_plugin_sdk::http::log_http_response(
                 "reddit",
                 "GET",
-                url,
+                &resp.final_url,
                 status_u16,
                 started.elapsed().as_millis(),
                 0,
             );
             return Err(format!("Media response was HTML for {url}"));
         }
-        const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
-        let bytes = scry_plugin_sdk::http::read_response_bytes_capped(resp, MAX_MEDIA_BYTES, url)
-            .await
-            .map_err(|e| format!("Media read failed for {url}: {e}"))?;
+        let bytes = resp.bytes;
         scry_plugin_sdk::http::log_http_response(
             "reddit",
             "GET",
-            url,
+            &resp.final_url,
             status_u16,
             started.elapsed().as_millis(),
             bytes.len(),

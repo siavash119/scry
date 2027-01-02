@@ -1546,7 +1546,14 @@ impl ChanClient {
                                 .get("retry-after")
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_string);
-                            let body = resp.text().await.unwrap_or_default();
+                            let body = scry_plugin_sdk::http::read_response_bytes_capped(
+                                resp,
+                                64 * 1024,
+                                url,
+                            )
+                            .await
+                            .map(|b| String::from_utf8_lossy(&b).into_owned())
+                            .unwrap_or_default();
                             self.ingest_response_cookies_from_headers(url, &headers, false);
                             if let Some(reason) =
                                 self.detect_challenge_response(url, status, &headers, &body)
@@ -1599,9 +1606,16 @@ impl ChanClient {
                         Ok(resp) if resp.status().is_success() => {
                             let status = resp.status();
                             let headers = resp.headers().clone();
-                            let Ok(text) = resp.text().await else {
+                            let Ok(text_bytes) = scry_plugin_sdk::http::read_response_bytes_capped(
+                                resp,
+                                16 * 1024 * 1024,
+                                url,
+                            )
+                            .await
+                            else {
                                 return TransportOutcome::Unavailable;
                             };
+                            let text = String::from_utf8_lossy(&text_bytes).into_owned();
                             if let Some(reason) =
                                 self.detect_site_html_or_pow_gate(url, &headers, &text)
                             {
@@ -3196,7 +3210,13 @@ impl ChanClient {
                             });
                         }
                         self.ingest_response_cookies_from_headers(url, &headers, true);
-                        let bytes = res.bytes().await.map_err(|e| {
+                        let bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                            res,
+                            100 * 1024 * 1024,
+                            url,
+                        )
+                        .await
+                        .map_err(|e| {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
                         drop(permit);
@@ -3276,7 +3296,14 @@ impl ChanClient {
                             .get("retry-after")
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_string);
-                        let body = res.text().await.unwrap_or_default();
+                        let body = scry_plugin_sdk::http::read_response_bytes_capped(
+                            res,
+                            64 * 1024,
+                            url,
+                        )
+                        .await
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .unwrap_or_default();
                         self.ingest_response_cookies_from_headers(url, &headers, false);
                         drop(permit);
                         if Self::is_cloudflare_challenge_response(status, &headers, &body) {
@@ -3959,7 +3986,12 @@ impl ChanClient {
             return Err(ApiError::InvalidFormat("Empty flag identifier".to_string()));
         }
         if let Some(override_path) = url_override.filter(|s| !s.trim().is_empty()) {
-            let full_url = self.site.resolve_media_or_static_url(override_path);
+            let Some(full_url) = self.site.resolve_media_or_static_url(override_path) else {
+                return Err(ApiError::InvalidFormat(format!(
+                    "Rejected untrusted flag URL override for site '{}'",
+                    self.site.id
+                )));
+            };
             let stem_dest = match store {
                 Some(s) => MediaKey::Disk(s.flags_dir().join(&slug)),
                 None => self.wrap_scoped_ephemeral(MediaKey::ephemeral(format!("flags/{slug}"))),
@@ -4037,10 +4069,14 @@ impl ChanClient {
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
                     .collect();
-                let body = resp
-                    .text()
-                    .await
-                    .map_err(|e| format!("Failed to read captcha response: {}", e))?;
+                let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    16 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| format!("Failed to read captcha response: {}", e))?;
+                let body = String::from_utf8_lossy(&body_bytes).into_owned();
                 if status == reqwest::StatusCode::FORBIDDEN
                     || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 {
@@ -4162,7 +4198,12 @@ impl ChanClient {
                             "/captcha.js redirect missing Location header".to_string(),
                         ));
                     };
-                    let img_url = self.site.resolve_media_or_static_url(loc_str);
+                    let Some(img_url) = self.site.resolve_media_or_static_url(loc_str) else {
+                        return Err(PostWriteError::Message(format!(
+                            "Rejected untrusted /captcha.js redirect Location for site '{}'",
+                            self.site.id
+                        )));
+                    };
                     log_web_request("GET", &img_url);
                     let img_cookies = self.effective_cookie_header_for_url(&img_url);
                     let mut img_req = client
@@ -4189,7 +4230,13 @@ impl ChanClient {
                             set_cookies.push(s.to_string());
                         }
                     }
-                    let img_bytes_raw = img_resp.bytes().await.map_err(|e| {
+                    let img_bytes_raw = scry_plugin_sdk::http::read_response_bytes_capped(
+                        img_resp,
+                        8 * 1024 * 1024,
+                        &img_url,
+                    )
+                    .await
+                    .map_err(|e| {
                         PostWriteError::Message(format!("Failed to read CAPTCHA image bytes: {e}"))
                     })?;
                     let probe_str = String::from_utf8_lossy(
@@ -4230,7 +4277,13 @@ impl ChanClient {
                     });
                 }
 
-                let raw_bytes = resp.bytes().await.map_err(|e| {
+                let raw_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    8 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| {
                     PostWriteError::Message(format!("Failed to read /captcha.js body: {e}"))
                 })?;
                 let probe_str =
@@ -4333,9 +4386,16 @@ impl ChanClient {
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(str::to_string))
                     .collect();
-                let body = resp.text().await.map_err(|e| {
+                let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    16 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| {
                     PostWriteError::Message(format!("Failed to read solveCaptcha.js response: {e}"))
                 })?;
+                let body = String::from_utf8_lossy(&body_bytes).into_owned();
                 let domain = self.cookie_domain_for_url(&url);
                 if Self::is_cloudflare_challenge_response(status, &headers, &body) {
                     self.ingest_response_cookies_from_headers(&url, &headers, false);
@@ -4428,9 +4488,16 @@ impl ChanClient {
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(str::to_string))
                     .collect();
-                let body = resp.text().await.map_err(|e| {
+                let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    16 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| {
                     PostWriteError::Message(format!("Failed to read renewBypass.js response: {e}"))
                 })?;
+                let body = String::from_utf8_lossy(&body_bytes).into_owned();
                 let domain = self.cookie_domain_for_url(&url);
                 let open_url = self.site.html_base_url();
                 if Self::is_cloudflare_challenge_response(status, &headers, &body) {
@@ -4553,9 +4620,16 @@ impl ChanClient {
                         .iter()
                         .filter_map(|v| v.to_str().ok().map(str::to_string))
                         .collect();
-                    let body = resp.text().await.map_err(|e| {
+                    let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                        resp,
+                        16 * 1024 * 1024,
+                        &url,
+                    )
+                    .await
+                    .map_err(|e| {
                         PostWriteError::Message(format!("Failed to read post response: {e}"))
                     })?;
+                    let body = String::from_utf8_lossy(&body_bytes).into_owned();
                     let domain = self.cookie_domain_for_url(&url);
                     let open_url = self.site.board_referer_url(&post_req.board);
                     if Self::is_cloudflare_challenge_response(status, &headers, &body) {
@@ -4678,10 +4752,14 @@ impl ChanClient {
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
                     .collect();
-                let html = resp
-                    .text()
-                    .await
-                    .map_err(|e| PostWriteError::Message(format!("Failed to read post response: {e}")))?;
+                let html_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    16 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| PostWriteError::Message(format!("Failed to read post response: {e}")))?;
+                let html = String::from_utf8_lossy(&html_bytes).into_owned();
                 if Self::is_cloudflare_challenge_response(status, &headers, &html) {
                     self.ingest_response_cookies_from_headers(&url, &headers, false);
                     let domain = self.cookie_domain_for_url(&url);
@@ -4793,10 +4871,14 @@ impl ChanClient {
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
                     .collect();
-                let body = resp
-                    .text()
-                    .await
-                    .map_err(|e| format!("Failed to read auth response: {}", e))?;
+                let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    16 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| format!("Failed to read auth response: {}", e))?;
+                let body = String::from_utf8_lossy(&body_bytes).into_owned();
                 if Self::is_cloudflare_challenge_response(status, &headers, &body) {
                     self.ingest_response_cookies_from_headers(&url, &headers, false);
                     let domain = self.cookie_domain_for_url(&url);
@@ -4868,10 +4950,14 @@ impl ChanClient {
                     let status = resp.status();
                     let headers = resp.headers().clone();
                     log_web_response("POST", &url, status);
-                    let body = resp
-                        .text()
-                        .await
-                        .map_err(|e| format!("Failed to read contentActions.js response: {e}"))?;
+                    let body_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                        resp,
+                        16 * 1024 * 1024,
+                        &url,
+                    )
+                    .await
+                    .map_err(|e| format!("Failed to read contentActions.js response: {e}"))?;
+                    let body = String::from_utf8_lossy(&body_bytes).into_owned();
                     let domain = self.cookie_domain_for_url(&url);
                     if Self::is_cloudflare_challenge_response(status, &headers, &body) {
                         self.ingest_response_cookies_from_headers(&url, &headers, false);
@@ -4938,10 +5024,14 @@ impl ChanClient {
                 let status = resp.status();
                 let headers = resp.headers().clone();
                 log_web_response("POST", &url, status);
-                let html = resp
-                    .text()
-                    .await
-                    .map_err(|e| format!("Failed to read delete response: {}", e))?;
+                let html_bytes = scry_plugin_sdk::http::read_response_bytes_capped(
+                    resp,
+                    16 * 1024 * 1024,
+                    &url,
+                )
+                .await
+                .map_err(|e| format!("Failed to read delete response: {}", e))?;
+                let html = String::from_utf8_lossy(&html_bytes).into_owned();
                 if Self::is_cloudflare_challenge_response(status, &headers, &html) {
                     self.ingest_response_cookies_from_headers(&url, &headers, false);
                     let domain = self.cookie_domain_for_url(&url);

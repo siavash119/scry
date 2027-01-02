@@ -5,7 +5,10 @@ pub mod xenforo2;
 use std::sync::Arc;
 use std::time::Duration;
 
-use scry_plugin_sdk::http::{OriginHttpError, OriginHttpSession};
+use scry_plugin_sdk::http::{
+    OriginHttpError, OriginHttpSession, PublicFetchOptions, fetch_public_url_bytes_with_redirects,
+    log_http_error, log_http_request, log_http_response,
+};
 use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
 use scry_plugin_sdk::SharedCookieStore;
 use url::Url;
@@ -201,28 +204,55 @@ impl ForumClient {
     }
 
     /// Fetches and magic-byte-verifies remote media bytes for `MediaLightbox` / `SavedMedia` export,
-    /// reusing the forum origin's `CookieStore`, imported `User-Agent`, and `EndpointRateLimiter`.
+    /// using bounded per-hop SSRF-safe public fetches with `EndpointRateLimiter`.
     pub async fn fetch_media_bytes(&self, url: &str, is_private: bool) -> Result<Vec<u8>, String> {
         let parsed = Url::parse(url).map_err(|e| format!("Invalid media URL '{url}': {e}"))?;
         let host = parsed
             .host_str()
             .unwrap_or("forum.invalid")
             .to_ascii_lowercase();
+        self.session
+            .rate_limiter()
+            .acquire(&host, RequestPriority::Interactive)
+            .await;
         const MAX_FORUM_MEDIA_BYTES: usize = 64 * 1024 * 1024;
-        let req = scry_plugin_sdk::OriginHttpRequest::new(
-            url,
-            &host,
-            "forum_media",
-            MAX_FORUM_MEDIA_BYTES,
-        )
-        .accept(scry_plugin_sdk::OriginHttpAccept::Custom("*/*"))
-        .priority(RequestPriority::Interactive)
-        .is_private(is_private);
-        let resp = self
-            .session
-            .get(req)
+        let ua = self.cookies.effective_user_agent_for_url(url, is_private);
+        let proxy = self.proxy_policy();
+        let opts = PublicFetchOptions {
+            max_hops: 5,
+            max_bytes: MAX_FORUM_MEDIA_BYTES,
+            timeout: Duration::from_secs(20),
+            label: "forum_media",
+            proxy: &proxy,
+            user_agent: Some(&ua),
+            extra_headers: vec![(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static("*/*"),
+            )],
+            is_sandboxed: self.session.is_sandboxed(),
+        };
+        let started = std::time::Instant::now();
+        log_http_request("forum", "GET", url, "forum_media");
+        let resp = fetch_public_url_bytes_with_redirects(url, &opts)
             .await
-            .map_err(|e| format!("Failed to fetch forum media {url}: {e}"))?;
+            .map_err(|e| {
+                log_http_error("forum", "GET", url, &e);
+                format!("Failed to fetch forum media {url}: {e}")
+            })?;
+        log_http_response(
+            "forum",
+            "GET",
+            &resp.final_url,
+            resp.status,
+            started.elapsed().as_millis(),
+            resp.bytes.len(),
+        );
+        if !(200..300).contains(&resp.status) {
+            return Err(format!(
+                "Failed to fetch forum media {url}: HTTP {}",
+                resp.status
+            ));
+        }
         scry_plugin_sdk::verified_io::verify_media_payload(&resp.bytes, None)
             .map_err(|e| format!("Invalid forum media payload for {url}: {e}"))?;
         Ok(resp.bytes)

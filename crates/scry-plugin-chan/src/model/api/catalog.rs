@@ -166,7 +166,7 @@ impl CatalogThread {
         if let Some(ref u) = self.thumb_url_override
             && !u.is_empty()
         {
-            return Some(site.resolve_media_or_static_url(u));
+            return site.resolve_media_or_static_url(u);
         }
         let tim = self.tim?;
         let eff_b = self.effective_board(board);
@@ -181,7 +181,7 @@ impl CatalogThread {
         if let Some(ref u) = self.image_url_override
             && !u.is_empty()
         {
-            return Some(site.resolve_media_or_static_url(u));
+            return site.resolve_media_or_static_url(u);
         }
         let tim = self.tim?;
         let ext = self.ext.as_deref()?;

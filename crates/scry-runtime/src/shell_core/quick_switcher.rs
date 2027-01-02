@@ -298,7 +298,7 @@ where
                 let Some(node) = tree.nodes.get(&tid) else {
                     continue;
                 };
-                if node.is_private && !win.is_private_window() && active_wid != Some(wid) {
+                if node.is_private && !active_win_is_private {
                     continue;
                 }
                 for &cid in node.children.iter().rev() {

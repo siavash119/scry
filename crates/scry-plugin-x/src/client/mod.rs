@@ -154,7 +154,9 @@ impl XClient {
         ops: GraphQlOpsRegistry,
         limiter: EndpointRateLimiter,
     ) -> Self {
-        let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
+        // Enforce same-origin redirects on authenticated X API clients so `x-csrf-token`,
+        // `Authorization`, and `.x.com` cookies can never leak across origins.
+        let sandbox_guard = SandboxRedirectGuard::new_same_origin(scry_core::is_test_env(), 5);
         let policy = scry_core::ProxyPolicy::system();
         let http = scry_plugin_sdk::http::build_origin_http_client_with_proxy(
             Some(Duration::from_secs(20)),
@@ -853,41 +855,40 @@ impl XClient {
         let _permit = self.limiter.acquire_media_permit("twimg", priority).await;
         log_x_request("GET", media_url);
         let ua = self.cookies.user_agent(false);
-        let http = self.checked_http()?;
-        let resp = http
-            .get(media_url)
-            .header("User-Agent", ua)
-            .header(
-                "Accept",
-                "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5",
-            )
-            .send()
+        let proxy = self.proxy_policy();
+        let opts = scry_plugin_sdk::http::PublicFetchOptions {
+            max_hops: 5,
+            max_bytes: 64 * 1024 * 1024,
+            timeout: Duration::from_secs(20),
+            label: "x_media",
+            proxy: &proxy,
+            user_agent: (!ua.trim().is_empty()).then_some(ua.as_str()),
+            extra_headers: vec![(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(
+                    scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER,
+                ),
+            )],
+            is_sandboxed: self.is_sandboxed(),
+        };
+        let resp = scry_plugin_sdk::http::fetch_public_url_bytes_with_redirects(media_url, &opts)
             .await
-            .map_err(|e| self.network_err("GET", media_url, &e))?;
-        log_x_response("GET", media_url, resp.status());
-        let status = resp.status().as_u16();
-        if matches!(status, 429 | 503) {
-            let retry_after = resp
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok());
-            self.limiter.record_backoff("twimg", retry_after);
+            .map_err(XClientError::Network)?;
+        let status_code = reqwest::StatusCode::from_u16(resp.status)
+            .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        log_x_response("GET", &resp.final_url, status_code);
+        if matches!(resp.status, 429 | 503) {
+            self.limiter
+                .record_backoff("twimg", resp.retry_after.as_deref());
             return Err(XClientError::RateLimited);
         }
-        if status >= 400 {
+        if resp.status >= 400 {
             return Err(XClientError::Http {
-                status,
-                body: format!("Media HTTP {status}"),
+                status: resp.status,
+                body: format!("Media HTTP {}", resp.status),
             });
         }
-        let bytes = scry_plugin_sdk::http::read_response_bytes_capped(
-            resp,
-            64 * 1024 * 1024,
-            media_url,
-        )
-        .await
-        .map_err(XClientError::Network)?;
-        Ok(bytes)
+        Ok(resp.bytes)
     }
 
     fn inspect_graphql_errors(&self, json: &serde_json::Value) -> Option<XClientError> {

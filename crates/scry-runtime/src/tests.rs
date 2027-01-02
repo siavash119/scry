@@ -5252,3 +5252,126 @@ fn test_plugin_core_cookie_hooks_per_plugin_file_isolation_and_all_private_close
         Some("cf_clearance=alpha_cf")
     );
 }
+
+#[test]
+fn test_shell_core_cross_url_ipc_open_and_quick_switcher_private_tab_hardening() {
+    let sandbox = TestSandbox::new("shell_core_security_batch1");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = scry_core::ShellSettings {
+        fallback_browser_command: Some("firefox".to_string()),
+        ..Default::default()
+    };
+    let _ = shell_settings.save_to(&profile.shell_settings_path());
+
+    let router = RuntimeRouter::new();
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    let wid = core.workspace().focused_id().expect("focused window");
+
+    // 1. CrossUrlRequest rejects non-http/https dangerous schemes and scry://settings,
+    //    and does not expand short protocols (e.g. "4:/g/").
+    for bad in [
+        "scry://settings",
+        "scry://settings/privacy",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "smb://evil/share",
+        "4:/g/",
+    ] {
+        let fx = core.dispatch(ShellAction::CrossUrl(crate::CrossUrlRequest {
+            source_tab: None,
+            url: bad.to_string(),
+            mode: crate::CrossUrlMode::OpenChild,
+        }));
+        assert!(
+            fx.launched_external_urls.is_empty(),
+            "CrossUrl must reject {bad:?}, got launched: {:?}",
+            fx.launched_external_urls
+        );
+    }
+    assert!(
+        core.recorded_external_urls().is_empty(),
+        "no dangerous URLs should be recorded: {:?}",
+        core.recorded_external_urls()
+    );
+
+    // 2. ForceExternal still accepts valid https:// URLs, while rejecting file://.
+    let fx_bad_ext = core.dispatch(ShellAction::CrossUrl(crate::CrossUrlRequest {
+        source_tab: None,
+        url: "file:///etc/passwd".to_string(),
+        mode: crate::CrossUrlMode::ForceExternal,
+    }));
+    assert!(fx_bad_ext.launched_external_urls.is_empty());
+
+    let fx_ok_ext = core.dispatch(ShellAction::CrossUrl(crate::CrossUrlRequest {
+        source_tab: None,
+        url: "https://example.com/ok".to_string(),
+        mode: crate::CrossUrlMode::ForceExternal,
+    }));
+    assert_eq!(fx_ok_ext.launched_external_urls, vec!["https://example.com/ok"]);
+
+    // 3. IpcRpcRequest::OpenUrls must NOT fall back to external browser for unclaimed URLs.
+    let before_count = core.recorded_external_urls().len();
+    let (rpc_resp, rpc_fx) = core.handle_ipc_rpc(crate::IpcRpcRequest::OpenUrls {
+        urls: vec![
+            "https://unclaimed.example.test/page".to_string(),
+            "file:///etc/passwd".to_string(),
+        ],
+        container_title: None,
+        background: false,
+    });
+    assert!(
+        rpc_fx.launched_external_urls.is_empty(),
+        "IpcRpcRequest::OpenUrls must never launch external browser for unclaimed URLs"
+    );
+    assert_eq!(core.recorded_external_urls().len(), before_count);
+    assert_eq!(
+        rpc_resp,
+        crate::IpcRpcResponse::Opened {
+            urls: Vec::new(),
+            container_title: None,
+        }
+    );
+
+    // 4. QuickSwitcher inside a normal window must exclude PrivateTabs in that same normal window.
+    let normal_route = PluginRoute::unclaimed("https://public.example.test/normal");
+    let priv_route = PluginRoute::unclaimed("https://secret.example.test/private");
+    let _ = core.workspace_mut().modify_tab(
+        wid,
+        scry_core::TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Public Normal Tab".to_string(),
+            kind: ShellTabKind::View(normal_route),
+            force_private: false,
+            select: true,
+        },
+    );
+    let _ = core.workspace_mut().modify_tab(
+        wid,
+        scry_core::TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Secret Private Tab".to_string(),
+            kind: ShellTabKind::View(priv_route),
+            force_private: true,
+            select: false,
+        },
+    );
+    let _ = core.dispatch(ShellAction::QuickSwitcher {
+        window_id: Some(wid),
+        action: crate::QuickSwitcherAction::Open,
+    });
+    let titles: Vec<&str> = core
+        .quick_switcher()
+        .items
+        .iter()
+        .map(|i| i.title.as_str())
+        .collect();
+    assert!(
+        titles.contains(&"Public Normal Tab"),
+        "normal tab must appear in normal window QuickSwitcher: {titles:?}"
+    );
+    assert!(
+        !titles.contains(&"Secret Private Tab"),
+        "PrivateTab in normal window must never appear in normal window QuickSwitcher: {titles:?}"
+    );
+}

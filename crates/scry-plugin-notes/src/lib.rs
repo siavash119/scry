@@ -26,7 +26,7 @@ use scry_plugin_sdk::{
     PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot,
     PluginStateRef, PluginTask, PluginUpdateContext, ScrollAlignMode, ScrollIntent, ScrollOp,
     ScrollSlot, SearchStatus, SettingsCardSpec, SettingsControlSpec, SettingsSectionSpec,
-    StreamScrollerKind, persist_file_nonblocking,
+    StreamScrollerKind, persist_file_atomic_nonblocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -277,7 +277,7 @@ impl NotesCore {
         };
         if let Ok(json) = serde_json::to_string_pretty(doc) {
             let path = dir.join(format!("{}.json", Self::sanitize_slug(&doc.slug)));
-            persist_file_nonblocking(path, json, self.is_sandboxed);
+            persist_file_atomic_nonblocking(path, json, self.is_sandboxed);
         }
     }
 

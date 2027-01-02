@@ -600,10 +600,10 @@ fn resolve_os_dirs(app_id: &str, toolkit_id: &str) -> (PathBuf, PathBuf, PathBuf
     let cache_dir = dirs::cache_dir()
         .unwrap_or_else(|| fallback_base.join("cache"))
         .join(app_id);
-    let runtime_dir = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
-    let socket_path = runtime_dir
-        .join(app_id)
-        .join(format_socket_filename(app_id, toolkit_id));
+    let socket_dir = dirs::runtime_dir()
+        .map(|d| d.join(app_id))
+        .unwrap_or_else(|| data_dir.join("run"));
+    let socket_path = socket_dir.join(format_socket_filename(app_id, toolkit_id));
     (config_dir, data_dir, cache_dir, socket_path)
 }
 
@@ -679,14 +679,79 @@ pub fn persist_file_nonblocking(path: PathBuf, content: String, is_sandboxed: bo
     }
 }
 
-/// Opens `url` in an external web browser. When `explicit_browser_cmd` is set (e.g. `"firefox"`
-/// or `"firefox --new-tab %u"`), invokes that binary directly rather than the OS default URL
+/// Validates that `raw` is a syntactically valid external `http://` or `https://` URL with no
+/// ASCII/Unicode control characters (`\0`, `\r`, `\n`, etc.), returning the trimmed URL string.
+pub fn validate_external_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("External URL must not be empty".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("External URL contains illegal control characters".to_string());
+    }
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid external URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "External URL scheme '{}' is not allowed (only http/https)",
+            parsed.scheme()
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn win32_shell_execute_open(target: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+    let op: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let file: Vec<u16> = OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `op` and `file` are valid NUL-terminated UTF-16 buffers that outlive the call.
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if res > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed with code {res}"))
+    }
+}
+
+/// Opens `url` in an external web browser. Only `http://` and `https://` URLs without control
+/// characters are accepted. When `explicit_browser_cmd` is set (e.g. `"firefox"` or
+/// `"firefox --new-tab %u"`), invokes that binary directly rather than the OS default URL
 /// handler, preventing recursive launch loops if scry itself is registered as the OS handler.
 pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
+    let Ok(validated) = validate_external_http_url(url) else {
         return false;
-    }
+    };
 
     if let Some(cmd_raw) = explicit_browser_cmd.map(str::trim).filter(|s| !s.is_empty()) {
         let parts: Vec<&str> = cmd_raw.split_whitespace().collect();
@@ -695,14 +760,14 @@ pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> boo
             let mut replaced_placeholder = false;
             for &arg in rest {
                 if arg == "%u" || arg == "%U" {
-                    command.arg(trimmed);
+                    command.arg(&validated);
                     replaced_placeholder = true;
                 } else {
                     command.arg(arg);
                 }
             }
             if !replaced_placeholder {
-                command.arg(trimmed);
+                command.arg(&validated);
             }
             command
                 .stdin(std::process::Stdio::null())
@@ -712,29 +777,37 @@ pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> boo
         }
     }
 
-    #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(trimmed);
-        c
-    };
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(trimmed);
-        c
-    };
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", trimmed]);
-        c
-    };
+    {
+        return win32_shell_execute_open(&validated).is_ok();
+    }
 
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    cmd.spawn().is_ok()
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(&validated);
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.args(["--", &validated]);
+            c
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(&validated);
+            c
+        };
+
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.spawn().is_ok()
+    }
 }
 
 /// Searches `search_dirs` for the first executable binary matching `kind.candidate_binaries()`.
@@ -1513,5 +1586,42 @@ mod tests {
             writes_a <= 2,
             "expected 25 queued writes to coalesce to <=2 disk writes, got {writes_a}"
         );
+    }
+
+    #[test]
+    fn validate_external_http_url_accepts_http_https_and_rejects_dangerous_inputs() {
+        assert_eq!(
+            validate_external_http_url("  https://example.com/path?a=1#frag  ").as_deref(),
+            Ok("https://example.com/path?a=1#frag")
+        );
+        assert_eq!(
+            validate_external_http_url("http://127.0.0.1:8080/test").as_deref(),
+            Ok("http://127.0.0.1:8080/test")
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "smb://attacker/share",
+            "scry://settings",
+            "-flag",
+            "--option=evil",
+            "https://example.com/a\nb",
+            "https://example.com/a\rb",
+            "https://example.com/a\0b",
+            "ftp://example.com/file",
+        ] {
+            assert!(
+                validate_external_http_url(bad).is_err(),
+                "expected validate_external_http_url to reject {bad:?}"
+            );
+            assert!(
+                !launch_external_url(bad, None),
+                "expected launch_external_url to reject {bad:?}"
+            );
+        }
     }
 }

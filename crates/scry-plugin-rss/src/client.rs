@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scry_core::decode_html_entities;
-use scry_plugin_sdk::http::{OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession};
 pub use scry_plugin_sdk::http::is_loopback_url;
+use scry_plugin_sdk::http::{
+    OriginHttpSession, PublicFetchOptions, apply_rate_limit_backoff,
+    fetch_public_url_bytes_with_redirects, log_http_error, log_http_request, log_http_response,
+};
 use scry_plugin_sdk::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
@@ -110,24 +113,81 @@ impl RssClient {
         context: &str,
     ) -> Result<(String, Option<String>, Option<String>, Option<String>, Vec<u8>), RssClientError>
     {
+        if self.is_sandboxed() && !is_loopback_url(url) {
+            return Err(RssClientError::SandboxBlocked(format!(
+                "Outbound rss request to '{url}' blocked in sandboxed mode"
+            )));
+        }
         let bucket = Self::host_bucket(url);
-        let req = OriginHttpRequest::new(url, &bucket, context, MAX_RSS_RESPONSE_BYTES)
-            .accept(OriginHttpAccept::Custom(RSS_ACCEPT_HEADER))
-            .priority(RequestPriority::Interactive)
-            .user_agent_override((!user_agent.trim().is_empty()).then_some(user_agent));
+        self.session
+            .rate_limiter()
+            .acquire(&bucket, RequestPriority::Interactive)
+            .await;
 
-        let resp = self.session.get(req).await.map_err(|e| match e {
-            OriginHttpError::SandboxBlocked(m) => RssClientError::SandboxBlocked(m),
-            OriginHttpError::RateLimited {
-                retry_after_secs,
-                message,
-                ..
-            } => RssClientError::RateLimited {
-                retry_after_secs,
-                message,
-            },
-            other => RssClientError::Network(other.to_string()),
-        })?;
+        let proxy = self.proxy_policy();
+        let extra_headers = vec![
+            (
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(RSS_ACCEPT_HEADER),
+            ),
+            (
+                reqwest::header::ACCEPT_LANGUAGE,
+                reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
+            ),
+        ];
+        let opts = PublicFetchOptions {
+            max_hops: 5,
+            max_bytes: MAX_RSS_RESPONSE_BYTES,
+            timeout: Duration::from_secs(20),
+            label: context,
+            proxy: &proxy,
+            user_agent: (!user_agent.trim().is_empty()).then_some(user_agent),
+            extra_headers,
+            is_sandboxed: self.is_sandboxed(),
+        };
+
+        let started = std::time::Instant::now();
+        log_http_request("rss", "GET", url, context);
+        let resp = match fetch_public_url_bytes_with_redirects(url, &opts).await {
+            Ok(r) => r,
+            Err(msg) => {
+                log_http_error("rss", "GET", url, &msg);
+                return Err(RssClientError::Network(msg));
+            }
+        };
+
+        log_http_response(
+            "rss",
+            "GET",
+            &resp.final_url,
+            resp.status,
+            started.elapsed().as_millis(),
+            resp.bytes.len(),
+        );
+
+        if matches!(resp.status, 429 | 503) {
+            let applied = apply_rate_limit_backoff(
+                self.session.rate_limiter(),
+                &bucket,
+                resp.status,
+                resp.retry_after.as_deref(),
+                None,
+            );
+            let secs = applied.map(|d| d.as_secs().max(1)).unwrap_or(10);
+            return Err(RssClientError::RateLimited {
+                retry_after_secs: secs,
+                message: format!("HTTP {} rate-limited (retry after {secs}s)", resp.status),
+            });
+        }
+
+        if !(200..300).contains(&resp.status) {
+            return Err(RssClientError::Network(format!(
+                "HTTP {} for {}",
+                resp.status, resp.final_url
+            )));
+        }
+
+        self.session.rate_limiter().record_success(&bucket);
 
         Ok((
             resp.final_url,
@@ -181,12 +241,48 @@ impl RssClient {
 
     /// Downloads raw image/media bytes for thumbnails or full-media archiving.
     pub async fn fetch_media_bytes(&self, url: &str, user_agent: &str) -> Result<Vec<u8>, String> {
+        if self.is_sandboxed() && !is_loopback_url(url) {
+            return Err(format!(
+                "Outbound rss media request to '{url}' blocked in sandboxed mode"
+            ));
+        }
         let bucket = Self::host_bucket(url);
-        let req = OriginHttpRequest::new(url, &bucket, "media", 64 * 1024 * 1024)
-            .accept(OriginHttpAccept::Custom(scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER))
-            .priority(RequestPriority::Background)
-            .user_agent_override((!user_agent.trim().is_empty()).then_some(user_agent));
-        let resp = self.session.get(req).await.map_err(|e| e.to_string())?;
+        self.session
+            .rate_limiter()
+            .acquire(&bucket, RequestPriority::Background)
+            .await;
+        let proxy = self.proxy_policy();
+        let opts = PublicFetchOptions {
+            max_hops: 5,
+            max_bytes: 64 * 1024 * 1024,
+            timeout: Duration::from_secs(20),
+            label: "rss_media",
+            proxy: &proxy,
+            user_agent: (!user_agent.trim().is_empty()).then_some(user_agent),
+            extra_headers: vec![(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(
+                    scry_plugin_sdk::http::IMAGE_ACCEPT_HEADER,
+                ),
+            )],
+            is_sandboxed: self.is_sandboxed(),
+        };
+        let started = std::time::Instant::now();
+        log_http_request("rss", "GET", url, "media");
+        let resp = fetch_public_url_bytes_with_redirects(url, &opts)
+            .await
+            .inspect_err(|msg| log_http_error("rss", "GET", url, msg))?;
+        log_http_response(
+            "rss",
+            "GET",
+            &resp.final_url,
+            resp.status,
+            started.elapsed().as_millis(),
+            resp.bytes.len(),
+        );
+        if !(200..300).contains(&resp.status) {
+            return Err(format!("HTTP {} for RSS media {url}", resp.status));
+        }
         let is_html_ct = resp.content_type.as_deref().is_some_and(|ct| {
             let lower = ct.to_ascii_lowercase();
             lower.starts_with("text/html") || lower.starts_with("application/xhtml")
@@ -205,6 +301,27 @@ fn looks_like_html(bytes: &[u8]) -> bool {
     let prefix_len = bytes.len().min(2048);
     let prefix = String::from_utf8_lossy(&bytes[..prefix_len]).to_ascii_lowercase();
     prefix.contains("<html") || prefix.contains("<!doctype html") || prefix.contains("<head")
+}
+
+fn sanitize_http_url(raw: &str, base_url: Option<&str>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
+            return Some(parsed.to_string());
+        }
+        return None;
+    }
+    let base = base_url?;
+    let base_parsed = url::Url::parse(base).ok()?;
+    let joined = base_parsed.join(trimmed).ok()?;
+    if matches!(joined.scheme(), "http" | "https") && joined.host_str().is_some() {
+        Some(joined.to_string())
+    } else {
+        None
+    }
 }
 
 /// Parses raw RSS 2.0, Atom 1.0, or JSON Feed 1.1 bytes into `([RssFeed], Vec<[RssEntry]>)`.
@@ -233,7 +350,7 @@ pub fn parse_feed_bytes(
         .iter()
         .find(|l| l.rel.as_deref() == Some("alternate") || l.rel.is_none())
         .or_else(|| parsed.links.first())
-        .map(|l| l.href.clone());
+        .and_then(|l| sanitize_http_url(&l.href, Some(feed_url)));
 
     let description = parsed
         .description
@@ -244,8 +361,13 @@ pub fn parse_feed_bytes(
     let icon_url = parsed
         .icon
         .as_ref()
-        .map(|i| i.uri.clone())
-        .or_else(|| parsed.logo.as_ref().map(|l| l.uri.clone()));
+        .and_then(|i| sanitize_http_url(&i.uri, Some(feed_url)))
+        .or_else(|| {
+            parsed
+                .logo
+                .as_ref()
+                .and_then(|l| sanitize_http_url(&l.uri, Some(feed_url)))
+        });
 
     let feed = RssFeed {
         url: feed_url.to_string(),
@@ -268,7 +390,7 @@ pub fn parse_feed_bytes(
             .iter()
             .find(|l| l.rel.as_deref() == Some("alternate") || l.rel.is_none())
             .or_else(|| item.links.first())
-            .map(|l| l.href.clone());
+            .and_then(|l| sanitize_http_url(&l.href, Some(base_for_rel)));
 
         let entry_id = if !item.id.trim().is_empty() {
             item.id.trim().to_string()
@@ -357,13 +479,17 @@ fn extract_entry_media_url(
                     .content_type
                     .as_ref()
                     .is_some_and(|m| is_image_mime(m.as_ref()));
-                if mime_ok || is_image_url(&s) {
-                    return Some(s);
+                if (mime_ok || is_image_url(&s))
+                    && let Some(safe) = sanitize_http_url(&s, Some(base_url))
+                {
+                    return Some(safe);
                 }
             }
         }
-        if let Some(thumb) = media.thumbnails.first() {
-            return Some(thumb.image.uri.clone());
+        if let Some(thumb) = media.thumbnails.first()
+            && let Some(safe) = sanitize_http_url(&thumb.image.uri, Some(base_url))
+        {
+            return Some(safe);
         }
     }
 
@@ -371,8 +497,10 @@ fn extract_entry_media_url(
     for link in &entry.links {
         if link.rel.as_deref() == Some("enclosure") {
             let mime_ok = link.media_type.as_deref().is_some_and(is_image_mime);
-            if mime_ok || is_image_url(&link.href) {
-                return Some(link.href.clone());
+            if (mime_ok || is_image_url(&link.href))
+                && let Some(safe) = sanitize_http_url(&link.href, Some(base_url))
+            {
+                return Some(safe);
             }
         }
     }
@@ -782,6 +910,64 @@ mod tests {
         assert!(
             req.to_ascii_lowercase().contains("accept: image/webp,image/png"),
             "expected image Accept header, got: {req}"
+        );
+    }
+
+    #[test]
+    fn parse_feed_bytes_rejects_non_http_schemes_in_links_and_media() {
+        let rss = br#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Untrusted Feed</title>
+    <link>JavaScript:alert(1)</link>
+    <image><url>file:///etc/passwd</url><title>icon</title><link>scry://settings</link></image>
+    <item>
+      <guid>evil-1</guid>
+      <title>Evil Link</title>
+      <link>JavaScript:alert(1)</link>
+      <enclosure url="file:///etc/passwd" type="image/png" length="123" />
+    </item>
+    <item>
+      <guid>evil-2</guid>
+      <title>Scry Link</title>
+      <link>scry://settings</link>
+      <description>&lt;img src=&quot;file:///etc/passwd&quot;/&gt;</description>
+    </item>
+    <item>
+      <guid>evil-3</guid>
+      <title>File Link</title>
+      <link>file:///etc/passwd</link>
+    </item>
+  </channel>
+</rss>"#;
+        let (feed, entries) = parse_feed_bytes("https://example.com/rss.xml", rss, 1_700_000_000)
+            .expect("parse untrusted rss");
+        assert_eq!(feed.site_url, None, "site_url must reject JavaScript:");
+        assert_eq!(feed.icon_url, None, "icon_url must reject file:///");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].link, None, "entry link must reject JavaScript:");
+        assert_eq!(entries[0].media_url, None, "enclosure must reject file:///");
+        assert_eq!(entries[1].link, None, "entry link must reject scry://");
+        assert_eq!(entries[1].media_url, None, "img src must reject file:///");
+        assert_eq!(entries[2].link, None, "entry link must reject file:///");
+    }
+
+    #[tokio::test]
+    async fn rss_client_rejects_loopback_and_private_ip_when_unsandboxed() {
+        let client = RssClient::new(50, false);
+        let err = client
+            .fetch_feed("http://127.0.0.1:8080/feed.xml", "scry-test")
+            .await
+            .expect_err("unsandboxed RSS fetch must reject loopback IP");
+        assert!(matches!(err, RssClientError::Network(_)), "got: {err:?}");
+
+        let media_err = client
+            .fetch_media_bytes("http://169.254.169.254/latest/meta-data/", "scry-test")
+            .await
+            .expect_err("unsandboxed RSS media fetch must reject link-local IP");
+        assert!(
+            media_err.contains("blocked"),
+            "expected blocked SSRF error, got: {media_err}"
         );
     }
 }

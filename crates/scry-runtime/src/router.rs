@@ -25,7 +25,7 @@ use crate::plugin::{
     RegisteredPluginTypes, RouteInPlaceUpdate, ScrollIntent, ScrollOp, SearchStatus,
     StreamScrollerKind,
 };
-use crate::profile::{PluginContext, ShellProfile, persist_file_nonblocking};
+use crate::profile::{PluginContext, ShellProfile, persist_file_atomic_nonblocking};
 use crate::route::{PluginHeaderAction, PluginRoute, PluginSettingsSection, SYSTEM_PLUGIN_ID};
 use crate::settings_controller::{PluginSettingsSummary, SettingsController, SettingsPluginHost};
 use crate::settings_spec::SettingsSectionSpec;
@@ -3206,7 +3206,11 @@ impl RuntimeRouter {
         shell_settings: &ShellSettings,
     ) {
         self.save_plugin_settings_with_writer(plugin_id, profile, shell_settings, |path, json| {
-            persist_file_nonblocking(path.to_path_buf(), json.to_string(), profile.is_sandboxed);
+            persist_file_atomic_nonblocking(
+                path.to_path_buf(),
+                json.to_string(),
+                profile.is_sandboxed,
+            );
         });
     }
 

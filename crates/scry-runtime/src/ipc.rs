@@ -7,6 +7,13 @@ use std::time::Duration;
 
 #[cfg(any(unix, windows, test))]
 const IPC_RPC_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(any(unix, windows, test))]
+const MAX_IPC_LINE_BYTES: u64 = 256 * 1024;
+#[cfg(any(unix, windows, test))]
+const IPC_READ_LINE_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(any(unix, windows))]
+const MAX_CONCURRENT_IPC_READERS: usize = 16;
+const IPC_INCOMING_CHANNEL_CAPACITY: usize = 64;
 
 use scry_core::ExternalOpenRequest;
 use sha2::{Digest, Sha256};
@@ -248,9 +255,10 @@ fn send_ipc_rpc_over_stream<S: Read + Write>(
     serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
 }
 
-/// Transport-agnostic server protocol for a single accepted IPC stream: reads one JSON line,
-/// immediately acknowledges [`ExternalOpenRequest`] with `"OK\n"`, or spawns a timed `oneshot`
-/// reply responder for [`IpcRpcRequest`]. Returns `None` on EOF or malformed payload.
+/// Transport-agnostic server protocol for a single accepted IPC stream: reads one bounded JSON
+/// line (capped at 256 KiB and 2s read timeout), immediately acknowledges [`ExternalOpenRequest`]
+/// with `"OK\n"`, or spawns a timed `oneshot` reply responder for [`IpcRpcRequest`]. Returns
+/// `None` on EOF, timeout, oversized line, or malformed payload.
 #[cfg(any(unix, windows, test))]
 async fn handle_incoming_stream<R, W>(
     read_half: R,
@@ -261,11 +269,23 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-    let mut lines = tokio::io::BufReader::new(read_half).lines();
-    let line = lines.next_line().await.ok()??;
-    if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(&line) {
+    let limited = read_half.take(MAX_IPC_LINE_BYTES + 1);
+    let mut reader = tokio::io::BufReader::new(limited);
+    let mut line = String::new();
+    let read_res = tokio::time::timeout(IPC_READ_LINE_TIMEOUT, reader.read_line(&mut line)).await;
+    let Ok(Ok(n)) = read_res else {
+        return None;
+    };
+    if n == 0 || (line.len() as u64) > MAX_IPC_LINE_BYTES {
+        return None;
+    }
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(trimmed) {
         let (tx, rx) = tokio::sync::oneshot::channel::<IpcRpcResponse>();
         tokio::spawn(async move {
             let resp = match tokio::time::timeout(rpc_timeout, rx).await {
@@ -285,7 +305,7 @@ where
             reply: IpcRpcReplySender::new(tx),
         });
     }
-    if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line) {
+    if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(trimmed) {
         let _ = write_half.write_all(b"OK\n").await;
         let _ = write_half.flush().await;
         return Some(IpcIncoming::ExternalOpen(req));
@@ -455,21 +475,21 @@ pub fn send_ipc_rpc_discover(
 }
 
 /// Bound single-instance local IPC listener (Unix domain socket on Unix, local-only Named Pipe
-/// on Windows) receiving [`ExternalOpenRequest`] and [`IpcRpcRequest`] payloads.
+/// on Windows) receiving [`ExternalOpenRequest`] and [`IpcRpcRequest`] payloads through a
+/// bounded concurrent accept/reader pipeline so a stalled client cannot block `accept()`.
 #[derive(Debug)]
 pub struct IpcListener {
     socket_path: PathBuf,
-    #[cfg(unix)]
-    listener: tokio::net::UnixListener,
-    #[cfg(windows)]
-    pipe_name: String,
-    #[cfg(windows)]
-    server: tokio::sync::Mutex<tokio::net::windows::named_pipe::NamedPipeServer>,
+    rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<IpcIncoming>>,
+    #[cfg(any(unix, windows))]
+    accept_task: tokio::task::JoinHandle<()>,
 }
 
-#[cfg(windows)]
 impl Drop for IpcListener {
     fn drop(&mut self) {
+        #[cfg(any(unix, windows))]
+        self.accept_task.abort();
+        #[cfg(windows)]
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }
@@ -497,84 +517,101 @@ impl IpcListener {
     /// acked with `"OK\n"`) or a request/response [`IpcRpcRequest`] whose reply is written back
     /// over the open Unix stream once the shell responds.
     pub async fn next_incoming(&self) -> Option<IpcIncoming> {
-        #[cfg(unix)]
-        {
-            loop {
-                let Ok((stream, _)) = self.listener.accept().await else {
-                    continue;
-                };
-                let (read_half, write_half) = stream.into_split();
-                if let Some(msg) =
-                    handle_incoming_stream(read_half, write_half, IPC_RPC_REPLY_TIMEOUT).await
-                {
-                    return Some(msg);
-                }
-            }
-        }
-        #[cfg(windows)]
-        {
-            use tokio::net::windows::named_pipe::ServerOptions;
-            loop {
-                let connected = {
-                    let mut guard = self.server.lock().await;
-                    if guard.connect().await.is_err() {
-                        let Ok(replacement) = ServerOptions::new()
-                            .reject_remote_clients(true)
-                            .create(&self.pipe_name)
-                        else {
-                            return None;
-                        };
-                        *guard = replacement;
-                        drop(guard);
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                        continue;
-                    }
-                    let Ok(next_server) = ServerOptions::new()
-                        .reject_remote_clients(true)
-                        .create(&self.pipe_name)
-                    else {
-                        return None;
-                    };
-                    std::mem::replace(&mut *guard, next_server)
-                };
-                let (read_half, write_half) = tokio::io::split(connected);
-                if let Some(msg) =
-                    handle_incoming_stream(read_half, write_half, IPC_RPC_REPLY_TIMEOUT).await
-                {
-                    return Some(msg);
-                }
-            }
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            std::future::pending::<Option<IpcIncoming>>().await
-        }
+        self.rx.lock().await.recv().await
     }
 }
 
-/// Creates the parent directory (if needed), removes any stale socket file at `socket_path`, and
-/// binds a new [`IpcListener`] with owner-only `0600` permissions on Unix.
+/// Creates the parent directory (if needed, with `0700` permissions on Unix and ownership/symlink
+/// checks), removes any stale socket file at `socket_path`, and binds a new [`IpcListener`] with
+/// owner-only `0600` permissions on Unix.
 pub async fn bind_ipc_listener(socket_path: &Path) -> std::io::Result<IpcListener> {
     let owned = socket_path.to_path_buf();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Some(parent) = owned.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+
+        if let Some(parent) = owned.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            if !parent.exists() {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
+            let meta = std::fs::symlink_metadata(parent)?;
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Refusing to bind IPC socket in symlink directory {}",
+                        parent.display()
+                    ),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotADirectory,
+                    format!("IPC socket parent {} is not a directory", parent.display()),
+                ));
+            }
+            let euid = unsafe { geteuid() };
+            if meta.uid() != euid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Refusing to bind IPC socket in directory {} owned by uid {} (expected {})",
+                        parent.display(),
+                        meta.uid(),
+                        euid
+                    ),
+                ));
+            }
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
         }
         let _ = tokio::fs::remove_file(&owned).await;
         let listener = tokio::net::UnixListener::bind(&owned)?;
-        let _ = std::fs::set_permissions(&owned, std::fs::Permissions::from_mode(0o600));
+        if let Err(err) = std::fs::set_permissions(&owned, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&owned);
+            return Err(err);
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(IPC_INCOMING_CHANNEL_CAPACITY);
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_IPC_READERS));
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let (read_half, write_half) = stream.into_split();
+                    if let Some(msg) =
+                        handle_incoming_stream(read_half, write_half, IPC_RPC_REPLY_TIMEOUT).await
+                    {
+                        let _ = tx.send(msg).await;
+                    }
+                });
+            }
+        });
         Ok(IpcListener {
             socket_path: owned,
-            listener,
+            rx: tokio::sync::Mutex::new(rx),
+            accept_task,
         })
     }
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ServerOptions;
         let pipe_name = windows_pipe_name_for_socket_path(&owned);
-        let server = ServerOptions::new()
+        let mut server = ServerOptions::new()
             .first_pipe_instance(true)
             .reject_remote_clients(true)
             .create(&pipe_name)?;
@@ -582,15 +619,56 @@ pub async fn bind_ipc_listener(socket_path: &Path) -> std::io::Result<IpcListene
             let _ = tokio::fs::create_dir_all(parent).await;
         }
         let _ = tokio::fs::write(&owned, pipe_name.as_bytes()).await;
+        let (tx, rx) = tokio::sync::mpsc::channel(IPC_INCOMING_CHANNEL_CAPACITY);
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_IPC_READERS));
+        let accept_task = tokio::spawn(async move {
+            loop {
+                if server.connect().await.is_err() {
+                    let Ok(replacement) = ServerOptions::new()
+                        .reject_remote_clients(true)
+                        .create(&pipe_name)
+                    else {
+                        break;
+                    };
+                    server = replacement;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    continue;
+                }
+                let Ok(next_server) = ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(&pipe_name)
+                else {
+                    break;
+                };
+                let connected = std::mem::replace(&mut server, next_server);
+                let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let (read_half, write_half) = tokio::io::split(connected);
+                    if let Some(msg) =
+                        handle_incoming_stream(read_half, write_half, IPC_RPC_REPLY_TIMEOUT).await
+                    {
+                        let _ = tx.send(msg).await;
+                    }
+                });
+            }
+        });
         Ok(IpcListener {
             socket_path: owned,
-            pipe_name,
-            server: tokio::sync::Mutex::new(server),
+            rx: tokio::sync::Mutex::new(rx),
+            accept_task,
         })
     }
     #[cfg(not(any(unix, windows)))]
     {
-        Ok(IpcListener { socket_path: owned })
+        let (_tx, rx) = tokio::sync::mpsc::channel(IPC_INCOMING_CHANNEL_CAPACITY);
+        Ok(IpcListener {
+            socket_path: owned,
+            rx: tokio::sync::Mutex::new(rx),
+        })
     }
 }
 
@@ -798,6 +876,74 @@ mod tests {
                 .await
                 .expect("read eof");
             assert!(leftover.is_empty(), "malformed payload must not write ACK/reply");
+
+            // 5. Oversized IPC line (> MAX_IPC_LINE_BYTES) -> rejected cleanly
+            let (mut client, server) = tokio::io::duplex(64 * 1024);
+            let big_writer = tokio::spawn(async move {
+                let chunk = vec![b'a'; 32 * 1024];
+                for _ in 0..10 {
+                    if client.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = client.write_all(b"\n").await;
+            });
+            let (sr, sw) = tokio::io::split(server);
+            assert!(
+                handle_incoming_stream(sr, sw, Duration::from_millis(50))
+                    .await
+                    .is_none(),
+                "oversized IPC line must be rejected"
+            );
+            let _ = big_writer.await;
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_ipc_listener_rejects_symlink_parent_and_does_not_stall_on_silent_client() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        rt.block_on(async {
+            let sandbox = scry_core::TestSandbox::new("ipc_security_hardening");
+            let real_dir = sandbox.join("real_run");
+            std::fs::create_dir_all(&real_dir).expect("mkdir real_dir");
+            let link_dir = sandbox.join("link_run");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink");
+
+            let symlink_sock = link_dir.join("scry-iced.sock");
+            let err = bind_ipc_listener(&symlink_sock)
+                .await
+                .expect_err("symlink parent dir must be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+            // Real listener must accept a valid client immediately even while a stalled client
+            // holds an open connection without writing anything.
+            let sock = sandbox.join("run").join("scry-iced.sock");
+            let listener = bind_ipc_listener(&sock).await.expect("bind real listener");
+            let _stalled = std::os::unix::net::UnixStream::connect(&sock).expect("stalled connect");
+
+            let sock_clone = sock.clone();
+            let client_task = tokio::task::spawn_blocking(move || {
+                send_ipc_rpc_on_socket(&sock_clone, &IpcRpcRequest::ListTabs)
+            });
+
+            let incoming = tokio::time::timeout(Duration::from_secs(1), listener.next_incoming())
+                .await
+                .expect("stalled client must not block next_incoming")
+                .expect("incoming rpc");
+            match incoming {
+                IpcIncoming::Rpc { request, reply } => {
+                    assert_eq!(request, IpcRpcRequest::ListTabs);
+                    reply.send(IpcRpcResponse::Tabs { tabs: Vec::new() });
+                }
+                other => panic!("expected Rpc, got {other:?}"),
+            }
+            let resp = client_task.await.expect("client join");
+            assert_eq!(resp, Some(IpcRpcResponse::Tabs { tabs: Vec::new() }));
         });
     }
 }

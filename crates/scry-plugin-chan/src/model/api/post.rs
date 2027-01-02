@@ -441,8 +441,9 @@ impl PostAttachment {
     pub fn resolved_original_url(&self, site: &ChanSite, board: &str) -> String {
         if let Some(ref u) = self.remote_url
             && !u.is_empty()
+            && let Some(resolved) = site.resolve_media_or_static_url(u)
         {
-            return site.resolve_media_or_static_url(u);
+            return resolved;
         }
         if let Ok(tim) = self.file_id.parse::<u64>() {
             site.image_url(board, tim, &self.ext)
@@ -459,8 +460,9 @@ impl PostAttachment {
     ) -> String {
         if let Some(ref u) = self.remote_thumb_url
             && !u.is_empty()
+            && let Some(resolved) = site.resolve_media_or_static_url(u)
         {
-            return site.resolve_media_or_static_url(u);
+            return resolved;
         }
         if self.spoiler {
             return site.spoiler_url(custom_spoiler);
@@ -1488,7 +1490,7 @@ impl Post {
         if let Some(ref u) = self.flag_url_override
             && !u.is_empty()
         {
-            return Some(site.resolve_media_or_static_url(u));
+            return site.resolve_media_or_static_url(u);
         }
         self.country.as_deref().map(|code| site.country_flag_url(code))
     }

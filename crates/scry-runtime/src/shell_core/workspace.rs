@@ -886,13 +886,50 @@ where
     }
 
     pub(super) fn launch_or_record_external_url(&mut self, url: &str, fx: &mut HostEffects) {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
+        let Ok(validated) = scry_plugin_sdk::validate_external_http_url(url) else {
             return;
+        };
+        self.recorded_external_urls.push(validated.clone());
+        fx.launched_external_urls.push(validated.clone());
+        self.settings.launch_external_url(&validated);
+    }
+
+    fn is_allowed_cross_url(url: &str) -> bool {
+        let trimmed = url.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return false;
         }
-        self.recorded_external_urls.push(trimmed.to_string());
-        fx.launched_external_urls.push(trimmed.to_string());
-        self.settings.launch_external_url(trimmed);
+        if scry_plugin_sdk::validate_external_http_url(trimmed).is_ok() {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        // Reject dangerous non-HTTP URI schemes and internal shell system routes (other than archive).
+        if lower.starts_with("file:")
+            || lower.starts_with("javascript:")
+            || lower.starts_with("data:")
+            || lower.starts_with("vbscript:")
+            || lower.starts_with("smb:")
+            || lower.starts_with("ms-msdt:")
+            || lower.starts_with("about:")
+            || lower.starts_with("blob:")
+        {
+            return false;
+        }
+        if lower.starts_with("scry://") {
+            return lower == "scry://archive"
+                || lower.starts_with("scry://archive/")
+                || lower.starts_with("scry://archive?");
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("forum:")
+            .or_else(|| trimmed.strip_prefix("FORUM:"))
+        {
+            return scry_plugin_sdk::validate_external_http_url(rest).is_ok();
+        }
+        // Allow registered plugin custom URI schemes (e.g., `notes://`, `note:`, or third-party
+        // plugin schemes) only for in-app plugin routing — unclaimed non-HTTP URLs are still
+        // blocked by `validate_external_http_url` before any OS external launcher runs.
+        trimmed.contains("://") || lower.starts_with("note:")
     }
 
     pub(super) fn resolve_url_to_nav(
@@ -903,11 +940,34 @@ where
         allow_os_default_fallback: bool,
         fx: &mut HostEffects,
     ) -> Option<NavAction<PluginRoute>> {
+        self.resolve_url_to_nav_with_options(
+            raw_url,
+            active_route,
+            is_private,
+            allow_os_default_fallback,
+            true,
+            fx,
+        )
+    }
+
+    fn resolve_url_to_nav_with_options(
+        &mut self,
+        raw_url: &str,
+        active_route: Option<&PluginRoute>,
+        is_private: bool,
+        allow_os_default_fallback: bool,
+        expand_short_protocols: bool,
+        fx: &mut HostEffects,
+    ) -> Option<NavAction<PluginRoute>> {
         let trimmed = raw_url.trim();
         if trimmed.is_empty() {
             return None;
         }
-        let expanded = self.settings.expand_short_protocol(trimmed);
+        let expanded = if expand_short_protocols {
+            self.settings.expand_short_protocol(trimmed)
+        } else {
+            None
+        };
         let effective = expanded.as_deref().unwrap_or(trimmed);
         let is_standalone = self.settings.profile().is_standalone;
         if let Some((parsed_nav, fetch_task)) = self.router.as_mut().parse_url(
@@ -998,6 +1058,9 @@ where
             self.launch_or_record_external_url(trimmed, &mut fx);
             return fx;
         }
+        if !Self::is_allowed_cross_url(trimmed) {
+            return fx;
+        }
         let target_wid = req
             .source_tab
             .and_then(|tid| self.workspace.window_containing_tab(tid))
@@ -1019,9 +1082,14 @@ where
         }) else {
             return fx;
         };
-        let Some(parsed_nav) =
-            self.resolve_url_to_nav(trimmed, active_route.as_ref(), is_priv, true, &mut fx)
-        else {
+        let Some(parsed_nav) = self.resolve_url_to_nav_with_options(
+            trimmed,
+            active_route.as_ref(),
+            is_priv,
+            true,
+            false,
+            &mut fx,
+        ) else {
             return fx;
         };
         let (route, title) = match &parsed_nav {
@@ -1440,14 +1508,22 @@ where
                 };
 
                 let mut opened = Vec::new();
+                let is_standalone = self.settings.profile().is_standalone;
                 for raw_url in &urls {
-                    if let Some(parsed_nav) = self.resolve_url_to_nav(
-                        raw_url,
+                    let trimmed = raw_url.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let expanded = self.settings.expand_short_protocol(trimmed);
+                    let effective = expanded.as_deref().unwrap_or(trimmed);
+                    if let Some((parsed_nav, fetch_task)) = self.router.as_mut().parse_url(
+                        effective,
                         None,
                         false,
-                        false,
-                        &mut fx,
+                        &self.settings,
+                        is_standalone,
                     ) {
+                        fx.plugin_tasks.extend(fetch_task);
                         let nav = Self::with_nav_focus(
                             parsed_nav,
                             focus && parent_container.is_none(),

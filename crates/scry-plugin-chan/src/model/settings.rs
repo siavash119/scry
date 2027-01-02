@@ -748,7 +748,7 @@ impl AppSettings {
     }
 
     /// Produces a portable copy of settings for JSON bundle export, omitting machine-local default
-    /// `storage_directory` while preserving explicit overrides.
+    /// `storage_directory` and sensitive `deletion_password` while preserving explicit overrides.
     pub fn to_portable_export(&self, default_storage: &Path) -> Self {
         let mut exported = self.clone();
         Self::export_dir_field(
@@ -757,6 +757,7 @@ impl AppSettings {
             default_storage,
             Self::default_storage_dir(),
         );
+        exported.deletion_password.clear();
         exported
     }
 
@@ -767,14 +768,11 @@ impl AppSettings {
         self.storage_directory.to_string_lossy().to_string()
     }
 
-    /// Serializes and saves application settings to the specified file path.
+    /// Serializes and saves application settings atomically with `0600` permissions to `path`.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(path, json)
+        scry_plugin_sdk::write_atomic_0600(path, json.as_bytes()).map_err(std::io::Error::other)
     }
 
     /// Deserializes and loads application settings from the specified file path.
@@ -5771,5 +5769,37 @@ mod tests {
         // Rebuilding transport must preserve global_archive (never clobber with ArchiveSettings::default())
         core.rebuild_repo_transport();
         assert_eq!(core.repo.archive_settings(), shell_settings.archive);
+    }
+
+    #[test]
+    fn test_to_portable_export_strips_deletion_password_and_save_to_is_0600() {
+        let sandbox = TestSandbox::new("chan_portable_export_and_0600");
+        let mut settings = AppSettings {
+            deletion_password: "my_secret_del_pw".to_string(),
+            ..Default::default()
+        };
+        let exported = settings.to_portable_export(sandbox.path());
+        assert!(
+            exported.deletion_password.is_empty(),
+            "portable export must strip deletion_password"
+        );
+
+        let path = sandbox.join("chan.json");
+        settings.save_to(&path).expect("save chan settings");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("stat chan.json")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "ChanSettings::save_to must set 0600 permissions");
+        }
+        // Reloading an empty deletion_password regenerates a fresh non-empty password.
+        settings.deletion_password.clear();
+        settings.save_to(&path).expect("save empty pw");
+        let reloaded = AppSettings::load_from(&path).expect("reload");
+        assert!(!reloaded.deletion_password.is_empty());
     }
 }

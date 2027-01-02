@@ -785,14 +785,24 @@ async fn test_plugin_disable_dormant_tabs_reenable_and_priority_reordering() {
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(notes_id)));
     assert_shell_renders_headlessly(&shell).await;
 
-    // While NotesPlugin is disabled, `notes://other` is unclaimed (routes to external launcher)
+    // While NotesPlugin is disabled, `notes://other` is unclaimed AND rejected by the external
+    // launcher's strict http(s)-only scheme guard (preventing non-HTTP URI handler execution).
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
         "notes://other".to_string(),
     )));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    assert!(
+        shell.external_urls_launched().is_empty(),
+        "Non-HTTP unclaimed URI schemes must never be forwarded to the OS external launcher"
+    );
+    // An unclaimed `https://` URL still routes cleanly to the external launcher.
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://example.invalid/unclaimed".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(
         shell.external_urls_launched(),
-        &["notes://other".to_string()]
+        &["https://example.invalid/unclaimed".to_string()]
     );
 
     // Re-enabling via Dormant Tab's EnablePlugin button restores live plugin routing

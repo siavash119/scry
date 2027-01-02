@@ -854,6 +854,147 @@ fn run_cli_open(profile: &ShellProfile, args: &[String]) -> Result<(), i32> {
     }
 }
 
+const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+enum BoundedLineRead {
+    Eof,
+    Line,
+    TooLong,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    out: &mut String,
+) -> std::io::Result<BoundedLineRead> {
+    out.clear();
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut total: usize = 0;
+    let mut exceeded = false;
+
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if total == 0 {
+                return Ok(BoundedLineRead::Eof);
+            }
+            if exceeded {
+                return Ok(BoundedLineRead::TooLong);
+            }
+            break;
+        }
+
+        if let Some(nl_idx) = buf.iter().position(|&b| b == b'\n') {
+            let take_len = nl_idx + 1;
+            total = total.saturating_add(take_len);
+            if total > max_bytes {
+                exceeded = true;
+            } else if !exceeded {
+                bytes.extend_from_slice(&buf[..take_len]);
+            }
+            reader.consume(take_len);
+            if exceeded {
+                return Ok(BoundedLineRead::TooLong);
+            }
+            break;
+        }
+
+        let chunk_len = buf.len();
+        total = total.saturating_add(chunk_len);
+        if total > max_bytes {
+            exceeded = true;
+            bytes.clear();
+        } else if !exceeded {
+            bytes.extend_from_slice(buf);
+        }
+        reader.consume(chunk_len);
+    }
+
+    match String::from_utf8(bytes) {
+        Ok(s) => {
+            *out = s;
+            Ok(BoundedLineRead::Line)
+        }
+        Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+    }
+}
+
+fn resolve_contained_mcp_save_path(
+    saved_media_dir: &std::path::Path,
+    raw_output: &str,
+) -> Result<PathBuf, String> {
+    use std::path::Component;
+
+    let trimmed = raw_output.trim();
+    if trimmed.is_empty() {
+        return Err("output_path must not be empty".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("output_path contains illegal control characters".to_string());
+    }
+
+    let rel = std::path::Path::new(trimmed);
+    let mut clean_rel = PathBuf::new();
+    let mut has_normal = false;
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => {
+                clean_rel.push(part);
+                has_normal = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "output_path '{trimmed}' must be a relative path within saved_media_dir without '..', root, or drive prefix components"
+                ));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(format!(
+            "output_path '{trimmed}' must specify a filename within saved_media_dir"
+        ));
+    }
+
+    std::fs::create_dir_all(saved_media_dir).map_err(|e| {
+        format!(
+            "Failed to create saved_media_dir {}: {e}",
+            saved_media_dir.display()
+        )
+    })?;
+    let canonical_root = std::fs::canonicalize(saved_media_dir).map_err(|e| {
+        format!(
+            "Failed to canonicalize saved_media_dir {}: {e}",
+            saved_media_dir.display()
+        )
+    })?;
+
+    // Walk every existing prefix component to ensure no symlink escapes `canonical_root`.
+    let mut cur = canonical_root.clone();
+    for comp in clean_rel.components() {
+        if let Component::Normal(part) = comp {
+            cur.push(part);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "output_path '{trimmed}' traverses or targets a symlink, which is not permitted"
+                    ));
+                }
+                let canonical_cur = std::fs::canonicalize(&cur).map_err(|e| {
+                    format!("Failed to canonicalize {}: {e}", cur.display())
+                })?;
+                if !canonical_cur.starts_with(&canonical_root) {
+                    return Err(format!(
+                        "output_path '{trimmed}' escapes saved_media_dir"
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(cur)
+}
+
 /// Runs the built-in stdio Model Context Protocol (MCP) JSON-RPC 2.0 server (`scry mcp`).
 ///
 /// Accepts generic `BufRead`/`Write` streams so tests can exercise the full JSON-RPC lifecycle
@@ -871,10 +1012,33 @@ where
 {
     let mut line = String::new();
     loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
+        match read_bounded_line(reader, MAX_MCP_LINE_BYTES, &mut line) {
+            Ok(BoundedLineRead::Eof) => break,
+            Ok(BoundedLineRead::TooLong) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32600,
+                        "message": format!("Request line exceeds maximum size ({MAX_MCP_LINE_BYTES} bytes)")
+                    }
+                });
+                writeln!(writer, "{err_resp}")?;
+                writer.flush()?;
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                writeln!(writer, "{err_resp}")?;
+                writer.flush()?;
+                continue;
+            }
+            Err(e) => return Err(e),
+            Ok(BoundedLineRead::Line) => {}
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -1250,10 +1414,19 @@ fn handle_mcp_tool_call(
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(0);
-            let output_path = args
-                .get("output_path")
-                .and_then(Value::as_str)
-                .map(PathBuf::from);
+            let output_path = match args.get("output_path") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw_out)) => {
+                    let saved_media_dir = profile.effective_saved_media_dir(shell_settings);
+                    match resolve_contained_mcp_save_path(&saved_media_dir, raw_out) {
+                        Ok(contained) => Some(contained),
+                        Err(err) => return mcp_tool_err(id, err),
+                    }
+                }
+                Some(_) => {
+                    return mcp_tool_err(id, "Argument 'output_path' must be a string");
+                }
+            };
             match router.agent_save_media(
                 profile,
                 shell_settings,
@@ -1541,5 +1714,94 @@ mod tests {
         let parsed: AgentDocument =
             serde_json::from_str(&json_out).expect("deserialize exported json");
         assert_eq!(parsed, doc);
+    }
+
+    #[test]
+    fn test_mcp_save_media_rejects_absolute_traversal_and_symlink_output_paths() {
+        let sandbox = scry_core::TestSandbox::new("mcp_save_media_path_containment");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+        let router = RuntimeRouter::new();
+        let settings = ShellSettings::default();
+        let saved_dir = profile.effective_saved_media_dir(&settings);
+        std::fs::create_dir_all(&saved_dir).expect("mkdir saved_dir");
+
+        // Relative path inside saved_media_dir is allowed.
+        let safe = resolve_contained_mcp_save_path(&saved_dir, "subdir/image.png")
+            .expect("safe relative path must succeed");
+        assert!(safe.starts_with(std::fs::canonicalize(&saved_dir).expect("canon")));
+
+        // Absolute and traversal paths must be rejected via MCP JSON-RPC.
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scry_save_media","arguments":{"url":"https://example.com/1","output_path":"/tmp/evil.png"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scry_save_media","arguments":{"url":"https://example.com/1","output_path":"../../evil.png"}}}"#,
+            "\n"
+        );
+        let mut reader = std::io::Cursor::new(input.as_bytes());
+        let mut out: Vec<u8> = Vec::new();
+        run_mcp_stdio_server(&router, &profile, &settings, &mut reader, &mut out).expect("mcp run");
+        let text = String::from_utf8(out).expect("utf8");
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[0]["result"]["isError"], true);
+        assert!(
+            lines[0]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("relative path"),
+            "expected containment error for /tmp/evil.png, got: {}",
+            lines[0]
+        );
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["result"]["isError"], true);
+        assert!(
+            lines[1]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("relative path"),
+            "expected containment error for ../../evil.png, got: {}",
+            lines[1]
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = sandbox.join("outside_dir");
+            std::fs::create_dir_all(&outside).expect("mkdir outside");
+            let escape_link = saved_dir.join("escape");
+            std::os::unix::fs::symlink(&outside, &escape_link).expect("symlink");
+            let err = resolve_contained_mcp_save_path(&saved_dir, "escape/evil.png")
+                .expect_err("symlink escape must be rejected");
+            assert!(err.contains("symlink"), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_mcp_stdio_rejects_oversized_line_without_oom_and_keeps_serving() {
+        let sandbox = scry_core::TestSandbox::new("mcp_oversized_line");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+        let router = RuntimeRouter::new();
+        let settings = ShellSettings::default();
+
+        let mut payload = vec![b'x'; MAX_MCP_LINE_BYTES + 128];
+        payload.push(b'\n');
+        payload.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{}}"#);
+        payload.push(b'\n');
+
+        let mut reader = std::io::Cursor::new(payload);
+        let mut out: Vec<u8> = Vec::new();
+        run_mcp_stdio_server(&router, &profile, &settings, &mut reader, &mut out).expect("mcp run");
+        let text = String::from_utf8(out).expect("utf8");
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], -32600);
+        assert_eq!(lines[1]["id"], 7);
+        assert!(lines[1]["result"].is_object());
     }
 }

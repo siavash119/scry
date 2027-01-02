@@ -80,12 +80,35 @@ pub enum SandboxRedirectDecision {
     Block(&'static str),
 }
 
+/// Returns `true` when `host` (with optional IPv6 brackets) is a loopback, link-local, private,
+/// or local/internal hostname (`localhost`, `*.localhost`, `*.local`, `*.internal`) or a literal
+/// non-public IP address.
+pub fn is_non_public_host_literal(raw_host: &str) -> bool {
+    let host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.is_empty() {
+        return true;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(is_non_public_ip)
+}
+
 /// Thread-safe, live-updatable redirect policy guard shared between an HTTP client and its
 /// redirect closure so toggling `sandboxed` immediately takes effect without rebuilding the client.
 #[derive(Debug, Clone)]
 pub struct SandboxRedirectGuard {
     sandboxed: Arc<AtomicBool>,
     max_hops: usize,
+    same_origin_only: bool,
 }
 
 impl SandboxRedirectGuard {
@@ -93,6 +116,18 @@ impl SandboxRedirectGuard {
         Self {
             sandboxed: Arc::new(AtomicBool::new(sandboxed)),
             max_hops,
+            same_origin_only: false,
+        }
+    }
+
+    /// Creates a redirect guard that also blocks any cross-origin redirect (scheme/host/port
+    /// mismatch against the initial request URL) so sensitive headers such as `x-csrf-token` can
+    /// never leak to another origin.
+    pub fn new_same_origin(sandboxed: bool, max_hops: usize) -> Self {
+        Self {
+            sandboxed: Arc::new(AtomicBool::new(sandboxed)),
+            max_hops,
+            same_origin_only: true,
         }
     }
 
@@ -106,12 +141,54 @@ impl SandboxRedirectGuard {
 
     pub fn check_redirect(&self, previous_hops: usize, next_url: &str) -> SandboxRedirectDecision {
         if previous_hops >= self.max_hops {
-            SandboxRedirectDecision::Block("too many redirects")
-        } else if self.is_sandboxed() && !is_loopback_url(next_url) {
-            SandboxRedirectDecision::Block("redirect blocked outside loopback in sandboxed mode")
-        } else {
-            SandboxRedirectDecision::Follow
+            return SandboxRedirectDecision::Block("too many redirects");
         }
+        if self.is_sandboxed() {
+            if !is_loopback_url(next_url) {
+                return SandboxRedirectDecision::Block(
+                    "redirect blocked outside loopback in sandboxed mode",
+                );
+            }
+            return SandboxRedirectDecision::Follow;
+        }
+        let Ok(parsed) = reqwest::Url::parse(next_url) else {
+            return SandboxRedirectDecision::Block("invalid redirect URL");
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return SandboxRedirectDecision::Block("redirect to non-http/https scheme blocked");
+        }
+        let Some(host) = parsed.host_str() else {
+            return SandboxRedirectDecision::Block("redirect URL missing host");
+        };
+        if is_non_public_host_literal(host) {
+            return SandboxRedirectDecision::Block("redirect to non-public/local host blocked");
+        }
+        SandboxRedirectDecision::Follow
+    }
+
+    pub fn check_redirect_with_previous(
+        &self,
+        previous: &[reqwest::Url],
+        next: &reqwest::Url,
+    ) -> SandboxRedirectDecision {
+        let base = self.check_redirect(previous.len(), next.as_str());
+        if base != SandboxRedirectDecision::Follow {
+            return base;
+        }
+        if self.same_origin_only
+            && let Some(origin) = previous.first()
+        {
+            let same_scheme = origin.scheme().eq_ignore_ascii_case(next.scheme());
+            let same_host = match (origin.host_str(), next.host_str()) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            };
+            let same_port = origin.port_or_known_default() == next.port_or_known_default();
+            if !(same_scheme && same_host && same_port) {
+                return SandboxRedirectDecision::Block("cross-origin redirect blocked");
+            }
+        }
+        SandboxRedirectDecision::Follow
     }
 }
 
@@ -347,7 +424,7 @@ pub fn build_origin_http_client_with_proxy(
     builder = apply_proxy_policy(builder, proxy, is_sandboxed)?;
     let policy = match redirect_guard {
         Some(guard) => reqwest::redirect::Policy::custom(move |attempt| {
-            match guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
+            match guard.check_redirect_with_previous(attempt.previous(), attempt.url()) {
                 SandboxRedirectDecision::Follow => attempt.follow(),
                 SandboxRedirectDecision::Block(reason) => attempt.error(reason),
             }
@@ -400,31 +477,19 @@ pub async fn build_public_cookieless_client_with_proxy(
         .http1_title_case_headers()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
-    builder = apply_proxy_policy(builder, proxy, false)?;
+    builder = apply_proxy_policy(builder, proxy, allow_loopback_http)?;
 
     if !allow_loopback_http {
         let raw_host = parsed
             .host_str()
             .ok_or_else(|| format!("{context_label} URL missing host"))?;
         let host = raw_host.trim_start_matches('[').trim_end_matches(']');
-        if proxy.mode == ProxyMode::Manual {
-            // Skip local DNS resolution to avoid DNS leaks through a privacy proxy, while still
-            // blocking literal non-public IPs and localhost names.
-            if host.eq_ignore_ascii_case("localhost")
-                || host.to_ascii_lowercase().ends_with(".localhost")
-            {
-                return Err(format!(
-                    "{context_label} host '{host}' is blocked (loopback host)"
-                ));
-            }
-            if let Ok(ip) = host.parse::<IpAddr>()
-                && is_non_public_ip(ip)
-            {
-                return Err(format!(
-                    "{context_label} host '{host}' is a blocked non-public IP {ip}"
-                ));
-            }
-        } else {
+        if is_non_public_host_literal(host) {
+            return Err(format!(
+                "{context_label} host '{host}' is blocked (non-public or local host)"
+            ));
+        }
+        if proxy.mode != ProxyMode::Manual {
             let port = parsed.port_or_known_default().unwrap_or(443);
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
                 .await
@@ -469,6 +534,176 @@ pub async fn build_public_cookieless_client(
         &ProxyPolicy::system(),
     )
     .await
+}
+
+/// Options for [`fetch_public_url_bytes_with_redirects`].
+#[derive(Debug, Clone)]
+pub struct PublicFetchOptions<'a> {
+    pub max_hops: usize,
+    pub max_bytes: usize,
+    pub timeout: Duration,
+    pub label: &'a str,
+    pub proxy: &'a ProxyPolicy,
+    pub user_agent: Option<&'a str>,
+    pub extra_headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
+    pub is_sandboxed: bool,
+}
+
+/// Bounded response returned by [`fetch_public_url_bytes_with_redirects`].
+#[derive(Debug, Clone)]
+pub struct PublicFetchResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub content_type: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub retry_after: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// Performs a cookieless, SSRF-safe HTTP GET following up to `opts.max_hops` redirects, validating
+/// `http://`/`https://` scheme and DNS-pinned public IP eligibility on the initial URL and **every**
+/// redirect hop via [`build_public_cookieless_client_with_proxy`], and capping the final response
+/// body with [`read_response_bytes_capped`].
+pub async fn fetch_public_url_bytes_with_redirects(
+    initial_url: &str,
+    opts: &PublicFetchOptions<'_>,
+) -> Result<PublicFetchResponse, String> {
+    let mut current_url = initial_url.trim().to_string();
+    let max_hops = opts.max_hops.min(10);
+
+    for hop in 0..=max_hops {
+        let parsed = reqwest::Url::parse(&current_url).map_err(|e| {
+            format!(
+                "Invalid {} URL '{}': {e}",
+                opts.label,
+                redact_url_for_log(&current_url)
+            )
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(format!(
+                "Unsupported {} URL scheme '{}' (expected http or https)",
+                opts.label,
+                parsed.scheme()
+            ));
+        }
+        if opts.is_sandboxed && !is_loopback_url(&current_url) {
+            if hop > 0 {
+                return Err(format!(
+                    "redirect blocked outside loopback in sandboxed mode ({})",
+                    redact_url_for_log(&current_url)
+                ));
+            }
+            return Err(format!(
+                "Outbound {} request to '{}' blocked in sandboxed mode",
+                opts.label,
+                redact_url_for_log(&current_url)
+            ));
+        }
+
+        let client = build_public_cookieless_client_with_proxy(
+            &current_url,
+            opts.timeout,
+            opts.is_sandboxed,
+            opts.label,
+            opts.proxy,
+        )
+        .await?;
+
+        let mut req = client.get(&current_url);
+        if let Some(ua) = opts.user_agent
+            && !ua.trim().is_empty()
+        {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        for (name, val) in &opts.extra_headers {
+            req = req.header(name, val);
+        }
+
+        let resp = req.send().await.map_err(|e| {
+            format!(
+                "Failed to fetch {} '{}': {}",
+                opts.label,
+                redact_url_for_log(&current_url),
+                redact_proxy_error(&e.to_string(), &opts.proxy.url)
+            )
+        })?;
+
+        let status = resp.status();
+        let status_u16 = status.as_u16();
+        if matches!(status_u16, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+        {
+            if hop >= max_hops {
+                return Err(format!(
+                    "Too many redirects (>{max_hops}) fetching {}",
+                    opts.label
+                ));
+            }
+            let next = parsed.join(loc.trim()).map_err(|e| {
+                format!(
+                    "Invalid redirect Location '{}' for {}: {e}",
+                    redact_url_for_log(loc),
+                    opts.label
+                )
+            })?;
+            if !matches!(next.scheme(), "http" | "https") {
+                return Err(format!(
+                    "Blocked redirect to non-http/https scheme '{}' for {}",
+                    next.scheme(),
+                    opts.label
+                ));
+            }
+            current_url = next.to_string();
+            continue;
+        }
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let etag = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let last_modified = resp
+            .headers()
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
+        let cap = if status.is_success() {
+            opts.max_bytes
+        } else {
+            opts.max_bytes.min(64 * 1024)
+        };
+        let bytes = read_response_bytes_capped(resp, cap, opts.label).await?;
+
+        return Ok(PublicFetchResponse {
+            status: status_u16,
+            final_url: current_url,
+            content_type,
+            etag,
+            last_modified,
+            retry_after,
+            bytes,
+        });
+    }
+
+    Err(format!(
+        "Too many redirects (>{max_hops}) fetching {}",
+        opts.label
+    ))
 }
 
 /// Probes connectivity using `policy` against [`DEFAULT_PROXY_CONNECTIVITY_PROBE_URL`], returning
@@ -1205,6 +1440,84 @@ mod tests {
             cloned.check_redirect(5, "http://127.0.0.1:9999/loop"),
             SandboxRedirectDecision::Block(msg) if msg.contains("too many redirects")
         ));
+    }
+
+    #[test]
+    fn test_sandbox_redirect_guard_blocks_ssrf_and_non_http_when_unsandboxed() {
+        let guard = SandboxRedirectGuard::new(false, 5);
+        assert!(matches!(
+            guard.check_redirect(0, "http://127.0.0.1/secret"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert!(matches!(
+            guard.check_redirect(0, "http://169.254.169.254/latest/meta-data/"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert!(matches!(
+            guard.check_redirect(0, "http://localhost:8080/admin"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert!(matches!(
+            guard.check_redirect(0, "http://sub.localhost/admin"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert!(matches!(
+            guard.check_redirect(0, "http://printer.local/"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert!(matches!(
+            guard.check_redirect(0, "http://metadata.google.internal/"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert!(matches!(
+            guard.check_redirect(0, "file:///etc/passwd"),
+            SandboxRedirectDecision::Block(_)
+        ));
+        assert_eq!(
+            guard.check_redirect(0, "https://cdn.example.com/image.png"),
+            SandboxRedirectDecision::Follow
+        );
+
+        let same_origin = SandboxRedirectGuard::new_same_origin(false, 5);
+        let origin = reqwest::Url::parse("https://x.com/i/api/graphql/abc").expect("origin");
+        let same = reqwest::Url::parse("https://x.com/home").expect("same");
+        let cross = reqwest::Url::parse("https://evil.example/steal-csrf").expect("cross");
+        assert_eq!(
+            same_origin.check_redirect_with_previous(std::slice::from_ref(&origin), &same),
+            SandboxRedirectDecision::Follow
+        );
+        assert!(matches!(
+            same_origin.check_redirect_with_previous(&[origin], &cross),
+            SandboxRedirectDecision::Block(msg) if msg.contains("cross-origin")
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_public_url_rejects_loopback_and_private_ips_when_unsandboxed() {
+        let proxy = ProxyPolicy::direct();
+        let opts = PublicFetchOptions {
+            max_hops: 5,
+            max_bytes: 1024 * 1024,
+            timeout: Duration::from_secs(2),
+            label: "untrusted_fetch",
+            proxy: &proxy,
+            user_agent: None,
+            extra_headers: Vec::new(),
+            is_sandboxed: false,
+        };
+        for target in [
+            "http://127.0.0.1:8080/feed.xml",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal",
+            "http://localhost/secret",
+            "file:///etc/passwd",
+        ] {
+            let res = fetch_public_url_bytes_with_redirects(target, &opts).await;
+            assert!(
+                res.is_err(),
+                "fetch_public_url_bytes_with_redirects must reject {target} when !is_sandboxed"
+            );
+        }
     }
 
     #[test]

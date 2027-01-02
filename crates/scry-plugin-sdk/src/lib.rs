@@ -141,11 +141,11 @@ pub use plugin_policies::{
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,
-    launch_external_url, open_local_folder, persist_file_atomic_nonblocking,
-    persist_file_nonblocking, resolve_browser_binary_in_dirs, resolve_browser_binary_on_path,
-    ensure_default_notification_icon_for_variant, load_app_icon_rgba, load_tray_icon_32_rgba,
-    load_tray_icon_rgba, send_desktop_notification,
-    take_sandboxed_clipboard_png, try_send_desktop_notification, user_home_dir,
+    ensure_default_notification_icon_for_variant, launch_external_url, load_app_icon_rgba,
+    load_tray_icon_32_rgba, load_tray_icon_rgba, open_local_folder,
+    persist_file_atomic_nonblocking, persist_file_nonblocking, resolve_browser_binary_in_dirs,
+    resolve_browser_binary_on_path, send_desktop_notification, take_sandboxed_clipboard_png,
+    try_send_desktop_notification, user_home_dir, validate_external_http_url,
 };
 pub use rate_limiter::{
     BYPASS_MEDIA_CONCURRENCY_CEILING, DEFAULT_BACKGROUND_QUOTA_FLOOR, EndpointBucketConfig,
